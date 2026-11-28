@@ -14,6 +14,7 @@ export type PreparedPdfDocument = {
   geometry: PdfPageGeometry;
 };
 export type PdfReaderOpenRequest = {
+  nativeGeneration?: number;
   generation: number;
   source: Extract<ReaderFileSource, { kind: "pdf" }>;
   prepared: PreparedPdfDocument | null;

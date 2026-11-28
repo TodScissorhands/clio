@@ -1,5 +1,6 @@
+import { useBookmarks, bookmarkChooserKey } from "../reader/useBookmarks";
 import { bookmarkRows } from "./bookmarks";
-import { moveIndex, commandLineMatches, useClioIndex } from "../reader/clioIndex";
+import { commandLineMatches, useClioIndex } from "../reader/clioIndex";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { loadEpubReadingPosition, saveEpubReadingPosition } from "../platform/readingPosition";
@@ -43,35 +44,22 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   const [preferenceField, setPreferenceField] = useState<EpubPreferenceField>("fontScale");
   const [query, setQuery] = useState("");
   const [commandIndex, setCommandIndex] = useState(0);
-  const [bookmarkRecords, setBookmarkRecords] = useState<unknown[]>([]);
-  const [selectedMarks, setSelectedMarks] = useState<Set<string>>(new Set());
-  const [bookmarkFeedback, setBookmarkFeedback] = useState("");
-  const bookmarkBusy = useRef(false);
-  const bookmarkGeneration = useRef(0);
   const bookmarkOverlayGeneration = useRef(0);
   const statusLabelRef = useRef<(cfi: string) => string>(() => "EPUB");
-  const bookmarkAction = async (action: string) => {
-    if (!sessionId || bookmarkBusy.current) return;
-    const view = viewRef.current;
-    const generation = bookmarkGeneration.current;
-    const cfi = action === "add" ? view?.lastLocation?.cfi : undefined;
-    if (action === "add" && !cfi) return;
-    bookmarkBusy.current = true;
-    try {
-      const result = await invoke<{records: unknown[]; changed: boolean; warning?: string}>("epub_bookmarks", { sessionId, action, cfi: cfi ?? null, label: cfi ? statusLabelRef.current(cfi) : null, ids: [...selectedMarks] });
-      if (generation !== bookmarkGeneration.current || view !== viewRef.current) return;
-      setBookmarkRecords(result.records); if (action !== "add") setSelectedMarks(new Set());
-      const text = result.warning ?? (action === "add" ? result.changed ? "Bookmark saved" : "Already bookmarked" : action === "delete" ? "Bookmarks removed" : action === "undo" ? result.changed ? "Bookmarks restored" : "Nothing to undo" : "");
-      setBookmarkFeedback(text); setMessage(text);
-
-    } catch (error) { if (generation === bookmarkGeneration.current) { setBookmarkFeedback(String(error)); setMessage(String(error)); } }
-    finally { bookmarkBusy.current = false; }
-  };
-  useEffect(() => {
-    if (!/^(Bookmark saved|Already bookmarked)$/.test(message)) return;
-    const timer = window.setTimeout(() => { setMessage(current => current === message ? "" : current); setBookmarkFeedback(current => current === message ? "" : current); }, 3000);
-    return () => window.clearTimeout(timer);
-  }, [message]);
+  const bookmarks = useBookmarks({
+    identity: sessionId ?? prepared ?? canonicalPath,
+    onMessage: (text, previous) => setMessage(current => previous === undefined || current === previous ? text : current),
+    transact: async (action, ids) => {
+      if (!sessionId) return null;
+      const view = viewRef.current;
+      const cfi = action === "add" ? view?.lastLocation?.cfi : undefined;
+      if (action === "add" && !cfi) return null;
+      const result = await invoke<{records: unknown[]; changed: boolean; warning?: string | null}>("epub_bookmarks", { sessionId, action, cfi: cfi ?? null, label: cfi ? statusLabelRef.current(cfi) : null, ids });
+      return view === viewRef.current ? result : null;
+    },
+  });
+  const { records: bookmarkRecords, selected: selectedMarks, setSelected: setSelectedMarks,
+    feedback: bookmarkFeedback, setFeedback: setBookmarkFeedback, action: bookmarkAction } = bookmarks;
   const [searchQuery, setSearchQuery] = useState("");
   const [matches, setMatches] = useState<SearchMatch[]>([]);
   const [activeMatch, setActiveMatch] = useState(-1);
@@ -297,22 +285,11 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     else setMenu(parent.screen as typeof menu);
     setQuery(parent.query); setCommandIndex(parent.index); index.setMode(parent.mode);
   };
-  const register = useReaderKeyboard({ readerKind: "epub", overlay, commands, searchReady: !searching, matchCount: matches.length, jumpInput: "", pageCount: 0, commandIndex, epubLayoutMode: mode }, {
+  const register = useReaderKeyboard({ readerKind: "epub", documentIdentity: book, overlay, commands, searchReady: !searching, matchCount: matches.length, jumpInput: "", pageCount: 0, commandIndex, epubLayoutMode: mode }, {
     paletteKey: event => {
-      if (menu === "marks" && (index.mode === "normal" || event.target instanceof HTMLElement && !!event.target.closest(".command-list")) && !event.altKey && !event.metaKey) {
-        const focused = commands[commandIndex];
-        if (event.key === "Escape" && selectedMarks.size) { event.preventDefault(); setSelectedMarks(new Set()); return; }
-        if (event.key === " " && !event.ctrlKey && focused?.key) {
-          event.preventDefault(); setSelectedMarks(current => { const next = new Set(current); if (next.has(focused.key!)) next.delete(focused.key!); else next.add(focused.key!); return next; });
-          setCommandIndex(moveIndex(commands, commandIndex, 1)); return;
-        }
-        if (event.ctrlKey && event.key.toLowerCase() === "a") { event.preventDefault(); if (index.mode === "normal" && !query) setSelectedMarks(new Set(commands.map(c => c.key!))); return; }
-        if (!event.ctrlKey && event.key === "a") { event.preventDefault(); void bookmarkAction("add"); return; }
-        if (!event.ctrlKey && event.key === "d") { event.preventDefault(); if (selectedMarks.size) void bookmarkAction("delete"); return; }
-        if (!event.ctrlKey && event.key === "u") { event.preventDefault(); void bookmarkAction("undo"); return; }
-        if (!event.ctrlKey && (event.key === "/" || event.key === ":")) setSelectedMarks(new Set());
-        if (!event.ctrlKey && (event.key === "l" || event.key === "ArrowRight") && focused) { event.preventDefault(); execute(focused); return; }
-      }
+      if (menu === "marks" && bookmarkChooserKey(event, { mode: index.mode, query, commands,
+        index: commandIndex, selected: selectedMarks, setSelected: setSelectedMarks,
+        setIndex: setCommandIndex, action: bookmarkAction, execute })) return;
       index.key(event, commands, commandIndex, query, setQuery, setCommandIndex, execute, backIndex);
     },
     closeOverlay, moveMatch, runSearch: () => void runSearch(), goToPage: () => {}, executePaletteCommand: execute,
@@ -473,7 +450,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     });
     return () => {
       retired = true;
-      bookmarkGeneration.current++;
+      bookmarks.retire();
       searchGeneration.current++;
       listeners.abort();
       void searchIterator.current?.return("done");

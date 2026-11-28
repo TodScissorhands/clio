@@ -36,6 +36,7 @@ In Command/Filter inputs, letters edit the query. Up/Down and Ctrl+P/N select re
 | Escape in an editor | Close editor; PDF search results remain available |
 | `i` | Toggle Light/Dark application chrome independently of document theme |
 | `:` | Open Index |
+| `m` | Save a bookmark at the current location (native PDF/EPUB) |
 
 ## PDF
 
@@ -70,7 +71,7 @@ Continuous line motion uses 40 CSS pixels initially and 160 on accepted native r
 
 ### Bookmarks
 
-From the Index press `:`, type `marks`, then Enter (`:marks`); bookmarks are outside the six-entry root. Bookmarks are EPUB-only and require a native document session. In the bookmark chooser, use Normal mode or focus results for these controls:
+From the Index press `:`, type `marks`, then Enter (`:marks`); bookmarks are outside the six-entry root. Bookmarks require a native document session in either format. In the bookmark chooser, use Normal mode or focus results for these controls:
 
 | Keys | Action |
 | --- | --- |
@@ -83,7 +84,11 @@ From the Index press `:`, type `marks`, then Enter (`:marks`); bookmarks are out
 | Enter / `l` / Right | Navigate to focused bookmark |
 | Escape | Clear selection first, then ordinary Index back/close behavior |
 
-Entering filtering/command mode or changing the query clears selection. Unavailable bookmark locations remain listed and are retained. Undo is session-scoped, not durable across closing/reopening. Bookmarks persist separately from reading positions; see [storage](reading-position-storage.md#epub-bookmarks).
+Successful save, duplicate, delete and undo feedback expires after about three seconds; repeating an action restarts that lifetime. Errors and durability warnings remain until replaced or the document closes.
+
+Entering filtering/command mode or changing the query clears selection. Unavailable bookmark locations remain listed and are retained. Undo is session-scoped, not durable across closing/reopening. PDF bookmarks store a one-based page and normalized vertical offset, independent of zoom and window size. Navigation retains the current zoom/layout and aligns as far as scroll bounds permit; a fitted page can show the whole page rather than placing the offset at the viewport top. Horizontal position is not stored.
+
+Bookmarks persist separately from reading positions; see [storage](reading-position-storage.md#epub-bookmarks).
 
 ## PDF wheel navigation
 

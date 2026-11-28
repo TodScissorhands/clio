@@ -13,7 +13,7 @@ pub(crate) struct Session {
     committed: bool,
 }
 static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
-static OPEN_GENERATION: AtomicU64 = AtomicU64::new(0);
+pub(crate) static OPEN_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 fn cancel_pending(state: &mut HashMap<String, Session>) -> Vec<String> {
     let ids: Vec<_> = state.iter().filter(|(_, session)| !session.committed).map(|(id, _)| id.clone()).collect();
@@ -328,7 +328,7 @@ fn session_bookmarks(sessions: &Sessions, caller: &str, id: &str, bookmarks: &su
     let live = authorized_sessions(sessions, caller, id)?;
     let session = live.get(id).ok_or("Closed EPUB session")?;
     if !session.committed { return Err("Uncommitted EPUB session".into()); }
-    bookmarks.0.lock().map_err(|e|e.to_string())?.retain(|id, _| live.contains_key(id));
+    bookmarks.0.lock().map_err(|e|e.to_string())?.retain(|id, _| id.starts_with("pdf:") || live.contains_key(id));
     super::bookmarks::transaction(bookmarks, path, &session.path, id, action, cfi, label, ids)
 }
 
@@ -349,7 +349,9 @@ mod bookmark_security_tests {
         assert!(run("epub-1").is_err());
         assert!(!path.exists());
         sessions.0.lock().unwrap().get_mut("1").unwrap().committed = true;
+        marks.0.lock().unwrap().insert("pdf:active".into(), vec![(0, serde_json::json!({"id":"pdf-undo"}))]);
         run("epub-1").unwrap();
+        assert!(marks.0.lock().unwrap().contains_key("pdf:active"));
         let before = std::fs::read(&path).unwrap();
         sessions.0.lock().unwrap().remove("1");
         assert!(run("epub-1").is_err());

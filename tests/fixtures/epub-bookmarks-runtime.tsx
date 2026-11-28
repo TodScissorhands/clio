@@ -18,7 +18,7 @@ w.__TAURI_INTERNALS__={invoke:async(cmd:string,args:any)=>{
  if(args.action==="delete"&&failDelete)throw Error("Storage unavailable");
  if(args.action==="delete"){undo=records.filter(r=>args.ids.includes(r.id));records=records.filter(r=>!args.ids.includes(r.id));changed=!!undo.length}
  if(args.action==="undo"&&undo.length){records.push(...undo);undo=[];changed=true}
- return {records:structuredClone(records),changed};
+ return {records:structuredClone(records),changed,warning:null};
 }};
 async function command(name:string){
  if(!document.querySelector('.command-palette')){document.querySelector<HTMLElement>('[aria-label="EPUB reading area"]')!.focus();await key(':')}
@@ -43,6 +43,11 @@ async function command(name:string){
  await key('d');check(records.length===2,'unguarded deletion');
  await key('a',{ctrlKey:true});failDelete=true;await key('d');await sleep();check(records.length===2 && document.querySelectorAll('[aria-selected="true"]').length===2,'failed deletion lost bookmarks or selection');failDelete=false;await key('d');await sleep();check(records.length===0,'bulk deletion');
  await key('u');await sleep();check(records.length===2,'undo');
+ check(document.querySelector('.command-palette')?.textContent?.includes('Bookmarks restored'),'EPUB undo feedback missing from chooser');
+ check(document.querySelector('.status-feedback')?.textContent==='Bookmarks restored','EPUB undo feedback missing from footer');
+ await sleep(3150);
+ check(!document.querySelector('.command-palette')?.textContent?.includes('Bookmarks restored'),'EPUB chooser undo feedback did not expire');
+ check(!document.querySelector('.status-feedback')?.textContent?.includes('Bookmarks restored'),'EPUB footer undo feedback did not expire');
  await key(' ');await key('/');check(!document.querySelector('[aria-selected="true"]'),'filter selection');await key('Escape');
  w.__snapshotDone=false;bridge({snapshot:'epub-bookmarks.png'});await until(()=>w.__snapshotDone);
  await key('Enter');await until(()=>!document.querySelector('.command-palette'));

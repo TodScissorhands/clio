@@ -65,4 +65,12 @@ These are historical results within the tested native environment, not universal
 
 Native EPUB sessions use a separate version-1 `bookmarks.json` store keyed by canonical document path. Records carry Foliate CFIs and labels; unknown/unavailable records are retained. The session-authorized transaction validates the live document, serializes mutations, writes an exclusive synced sibling and replaces the store. A directory-sync failure after replacement is reported as a durability warning. Undo retains the last successful deletion for the active session only.
 
-Malformed JSON remains untouched by listing/deletion; an explicit add can preserve the original bytes in a synced, verified corrupt sibling before creating a replacement. Unsupported store versions and I/O failures remain errors. This is separate from reading-position recovery and does not add PDF bookmarks. See [bookmark controls](reader-controls.md#bookmarks).
+Malformed JSON remains untouched by listing/deletion; an explicit add can preserve the original bytes in a synced, verified corrupt sibling before creating a replacement. Unsupported store versions and I/O failures remain errors. This recovery is separate from reading-position recovery. See [bookmark controls](reader-controls.md#bookmarks).
+
+### PDF bookmark locations
+
+PDF bookmarks share the version-1 `bookmarks.json` envelope and canonical-path document keys. New PDF records contain `id`, `label`, `locationModel: "pdf-page-offset-v1"`, a one-based `page`, and a finite normalized vertical `offset` in `[0,1]`. Existing EPUB records and unknown fields remain unchanged. Exact page/offset duplicates are suppressed; distinct offsets on the same page remain separate entries. Both formats use the same transaction, recovery and session-scoped undo logic.
+
+PDF operations require a main-window-authorized native token. Activation validates the canonical PDF path and acquisition generation; cancellation retires only the candidate token. Successful replacement retires the outgoing token, and authorization remains locked through accepted storage transactions. An outgoing retirement failure retains the displayed PDF; subsequent bookmark actions retry outstanding retirements before proceeding, including after a reader remount. Browser-only documents have no persistent bookmark identity.
+
+Capture uses the first page intersecting the viewport in document order, on both axes, rather than the footer number alone. Restoration retains zoom/layout, reveals the destination page and applies the normalized vertical offset subject to native scroll bounds. Horizontal coordinates are not persisted. This adds no fields or behavior to ordinary reading-position persistence.

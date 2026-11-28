@@ -1,3 +1,7 @@
+import { flushBookmarkRetirements, retireBookmarkSession } from "./pdfBookmarkSessions";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { useBookmarks, bookmarkChooserKey } from "./useBookmarks";
+import { capturePdfBookmark, restorePdfBookmark } from "./pdfBookmarks";
 import { commandLineMatches, useClioIndex } from "./clioIndex";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { preparePdfDocument, pdfErrorMessage } from "../pdf/engine";
@@ -112,7 +116,7 @@ export function PdfReader({
   const index = useClioIndex();
   const [commandQuery, setCommandQuery] = useState("");
   const [commandIndex, setCommandIndex] = useState(0);
-  const [paletteMode, setPaletteMode] = useState<"commands" | "themes" | "advanced-appearance" | "page-layout">("commands");
+  const [paletteMode, setPaletteMode] = useState<"commands" | "themes" | "advanced-appearance" | "page-layout" | "marks">("commands");
   const [recolorSettings, setRecolorSettings] = useState<PdfRecolorSettings>(() => loadRecolorSettings());
   const committedRecolorSettingsRef = useRef(recolorSettings);
   useEffect(() => {
@@ -229,7 +233,53 @@ export function PdfReader({
     { ...READER_COMMANDS.find(c => c.id === "document_appearance")!, label: "theme", state: { active: false, text: themeLabel } },
     { ...READER_COMMANDS.find(c => c.id === "fit_to_page_width")!, label: "fit width" },
   ];
-  const catalog = (index.mode === "command" ? searchableReaderCommands([...READER_COMMANDS, defaultCommands[3]!], [themes, advancedAppearance], "*") : paletteMode === "themes" ? themes : paletteMode === "advanced-appearance" ? advancedAppearance
+  const pendingBookmarkRef = useRef<{pdf: PdfDocument; navigation: number; position: ReadingPosition} | null>(null);
+  const [bookmarkNotice, setBookmarkNotice] = useState("");
+  const [bookmarkSession, setBookmarkSession] = useState<string | null>(null);
+  const bookmarkSessionRef = useRef<string | null>(null);
+  const bookmarks = useBookmarks({ identity: bookmarkSession,
+    transact: async (action, ids) => {
+      const sessionId = bookmarkSessionRef.current;
+      if (!sessionId || loading) return null;
+      const owner = documentRef.current;
+      await flushBookmarkRetirements();
+      if (sessionId !== bookmarkSessionRef.current || owner !== documentRef.current) return null;
+      const position = action === "add" && viewerRef.current ? capturePdfBookmark(viewerRef.current, pageElementsRef.current) : null;
+      if (action === "add" && !position) throw Error("Bookmark location unavailable");
+      return invoke("pdf_bookmarks", { sessionId, action, ids, page: position?.page ?? null,
+        offset: position?.offset ?? null, label: position ? `Page ${position.page}` : null });
+    }, onMessage: setBookmarkNotice,
+  });
+  useEffect(() => () => {
+    const sessionId = bookmarkSessionRef.current;
+    bookmarkSessionRef.current = null;
+    if (sessionId) void retireBookmarkSession(sessionId).catch(() => {});
+    else void flushBookmarkRetirements().catch(() => {});
+  }, []);
+  useEffect(() => {
+    setBookmarkNotice("");
+  }, [bookmarkSession]);
+  const applyBookmark = useCallback(() => {
+    const pending = pendingBookmarkRef.current;
+    if (!pending) return;
+    if (pending.pdf !== documentRef.current || pending.navigation !== navigationGenerationRef.current) { pendingBookmarkRef.current = null; return; }
+    const page = pageElementsRef.current[pending.position.page - 1];
+    if (viewerRef.current && page && restorePdfBookmark(viewerRef.current, page, pending.position.offset)) {
+      pendingBookmarkRef.current = null; setOverlay(null); viewerRef.current.focus();
+    }
+  }, []);
+  useLayoutEffect(() => {
+    const frame = requestAnimationFrame(applyBookmark);
+    return () => cancelAnimationFrame(frame);
+  }, [applyBookmark, pageElementsVersion, pageNumber, document]);
+  const bookmarkCommands: ReaderCommand[] = bookmarks.records.map((raw, i) => {
+    const r = raw && typeof raw === "object" ? raw as Record<string, unknown> : {};
+    const usable = r.locationModel === "pdf-page-offset-v1" && Number.isInteger(r.page) && Number(r.page) >= 1 && Number(r.page) <= totalPages && typeof r.offset === "number" && Number.isFinite(r.offset) && r.offset >= 0 && r.offset <= 1;
+    return { id: "select_bookmark", key: typeof r.id === "string" ? r.id : `unavailable:${i}`,
+      label: typeof r.label === "string" ? r.label : `Bookmark ${i + 1}`, shortcut: usable ? "" : "Unavailable",
+      value: usable ? JSON.stringify({ page: r.page, offset: r.offset }) : undefined };
+  });
+  const catalog = (index.mode === "command" ? searchableReaderCommands([...READER_COMMANDS, defaultCommands[3]!], [themes, advancedAppearance], "*") : paletteMode === "marks" ? bookmarkCommands : paletteMode === "themes" ? themes : paletteMode === "advanced-appearance" ? advancedAppearance
     : paletteMode === "page-layout" ? pageLayout
     : index.mode === "normal" ? defaultCommands
     : searchableReaderCommands([...READER_COMMANDS, defaultCommands[3]!], [themes, advancedAppearance], "*"));
@@ -521,6 +571,8 @@ export function PdfReader({
     setLoading(true);
     setError("");
     let replacementTask: PdfLoadingTask | null = null;
+    let previousBookmarkSession: string | null = null;
+    let committedPdf: PdfDocument | null = null;
     const takeTask = (task: PdfLoadingTask) => {
       replacementTask = task;
       ownedTasksRef.current.add(task);
@@ -570,11 +622,21 @@ export function PdfReader({
         await releaseTask(task);
         return;
       }
+      previousBookmarkSession = bookmarkSessionRef.current;
+      if (isTauri() && source.path && request.nativeGeneration !== undefined) {
+        const sessionId = await invoke<string>("activate_pdf_bookmarks", { path: source.path, generation: request.nativeGeneration });
+        if (!isCurrent()) { try { await retireBookmarkSession(sessionId); } finally { geometry.cancel(); await releaseTask(task); } return; }
+        bookmarkSessionRef.current = sessionId;
+        setBookmarkSession(sessionId);
+      } else {
+        bookmarkSessionRef.current = null; setBookmarkSession(null);
+      }
       const previousGeometry = geometryRef.current;
       previousGeometry?.cancel();
       geometryRef.current = geometry;
       loadingTaskRef.current = task;
       committedTaskRef.current = task;
+      committedPdf = pdf;
       queueRestoration(source.path ? { page: restoredPage, offset: restoredOffset } : null);
       setPageNumber(restoredPage);
       setDocumentPath(source.path);
@@ -587,20 +649,29 @@ export function PdfReader({
       setZoomState({ mode: "fit-page" });
       setContinuousScrolling(false);
       search.clear();
-      if (previousTask && previousTask !== task) await releaseTask(previousTask);
+      if (previousBookmarkSession) await retireBookmarkSession(previousBookmarkSession);
     } catch (cause) {
-      await releaseTask(replacementTask);
-      if (isCurrent()) {
-        loadingTaskRef.current = previousTask;
-        setError(`Could not open "${source.name}": ${pdfErrorMessage(cause)}`);
+      if (committedPdf) {
+        // Ownership has transferred. A cleanup rejection cannot roll back or
+        // destroy the PDF now displayed, including after a failed newer open.
+        if (documentRef.current === committedPdf || committedTaskRef.current === replacementTask) {
+          setError(`Could not retire previous bookmark session: ${pdfErrorMessage(cause)}`);
+        }
+      } else {
+        await releaseTask(replacementTask);
+        if (isCurrent()) {
+          loadingTaskRef.current = previousTask;
+          setError(`Could not open "${source.name}": ${pdfErrorMessage(cause)}`);
+        }
       }
     } finally {
+      if (committedPdf && previousTask && previousTask !== replacementTask) await releaseTask(previousTask);
       if (isCurrent()) {
         if (pendingOpenRef.current?.localGeneration === generation) pendingOpenRef.current = null;
         setLoading(false);
       }
     }
-  }, [onDocumentChange, queueRestoration, releaseTask, search.cancelSearch, search.clear, flushPositionSave]);
+  }, [onDocumentChange, queueRestoration, releaseTask, search.cancelSearch, search.clear, flushPositionSave, retireBookmarkSession]);
 
 
   useEffect(() => {
@@ -628,6 +699,8 @@ export function PdfReader({
     try {
       await flushPositionSave();
       if (!isCurrent()) return;
+      const retiredBookmarkSession = bookmarkSessionRef.current;
+      bookmarkSessionRef.current = null; setBookmarkSession(null);
       generationRef.current += 1;
       geometryRef.current?.cancel();
       geometryRef.current = null;
@@ -659,13 +732,14 @@ export function PdfReader({
       scrollAnchorRef.current = null;
       zoomAnchorRef.current = null;
       queueRestoration(null);
+      if (retiredBookmarkSession) await retireBookmarkSession(retiredBookmarkSession);
     } catch (cause) {
       if (isCurrent()) setError(`Could not close document: ${pdfErrorMessage(cause)}`);
     } finally {
       closingRef.current = false;
       if (isCurrent()) setLoading(false);
     }
-  }, [loading, onDocumentChange, queueRestoration, releaseTask, search.cancelSearch, search.clear, flushPositionSave]);
+  }, [loading, onDocumentChange, queueRestoration, releaseTask, search.cancelSearch, search.clear, flushPositionSave, retireBookmarkSession]);
 
   const goToPage = useCallback((page: number) => {
     cancelSearchReveal();
@@ -1000,6 +1074,7 @@ export function PdfReader({
       confirmAndAlignPageEdge();
     }
     retryRestoration(renderedPage);
+    applyBookmark();
     const geometry = geometryRef.current;
     const page = pageElementsRef.current[renderedPage - 1];
     const canvas = page?.querySelector("canvas");
@@ -1013,7 +1088,7 @@ export function PdfReader({
       () => geometryRef.current === geometry && committedTaskRef.current === task && documentRef.current === pdf,
       () => {},
     );
-  }, [confirmAndAlignPageEdge, retryRestoration]);
+  }, [confirmAndAlignPageEdge, retryRestoration, applyBookmark]);
 
   const registerActiveMatchElement = useCallback((index: number, element: HTMLDivElement | null) => {
     const match = matches[index];
@@ -1160,6 +1235,25 @@ export function PdfReader({
 
   const executePaletteCommand = useCallback((command: ReaderCommand) => {
     if (command.disabled) return;
+    if (command.id === "show_bookmarks") {
+      index.history.current.push({ screen: paletteMode, query: commandQuery, index: commandIndex, mode: index.mode });
+      setPaletteMode("marks"); index.setMode("normal"); setCommandQuery(""); setCommandIndex(0);
+      void bookmarks.action("list"); return;
+    }
+    if (command.id === "select_bookmark") {
+      if (!command.value) { bookmarks.setFeedback("Bookmark location unavailable; record retained"); return; }
+      const position = JSON.parse(command.value) as ReadingPosition;
+      const pdf = documentRef.current;
+      const navigation = ++navigationGenerationRef.current;
+      cancelSearchReveal(); scrollAnchorRef.current = null; zoomAnchorRef.current = null;
+      void (async () => {
+        if (!await ensurePageGeometry(position.page) || navigation !== navigationGenerationRef.current || pdf !== documentRef.current) return;
+        pageNumberRef.current = position.page; setPageNumber(position.page);
+        if (pdfViewerRef.current) pdfViewerRef.current.currentPageNumber = position.page;
+        pendingBookmarkRef.current = { pdf: pdf!, navigation, position };
+        requestAnimationFrame(applyBookmark);
+      })(); return;
+    }
     if (command.key === "index-page-layout" || command.id === "document_appearance" || command.id === "pdf_advanced_appearance" || command.id === "back_to_commands") {
       index.clearSequence();
       index.history.current.push({ screen: paletteMode, query: commandQuery, index: Math.max(0, visibleCommands.indexOf(command)), mode: index.mode });
@@ -1178,9 +1272,10 @@ export function PdfReader({
     if (command.id !== "open_document" && command.id !== "search" && command.id !== "goto_page_with_page_number" && command.id !== "recolor_set_lightcolor" && command.id !== "recolor_set_darkcolor") {
       requestAnimationFrame(() => viewerRef.current?.focus());
     }
-  }, [runReaderCommand, paletteMode, commandQuery, visibleCommands, index]);
+  }, [runReaderCommand, paletteMode, commandQuery, visibleCommands, index, bookmarks, commandIndex, ensurePageGeometry, cancelSearchReveal]);
 
   const closeOverlay = useCallback(() => {
+    bookmarks.clearSelection();
     index.reset();
     setCommandQuery("");
     setOverlay(null);
@@ -1189,6 +1284,7 @@ export function PdfReader({
   }, []);
 
   const backIndex = (closeRoot = true) => {
+    bookmarks.clearSelection();
     const parent = index.history.current.pop();
     if (!parent) { if (closeRoot) closeOverlay(); return; }
     setPaletteMode(parent.screen as typeof paletteMode); setCommandQuery(parent.query); setCommandIndex(parent.index); index.setMode(parent.mode);
@@ -1197,6 +1293,7 @@ export function PdfReader({
   useReaderKeyboard(
     {
       readerKind: "pdf",
+      documentIdentity: document,
       overlay,
       commands: visibleCommands,
       searchReady,
@@ -1207,14 +1304,17 @@ export function PdfReader({
       commandIndex,
     },
     {
-      paletteKey: event => index.key(event, visibleCommands, commandIndex, commandQuery, setCommandQuery, setCommandIndex, executePaletteCommand, backIndex),
+      paletteKey: event => {
+        if (paletteMode === "marks" && bookmarkChooserKey(event, { mode: index.mode, query: commandQuery, commands: visibleCommands, index: commandIndex, selected: bookmarks.selected, setSelected: bookmarks.setSelected, setIndex: setCommandIndex, action: bookmarks.action, execute: executePaletteCommand })) return;
+        index.key(event, visibleCommands, commandIndex, commandQuery, setCommandQuery, setCommandIndex, executePaletteCommand, backIndex);
+      },
       closeOverlay,
       moveMatch: search.moveMatch,
       runSearch: search.runSearch,
       goToPage,
       reportInvalidPage: setJumpError,
       executePaletteCommand,
-      runCommand: runReaderCommand,
+      runCommand: id => { if (id === "mark_location") void bookmarks.action("add"); else runReaderCommand(id); },
       isPdfZoomedIn,
       getPdfZoomOverflow,
       panPdf,
@@ -1361,6 +1461,7 @@ export function PdfReader({
                 }}
               />
             </>}
+            {bookmarkNotice && overlay === null && <span className="status-feedback" role="status">{bookmarkNotice}</span>}
             {loading && <span className="status-loading">Opening PDF…</span>}
             {overlay === null && <button className="status-commands" aria-label="Open reader commands (:)" onClick={() => {
               index.reset();
@@ -1371,14 +1472,16 @@ export function PdfReader({
             }}>Commands :</button>}
           </footer>
           {overlay === "commands" && <ReaderCommandPalette
+            onInputMode={mode => { bookmarks.clearSelection(); index.clearSequence(); index.selectedExplicitly.current = false; index.setMode(mode); }}
+            selectedKeys={paletteMode === "marks" ? bookmarks.selected : undefined} feedback={bookmarks.feedback}
             mode={index.mode} screen={paletteMode} onBack={paletteMode === "commands" ? undefined : backIndex} onDismiss={closeOverlay} onVisibleRows={rows => { index.visibleRows.current = rows; }}
             commands={visibleCommands}
             commandStates={commandStates}
             commandIndex={commandIndex}
             query={commandQuery}
-            placeholder={paletteMode === "themes" ? "Filter document themes" : paletteMode === "advanced-appearance" ? "Filter advanced PDF appearance" : "Filter commands"}
-            ariaLabel={paletteMode === "themes" ? "Document themes" : paletteMode === "advanced-appearance" ? "Advanced PDF appearance" : "Reader commands"}
-            onQueryChange={query => { index.selectedExplicitly.current = false; setCommandQuery(query); }}
+            placeholder={paletteMode === "marks" ? "Filter bookmarks" : paletteMode === "themes" ? "Filter document themes" : paletteMode === "advanced-appearance" ? "Filter advanced PDF appearance" : "Filter commands"}
+            ariaLabel={paletteMode === "marks" ? "Bookmarks" : paletteMode === "themes" ? "Document themes" : paletteMode === "advanced-appearance" ? "Advanced PDF appearance" : "Reader commands"}
+            onQueryChange={query => { bookmarks.clearSelection(); index.selectedExplicitly.current = false; setCommandQuery(query); }}
             onCommandIndexChange={setCommandIndex}
             onExecute={executePaletteCommand}
           />}

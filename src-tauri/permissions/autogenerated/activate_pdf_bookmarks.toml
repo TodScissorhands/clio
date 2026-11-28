@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-activate-pdf-bookmarks"
+description = "Enables the activate_pdf_bookmarks command without any pre-configured scope."
+commands.allow = ["activate_pdf_bookmarks"]
+
+[[permission]]
+identifier = "deny-activate-pdf-bookmarks"
+description = "Denies the activate_pdf_bookmarks command without any pre-configured scope."
+commands.deny = ["activate_pdf_bookmarks"]

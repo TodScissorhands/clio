@@ -2,7 +2,7 @@
 
 Clio is a keyboard-first desktop reader for PDF and EPUB, built with Tauri, React, PDF.js and Foliate.
 
-Clio is under active development. PDF and EPUB reading, search, themes, EPUB reading preferences, reading-position persistence and EPUB bookmarks are implemented. Native input and accessibility acceptance are still in progress. See the [roadmap](docs/ROADMAP.md) for planned work and current priorities.
+Clio is under active development. PDF and EPUB reading, search, themes, EPUB reading preferences, reading-position persistence and PDF and EPUB bookmarks are implemented. Native input and accessibility acceptance are still in progress. See the [roadmap](docs/ROADMAP.md) for planned work and current priorities.
 
 ## Features
 
@@ -10,7 +10,7 @@ Clio is under active development. PDF and EPUB reading, search, themes, EPUB rea
 - Search across PDF text and EPUB publications. Image-only PDF pages without extractable text are not searchable.
 - The floating **Clio Index** opens with `:` or the reader's Commands control. It has a compact contextual command list, command-line aliases, catalog filtering and focused choosers. Drag its header to reposition it; it returns to top-center when reopened.
 - PDF page layout, fit and appearance controls; EPUB paged/continuous layout, document themes and typography preferences.
-- Per-document reading positions, and EPUB bookmarks saved independently per canonical document path.
+- Per-document reading positions, and PDF and EPUB bookmarks saved independently per canonical document path.
 - Native EPUB documents run in a separate session-restricted WebView. Publication scripting is disabled and native operations are authorized to the live reader session.
 
 ## Keyboard shortcuts
@@ -21,7 +21,7 @@ Clio is under active development. PDF and EPUB reading, search, themes, EPUB rea
 | `Ctrl/Cmd+W` | Close the current document |
 | `Ctrl/Cmd+F` or `/` | Search the document |
 | `:` | Open the Clio Index |
-| `m` | Add a bookmark while reading EPUB |
+| `m` | Add a bookmark at the current reading position |
 | `n` / `Shift+N` | Next/previous search match in PDF; next/previous chapter in EPUB |
 | `Ctrl+PageDown` / `Ctrl+PageUp` | Next/previous PDF page group |
 | `j` / `k` | Move or scroll in the reader; in the Index, move through commands |
@@ -61,7 +61,7 @@ Tauri owns native windows, file acquisition and restricted EPUB session capabili
 - Image-only PDF content has no searchable text; OCR is not implemented.
 - EPUB content-focused keyboard delivery and publication hyperlink behavior have documented WebKitGTK limitations. Do not assume those interactions work across platforms; see the [EPUB input notes](docs/epub-keyboard-focus.md).
 - Physical-keyboard, IME and screen-reader acceptance is not complete, and the project has not completed cross-platform release validation.
-- Bookmarks support EPUB only. Persistent highlights and notes are not implemented.
+- Persistent highlights and notes are not implemented.
 
 ## Development and verification
 

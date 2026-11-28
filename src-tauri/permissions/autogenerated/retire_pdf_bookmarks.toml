@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-retire-pdf-bookmarks"
+description = "Enables the retire_pdf_bookmarks command without any pre-configured scope."
+commands.allow = ["retire_pdf_bookmarks"]
+
+[[permission]]
+identifier = "deny-retire-pdf-bookmarks"
+description = "Denies the retire_pdf_bookmarks command without any pre-configured scope."
+commands.deny = ["retire_pdf_bookmarks"]

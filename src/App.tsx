@@ -140,8 +140,10 @@ function App() {
       await openEpub(source, generation);
       return;
     }
+    const nativeGeneration = isTauriRuntime() ? (await nativeAcquisitionRef.current) ?? undefined : undefined;
+    if (generation !== openGenerationRef.current) return;
     if (!activeEpubRef.current) {
-      setPendingPdfSource({ source, prepared: null, generation });
+      setPendingPdfSource({ source, prepared: null, generation, nativeGeneration });
       return;
     }
     let ownership: PendingPdfOwnership | null = null;
@@ -159,7 +161,7 @@ function App() {
         cancelPendingPdf();
         return;
       }
-      const request = { source, prepared, generation };
+      const request = { source, prepared, generation, nativeGeneration };
       const pending = pendingPdfOwnershipRef.current;
       if (pending?.generation !== generation || pending.task !== prepared.task) return;
       pending.request = request;

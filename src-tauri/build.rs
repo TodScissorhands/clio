@@ -8,6 +8,7 @@ fn main() {
             "ready_epub_session", "commit_epub_session", "retire_epub_session",
             "request_epub_open",
             "begin_epub_acquisition", "epub_bookmarks",
+            "activate_pdf_bookmarks", "retire_pdf_bookmarks", "pdf_bookmarks",
         ]),
     )).expect("build native command permissions");
 }

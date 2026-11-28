@@ -1,3 +1,4 @@
+import { flushSync } from "react-dom";
 import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import type { Dispatch, SetStateAction } from "react";
 
@@ -75,6 +76,7 @@ export type ReaderCommand = {
 };
 
 export const READER_COMMANDS: ReaderCommand[] = [
+  { id: "show_bookmarks", shortcut: "", scope: "pdf", label: "Bookmarks…" },
   { id: "open_document", shortcut: "Ctrl+O", label: "Open document" },
   { id: "close_document", shortcut: "Ctrl+W", label: "Close document" },
   { id: "search", shortcut: "/ · Ctrl+F", label: "Search document" },
@@ -144,6 +146,7 @@ export function clampCommandIndex(index: number, count: number): number {
 
 type ReaderKeyboardState = {
   readerKind: ReaderKind;
+  documentIdentity?: unknown;
   overlay: ReaderOverlay;
   commands: ReaderCommand[];
   searchReady: boolean;
@@ -372,7 +375,14 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
           cancelNavigation();
           return;
         }
-        if (pending.action.kind === "command") current.actions.runCommand(pending.action.command);
+        if (pending.action.kind === "command") {
+          if (pending.action.command === "zoom_in" || pending.action.command === "zoom_out") {
+            // Native keyup can overtake React's deferred external-event commit.
+            // Finish this one keyboard step before processing another input event.
+            const command = pending.action.command;
+            flushSync(() => current.actions.runCommand(command));
+          } else current.actions.runCommand(pending.action.command);
+        }
         else if (pending.action.kind === "pdf-action") performPdfNavigation(pending.action.action, current.actions);
         else performPdfKey(pending.action.key, pending.action.shiftKey, current.actions);
       });
@@ -513,6 +523,7 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
       }
       if (typing || overlay) return;
       const key = event.key.toLowerCase();
+      if (unmodified && key === "m" && !event.shiftKey) { event.preventDefault(); runCommand("mark_location"); return; }
       if (modifier && !event.altKey && !event.shiftKey) {
         if (key === "f") {
           event.preventDefault();
@@ -586,7 +597,7 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
           queueNavigationRepeat(code, heldAction);
         } else {
           heldNavigationKeysRef.current.set(code, repeatAction);
-          runCommand(command);
+          flushSync(() => runCommand(command));
         }
       } else if (unmodified && !event.shiftKey && key === "w") {
         event.preventDefault();
@@ -651,5 +662,6 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
   useLayoutEffect(() => {
     if (state.readerKind === "pdf" && state.overlay !== null) cancelNavigationRef.current();
   }, [state.readerKind, state.overlay]);
+  useLayoutEffect(() => { cancelNavigationRef.current(); }, [state.documentIdentity]);
   return registerKeyboardTarget;
 }

@@ -4,6 +4,32 @@ use std::{collections::HashMap, fs, io::Write, path::Path, sync::{Mutex, atomic:
 #[derive(Default)]
 pub struct Bookmarks(pub Mutex<HashMap<String, Vec<(usize, Value)>>>);
 
+#[derive(Clone)]
+pub enum Location {
+    Epub(String),
+    Pdf { page: u32, offset: f64 },
+}
+
+impl Location {
+    fn fields(&self) -> Result<Value, String> {
+        match self {
+            Self::Epub(cfi) if super::is_valid_epub_cfi(cfi) => Ok(json!({"cfi":cfi,"cfiModel":"foliate-html-v1"})),
+            Self::Pdf { page, offset } if *page > 0 && offset.is_finite() && (0.0..=1.0).contains(offset) =>
+                Ok(json!({"locationModel":"pdf-page-offset-v1","page":page,"offset":offset})),
+            Self::Epub(_) => Err("Invalid bookmark CFI".into()),
+            Self::Pdf { .. } => Err("Invalid PDF bookmark location".into()),
+        }
+    }
+}
+
+fn same_location(a: &Value, b: &Value) -> bool {
+    a["cfiModel"] == "foliate-html-v1" && b["cfiModel"] == "foliate-html-v1" && a["cfi"] == b["cfi"]
+        || a["locationModel"] == "pdf-page-offset-v1" && b["locationModel"] == "pdf-page-offset-v1"
+            && a["page"].as_u64().is_some_and(|page| page > 0 && page <= u32::MAX as u64)
+            && a["offset"].as_f64().is_some_and(|offset| offset.is_finite() && (0.0..=1.0).contains(&offset))
+            && a["page"] == b["page"] && a["offset"].as_f64() == b["offset"].as_f64()
+}
+
 fn load(path: &Path) -> Result<Value, String> {
     match fs::read(path) {
         Ok(bytes) => {
@@ -36,6 +62,13 @@ fn write(path: &Path, value: &Value) -> Result<Option<String>, String> {
 }
 
 pub fn transaction(state: &Bookmarks, path: &Path, document: &str, session: &str, action: &str, cfi: Option<String>, label: Option<String>, ids: Vec<String>) -> Result<Value, String> {
+    transaction_location(state, path, document, session, action, cfi.map(Location::Epub), label, ids)
+}
+
+pub fn transaction_location(state: &Bookmarks, path: &Path, document: &str, session: &str, action: &str, location: Option<Location>, label: Option<String>, ids: Vec<String>) -> Result<Value, String> {
+    let fields = if action == "add" {
+        Some(location.as_ref().ok_or("Missing bookmark location")?.fields()?)
+    } else { None };
     let mut undo = state.0.lock().map_err(|e| e.to_string())?;
     let mut warning = None;
     let mut store = match load(path) {
@@ -62,13 +95,15 @@ pub fn transaction(state: &Bookmarks, path: &Path, document: &str, session: &str
     match action {
         "list" => {},
         "add" => {
-            let cfi = cfi.ok_or("Missing bookmark location")?;
-            if !super::is_valid_epub_cfi(&cfi) { return Err("Invalid bookmark CFI".into()); }
-            if !records.iter().any(|r| r["cfi"] == cfi && r["cfiModel"] == "foliate-html-v1") {
+            let fields = fields.as_ref().unwrap();
+            if !records.iter().any(|r| same_location(r, fields)) {
                 static NEXT: AtomicU64 = AtomicU64::new(1);
                 let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e|e.to_string())?.as_nanos();
                 let id = format!("{time:x}-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
-                records.push(json!({"id":id,"cfi":cfi,"cfiModel":"foliate-html-v1","label":label.unwrap_or_else(||"EPUB".into())}));
+                let mut record = fields.clone();
+                record["id"] = json!(id);
+                record["label"] = json!(label.unwrap_or_else(|| match location { Some(Location::Pdf {page, ..}) => format!("Page {page}"), _ => "EPUB".into() }));
+                records.push(record);
                 changed = true;
             }
         },
@@ -83,7 +118,7 @@ pub fn transaction(state: &Bookmarks, path: &Path, document: &str, session: &str
         "undo" => {
             if let Some(deleted) = undo.get(session) {
                 for (i, record) in deleted {
-                    if records.iter().any(|r| r.get("id").is_some() && r.get("id") == record.get("id") || r["cfiModel"] == "foliate-html-v1" && record["cfiModel"] == "foliate-html-v1" && r["cfi"] == record["cfi"]) { continue; }
+                    if records.iter().any(|r| r.get("id").is_some() && r.get("id") == record.get("id") || same_location(r, record)) { continue; }
                     records.insert((*i).min(records.len()), record.clone());
                 }
                 changed = true;
