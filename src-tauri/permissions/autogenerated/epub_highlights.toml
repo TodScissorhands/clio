@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-epub-highlights"
+description = "Enables the epub_highlights command without any pre-configured scope."
+commands.allow = ["epub_highlights"]
+
+[[permission]]
+identifier = "deny-epub-highlights"
+description = "Denies the epub_highlights command without any pre-configured scope."
+commands.deny = ["epub_highlights"]

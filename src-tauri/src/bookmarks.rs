@@ -44,7 +44,7 @@ fn load(path: &Path) -> Result<Value, String> {
     }
 }
 
-fn write(path: &Path, value: &Value) -> Result<Option<String>, String> {
+pub(crate) fn write(path: &Path, value: &Value) -> Result<Option<String>, String> {
     let parent = path.parent().ok_or("Invalid bookmarks path")?;
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     let (temporary, mut file) = super::create_position_sibling(path, "tmp", super::PositionWriteStage::TemporaryCandidate, &mut |_, _| Ok(()))?;

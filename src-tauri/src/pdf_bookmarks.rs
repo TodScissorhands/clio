@@ -179,3 +179,39 @@ mod tests {
         std::fs::remove_file(path).unwrap();
     }
 }
+
+#[tauri::command]
+pub async fn pdf_highlights(app: AppHandle, window: WebviewWindow, sessions: State<'_, PdfBookmarkSessions>, session_id: String, action: String, draft: Option<serde_json::Value>) -> Result<serde_json::Value, String> {
+    let caller = window.label().to_owned();
+    let state = PdfBookmarkSessions(Arc::clone(&sessions.0));
+    super::blocking_io(move || {
+        let store = app.path().app_data_dir().map_err(|e|e.to_string())?.join("highlights.json");
+        session_highlights(&state, &caller, &session_id, &app.state::<super::highlights::Highlights>(), &store, &action, draft)
+    }).await
+}
+
+fn session_highlights(sessions: &PdfBookmarkSessions, caller: &str, id: &str, highlights: &super::highlights::Highlights, store: &std::path::Path, action: &str, draft: Option<serde_json::Value>) -> Result<serde_json::Value, String> {
+    if caller != "main" { return Err("Only the shell may manage PDF highlights".into()); }
+    let live = sessions.0.lock().map_err(|e|e.to_string())?;
+    let session = live.get(id).ok_or("Closed PDF session")?;
+    if action == "authorize" { return Ok(serde_json::json!({"authorized":true})); }
+    super::highlights::transaction(highlights, store, &session.path, "pdf", action, draft)
+}
+
+#[cfg(test)]
+mod highlight_security_tests {
+ use super::*;
+ #[test] fn rejects_wrong_and_retired_sessions() {
+ let sessions=PdfBookmarkSessions::default();let highlights=super::super::highlights::Highlights::default();
+ let path=std::env::temp_dir().join(format!("clio-pdf-highlight-auth-{}.json",std::process::id()));
+ sessions.0.lock().unwrap().insert("pdf:test".into(), Session {path:"canonical.pdf".into()});
+ assert!(session_highlights(&sessions,"epub-test","pdf:test",&highlights,&path,"list",None).is_err());
+
+ assert!(session_highlights(&sessions,"main","pdf:test",&highlights,&path,"list",None).is_ok());
+ std::fs::write(&path,b"{broken").unwrap();
+ assert!(session_highlights(&sessions,"main","pdf:test",&highlights,&path,"authorize",None).is_ok());
+ assert_eq!(std::fs::read(&path).unwrap(),b"{broken");std::fs::remove_file(&path).unwrap();
+ sessions.0.lock().unwrap().clear();
+ assert!(session_highlights(&sessions,"main","pdf:test",&highlights,&path,"list",None).is_err());assert!(!path.exists());
+ }
+}

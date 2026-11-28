@@ -1,3 +1,7 @@
+import { createHighlightSession } from "./highlightSession";
+import type { ReaderHighlightSession } from "./highlightSession";
+import { capturePdfSelection, resolvePdfAnchor } from "../pdf/selectionAnchors";
+import { unavailable } from "./highlightAnchors";
 import { flushBookmarkRetirements, retireBookmarkSession } from "./pdfBookmarkSessions";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { useBookmarks, bookmarkChooserKey } from "./useBookmarks";
@@ -237,6 +241,36 @@ export function PdfReader({
   const [bookmarkNotice, setBookmarkNotice] = useState("");
   const [bookmarkSession, setBookmarkSession] = useState<string | null>(null);
   const bookmarkSessionRef = useRef<string | null>(null);
+  const highlightSessionRef = useRef<ReaderHighlightSession | null>(null);
+  const committedAcquisitionRef = useRef<number | null>(null);
+  useEffect(() => {
+    const pdf = document;
+    const task = committedTaskRef.current;
+    const lease = bookmarkSession;
+    const acquisition = committedAcquisitionRef.current;
+    if (!pdf || !task || acquisition === null || isTauri() && !lease) return;
+    const current = () => documentRef.current === pdf && committedTaskRef.current === task
+      && bookmarkSessionRef.current === lease && committedAcquisitionRef.current === acquisition
+      && !closingRef.current;
+    const layers = () => new Map(pageElementsRef.current.flatMap((page, index) => {
+      const layer = page?.querySelector<HTMLElement>(".textLayer");
+      return layer ? [[index + 1, layer] as const] : [];
+    }));
+    const session = createHighlightSession({
+      format: "pdf", sessionId: lease, current, beforeTransaction: flushBookmarkRetirements,
+      capture: async guard => {
+        const selection = viewerRef.current?.ownerDocument.getSelection();
+        if (!selection) return unavailable("No reader selection");
+        const excerpt = selection.toString();
+        const result = await capturePdfSelection(pdf, selection, layers(), guard);
+        return result.status === "resolved" ? { status: "resolved", value: { excerpt, anchor: result.value } } : result;
+      },
+      resolve: (anchor, guard) => anchor.model === "pdf-text-offset-v1"
+        ? resolvePdfAnchor(pdf, anchor, layers(), guard) : Promise.resolve(unavailable("Wrong document format")),
+    });
+    highlightSessionRef.current = session;
+    return () => { session.retire(); if (highlightSessionRef.current === session) highlightSessionRef.current = null; };
+  }, [document, bookmarkSession]);
   const bookmarks = useBookmarks({ identity: bookmarkSession,
     transact: async (action, ids) => {
       const sessionId = bookmarkSessionRef.current;
@@ -636,6 +670,7 @@ export function PdfReader({
       geometryRef.current = geometry;
       loadingTaskRef.current = task;
       committedTaskRef.current = task;
+      committedAcquisitionRef.current = request.generation;
       committedPdf = pdf;
       queueRestoration(source.path ? { page: restoredPage, offset: restoredOffset } : null);
       setPageNumber(restoredPage);

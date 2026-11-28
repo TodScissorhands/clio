@@ -6,6 +6,7 @@
   "permissions": [
     "allow-read-epub-session",
     "allow-epub-bookmarks",
+    "allow-epub-highlights",
     "allow-ready-epub-session",
     "allow-request-epub-open",
     "allow-load-epub-session-position",

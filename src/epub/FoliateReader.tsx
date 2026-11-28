@@ -1,3 +1,7 @@
+import { createHighlightSession } from "../reader/highlightSession";
+import type { ReaderHighlightSession } from "../reader/highlightSession";
+import { captureEpubSelection, resolveEpubAnchor } from "./selectionAnchors";
+import { unavailable } from "../reader/highlightAnchors";
 import { useBookmarks, bookmarkChooserKey } from "../reader/useBookmarks";
 import { bookmarkRows } from "./bookmarks";
 import { commandLineMatches, useClioIndex } from "../reader/clioIndex";
@@ -28,6 +32,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   const host = useRef<HTMLDivElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
   const viewRef = useRef<View | null>(null);
+  const highlightSessionRef = useRef<ReaderHighlightSession | null>(null);
   const keyboardMovement = useRef<View | null>(null);
   const [book, setBook] = useState<Book | null>(null);
   const [mounted, setMounted] = useState<FoliateSession | null>(null);
@@ -199,6 +204,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       case "next_item": moveMatch(1); break;
       case "previous_item": moveMatch(-1); break;
       case "close_document":
+        highlightSessionRef.current?.retire();
         if (sessionId) void writeQueue.current.finally(() => invoke("close_epub_session", { sessionId }));
         else onClose?.();
         break;
@@ -314,6 +320,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     scrollStart.current = null;
     let owned: FoliateSession | undefined;
     let view: View | undefined;
+    let highlightOwner: ReaderHighlightSession | undefined;
     const controller = new AbortController();
     const listeners = new AbortController();
     const registrations = new Map<Document, () => void>();
@@ -440,6 +447,31 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
         setBook(owned.book);
         updateLocation();
         if (sessionId) await invoke("ready_epub_session", { sessionId, error: null });
+        if (retired) return;
+        const publication = owned;
+        const ownedView = view;
+        highlightOwner = createHighlightSession({
+          format: "epub", sessionId,
+          current: () => !retired && viewRef.current === ownedView && publication.view === ownedView
+            && publication.root.isConnected && publication.book === ownedView.book,
+          capture: async guard => {
+            const selected = ownedView.renderer.getContents().filter(({ doc }) => {
+              const selection = doc.getSelection();
+              return selection && !selection.isCollapsed && selection.rangeCount > 0;
+            });
+            if (selected.length !== 1 || !registrations.has(selected[0].doc)) return unavailable("No single live publication selection");
+            const doc = selected[0].doc;
+            const excerpt = doc.getSelection()!.toString();
+            const result = await captureEpubSelection(ownedView, doc, () => guard() && registrations.has(doc));
+            return result.status === "resolved" ? { status: "resolved", value: { excerpt, anchor: result.value } } : result;
+          },
+          resolve: async (anchor, guard) => {
+            if (anchor.model !== "epub-cfi-range-v1") return unavailable("Wrong document format");
+            const result = await resolveEpubAnchor(ownedView, anchor, guard);
+            return result.status === "resolved" ? { status: "resolved", value: [result.value] } : result;
+          },
+        });
+        highlightSessionRef.current = highlightOwner;
       }
     };
     void open().catch(error => {
@@ -450,6 +482,8 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     });
     return () => {
       retired = true;
+      highlightOwner?.retire();
+      if (highlightSessionRef.current === highlightOwner) highlightSessionRef.current = null;
       bookmarks.retire();
       searchGeneration.current++;
       listeners.abort();

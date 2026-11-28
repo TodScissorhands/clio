@@ -1,3 +1,4 @@
+mod highlights;
 mod epub_session;
 mod bookmarks;
 mod pdf_bookmarks;
@@ -398,6 +399,7 @@ pub fn run() {
         .manage(Arc::new(Mutex::new(())))
         .manage(epub_session::Sessions::default())
         .manage(bookmarks::Bookmarks::default())
+        .manage(highlights::Highlights::default())
         .manage(pdf_bookmarks::PdfBookmarkSessions::default())
         .on_window_event(|window, event| {
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
@@ -410,6 +412,8 @@ pub fn run() {
             pdf_bookmarks::retire_pdf_bookmarks,
             pdf_bookmarks::pdf_bookmarks,
             epub_session::epub_bookmarks,
+            epub_session::epub_highlights,
+            pdf_bookmarks::pdf_highlights,
             epub_session::create_epub_session,
             epub_session::read_epub_session,
             epub_session::load_epub_session_position,

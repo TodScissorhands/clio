@@ -8,6 +8,7 @@
     "allow-activate-pdf-bookmarks",
     "allow-retire-pdf-bookmarks",
     "allow-pdf-bookmarks",
+    "allow-pdf-highlights",
     "allow-read-pdf-file",
     "allow-canonicalize-epub-path",
     "allow-read-epub-file",

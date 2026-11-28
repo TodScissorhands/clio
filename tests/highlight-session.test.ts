@@ -1,0 +1,38 @@
+import { expect, test } from "bun:test";
+import { createHighlightSession } from "../src/reader/highlightSession";
+import type { CapturedHighlight } from "../src/reader/highlightSession";
+const draft = (): CapturedHighlight => ({ excerpt: "selected", anchor: { model: "pdf-text-offset-v1", segments: [] } });
+test("retirement rejects an outstanding capture and prevents later adapter calls", async () => {
+ let release!: (value: any) => void, calls=0;
+ const session=createHighlightSession({format:"pdf",current:()=>true,capture:async()=>{calls++;return new Promise(resolve=>{release=resolve})},resolve:async()=>({status:"resolved",value:[]})});
+ const pending=session.capture();await Promise.resolve();await Promise.resolve();
+ session.retire();release({status:"resolved",value:draft()});
+ expect((await pending).status).toBe("unavailable");
+ expect((await session.capture()).status).toBe("unavailable");expect(calls).toBe(1);
+});
+test("committed owner identity rather than mount state guards resolution", async () => {
+ let owner={};const original=owner;
+ let release!: (value:any)=>void;
+ const session=createHighlightSession({format:"pdf",current:()=>owner===original,capture:async()=>({status:"resolved",value:draft()}),resolve:async()=>new Promise(resolve=>{release=resolve})});
+ const captured=await session.capture();expect(captured.status).toBe("resolved");
+ const pending=session.resolve(draft().anchor);await Promise.resolve();await Promise.resolve();
+ owner={};release({status:"resolved",value:[]});expect((await pending).status).toBe("unavailable");
+ expect(await session.add(draft())).toBeNull();
+});
+test("capture authorizes the lease without reading malformed storage", async () => {
+ const previous=(globalThis as any).window;
+ const actions:string[]=[];
+ let allowed=true,calls=0;
+ (globalThis as any).window={__TAURI_INTERNALS__:{invoke:async (_command:string,args:any)=>{
+   actions.push(args.action);
+   if(!allowed)throw Error("Closed PDF session");
+   if(args.action==="list")throw Error("Malformed highlights");
+   return args.action==="authorize"?{authorized:true}:{records:[],changed:true};
+ }}};
+ try {
+   const session=createHighlightSession({format:"pdf",sessionId:"pdf:live",current:()=>true,capture:async()=>{calls++;return {status:"resolved",value:draft()}},resolve:async()=>({status:"resolved",value:[]})});
+   const result=await session.capture();expect(result.status).toBe("resolved");expect(actions).toEqual(["authorize"]);
+   if(result.status==="resolved") expect((await session.add(result.value))?.changed).toBe(true);
+   allowed=false;expect((await session.capture()).status).toBe("unavailable");expect(calls).toBe(1);
+ }finally{(globalThis as any).window=previous}
+});
