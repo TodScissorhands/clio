@@ -1,3 +1,4 @@
+import { Overlayer } from "foliate-js/overlayer.js";
 import { TextLayer } from "pdfjs-dist";
 import { createPdfLoadingTask } from "../../src/pdf/engine";
 import { capturePdfSelection, resolvePdfAnchor } from "../../src/pdf/selectionAnchors";
@@ -43,7 +44,14 @@ async function run() {
  const multi=await capturePdfSelection(pdf,selection,layers,()=>true);
  check(multi.status==='resolved' && multi.value.segments.length===2,'PDF cross-page capture');
  if(multi.status==='resolved') check((await resolvePdfAnchor(pdf,multi.value,layers,()=>true)).status==='resolved','PDF cross-page resolution');
- layers.delete(2);check((await capturePdfSelection(pdf,selection,layers,()=>true)).status==='unavailable','PDF missing page rejected');
+ layers.delete(2);
+ if(multi.status==='resolved'){
+  const visible=await resolvePdfAnchor(pdf,multi.value,layers,()=>true,true);
+  check(visible.status==='resolved'&&visible.value.length===1,'Visible multi-page range unavailable');
+  const invalid=structuredClone(multi.value);invalid.segments[1].digest='0'.repeat(64);
+  check((await resolvePdfAnchor(pdf,invalid,layers,()=>true,true)).status==='unavailable','Offscreen invalid segment allowed partial painting');
+ }
+ check((await capturePdfSelection(pdf,selection,layers,()=>true)).status==='unavailable','PDF missing page rejected');
  anchor.segments[0].exact='invalid';check((await resolvePdfAnchor(pdf,anchor,layers,()=>true)).status==='unavailable','PDF invalid quote');
  await task.destroy();
  for(const name of (window as any).__anchorBooks ?? ['status.epub']) {
@@ -55,6 +63,16 @@ async function run() {
  const epubRange=content.doc.createRange();epubRange.selectNodeContents(text);
  const epubSelection=content.doc.getSelection()!;epubSelection.removeAllRanges();epubSelection.addRange(epubRange);
  const epub=await captureEpubSelection(session.view,content.doc,()=>true);
+ const overlayer=session.view.renderer.getContents().find(c=>c.doc===content.doc)?.overlayer;
+ if(overlayer){
+   overlayer.add('persistent-test',epubRange,Overlayer.highlight,{color:'#E5B94A',interactive:false});
+   const rect=epubRange.getBoundingClientRect(),point={x:rect.left+rect.width/2,y:rect.top+rect.height/2};
+   check(!overlayer.hitTest(point)?.[0],'Non-interactive highlight intercepted hit testing');
+   overlayer.add('control-test',epubRange,Overlayer.highlight,{color:'#E5B94A'});
+   check(overlayer.hitTest(point)?.[0]==='control-test','Default Foliate hit testing changed');
+   overlayer.remove('control-test');overlayer.remove('persistent-test');
+ }
+
  check(epub.status==='resolved','EPUB capture '+JSON.stringify(epub));
  if(epub.status!=='resolved') throw Error(JSON.stringify(epub));
  applyFoliatePreferences(session.view,{...loadEpubPreferences(),fontScale:150},'continuous');

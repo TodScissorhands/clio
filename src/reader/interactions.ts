@@ -5,6 +5,7 @@ import type { Dispatch, SetStateAction } from "react";
 export type ReaderOverlay = "search" | "jump" | "commands" | "recolor-color" | null;
 export type ReaderKind = "pdf" | "epub";
 export type ReaderCommandId =
+  | "highlight_selection"
   | "open_document"
   | "close_document"
   | "search"
@@ -76,6 +77,7 @@ export type ReaderCommand = {
 };
 
 export const READER_COMMANDS: ReaderCommand[] = [
+  { id: "highlight_selection", shortcut: "", label: "Highlight selection" },
   { id: "show_bookmarks", shortcut: "", scope: "pdf", label: "Bookmarks…" },
   { id: "open_document", shortcut: "Ctrl+O", label: "Open document" },
   { id: "close_document", shortcut: "Ctrl+W", label: "Close document" },

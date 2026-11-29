@@ -2,9 +2,22 @@ import type { PdfDocument } from "./engine";
 import { captureTextSegment, unavailable, validateTextSegment, isHighlightRecord } from "../reader/highlightAnchors";
 import type { AnchorResult, PdfTextAnchor } from "../reader/highlightAnchors";
 
-async function pageText(pdf: PdfDocument, page: number) {
-  const content = await (await pdf.getPage(page)).getTextContent({ disableNormalization: true });
-  return content.items.flatMap(item => "str" in item && item.str ? [item.str] : []);
+// Extraction is immutable for a PDFDocument; DOM geometry is deliberately never cached.
+const sourcePages = new WeakMap<PdfDocument, Map<number, Promise<string[]>>>();
+function pageText(pdf: PdfDocument, page: number): Promise<string[]> {
+  let pages = sourcePages.get(pdf);
+  if (!pages) { pages = new Map(); sourcePages.set(pdf, pages); }
+  let pending = pages.get(page);
+  if (!pending) {
+    pending = (async () => {
+      const content = await (await pdf.getPage(page)).getTextContent({ disableNormalization: true });
+      return content.items.flatMap(item => "str" in item && item.str ? [item.str] : []);
+    })();
+    pages.set(page, pending);
+    const entry = pending;
+    void pending.catch(() => { if (pages.get(page) === entry) pages.delete(page); });
+  }
+  return pending;
 }
 function mappedNodes(layer: HTMLElement, items: string[]): Text[] | null {
   const nodes = Array.from(layer.querySelectorAll("span:not(.markedContent)")).flatMap(span => Array.from(span.childNodes).filter((n): n is Text => n.nodeType === 3));
@@ -40,7 +53,7 @@ export async function capturePdfSelection(pdf: PdfDocument, selection: Selection
     return current() ? { status: "resolved", value: { model: "pdf-text-offset-v1", segments } } : unavailable("Retired document");
   } catch { return unavailable("Selection mapping unavailable"); }
 }
-export async function resolvePdfAnchor(pdf: PdfDocument, anchor: PdfTextAnchor, layers: Map<number, HTMLElement>, current: () => boolean): Promise<AnchorResult<Range[]>> {
+export async function resolvePdfAnchor(pdf: PdfDocument, anchor: PdfTextAnchor, layers: Map<number, HTMLElement>, current: () => boolean, availableOnly = false): Promise<AnchorResult<Range[]>> {
   if (!isHighlightRecord({version:1,id:"validation",createdAt:0,excerpt:"",anchor})) return unavailable("Invalid anchor schema");
   const ranges: Range[] = [];
   try {
@@ -49,7 +62,7 @@ export async function resolvePdfAnchor(pdf: PdfDocument, anchor: PdfTextAnchor, 
       if (!current() || !await validateTextSegment(segment, items.join(""))) return unavailable("Invalid or changed anchor");
       const layer = layers.get(segment.page);
       const nodes = layer?.isConnected && mappedNodes(layer, items);
-      if (!layer || !nodes) return unavailable("Text layer not ready");
+      if (!layer || !nodes) { if (availableOnly) continue; return unavailable("Text layer not ready"); }
       const point = (offset: number): [Text, number] => {
         for (const node of nodes) { if (offset <= node.length) return [node, offset]; offset -= node.length; }
         throw Error("Offset outside text");

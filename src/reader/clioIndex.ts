@@ -5,7 +5,7 @@ import type { ReaderCommand } from "./interactions";
 export type IndexMode = "normal" | "filter" | "command";
 export function commandAlias(command: ReaderCommand): string {
   const aliases: Record<string, string> = {
-    show_bookmarks: "marks", open_document: "open", close_document: "close", search: "search", go_to_chapter: "chapter",
+    highlight_selection: "highlight", show_bookmarks: "marks", open_document: "open", close_document: "close", search: "search", go_to_chapter: "chapter",
     goto_page_with_page_number: "page", document_appearance: "theme", epub_reading_preferences: "typography",
     fit_to_page_width: "fit width",
   };

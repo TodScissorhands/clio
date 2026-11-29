@@ -429,3 +429,14 @@
 +        this.#children.clear()
 +        this.#refCount.clear()
 +        this.#loopCopies.clear()
+
+--- a/overlayer.js
++++ b/overlayer.js
+@@ -230,6 +230,7 @@
+         for (let i = arr.length - 1; i >= 0; i--) {
+             const tolerance = 5
+             const [key, obj] = arr[i]
++            if (obj.options?.interactive === false) continue
+             for (const { left, top, right, bottom } of obj.rects) {
+                 if (
+                     top <= y + tolerance &&

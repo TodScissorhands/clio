@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { captureTextSegment, validateTextSegment, isHighlightRecord } from "../src/reader/highlightAnchors";
+import { captureTextSegment, validateTextSegment, isHighlightRecord, sameHighlightAnchor } from "../src/reader/highlightAnchors";
 test("raw UTF-16 offsets preserve repeated text, ligatures and combining sequences", async () => {
  const text="same ﬁ e\u0301 😀 same";
  const s=await captureTextSegment(2,text,text.lastIndexOf("same"),text.length);
@@ -30,4 +30,12 @@ test("context never serializes half of a surrogate pair", async () => {
  expect(segment.suffix).toBe("x".repeat(31));
  expect(await validateTextSegment(segment,text)).toBe(true);
  expect(captureTextSegment(1,"😀",1,2)).rejects.toThrow();
+});
+
+test("anchor equality ignores native JSON property order", async () => {
+ const segment=await captureTextSegment(1,"selected text",0,8);
+ const first={model:"pdf-text-offset-v1" as const,segments:[segment]};
+ const reordered=JSON.parse(JSON.stringify(first, Object.keys({model:0,segments:0,digest:0,suffix:0,prefix:0,exact:0,end:0,start:0,page:0})));
+ expect(sameHighlightAnchor(first,reordered)).toBe(true);
+ reordered.segments[0].start=1;expect(sameHighlightAnchor(first,reordered)).toBe(false);
 });

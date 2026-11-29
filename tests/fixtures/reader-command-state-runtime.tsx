@@ -278,9 +278,12 @@ async function modalAndSelection(originalPage: string) {
     "keyboard selection incorrectly follows the current application setting");
   state("single_page_view", true, /current/i);
   // Batched real key events exercise the inherited clamp and active-row scrolling.
-  for (let index = 0; index < rows().length + 2; index += 1) dispatchKey("ArrowDown");
+  const enabledRows = rows().filter(option => option.getAttribute("aria-disabled") !== "true");
+  const initialIndex = enabledRows.indexOf(selectedVisible());
+  const moves = rows().length + 2;
+  for (let index = 0; index < moves; index += 1) dispatchKey("ArrowDown");
   await settle();
-  check(selectedVisible() === rows()[2], "ArrowDown did not wrap and reveal the resulting command");
+  check(selectedVisible() === enabledRows[(initialIndex + moves) % enabledRows.length], "ArrowDown did not wrap over enabled commands");
   await value(input, "page view");
   check(rows().length === 1, "single-view label alias failed");
   selectedVisible();

@@ -33,6 +33,18 @@ test("capture authorizes the lease without reading malformed storage", async () 
    const session=createHighlightSession({format:"pdf",sessionId:"pdf:live",current:()=>true,capture:async()=>{calls++;return {status:"resolved",value:draft()}},resolve:async()=>({status:"resolved",value:[]})});
    const result=await session.capture();expect(result.status).toBe("resolved");expect(actions).toEqual(["authorize"]);
    if(result.status==="resolved") expect((await session.add(result.value))?.changed).toBe(true);
-   allowed=false;expect((await session.capture()).status).toBe("unavailable");expect(calls).toBe(1);
+   allowed=false;expect((await session.capture()).status).toBe("unavailable");expect(calls).toBe(2);
+ }finally{(globalThis as any).window=previous}
+});
+test("capture snapshots selection before deferred native authorization", async () => {
+ const previous=(globalThis as any).window;
+ let release!: (v:unknown)=>void;
+ (globalThis as any).window={__TAURI_INTERNALS__:{invoke:()=>new Promise(resolve=>{release=resolve})}};
+ let text="first selection";
+ const session=createHighlightSession({format:"pdf",sessionId:"pdf:1",current:()=>true,capture:async()=>({status:"resolved",value:{...draft(),excerpt:text}}),resolve:async()=>({status:"resolved",value:[]})});
+ try {
+  const pending=session.capture();text="replacement selection";await Promise.resolve();release({authorized:true});
+  const result=await pending;expect(result.status).toBe("resolved");if(result.status==="resolved")expect(result.value.excerpt).toBe("first selection");
+  session.retire();expect(session.isCurrent()).toBe(false);
  }finally{(globalThis as any).window=previous}
 });

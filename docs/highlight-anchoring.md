@@ -1,5 +1,7 @@
 # H1A selection-anchor foundation
 
+[H1B explicit creation and rendering](highlight-rendering.md) builds on this committed foundation; the original foundation-only scope below remains historical.
+
 The original H1A evidence and status below are historical. [H1A.1 reader integration and native acceptance](highlight-native-acceptance.md) supersedes the reader-integration and native-selection gaps described here.
 
 The exported PDF/EPUB adapters capture and resolve selections without painting, changing selection, navigating, or moving focus. They require an owner predicate supplied by the reader; callers must bind it to the current document/session, not merely component mount state. The native add/list API is callable by future UI and tests. No selection watcher, shortcut, product creation control, or persistent highlight renderer is installed.

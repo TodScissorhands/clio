@@ -19,7 +19,7 @@ declare module "foliate-js/view.js" {
       pages?: number;
       setStyles?(styles: string): void;
       render?(anchor?: Range): void;
-      getContents(): { doc: Document; index: number }[];
+      getContents(): { doc: Document; index: number; overlayer?: import("foliate-js/overlayer.js").Overlayer }[];
       scrollBy?(x: number, y: number): void;
     };
     open(book: Book): Promise<void>;
@@ -42,6 +42,9 @@ declare module "foliate-js/view.js" {
 
 declare module "foliate-js/overlayer.js" {
   export class Overlayer {
+    add(key: string, range: Range, draw: (rects: DOMRect[], options: {color?:string}) => SVGElement, options: {color?:string;interactive?:boolean}): void;
+    remove(key: string): void;
+    hitTest(point: {x:number;y:number}): [] | [string,Range,unknown];
     static highlight(rects: DOMRect[], options?: { color?: string }): SVGElement;
   }
 }

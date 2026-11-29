@@ -1,3 +1,5 @@
+import { useHighlights } from "../reader/useHighlights";
+import { mountEpubHighlights } from "../reader/highlightRendering";
 import { createHighlightSession } from "../reader/highlightSession";
 import type { ReaderHighlightSession } from "../reader/highlightSession";
 import { captureEpubSelection, resolveEpubAnchor } from "./selectionAnchors";
@@ -33,6 +35,13 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   const searchInput = useRef<HTMLInputElement>(null);
   const viewRef = useRef<View | null>(null);
   const highlightSessionRef = useRef<ReaderHighlightSession | null>(null);
+  const [highlightOwner,setHighlightOwner]=useState<ReaderHighlightSession|null>(null);
+  const highlights=useHighlights(highlightOwner);
+  useEffect(()=>{
+    if(!highlightOwner)return;
+    return viewRef.current ? mountEpubHighlights(viewRef.current,highlights.records,highlightOwner) : undefined;
+  },[highlightOwner,highlights.records]);
+
   const keyboardMovement = useRef<View | null>(null);
   const [book, setBook] = useState<Book | null>(null);
   const [mounted, setMounted] = useState<FoliateSession | null>(null);
@@ -163,10 +172,12 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     finally { if (generation === searchGeneration.current) setSearching(false); }
   };
   const closeOverlay = () => {
+    highlights.discard();
     bookmarkOverlayGeneration.current++; setBookmarkFeedback(""); setSelectedMarks(new Set()); index.reset(); setOverlay(null); setQuery(""); setMenu("root");
     restoreHostFocus.current = true;
   };
-  const openMenu = (next: typeof menu, selectedIndex = commandIndex) => {
+  const openMenu = async (next: typeof menu, selectedIndex = commandIndex) => {
+    if(next === "root" && overlay !== "commands" && !await highlights.prepare()) return;
     setSelectedMarks(new Set());
     if (next !== "root") setBookmarkFeedback("");
     index.clearSequence();
@@ -175,8 +186,10 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     setMenu(next); setQuery(""); setCommandIndex(0); setOverlay("commands");
   };
   const runCommand = (id: ReaderCommandId) => {
+    if (id !== "highlight_selection") highlights.invalidateInvocation();
     const view = viewRef.current;
     switch (id) {
+      case "highlight_selection": void highlights.create(); break;
       case "next_page": void turnPage(1); break;
       case "previous_page": void turnPage(-1); break;
       case "open_document":
@@ -200,7 +213,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       case "epub_reading_preferences": openMenu("preferences"); break;
       case "paged_layout": setMode("paged"); break;
       case "continuous_layout": setMode("continuous"); break;
-      case "search": setOverlay("search"); break;
+      case "search": highlights.invalidateInvocation(); setOverlay("search"); break;
       case "next_item": moveMatch(1); break;
       case "previous_item": moveMatch(-1); break;
       case "close_document":
@@ -240,15 +253,17 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     { ...root.find(c => c.id === "document_appearance")!, label: "theme", state: { active: false, text: DOCUMENT_THEMES.find(t => t.id === applied.theme)?.label ?? "Original" } },
     { ...root.find(c => c.id === "epub_reading_preferences")!, label: "typography" },
   ];
-  const catalog = index.mode === "command" ? searchableReaderCommands([...root, defaults[3]!], [themes, preferenceChoices], "*") : menu === "marks" ? bookmarkRows(bookmarkRecords).map(row => ({ id: "select_bookmark" as const, scope: "epub" as const, key: row.key, label: row.label, value: row.cfi, shortcut: row.cfi ? "" : "Unavailable" })) : menu === "toc" ? tocCommands
+  const catalog = index.mode === "command" ? searchableReaderCommands([...root, defaults[3]!, {id:"highlight_selection",scope:"epub",label:"Highlight selection",shortcut:"",disabled:!highlights.ready||highlights.pending}], [themes, preferenceChoices], "*") : menu === "marks" ? bookmarkRows(bookmarkRecords).map(row => ({ id: "select_bookmark" as const, scope: "epub" as const, key: row.key, label: row.label, value: row.cfi, shortcut: row.cfi ? "" : "Unavailable" })) : menu === "toc" ? tocCommands
     : menu === "appearance" ? themes : menu === "preferences" ? epubPreferenceMenuCommands(preferences, applied, retained)
     : menu === "preference-field" ? epubPreferenceCommands(preferences, applied, retained, preferenceField)
     : index.mode === "normal" ? defaults
-    : searchableReaderCommands([...root, defaults[3]!], [themes, preferenceChoices], "*");
+    : searchableReaderCommands([...root, defaults[3]!, {id:"highlight_selection",scope:"epub",label:"Highlight selection",shortcut:"",disabled:!highlights.ready||highlights.pending}], [themes, preferenceChoices], "*");
   const availableCommands = filterReaderCommands("", !!book, "epub", catalog).filter(c => !["back_to_commands", "back_to_preferences"].includes(c.id) && (index.mode !== "filter" || c.key !== "index-layout"));
   const commands = index.mode === "command" ? commandLineMatches(query, availableCommands) : filterReaderCommands(query, !!book, "epub", availableCommands);
   const execute = (command: ReaderCommand) => {
     if (command.disabled) return;
+    if(command.id === "highlight_selection"){void highlights.create().then(saved=>{if(saved)closeOverlay()});return;}
+    highlights.invalidateInvocation();
     if (command.id === "mark_location") { void bookmarkAction("add"); return; }
     if (command.id === "show_bookmarks") { openMenu("marks", Math.max(0, commands.indexOf(command))); index.setMode("normal"); void bookmarkAction("list"); return; }
     if (command.id === "select_bookmark") {
@@ -300,7 +315,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     },
     closeOverlay, moveMatch, runSearch: () => void runSearch(), goToPage: () => {}, executePaletteCommand: execute,
     runCommand, scrollContinuous: (direction, amount, repeat) => { void scrollContinuous(direction, amount, repeat); },
-    setCommandQuery: setQuery, setCommandIndex, setOverlay: next => { if (next === "commands") { index.reset(); setMenu("root"); } setOverlay(next); },
+    setCommandQuery: setQuery, setCommandIndex, setOverlay: next => { if (next === "commands") { void openMenu("root");return; } highlights.invalidateInvocation(); setOverlay(next); },
   });
   registerRef.current = register;
   useLayoutEffect(() => {
@@ -471,7 +486,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
             return result.status === "resolved" ? { status: "resolved", value: [result.value] } : result;
           },
         });
-        highlightSessionRef.current = highlightOwner;
+        highlightSessionRef.current = highlightOwner;setHighlightOwner(highlightOwner);
       }
     };
     void open().catch(error => {
@@ -525,6 +540,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   if (!mounted) return <main className="clio-app foliate-reader" aria-label="EPUB reader"><p role="status">{message}</p></main>;
   return createPortal(<>
     <footer className="status-bar epub-status" aria-label="EPUB reading status" aria-live="off">
+      {highlights.feedback && <span className="status-feedback" role="status">{highlights.feedback}</span>}
       {overlay === "search" ? <form className="foliate-search" role="search" onSubmit={event => { event.preventDefault(); void runSearch(); }}>
         <label htmlFor="epub-search" className="visually-hidden">Search document</label>
         <input ref={searchInput} id="epub-search" className="status-input" aria-label="Search query" value={searchQuery} placeholder="Search document" onChange={event => {
@@ -543,7 +559,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
         <span className="epub-status__chapter" aria-hidden="true" title={location}>{location || "EPUB"}</span></span>}
       {(overlay === "search" || matches.length > 0) && <span className="search-status" role="status" aria-live="polite" title={snippet}>{activeMatch + 1}/{matches.length}{searching ? " — searching" : ""}</span>}
       {message && <span className="status-feedback" role="status">{message}</span>}
-      {overlay === null && <button className="status-commands" aria-label="Open reader commands (:)" onClick={() => openMenu("root")}>Commands :</button>}
+      {overlay === null && <button className="status-commands" aria-label="Open reader commands (:)" onPointerDown={event=>{event.preventDefault();void openMenu("root")}} onClick={event=>{if(!event.detail)void openMenu("root")}}>Commands :</button>}
     </footer>
     {overlay === "search" && snippet && <div className="visually-hidden" role="status">{snippet}</div>}
     {overlay === "commands" && <ReaderCommandPalette onInputMode={mode => { index.clearSequence(); index.selectedExplicitly.current = false; index.setMode(mode); }} selectedKeys={menu === "marks" ? selectedMarks : undefined} feedback={bookmarkFeedback} mode={index.mode} screen={menu === "preference-field" ? `field:${preferenceField}` : menu} onBack={menu === "root" ? undefined : backIndex} onDismiss={closeOverlay} onVisibleRows={rows => { index.visibleRows.current = rows; }} commands={commands} commandStates={menu === "root" ? { ...getEpubCommandStates(mode), toggle_night_mode: { active: effectiveNightMode, text: effectiveNightMode ? "On" : "Off" } } : undefined}

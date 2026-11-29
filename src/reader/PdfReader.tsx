@@ -1,3 +1,5 @@
+import { useHighlights } from "./useHighlights";
+import { mountPdfHighlights } from "./highlightRendering";
 import { createHighlightSession } from "./highlightSession";
 import type { ReaderHighlightSession } from "./highlightSession";
 import { capturePdfSelection, resolvePdfAnchor } from "../pdf/selectionAnchors";
@@ -118,6 +120,7 @@ export function PdfReader({
   const jumpFeedbackId = useId();
   const jumpRangeId = useId();
   const index = useClioIndex();
+  const commandButtonPointerDownRef = useRef(false);
   const [commandQuery, setCommandQuery] = useState("");
   const [commandIndex, setCommandIndex] = useState(0);
   const [paletteMode, setPaletteMode] = useState<"commands" | "themes" | "advanced-appearance" | "page-layout" | "marks">("commands");
@@ -242,13 +245,20 @@ export function PdfReader({
   const [bookmarkSession, setBookmarkSession] = useState<string | null>(null);
   const bookmarkSessionRef = useRef<string | null>(null);
   const highlightSessionRef = useRef<ReaderHighlightSession | null>(null);
+  const [highlightOwner,setHighlightOwner]=useState<ReaderHighlightSession|null>(null);
+  const highlights=useHighlights(highlightOwner);
+  useEffect(()=>{
+    if(!highlightOwner)return;
+    return viewerRef.current ? mountPdfHighlights(viewerRef.current,highlights.records,highlightOwner) : undefined;
+  },[highlightOwner,highlights.records]);
+
   const committedAcquisitionRef = useRef<number | null>(null);
   useEffect(() => {
     const pdf = document;
     const task = committedTaskRef.current;
     const lease = bookmarkSession;
     const acquisition = committedAcquisitionRef.current;
-    if (!pdf || !task || acquisition === null || isTauri() && !lease) return;
+    if (!pdf || !task || acquisition === null || isTauri() && !lease) { setHighlightOwner(null);return; }
     const current = () => documentRef.current === pdf && committedTaskRef.current === task
       && bookmarkSessionRef.current === lease && committedAcquisitionRef.current === acquisition
       && !closingRef.current;
@@ -265,10 +275,11 @@ export function PdfReader({
         const result = await capturePdfSelection(pdf, selection, layers(), guard);
         return result.status === "resolved" ? { status: "resolved", value: { excerpt, anchor: result.value } } : result;
       },
+      resolveVisible: (anchor,guard) => anchor.model === "pdf-text-offset-v1" ? resolvePdfAnchor(pdf,anchor,layers(),guard,true) : Promise.resolve(unavailable("Wrong format")),
       resolve: (anchor, guard) => anchor.model === "pdf-text-offset-v1"
         ? resolvePdfAnchor(pdf, anchor, layers(), guard) : Promise.resolve(unavailable("Wrong document format")),
     });
-    highlightSessionRef.current = session;
+    highlightSessionRef.current = session;setHighlightOwner(session);
     return () => { session.retire(); if (highlightSessionRef.current === session) highlightSessionRef.current = null; };
   }, [document, bookmarkSession]);
   const bookmarks = useBookmarks({ identity: bookmarkSession,
@@ -313,10 +324,10 @@ export function PdfReader({
       label: typeof r.label === "string" ? r.label : `Bookmark ${i + 1}`, shortcut: usable ? "" : "Unavailable",
       value: usable ? JSON.stringify({ page: r.page, offset: r.offset }) : undefined };
   });
-  const catalog = (index.mode === "command" ? searchableReaderCommands([...READER_COMMANDS, defaultCommands[3]!], [themes, advancedAppearance], "*") : paletteMode === "marks" ? bookmarkCommands : paletteMode === "themes" ? themes : paletteMode === "advanced-appearance" ? advancedAppearance
+  const catalog = (index.mode === "command" ? searchableReaderCommands([...READER_COMMANDS.map(c=>c.id==="highlight_selection"?{...c,disabled:!highlights.ready||highlights.pending}:c), defaultCommands[3]!], [themes, advancedAppearance], "*") : paletteMode === "marks" ? bookmarkCommands : paletteMode === "themes" ? themes : paletteMode === "advanced-appearance" ? advancedAppearance
     : paletteMode === "page-layout" ? pageLayout
     : index.mode === "normal" ? defaultCommands
-    : searchableReaderCommands([...READER_COMMANDS, defaultCommands[3]!], [themes, advancedAppearance], "*"));
+    : searchableReaderCommands([...READER_COMMANDS.map(c=>c.id==="highlight_selection"?{...c,disabled:!highlights.ready||highlights.pending}:c), defaultCommands[3]!], [themes, advancedAppearance], "*"));
   const availableCommands = filterReaderCommands("", document !== null && !loading, "pdf", catalog)
     .filter(c => c.id !== "back_to_commands" && (index.mode !== "filter" || c.key !== "index-page-layout"));
   const visibleCommands = index.mode === "command" ? commandLineMatches(commandQuery, availableCommands)
@@ -1164,12 +1175,14 @@ export function PdfReader({
   }, [captureScrollAnchor, ensurePageGeometry, zoomState]);
 
   const runReaderCommand = useCallback((command: ReaderCommandId) => {
+    if (command !== "highlight_selection") highlights.invalidateInvocation();
     const theme = commandTheme(command);
     if (theme) {
       setRecolorSettings((current) => applyPdfTheme(current, theme));
       return;
     }
     switch (command) {
+      case "highlight_selection": void highlights.create(); return;
       case "open_document":
         onOpenDocument(focusReader);
         break;
@@ -1181,6 +1194,7 @@ export function PdfReader({
         break;
       case "search":
         if (!document) return;
+        highlights.invalidateInvocation();
         setOverlay("search");
         break;
       case "single_page_view":
@@ -1270,6 +1284,8 @@ export function PdfReader({
 
   const executePaletteCommand = useCallback((command: ReaderCommand) => {
     if (command.disabled) return;
+    if(command.id === "highlight_selection"){void highlights.create().then(saved=>{if(saved)closeOverlay()});return;}
+    highlights.invalidateInvocation();
     if (command.id === "show_bookmarks") {
       index.history.current.push({ screen: paletteMode, query: commandQuery, index: commandIndex, mode: index.mode });
       setPaletteMode("marks"); index.setMode("normal"); setCommandQuery(""); setCommandIndex(0);
@@ -1310,6 +1326,7 @@ export function PdfReader({
   }, [runReaderCommand, paletteMode, commandQuery, visibleCommands, index, bookmarks, commandIndex, ensurePageGeometry, cancelSearchReveal]);
 
   const closeOverlay = useCallback(() => {
+    highlights.discard();
     bookmarks.clearSelection();
     index.reset();
     setCommandQuery("");
@@ -1360,7 +1377,9 @@ export function PdfReader({
       setCommandQuery,
       setCommandIndex,
       setOverlay: (next) => {
-        if (next === "commands") { index.reset(); setPaletteMode("commands"); }
+        if(next === "commands") { void highlights.prepare().then(valid=>{if(!valid)return;index.reset();setPaletteMode("commands");setOverlay(next)});return; }
+
+        highlights.invalidateInvocation();
         setOverlay(next);
       },
     },
@@ -1370,6 +1389,12 @@ export function PdfReader({
   const searchStatusText = searching ? "Searching…" : matches.length
     ? `${activeMatch + 1} / ${matches.length} matches`
     : searchedQuery ? "No matches" : "";
+  const openCommandIndex = () => {
+    void highlights.prepare().then(valid => {
+      if (!valid) return;
+      index.reset(); setPaletteMode("commands"); setCommandQuery(""); setCommandIndex(0); setOverlay("commands");
+    });
+  };
   return (
     <>
       {error && <div className="error-banner" role="alert"><span>{error}</span><button className="text-button" onClick={dismissError}>Dismiss</button></div>}
@@ -1496,21 +1521,23 @@ export function PdfReader({
                 }}
               />
             </>}
+            {highlights.feedback && <span className="status-feedback" role="status">{highlights.feedback}</span>}
             {bookmarkNotice && overlay === null && <span className="status-feedback" role="status">{bookmarkNotice}</span>}
             {loading && <span className="status-loading">Opening PDF…</span>}
-            {overlay === null && <button className="status-commands" aria-label="Open reader commands (:)" onClick={() => {
-              index.reset();
-              setPaletteMode("commands");
-              setCommandQuery("");
-              setCommandIndex(0);
-              setOverlay("commands");
+            {overlay === null && <button className="status-commands" aria-label="Open reader commands (:)" onPointerDown={event=>{event.preventDefault();commandButtonPointerDownRef.current=true;openCommandIndex()}} onPointerUp={()=>{commandButtonPointerDownRef.current=false}} onMouseDown={event=>{
+              event.preventDefault();
+              if(commandButtonPointerDownRef.current){commandButtonPointerDownRef.current=false;return;}
+              openCommandIndex();
+            }} onClick={event => {
+              if(event.detail) return;
+              openCommandIndex();return;
             }}>Commands :</button>}
           </footer>
           {overlay === "commands" && <ReaderCommandPalette
             onInputMode={mode => { bookmarks.clearSelection(); index.clearSequence(); index.selectedExplicitly.current = false; index.setMode(mode); }}
             selectedKeys={paletteMode === "marks" ? bookmarks.selected : undefined} feedback={bookmarks.feedback}
             mode={index.mode} screen={paletteMode} onBack={paletteMode === "commands" ? undefined : backIndex} onDismiss={closeOverlay} onVisibleRows={rows => { index.visibleRows.current = rows; }}
-            commands={visibleCommands}
+            commands={visibleCommands.map(c=>c.id==="highlight_selection"?{...c,disabled:!highlights.ready||highlights.pending}:c)}
             commandStates={commandStates}
             commandIndex={commandIndex}
             query={commandQuery}

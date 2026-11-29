@@ -40,3 +40,16 @@ export function isHighlightRecord(value: unknown): value is HighlightRecord {
     previous = s.page; return true;
   });
 }
+
+/** Native JSON object key order is not part of anchor identity. */
+export function sameHighlightAnchor(a: HighlightAnchor, b: HighlightAnchor): boolean {
+  if (a.model !== b.model) return false;
+  if (a.model === "epub-cfi-range-v1" && b.model === a.model)
+    return a.cfiModel === b.cfiModel && a.cfi === b.cfi && a.exact === b.exact && a.digest === b.digest;
+  if (a.model !== "pdf-text-offset-v1" || b.model !== a.model || a.segments.length !== b.segments.length) return false;
+  return a.segments.every((segment, index) => {
+    const other = b.segments[index]!;
+    return segment.page === other.page && segment.start === other.start && segment.end === other.end
+      && segment.exact === other.exact && segment.prefix === other.prefix && segment.suffix === other.suffix && segment.digest === other.digest;
+  });
+}

@@ -8,6 +8,8 @@ export type ReaderHighlightSession = {
   resolve(anchor: HighlightAnchor): Promise<AnchorResult<Range[]>>;
   add(captured: CapturedHighlight): ReturnType<typeof highlightTransaction>;
   list(): ReturnType<typeof highlightTransaction>;
+  resolveVisible(anchor: HighlightAnchor): Promise<AnchorResult<Range[]>>;
+  isCurrent(): boolean;
   retire(): void;
 };
 
@@ -19,6 +21,7 @@ export function createHighlightSession(options: {
   beforeTransaction?(): Promise<void>;
   capture(current: () => boolean): Promise<AnchorResult<CapturedHighlight>>;
   resolve(anchor: HighlightAnchor, current: () => boolean): Promise<AnchorResult<Range[]>>;
+  resolveVisible?(anchor: HighlightAnchor, current: () => boolean): Promise<AnchorResult<Range[]>>;
 }): ReaderHighlightSession {
   let retired = false;
   const current = () => !retired && options.current();
@@ -40,8 +43,10 @@ export function createHighlightSession(options: {
   return {
     async capture() {
       try {
-        if (!await authorized()) return unavailable("Retired reader owner");
-        const result = await options.capture(current);
+        if (!current()) return unavailable("Retired reader owner");
+        const snapshot = options.capture(current);
+        const [result, allowed] = await Promise.all([snapshot, authorized()]);
+        if (!allowed) return unavailable("Retired reader owner");
         if (!current()) return unavailable("Retired reader owner");
         if (result.status === "resolved") captures.add(result.value);
         return result;
@@ -54,12 +59,20 @@ export function createHighlightSession(options: {
         return current() ? result : unavailable("Retired reader owner");
       } catch { return unavailable("Reader authorization unavailable"); }
     },
+    async resolveVisible(anchor) {
+      try {
+        if (!await authorized()) return unavailable("Retired reader owner");
+        const result=await (options.resolveVisible??options.resolve)(anchor,current);
+        return current()?result:unavailable("Retired reader owner");
+      }catch{return unavailable("Range unavailable")}
+    },
     async add(captured) {
       if (!captures.has(captured)) return null;
       // Snapshot before awaiting the retirement barrier; callers cannot mutate IPC data.
       return transact(structuredClone(captured));
     },
     list: () => transact(),
+    isCurrent: current,
     retire() { retired = true; },
   };
 }

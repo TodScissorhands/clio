@@ -1,7 +1,7 @@
 /** Explicit feature gate: real Tauri IPC and XTEST input on an explicitly chosen display. */
 import { build } from "vite";
 import react from "@vitejs/plugin-react";
-import { mkdtemp, readFile, writeFile, cp, mkdir, readdir, rename, unlink, rm } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile, cp, mkdir, readdir, rename, unlink, rm, chmod } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -26,6 +26,10 @@ const run = async (args: string[], trim = true) => {
 const plugin = {
   name: "h1a1-owned-observation", enforce: "pre" as const,
   transform(source: string, id: string) {
+    const sourceId = id.split("?")[0]!;
+    if (sourceId.endsWith("/src/reader/highlightSession.ts")) source=source.replace("return transact(structuredClone(captured));", "if(window.__h1bHold){window.__h1bAccepted=true;await new Promise(resolve=>{window.__h1bRelease=resolve});if(window.__h1bFail)throw Error('Delayed test-owned save failure')}return transact(structuredClone(captured));");
+    if (id.endsWith("/src/App.tsx") && source.split('if (epub.nativeId) await invoke("commit_epub_session", { sessionId: epub.nativeId });').length !== 2) throw Error("Native commit observation seam changed");
+    if (id.endsWith("/src/App.tsx")) source=source.replace('if (epub.nativeId) await invoke("commit_epub_session", { sessionId: epub.nativeId });', 'if (epub.nativeId) { await new Promise(resolve=>setTimeout(resolve,700)); await invoke("commit_epub_session", {sessionId:epub.nativeId}); }');
     if (id.endsWith("/src/App.tsx")) source = source.replace("  return (\n    <main", "  window.__h1aApp = {open: openReaderSource};\n  return (\n    <main");
     if (id.endsWith("/src/reader/PdfReader.tsx")) source = source.replace("  return (\n", "  window.__h1aPdf = { get session(){return highlightSessionRef.current}, get lease(){return bookmarkSessionRef.current}, command:runReaderCommand, close:closeDocument, search, setZoomState, setViewMode, setContinuousScrolling, get pdf(){return documentRef.current}, get viewer(){return pdfViewerRef.current} };\n  return (\n");
     if (id.endsWith("/src/epub/FoliateReader.tsx")) source = source.replace("  if (!mounted) return <main", "  window.__h1aEpub = { get session(){return highlightSessionRef.current}, get view(){return viewRef.current}, command:runCommand, navigate, setMode, setPreferences, preferences, setSearchQuery, runSearch, get matches(){return matches} };\n  if (!mounted) return <main");
@@ -40,7 +44,7 @@ const plugin = {
 async function handle(value:any): Promise<any> {
 
     let response: any = null;
-    if (value.kind === "config") response = { directory, epubRun: value.role === "epub" ? ++epubRuns : 0, previousEpub };
+    if (value.kind === "config") { const epubRun=value.role === "epub" ? ++epubRuns : 0; response = { directory, epubRun, previousEpub, scenario: process.env.CLIO_NATIVE_SCENARIO ?? "", holdEpubSave: value.role === "epub" && epubRun===1 }; }
     if (value.kind === "poll") response = requests[value.role].shift() ?? null;
     if (value.kind === "case") { cases.push(value.name); console.info("PASS", value.name); }
     if (value.kind === "result") { results.push(value); if (value.error) failure = value.error; if (value.done) completed = true; }
@@ -51,17 +55,33 @@ async function handle(value:any): Promise<any> {
       store.documents[value.path].push({ version: 9, id: "future", anchor: { model: "future" }, opaque: { keep: true } });
       await writeFile(path, JSON.stringify(store));
     }
+    if(value.kind === "writePermission") {
+      const parent=join(directory,"data/com.tod.tauri-app");await mkdir(parent,{recursive:true});await chmod(parent,value.blocked?0o500:0o755);
+    }
     if (value.kind === "input") {
       if (!child?.pid) throw Error("No task-owned Tauri process");
       const ids = (await run(["xdotool", "search", "--pid", String(child.pid)])).split(/\s+/);
       let windowId: string | undefined;
-      for (const id of ids) if (await run(["xdotool", "getwindowname", id]) === value.title) windowId = id;
+      for (const id of ids) if (await run(["xdotool", "getwindowname", id]) === value.title) {
+        const geometry=await run(["xdotool","getwindowgeometry","--shell",id]);
+        if(geometry.includes(`WIDTH=${value.role === "epub"?900:800}\n`))windowId=id;
+      }
       if (!windowId) throw Error("Task-owned native window not found: " + value.title);
+      await run(["xdotool", "windowraise", windowId]);
       await run(["xdotool", "windowfocus", "--sync", windowId]);
       if (value.points) {
         const [x, y, endX, endY] = value.points.map((n: number) => String(Math.round(n)));
-        await run(["xdotool", "mousemove", "--window", windowId, x, y, "mousedown", "1", "sleep", "0.15", "mousemove", "--window", windowId, endX, endY, "sleep", "0.15", "mouseup", "1"]);
+        // Isolated XTEST drags can leave button state held across requests; begin from a released pointer.
+        await run(["xdotool", "mouseup", "1"]);
+        if(value.click) await run(["xdotool","mousemove","--window",windowId,x,y,"click","1"]);
+        else await run(["xdotool", "mousemove", "--window", windowId, x, y, "mousedown", "1", "sleep", "0.15", "mousemove", "--window", windowId, endX, endY, "sleep", "0.15", "mouseup", "1"]);
       }
+      if(value.snapshot) {
+        const destination=join(directory,value.snapshot+'.png');
+        await run(["python3","-c","import gi,sys;gi.require_version('Gtk','3.0');gi.require_version('GdkX11','3.0');from gi.repository import Gtk,Gdk,GdkX11;w=GdkX11.X11Window.foreign_new_for_display(Gdk.Display.get_default(),int(sys.argv[1]));p=Gdk.pixbuf_get_from_window(w,0,0,w.get_width(),w.get_height());p.savev(sys.argv[2],'png',[],[])",windowId,destination]);
+      }
+      if(value.keys) await run(["xdotool","key","--clearmodifiers",...value.keys]);
+      if(value.text) await run(["xdotool","type","--clearmodifiers",value.text]);
       if (value.copy) {
         await run(["xdotool", "key", "--clearmodifiers", "ctrl+c"]);
         response = await run(["python3", "-c", "import gi; gi.require_version('Gtk','3.0'); from gi.repository import Gtk,Gdk; print(Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).wait_for_text() or '',end='')"], false);
@@ -117,10 +137,21 @@ try {
     await Bun.sleep(40);
   }
   if (failure || !completed) throw Error(failure ?? "Native acceptance timed out");
-  const store = JSON.parse(await readFile(join(directory,"data/com.tod.tauri-app/highlights.json"),"utf8"));
-  if (!Object.keys(store.documents).some(p=>p.endsWith('.pdf')) || !Object.keys(store.documents).some(p=>p.endsWith('.epub'))) throw Error("Missing format coexistence");
-  if(!Object.values(store.documents).some((records:any)=>records.some((r:any)=>r.id==="future"&&r.opaque?.keep))) throw Error("Opaque future record lost across format transactions");
-  console.info(JSON.stringify({ passed: true, cases, results, documents: Object.keys(store.documents) }));
+  let store:any=null;
+  try { store=JSON.parse(await readFile(join(directory,"data/com.tod.tauri-app/highlights.json"),"utf8")); }
+  catch(error) { if(process.env.CLIO_NATIVE_SCENARIO!=='epub-failure-search') throw error; }
+  if (process.env.CLIO_NATIVE_SCENARIO==='epub-failure-search') {
+    const records=store?.documents&&Object.entries(store.documents).filter(([p])=>p.endsWith('.epub')).flatMap(([,rows])=>rows as unknown[]);
+    if(records?.length) throw Error("Failed EPUB save left phantom records");
+  } else if (process.env.CLIO_NATIVE_SCENARIO?.startsWith("epub-")) {
+    if (!Object.keys(store?.documents??{}).some(p=>p.endsWith('.epub'))) throw Error("Missing EPUB document records");
+  } else if (process.env.CLIO_NATIVE_SCENARIO==='pdf-search-index') {
+    if (!Object.keys(store?.documents??{}).some(p=>p.endsWith('.pdf'))) throw Error("Missing PDF document records");
+  } else {
+    if (!Object.keys(store.documents).some(p=>p.endsWith('.pdf')) || !Object.keys(store.documents).some(p=>p.endsWith('.epub'))) throw Error("Missing format coexistence");
+    if(!Object.values(store.documents).some((records:any)=>records.some((r:any)=>r.id==="future"&&r.opaque?.keep))) throw Error("Opaque future record lost across format transactions");
+  }
+  console.info(JSON.stringify({ passed: true, cases, results, documents: Object.keys(store?.documents??{}) }));
 } finally {
   if(child) {child.kill();await Promise.race([child.exited,Bun.sleep(2000)]);if(child.exitCode===null){child.kill(9);await child.exited}}
   server?.stop(true);
