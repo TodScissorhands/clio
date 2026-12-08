@@ -429,7 +429,6 @@
 +        this.#children.clear()
 +        this.#refCount.clear()
 +        this.#loopCopies.clear()
-
 --- a/overlayer.js
 +++ b/overlayer.js
 @@ -230,6 +230,7 @@
