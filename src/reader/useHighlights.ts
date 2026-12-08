@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import type { CapturedHighlight, ReaderHighlightSession } from "./highlightSession";
+import type { ReaderHighlightSession } from "./highlightSession";
+import { createHighlightInvocations } from "./highlightInvocation";
 import { isHighlightRecord, sameHighlightAnchor } from "./highlightAnchors";
 
 const emptyRecords: unknown[] = [];
@@ -8,9 +9,10 @@ const emptyRecords: unknown[] = [];
 export function useHighlights(owner: ReaderHighlightSession | null) {
   const live = useRef(owner);
   live.current = owner;
-  const draft = useRef<{ owner: ReaderHighlightSession; value: CapturedHighlight } | null>(null);
+  // Invocations are UI-owned; owner changes may invalidate a draft but never cancel an Index open.
+  const [invocations] = useState(() => createHighlightInvocations<ReaderHighlightSession>(() => live.current));
   const recordOwner = useRef<ReaderHighlightSession | null>(null);
-  const draftEpoch = useRef(0), ownerEpoch = useRef(0), revision = useRef(0);
+  const ownerEpoch = useRef(0), revision = useRef(0);
   const saving = useRef(false);
   const [records, setRecords] = useState<unknown[]>([]);
   const [ready, setReady] = useState(false);
@@ -19,11 +21,10 @@ export function useHighlights(owner: ReaderHighlightSession | null) {
 
   useEffect(() => {
     const epoch = ++ownerEpoch.current, initialRevision = revision.current;
-    draftEpoch.current++;
-    draft.current = null;
+    invocations.ownerChanged(owner);
     recordOwner.current = null;
     saving.current = false;
-    setReady(false); setPending(false); setRecords([]); setFeedback("");
+    setReady(invocations.draft?.owner === owner); setPending(false); setRecords([]); setFeedback("");
     let retry: number | undefined;
     const current = () => epoch === ownerEpoch.current && live.current === owner;
     const load = async (attempt = 0) => {
@@ -43,7 +44,7 @@ export function useHighlights(owner: ReaderHighlightSession | null) {
       }
     };
     void load();
-    return () => { ownerEpoch.current++; draftEpoch.current++; draft.current = null; clearTimeout(retry); };
+    return () => { ownerEpoch.current++; clearTimeout(retry); };
   }, [owner]);
 
   useEffect(() => {
@@ -52,29 +53,23 @@ export function useHighlights(owner: ReaderHighlightSession | null) {
     return () => clearTimeout(timer);
   }, [feedback, owner]);
 
-  const discard = () => { draftEpoch.current++; draft.current = null; setReady(false); };
+  const discard = () => { invocations.discard(); setReady(false); };
   // Retire the UI invocation independently from its document/session owner.
   // Pending writes may still update records, but cannot complete the old UI.
-  const invalidateInvocation = () => { draftEpoch.current++; };
+  const invalidateInvocation = () => { invocations.invalidate(); };
+  /** Resolves false only when a newer UI action superseded this invocation; otherwise open the Index. */
   const prepare = async () => {
-    const epoch = ++draftEpoch.current, session = live.current;
-    draft.current = null; setReady(false);
-    if (!session) return live.current === null;
-    // capture() snapshots before its first asynchronous authorization boundary.
-    const captured = await session.capture();
-    if (epoch !== draftEpoch.current || session !== live.current || !session.isCurrent()) return false;
-    if (captured.status === "resolved") {
-      draft.current = { owner: session, value: captured.value };
-      setReady(true);
-    }
-    return true;
+    setReady(false);
+    const outcome = await invocations.prepare();
+    if (outcome.open) setReady(outcome.draft);
+    return outcome.open;
   };
 
   const create = async (): Promise<boolean> => {
-    const captured = draft.current;
+    const captured = invocations.draft;
     if (!captured || saving.current || captured.owner !== live.current) return false;
-    const epoch = ownerEpoch.current, invocation = draftEpoch.current;
-    const finishDraft = () => { if (draft.current === captured) { draft.current = null; setReady(false); } };
+    const epoch = ownerEpoch.current, invocation = invocations.invocation;
+    const finishDraft = () => { if (invocations.draft === captured) { invocations.finish(captured); setReady(false); } };
     const current = () => epoch === ownerEpoch.current && captured.owner === live.current && captured.owner.isCurrent();
     saving.current = true; revision.current++; setPending(true);
     try {
@@ -84,23 +79,23 @@ export function useHighlights(owner: ReaderHighlightSession | null) {
       if (existing) {
         recordOwner.current = captured.owner; setRecords(existing.records);
         if (existing.records.some(r => isHighlightRecord(r) && sameHighlightAnchor(r.anchor, captured.value.anchor))) {
-          if (invocation === draftEpoch.current) setFeedback("Already highlighted");
-          finishDraft(); return invocation === draftEpoch.current;
+          if (invocation === invocations.invocation) setFeedback("Already highlighted");
+          finishDraft(); return invocation === invocations.invocation;
         }
       }
       const result = await captured.owner.add(captured.value);
       if (!current() || !result) return false;
       recordOwner.current = captured.owner; setRecords(result.records);
-      if (invocation === draftEpoch.current) setFeedback(result.warning ?? "Highlight saved");
+      if (invocation === invocations.invocation) setFeedback(result.warning ?? "Highlight saved");
       finishDraft();
       // An accepted save may update this owner, but must not dismiss a newer Index/search.
-      return invocation === draftEpoch.current;
+      return invocation === invocations.invocation;
     } catch {
-      if (current() && invocation === draftEpoch.current) setFeedback("Could not save highlight");
+      if (current() && invocation === invocations.invocation) setFeedback("Could not save highlight");
       return false;
     } finally {
       if (current()) { saving.current = false; setPending(false); }
     }
   };
-  return { records: recordOwner.current === owner ? records : emptyRecords, ready: ready && draft.current?.owner === owner, pending, feedback, prepare, create, discard, invalidateInvocation };
+  return { records: recordOwner.current === owner ? records : emptyRecords, ready: ready && invocations.draft?.owner === owner, pending, feedback, prepare, create, discard, invalidateInvocation };
 }
