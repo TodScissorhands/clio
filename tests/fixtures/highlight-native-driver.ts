@@ -398,12 +398,18 @@ async function epub(config:any) {
     await until(()=>api().matches.length>0,'EPUB search missing');await sleep(300);
     const searchDoc=api().view.renderer.getContents().find((c:any)=>c.doc.querySelector('#text-0')).doc;
     const searchNode=searchDoc.querySelector('#text-0').firstChild as Text;
-    await physicalDrag(searchDoc,searchNode,searchNode,'status.epub — Clio');await capture(session,searchDoc);
+    await physicalDrag(searchDoc,searchNode,searchNode,'status.epub — Clio');const captured=await capture(session,searchDoc);
     const cfi=api().view.lastLocation.cfi,focus=document.activeElement,selection=selectedDoc()?.getSelection()?.toString();
     check((await session.resolve(record.anchor)).status==='resolved','EPUB search coexistence');
     check(api().view.lastLocation.cfi===cfi&&document.activeElement===focus&&selectedDoc()?.getSelection()?.toString()===selection,'EPUB resolution changed navigation/focus/selection');
     const changed=structuredClone(record.anchor);changed.exact='changed';check((await session.resolve(changed)).status==='unavailable','EPUB changed anchor accepted');
     await passed('EPUB paged/continuous, typography, section replacement, search coexistence, invalid anchor');
+    // Close the reader's document (unmount, as on close) while a captured selection is held, like the PDF branch.
+    const pending=session.resolve(record.anchor);
+    w.__h1aEpubUnmount();
+    check((await pending).status==='unavailable','Stale EPUB resolution accepted');
+    check((await session.capture()).status==='unavailable'&&await session.add(captured)===null,'Closed EPUB owner accepted operation');
+    await passed('EPUB closed owner rejects a captured selection');
     await request({kind:'queue',role:'main',command:{stage:'epub1',record,oldId:new URLSearchParams(location.search).get('epubSession')}});
   } else {
     const listed=await session.list(),previous=config.previousEpub;

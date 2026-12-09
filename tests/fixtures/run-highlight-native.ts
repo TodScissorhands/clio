@@ -37,6 +37,11 @@ const plugin = {
       source=source.replace('ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(', 'let h1aRoot=ReactDOM.createRoot(document.getElementById("root") as HTMLElement);\nh1aRoot.render(');
       source+='\nwindow.__h1aReplay=()=>{h1aRoot.unmount();h1aRoot=ReactDOM.createRoot(document.getElementById("root"));h1aRoot.render(React.createElement(React.StrictMode,null,React.createElement(App)))};\n';
     }
+    // The EPUB window unmounts its reader the way a closed document does, without destroying the window.
+    if (id.endsWith("/src/epub/main.tsx")) {
+      if (source.split('createRoot(document.getElementById("root")!).render(').length !== 2) throw Error("EPUB reader root observation seam changed");
+      source=source.replace('createRoot(document.getElementById("root")!).render(', 'const h1aEpubRoot=createRoot(document.getElementById("root")!);\nwindow.__h1aEpubUnmount=()=>h1aEpubRoot.unmount();\nh1aEpubRoot.render(');
+    }
     if (id.endsWith("/src/main.tsx") || id.endsWith("/src/epub/main.tsx")) source += '\nimport "/tests/fixtures/highlight-native-driver.ts";\n';
     return source;
   },
