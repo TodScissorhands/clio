@@ -8,6 +8,11 @@ const forbidden: Record<string, true | undefined> = {
   template: true, "annotation-xml": true,
 };
 const resourceAttributes: Record<string, true | undefined> = { src: true, poster: true, background: true, href: true };
+const XLINK = "http://www.w3.org/1999/xlink";
+// Foliate's link resolver calls decodeURI on the path; an undecodable link is inert anyway.
+const decodablePath = (href: string) => {
+  try { decodeURI(href.split("#")[0]!); return true; } catch { return false; }
+};
 
 export function sanitizePublication(source: string, type: string): string {
   const doc = new DOMParser().parseFromString(source, type === "text/html" ? "text/html" : type === "image/svg+xml" ? "image/svg+xml" : "application/xhtml+xml");
@@ -36,10 +41,16 @@ export function sanitizePublicationDocument(doc: Document, type: string): void {
       const anchor = tag === "a" && name === "href";
       if (name.startsWith("on") || ["base", "srcdoc", "srcset", "action", "formaction", "target", "download", "ping", "autofocus", "http-equiv"].includes(name)
         || (svg && (name === "style" || (value.includes("(") && name !== "transform")))
-        || (anchor && (/^[\s\u0000-\u0020]*[a-z][a-z0-9+.-]*:/i.test(value) || value.startsWith("//") || /[\u0000-\u001f]/.test(value)))
+        || (anchor && (/^[\s\u0000-\u0020]*[a-z][a-z0-9+.-]*:/i.test(value) || value.startsWith("//") || /[\u0000-\u001f]/.test(value) || !decodablePath(value)))
         || (!anchor && resourceAttributes[name] && !/^(blob:|data:image\/(?:png|jpeg|gif|webp|avif);)/i.test(value) && !value.startsWith("#"))) {
         el.removeAttributeNode(attr);
       }
+    }
+    // Foliate routes only `a[href]`; an SVG link carrying only xlink:href would
+    // otherwise fall through to a default frame navigation.
+    if (tag === "a" && !el.hasAttribute("href") && el.hasAttributeNS(XLINK, "href")) {
+      el.setAttribute("href", el.getAttributeNS(XLINK, "href")!);
+      el.removeAttributeNS(XLINK, "href");
     }
   }
   if (!svg) {

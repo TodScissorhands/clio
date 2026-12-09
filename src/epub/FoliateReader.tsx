@@ -353,6 +353,13 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       };
       doc.addEventListener("wheel", noteScroll, { passive: true, signal: inputListeners.signal });
       doc.addEventListener("touchstart", noteScroll, { passive: true, signal: inputListeners.signal });
+      // Fail-safe after Foliate's link routing: a link click nobody handled must
+      // never navigate the section frame. Selection, highlights and focus are untouched.
+      doc.defaultView?.addEventListener("click", event => {
+        if (event.defaultPrevented) return;
+        const link = (event.target as Element | null)?.closest?.("a, area");
+        if (link && (link.hasAttribute("href") || link.hasAttributeNS("http://www.w3.org/1999/xlink", "href"))) event.preventDefault();
+      }, { signal: inputListeners.signal });
       registrations.set(doc, () => { unregister(); inputListeners.abort(); restoreFoliateTypography(doc); });
     };
     const open = async () => {

@@ -1,0 +1,210 @@
+// Native regression for Issue #5: a real X11 click on an in-book link must move the
+// reader to its target without blanking it, and no link may navigate a section frame.
+// Setup (positioning, layout switch) uses the real reader API; every assertion follows
+// xdotool input delivered by run-palette-webkit.py.
+import { createRoot } from "react-dom/client";
+import App from "../../src/App";
+import type { ReaderCommandId } from "../../src/reader/interactions";
+import type { View as FoliateView } from "foliate-js/view.js";
+import { foliateView } from "./foliate-test-reader";
+import { indexFilter } from "./index-driver";
+import "../../src/index.css";
+
+type NativeBridge = {
+  __snapshotDone: boolean;
+  __nativeClickPoint: () => [number, number];
+  __nativeClicked: () => string;
+  webkit: { messageHandlers: { test: { postMessage: (value: string) => void } } };
+};
+type Case = { id: string; kind: "internal" | "inert"; section: number; target?: string };
+const w = window as unknown as NativeBridge;
+const cases: string[] = [];
+const errors: string[] = [];
+const started = performance.now();
+const check: (condition: unknown, message: string) => asserts condition = (condition, message) => {
+  if (!condition) throw new Error(message);
+};
+const settle = () => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+async function until(predicate: () => unknown, message: string, timeout = 8_000) {
+  const deadline = performance.now() + timeout;
+  while (!predicate()) {
+    check(performance.now() < deadline && performance.now() - started < 100_000, message);
+    await settle();
+  }
+}
+window.addEventListener("error", event => errors.push(event.message));
+window.addEventListener("unhandledrejection", event => errors.push(String(event.reason)));
+const bridge = (value: object) => w.webkit.messageHandlers.test.postMessage(JSON.stringify(value));
+
+function reader() {
+  const view = foliateView();
+  check(view, "missing real App Foliate reader");
+  return view;
+}
+// Every section iframe, including Foliate's shadow-DOM views.
+function frames() {
+  const found: HTMLIFrameElement[] = [];
+  const walk = (root: Document | ShadowRoot) => {
+    for (const element of root.querySelectorAll("*")) {
+      if (element instanceof HTMLIFrameElement) found.push(element);
+      if (element.shadowRoot) walk(element.shadowRoot);
+    }
+  };
+  walk(document);
+  return found;
+}
+const liveDocuments = (view: FoliateView) => view.renderer.getContents().map(({ doc }) => doc).filter(Boolean);
+const position = (view: FoliateView) => {
+  const renderer = view.renderer as FoliateView["renderer"] & { start?: number };
+  return `${renderer.primaryIndex}:${renderer.page}:${Math.round(renderer.start ?? 0)}`;
+};
+// A section frame that left its srcdoc document was navigated by the publication.
+const hijackedFrames = () => frames().map(frame => {
+  try { return frame.contentDocument?.URL ?? "inaccessible"; } catch { return "inaccessible"; }
+}).filter(url => url !== "about:srcdoc" && url !== "about:blank");
+function visibleInReader(element: Element) {
+  const frame = element.ownerDocument.defaultView?.frameElement?.getBoundingClientRect();
+  if (!frame) return false;
+  return [...element.getClientRects()].some(rect => {
+    const x = frame.left + rect.left + Math.min(rect.width / 2, 8), y = frame.top + rect.top + rect.height / 2;
+    return rect.width > 0 && x > 0 && x < innerWidth && y > 0 && y < innerHeight - 48;
+  });
+}
+const visibleText = () => liveDocuments(reader())
+  .flatMap(doc => [...doc.querySelectorAll("p, h1")]).filter(visibleInReader).length;
+function findElement(id: string) {
+  for (const doc of liveDocuments(reader())) {
+    const element = doc.getElementById(id);
+    if (element) return element;
+  }
+  return null;
+}
+
+let clickSeen = false;
+let nextClick: Element | null = null;
+w.__nativeClickPoint = () => {
+  check(nextClick, "no link selected for the native click");
+  const frame = nextClick.ownerDocument.defaultView!.frameElement!.getBoundingClientRect();
+  for (const rect of nextClick.getClientRects()) {
+    const x = frame.left + rect.left + Math.min(rect.width / 2, 12), y = frame.top + rect.top + rect.height / 2;
+    if (rect.width > 0 && x > 8 && x < innerWidth - 8 && y > 8 && y < innerHeight - 64) {
+      nextClick.ownerDocument.defaultView!.addEventListener("click", () => { clickSeen = true; }, { capture: true, once: true });
+      return [x * devicePixelRatio, y * devicePixelRatio];
+    }
+  }
+  throw new Error(`link ${nextClick.id} is not visible`);
+};
+w.__nativeClicked = () => clickSeen ? "clicked" : "pending";
+async function nativeClick(element: Element) {
+  nextClick = element;
+  clickSeen = false;
+  w.__snapshotDone = false;
+  bridge({ nativeClickKeys: [], click: true });
+  await until(() => w.__snapshotDone, `native click on ${element.id} timed out`, 15_000);
+}
+
+async function ready() {
+  await until(() => {
+    const view = foliateView();
+    return view && liveDocuments(view).length > 0 && view.lastLocation;
+  }, "real App EPUB did not become ready", 15_000);
+  await Promise.all(liveDocuments(reader()).map(doc => doc.fonts.ready));
+  // Poll for a settled reader (same position and section set for several frame pairs).
+  let last = "", stable = 0;
+  await until(() => {
+    const now = `${position(reader())}|${liveDocuments(reader()).length}`;
+    stable = now === last ? stable + 1 : 0;
+    last = now;
+    return stable >= 5;
+  }, "reader position did not settle");
+}
+async function command(id: ReaderCommandId) {
+  // Setup only: open the Index from the host and run a layout command.
+  document.querySelector<HTMLElement>('[aria-label="EPUB reading area"]')?.dispatchEvent(
+    new KeyboardEvent("keydown", { key: ":", code: "Semicolon", shiftKey: true, bubbles: true, cancelable: true }));
+  await until(() => document.querySelector(".command-palette"), "Index did not open for setup");
+  await indexFilter();
+  const filter = document.querySelector<HTMLInputElement>(".command-filter");
+  check(filter, "Index filter missing");
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(filter, id);
+  filter.dispatchEvent(new Event("input", { bubbles: true }));
+  await settle();
+  const rows = document.querySelectorAll<HTMLElement>('.command-list [role="option"]');
+  check(rows.length === 1, `missing or ambiguous command ${id}`);
+  rows[0]!.click();
+  await until(() => !document.querySelector(".command-palette"), `${id} did not close the Index`);
+}
+
+const CASES: Case[] = [
+  { id: "link-cross", kind: "internal", section: 1, target: "target2" },
+  { id: "link-footnote", kind: "internal", section: 0, target: "fn1" },
+  { id: "link-svg", kind: "internal", section: 2, target: "target3" },
+  { id: "link-external", kind: "inert", section: 0 },
+];
+const routed: string[] = [];
+const observedViews = new WeakSet<FoliateView>();
+async function linkCase(mode: string, test: Case) {
+  const view = reader();
+  if (!observedViews.has(view)) {
+    observedViews.add(view);
+    view.addEventListener("link", event => routed.push((event as CustomEvent<{ href: string }>).detail.href));
+  }
+  await view.goTo(`EPUB/c1.xhtml#${test.id}`);
+  await ready();
+  const link = findElement(test.id);
+  check(link && visibleInReader(link), `${mode} ${test.id}: link not visible after setup`);
+  if (test.kind === "inert") check(!link.hasAttribute("href") && !link.hasAttributeNS("http://www.w3.org/1999/xlink", "href"),
+    `${mode} ${test.id}: external href reached the publication`);
+  const before = position(view);
+  routed.length = 0;
+  await nativeClick(link);
+  // Wait for the outcome, or for the reader to settle where it is.
+  const target = () => test.target ? findElement(test.target) : null;
+  const arrived = () => {
+    const element = target();
+    return view.renderer.primaryIndex === test.section && element && visibleInReader(element) && position(view) !== before;
+  };
+  if (test.kind === "internal") {
+    const deadline = performance.now() + 8_000;
+    while (!arrived() && hijackedFrames().length === 0 && performance.now() < deadline) await settle();
+  }
+  await ready();
+  const detail = () => JSON.stringify({ before, after: position(view), routed, hijacked: hijackedFrames(), visibleText: visibleText() });
+  check(hijackedFrames().length === 0, `${mode} ${test.id}: the link navigated a section frame ${detail()}`);
+  check(visibleText() > 0, `${mode} ${test.id}: reader is blank after the click ${detail()}`);
+  if (test.kind === "internal") {
+    check(arrived(), `${mode} ${test.id}: the reader did not move to #${test.target} ${detail()}`);
+  } else {
+    check(position(view) === before && routed.length === 0, `${mode} ${test.id}: an external link moved the reader ${detail()}`);
+  }
+  cases.push(`${mode}: ${test.id}`);
+}
+
+async function run() {
+  w.__snapshotDone = false;
+  bridge({ nativeHost: true });
+  await until(() => w.__snapshotDone, "native host window was not mapped", 15_000);
+  const root = createRoot(document.getElementById("root")!);
+  root.render(<App />);
+  await until(() => document.querySelector('input[type="file"]'), "real App did not mount");
+  const bytes = new Uint8Array(await (await fetch("/__fixtures/links.epub")).arrayBuffer());
+  const transfer = new DataTransfer();
+  transfer.items.add(new File([Uint8Array.from(bytes).buffer], "links.epub"));
+  const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+  input.files = transfer.files;
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+  await ready();
+  for (const mode of ["paged", "continuous"] as const) {
+    if (mode === "continuous") {
+      await command("continuous_layout");
+      await until(() => reader().renderer.getAttribute("flow") === "scrolled", "continuous layout not applied");
+      await ready();
+    }
+    for (const test of CASES) await linkCase(mode, test);
+  }
+  root.unmount();
+  await settle();
+  check(errors.length === 0, `unexpected runtime errors: ${errors.join("; ")}`);
+  return { passed: true, cases, elapsedMs: Math.round(performance.now() - started) };
+}
+run().then(bridge, error => bridge({ passed: false, error: `${String(error)}\n${error?.stack ?? ""}`, cases, errors }));
