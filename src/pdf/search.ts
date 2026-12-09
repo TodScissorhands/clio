@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { pdfErrorMessage } from "./engine";
 
 import type { PdfDocument } from "./engine";
+import type { ReaderSession } from "../reader/session";
 import { buildPageSearchIndex, getWrappedMatchIndex, isPdfSearchTextItem, normalizeSearchQuery, searchPageIndexes } from "./searchIndex";
 import type { PdfPageSearchIndex, SearchMatch } from "./searchIndex";
 export { normalizeSearchQuery } from "./searchIndex";
@@ -34,6 +35,8 @@ export function usePdfSearch(
   pdf: PdfDocument | null,
   onSelectMatch: (match: SearchMatch) => void,
   onError: (message: string) => void,
+  /** The committed document's session; a search is its latest-wins "search" operation. */
+  currentSession: () => ReaderSession | null,
 ) {
   const [query, setQueryState] = useState("");
   const [searchedQuery, setSearchedQuery] = useState("");
@@ -41,14 +44,13 @@ export function usePdfSearch(
   const [activeMatch, setActiveMatch] = useState(0);
   const [searching, setSearching] = useState(false);
   const searchingRef = useRef(false);
-  const generationRef = useRef(0);
   const activeMatchRef = useRef(0);
-
-  useEffect(() => () => {
-    generationRef.current += 1;
-  }, []);
+  const currentSessionRef = useRef(currentSession);
+  currentSessionRef.current = currentSession;
+  // Closing or replacing the document closes its session, which ends its search.
+  const cancelOperation = useCallback(() => currentSessionRef.current()?.cancelOperation("search"), []);
   const setQuery = useCallback((value: string) => {
-    generationRef.current += 1;
+    cancelOperation();
     setSearchedQuery("");
     searchingRef.current = false;
     setSearching(false);
@@ -59,13 +61,13 @@ export function usePdfSearch(
   }, []);
 
   const cancelSearch = useCallback(() => {
-    generationRef.current += 1;
+    cancelOperation();
     searchingRef.current = false;
     setSearching(false);
   }, []);
 
   const clear = useCallback(() => {
-    generationRef.current += 1;
+    cancelOperation();
     setQueryState("");
     setSearchedQuery("");
     searchingRef.current = false;
@@ -78,12 +80,12 @@ export function usePdfSearch(
   const runSearch = useCallback(async () => {
     if (searchingRef.current) return;
     const searchQuery = normalizeSearchQuery(query);
-    const generation = ++generationRef.current;
+    const signal = currentSessionRef.current()?.operation("search") ?? AbortSignal.abort();
     setMatches([]);
     activeMatchRef.current = 0;
     setActiveMatch(0);
     setSearchedQuery(searchQuery);
-    if (!pdf || !searchQuery) {
+    if (!pdf || !searchQuery || signal.aborted) {
       searchingRef.current = false;
       setSearching(false);
       return;
@@ -96,9 +98,9 @@ export function usePdfSearch(
         pdf.numPages,
         (page) => getPageSearchIndex(pdf, page),
         searchQuery,
-        () => generation !== generationRef.current,
+        () => signal.aborted,
         (batch) => {
-          if (generation !== generationRef.current) return;
+          if (signal.aborted) return;
           setMatches((current) => current.concat(batch));
           if (!selectedFirstMatch && batch.length) {
             selectedFirstMatch = true;
@@ -108,16 +110,16 @@ export function usePdfSearch(
           }
         },
       );
-      if (generation !== generationRef.current) return;
+      if (signal.aborted) return;
       if (!selectedFirstMatch && found.length) {
         activeMatchRef.current = 0;
         setActiveMatch(0);
         onSelectMatch(found[0]!);
       }
     } catch (cause) {
-      if (generation === generationRef.current) onError(`Search failed: ${pdfErrorMessage(cause)}`);
+      if (!signal.aborted) onError(`Search failed: ${pdfErrorMessage(cause)}`);
     } finally {
-      if (generation === generationRef.current) {
+      if (!signal.aborted) {
         searchingRef.current = false;
         setSearching(false);
       }

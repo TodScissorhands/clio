@@ -58,6 +58,8 @@ import { ReaderCommandPalette } from "./ReaderCommandPalette";
 import { getPdfCommandStates } from "./commandState";
 import { deferPdfOpen } from "./deferPdfOpen";
 import { useReadingPosition } from "./useReadingPosition";
+import { closeWithin, createReaderSession } from "./session";
+import type { ReaderSession, SessionEvent } from "./session";
 import "./Reader.css";
 import "./ReaderStatus.css";
 
@@ -166,22 +168,27 @@ export function PdfReader({
   const geometryRef = useRef<PdfPageGeometry | null>(null);
   const ownedTasksRef = useRef(new Set<PdfLoadingTask>());
   const backgroundGeometryRef = useRef<PdfPageGeometry | null>(null);
-  const navigationGenerationRef = useRef(0);
   const generationRef = useRef(0);
   const openGenerationRef = useRef(openGeneration);
   openGenerationRef.current = openGeneration;
-  const pendingOpenRef = useRef<{ generation: number; localGeneration: number } | null>(null);
+  // Reader sessions: the candidate is "opening" in pendingOpenRef until it
+  // commits; the displayed document's session is "ready" in committedSessionRef
+  // until it is replaced, closed or unmounted.
+  const pendingOpenRef = useRef<{ generation: number; localGeneration: number; session: ReaderSession } | null>(null);
+  const committedSessionRef = useRef<ReaderSession | null>(null);
+  // Latest navigation wins, and it ends with the document it navigates.
+  const beginNavigation = useCallback(() => committedSessionRef.current?.operation("navigation") ?? AbortSignal.abort(), []);
   const ensurePageGeometryRef = useRef<(page: number, mode?: ViewMode, fit?: FitMode, width?: number) => Promise<boolean>>(async () => false);
   const closingRef = useRef(false);
   const totalPages = document?.numPages ?? 0;
   pageNumberRef.current = pageNumber;
 
   const selectSearchMatch = useCallback((match: SearchMatch) => {
-    const navigation = ++navigationGenerationRef.current;
+    const navigation = beginNavigation();
     const requestedPdf = documentRef.current;
     void (async () => {
       if (!await ensurePageGeometryRef.current(match.page) ||
-        navigation !== navigationGenerationRef.current || requestedPdf !== documentRef.current) return;
+        navigation.aborted || requestedPdf !== documentRef.current) return;
       const pdf = documentRef.current;
       if (!pdf) return;
       pendingSearchRevealRef.current = { pdf, match, context: true, ready: true };
@@ -197,7 +204,8 @@ export function PdfReader({
     })();
   }, []);
   const reportSearchError = useCallback((message: string) => setError(message), []);
-  const search = usePdfSearch(document, selectSearchMatch, reportSearchError);
+  const currentSession = useCallback(() => committedSessionRef.current, []);
+  const search = usePdfSearch(document, selectSearchMatch, reportSearchError, currentSession);
   const {
     query: searchQuery,
     matches,
@@ -240,7 +248,7 @@ export function PdfReader({
     { ...READER_COMMANDS.find(c => c.id === "document_appearance")!, label: "theme", state: { active: false, text: themeLabel } },
     { ...READER_COMMANDS.find(c => c.id === "fit_to_page_width")!, label: "fit width" },
   ];
-  const pendingBookmarkRef = useRef<{pdf: PdfDocument; navigation: number; position: ReadingPosition} | null>(null);
+  const pendingBookmarkRef = useRef<{pdf: PdfDocument; navigation: AbortSignal; position: ReadingPosition} | null>(null);
   const [bookmarkNotice, setBookmarkNotice] = useState("");
   const [bookmarkSession, setBookmarkSession] = useState<string | null>(null);
   const bookmarkSessionRef = useRef<string | null>(null);
@@ -307,7 +315,7 @@ export function PdfReader({
   const applyBookmark = useCallback(() => {
     const pending = pendingBookmarkRef.current;
     if (!pending) return;
-    if (pending.pdf !== documentRef.current || pending.navigation !== navigationGenerationRef.current) { pendingBookmarkRef.current = null; return; }
+    if (pending.pdf !== documentRef.current || pending.navigation.aborted) { pendingBookmarkRef.current = null; return; }
     const page = pageElementsRef.current[pending.position.page - 1];
     if (viewerRef.current && page && restorePdfBookmark(viewerRef.current, page, pending.position.offset)) {
       pendingBookmarkRef.current = null; setOverlay(null); viewerRef.current.focus();
@@ -431,10 +439,10 @@ export function PdfReader({
   const handlePageChange = useCallback((nextPage: number) => {
     if (pendingSearchRevealRef.current && nextPage !== pendingSearchRevealRef.current.match.page) return;
     if (!Number.isInteger(nextPage) || pageNumberRef.current === nextPage) return;
-    const navigation = ++navigationGenerationRef.current;
+    const navigation = beginNavigation();
     const pdf = documentRef.current;
     void (async () => {
-      if (!await ensurePageGeometryRef.current(nextPage) || navigation !== navigationGenerationRef.current || pdf !== documentRef.current) return;
+      if (!await ensurePageGeometryRef.current(nextPage) || navigation.aborted || pdf !== documentRef.current) return;
       const viewer = viewerRef.current;
       const page = pageElementsRef.current[nextPage - 1];
       if (viewer && page) {
@@ -585,6 +593,10 @@ export function PdfReader({
   }, []);
 
   useEffect(() => () => {
+    pendingOpenRef.current?.session.transition("dispose");
+    // Unmount drains nothing here: position flushing stays with useReadingPosition.
+    if (committedSessionRef.current) void closeWithin(committedSessionRef.current, () => {});
+    committedSessionRef.current = null;
     generationRef.current += 1;
     geometryRef.current?.cancel();
     geometryRef.current = null;
@@ -593,22 +605,33 @@ export function PdfReader({
     pendingOpenRef.current = null;
     for (const task of ownedTasksRef.current) void releaseTask(task);
   }, [releaseTask]);
-  useEffect(() => {
+  /** Ends the pending open without touching the committed document. */
+  const cancelPendingOpen = useCallback((event: Extract<SessionEvent, "supersede" | "close">) => {
     const pending = pendingOpenRef.current;
-    if (!pending || pending.generation === openGeneration) return;
+    if (!pending) return;
+    if (pending.session.state === "opening") pending.session.transition(event);
     generationRef.current += 1;
     pendingOpenRef.current = null;
     if (loadingTaskRef.current !== committedTaskRef.current) void releaseTask(loadingTaskRef.current);
     loadingTaskRef.current = committedTaskRef.current;
     setLoading(false);
-  }, [openGeneration, releaseTask]);
+  }, [releaseTask]);
+  useEffect(() => {
+    const pending = pendingOpenRef.current;
+    if (!pending || pending.generation === openGeneration) return;
+    cancelPendingOpen("supersede");
+  }, [openGeneration, cancelPendingOpen]);
   const openPdfSource = useCallback(async (request: PdfReaderOpenRequest) => {
     if (request.generation !== openGenerationRef.current) return;
     const { source } = request;
     const generation = ++generationRef.current;
+    const session = createReaderSession();
+    session.transition("open");
+    const superseded = pendingOpenRef.current?.session;
+    if (superseded?.state === "opening") superseded.transition("supersede");
     const isCurrent = () => generation === generationRef.current
-      && request.generation === openGenerationRef.current;
-    pendingOpenRef.current = { generation: request.generation, localGeneration: generation };
+      && request.generation === openGenerationRef.current && !session.signal.aborted;
+    pendingOpenRef.current = { generation: request.generation, localGeneration: generation, session };
     search.cancelSearch();
     const previousTask = committedTaskRef.current;
     if (loadingTaskRef.current !== previousTask) void releaseTask(loadingTaskRef.current);
@@ -618,6 +641,7 @@ export function PdfReader({
     let replacementTask: PdfLoadingTask | null = null;
     let previousBookmarkSession: string | null = null;
     let committedPdf: PdfDocument | null = null;
+    let failed = false;
     const takeTask = (task: PdfLoadingTask) => {
       replacementTask = task;
       ownedTasksRef.current.add(task);
@@ -681,6 +705,12 @@ export function PdfReader({
       geometryRef.current = geometry;
       loadingTaskRef.current = task;
       committedTaskRef.current = task;
+      // Hand-off: the replacement commits, then the previous document's session
+      // closes (its position was flushed above).
+      session.transition("commit");
+      const retiring = committedSessionRef.current;
+      committedSessionRef.current = session;
+      if (retiring) void closeWithin(retiring, () => {});
       committedAcquisitionRef.current = request.generation;
       committedPdf = pdf;
       queueRestoration(source.path ? { page: restoredPage, offset: restoredOffset } : null);
@@ -706,6 +736,7 @@ export function PdfReader({
       } else {
         await releaseTask(replacementTask);
         if (isCurrent()) {
+          failed = true;
           loadingTaskRef.current = previousTask;
           setError(`Could not open "${source.name}": ${pdfErrorMessage(cause)}`);
         }
@@ -716,6 +747,8 @@ export function PdfReader({
         if (pendingOpenRef.current?.localGeneration === generation) pendingOpenRef.current = null;
         setLoading(false);
       }
+      // An open that ends without committing failed, or was abandoned as stale.
+      if (session.state === "opening") session.transition(failed ? "fail" : "supersede");
     }
   }, [onDocumentChange, queueRestoration, releaseTask, search.cancelSearch, search.clear, flushPositionSave, retireBookmarkSession]);
 
@@ -736,6 +769,9 @@ export function PdfReader({
   }, [focusReader, initialSource, onInitialSourceConsumed, openPdfSource]);
 
   const closeDocument = useCallback(async () => {
+    // R2: closing while a replacement loads cancels only that load; the
+    // committed document stays open.
+    if (pendingOpenRef.current?.session.state === "opening") { cancelPendingOpen("close"); return; }
     if (loading || closingRef.current) return;
     closingRef.current = true;
     const generation = generationRef.current;
@@ -747,6 +783,11 @@ export function PdfReader({
       if (!isCurrent()) return;
       const retiredBookmarkSession = bookmarkSessionRef.current;
       bookmarkSessionRef.current = null; setBookmarkSession(null);
+      // The final save succeeded, so the session can close now; a failed or
+      // timed-out save returns above and keeps the document and its session.
+      const closing = committedSessionRef.current;
+      committedSessionRef.current = null;
+      if (closing) void closeWithin(closing, () => {});
       generationRef.current += 1;
       geometryRef.current?.cancel();
       geometryRef.current = null;
@@ -785,17 +826,17 @@ export function PdfReader({
       closingRef.current = false;
       if (isCurrent()) setLoading(false);
     }
-  }, [loading, onDocumentChange, queueRestoration, releaseTask, search.cancelSearch, search.clear, flushPositionSave, retireBookmarkSession]);
+  }, [loading, cancelPendingOpen, onDocumentChange, queueRestoration, releaseTask, search.cancelSearch, search.clear, flushPositionSave, retireBookmarkSession]);
 
   const goToPage = useCallback((page: number) => {
     cancelSearchReveal();
     if (!totalPages || !Number.isInteger(page)) return;
     const nextPage = Math.max(1, Math.min(totalPages, page));
     if (pageNumberRef.current === nextPage && pdfViewerRef.current?.currentPageNumber === nextPage) return;
-    const navigation = ++navigationGenerationRef.current;
+    const navigation = beginNavigation();
     const pdf = documentRef.current;
     void (async () => {
-      if (!await ensurePageGeometry(nextPage) || navigation !== navigationGenerationRef.current || pdf !== documentRef.current) return;
+      if (!await ensurePageGeometry(nextPage) || navigation.aborted || pdf !== documentRef.current) return;
       if (pageNumberRef.current !== nextPage) {
         pageNumberRef.current = nextPage;
         setPageNumber(nextPage);
@@ -1147,10 +1188,10 @@ export function PdfReader({
 
 
   const restoreFitWidth = useCallback(() => {
-    const navigation = ++navigationGenerationRef.current;
+    const navigation = beginNavigation();
     const currentPage = pageNumberRef.current;
     void (async () => {
-      if (!await ensurePageGeometry(currentPage, viewMode, "fit-width") || navigation !== navigationGenerationRef.current) return;
+      if (!await ensurePageGeometry(currentPage, viewMode, "fit-width") || navigation.aborted) return;
       captureScrollAnchor();
       setZoomState({ mode: "fit-width" });
     })();
@@ -1162,10 +1203,10 @@ export function PdfReader({
       : nextMode === "spread" && current.mode === "fit-page" ? "fit-spread"
         : nextMode === "single" && current.mode === "fit-spread" ? "fit-page"
         : current.mode;
-    const navigation = ++navigationGenerationRef.current;
+    const navigation = beginNavigation();
     const currentPage = pageNumberRef.current;
     void (async () => {
-      if (!await ensurePageGeometry(currentPage, nextMode, nextFit) || navigation !== navigationGenerationRef.current) return;
+      if (!await ensurePageGeometry(currentPage, nextMode, nextFit) || navigation.aborted) return;
       captureScrollAnchor();
       setViewMode(nextMode);
       setZoomState((value) => value.mode === "manual"
@@ -1295,10 +1336,10 @@ export function PdfReader({
       if (!command.value) { bookmarks.setFeedback("Bookmark location unavailable; record retained"); return; }
       const position = JSON.parse(command.value) as ReadingPosition;
       const pdf = documentRef.current;
-      const navigation = ++navigationGenerationRef.current;
+      const navigation = beginNavigation();
       cancelSearchReveal(); scrollAnchorRef.current = null; zoomAnchorRef.current = null;
       void (async () => {
-        if (!await ensurePageGeometry(position.page) || navigation !== navigationGenerationRef.current || pdf !== documentRef.current) return;
+        if (!await ensurePageGeometry(position.page) || navigation.aborted || pdf !== documentRef.current) return;
         pageNumberRef.current = position.page; setPageNumber(position.page);
         if (pdfViewerRef.current) pdfViewerRef.current.currentPageNumber = position.page;
         pendingBookmarkRef.current = { pdf: pdf!, navigation, position };

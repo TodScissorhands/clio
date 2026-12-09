@@ -188,6 +188,34 @@ async function run() {
   await open("/canonical/B.pdf");
   check(status().includes("Page 3 /"), "StrictMode remount lost durable restoration");
   evidence.unmount = "stale error suppressed; StrictMode remount restored B";
+
+  // R2: Ctrl+W while a replacement is loading cancels only that load; the
+  // current document stays open where it was.
+  const load = window.__positionLoad;
+  const loadGate = Promise.withResolvers<ReadingPosition | null>();
+  let loadHeld = false;
+  window.__positionLoad = async path => {
+    if (path !== "/canonical/cancelled.pdf") return load(path);
+    loadHeld = true;
+    return loadGate.promise;
+  };
+  const commits = window.__positionCommits;
+  try {
+    const replacing = window.__positionApp.open({ kind: "pdf", bytes: pdf.slice(), name: "cancelled.pdf", path: "/canonical/cancelled.pdf" });
+    await until(() => loadHeld, "replacement load not pending");
+    check(document.querySelector(".loading-indicator"), "replacement is not loading");
+    document.querySelector<HTMLElement>(".document-viewport")!.focus();
+    const target = document.activeElement ?? document.body;
+    target.dispatchEvent(new KeyboardEvent("keydown", { key: "w", ctrlKey: true, bubbles: true, cancelable: true }));
+    target.dispatchEvent(new KeyboardEvent("keyup", { key: "w", ctrlKey: true, bubbles: true }));
+    await sleep(50);
+    loadGate.resolve(null);
+    await replacing; await sleep(300);
+  } finally { window.__positionLoad = load; loadGate.resolve(null); }
+  check(title() === "B.pdf — Clio" && window.__positionCommits === commits,
+    `Ctrl+W while loading did not cancel the load: "${title()}", ${window.__positionCommits - commits} document change(s)`);
+  check(status().includes("Page 3 /") && !document.querySelector(".loading-indicator"), `Ctrl+W while loading lost the current document: ${status()}`);
+  evidence.closeWhileLoading = "load cancelled; B kept at page 3";
 }
 let root = createRoot(document.getElementById("root")!);
 root.render(<StrictMode><App /></StrictMode>);
