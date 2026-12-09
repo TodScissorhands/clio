@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 // Pure-logic tests for the motion lab stage (dev only): config persistence, the video
 // capability gate, the image loop source and animated-image inspection. No canvas, no WebKit.
 import { DEFAULTS, configQuery, crossfadeMs, loadLabConfig, persistableConfig, storedLookup } from "../src/ambient/lab/config";
-import { checkVideoSource, probeVideoPlatform, videoMimeFor } from "../src/ambient/sources/mediaSupport";
+import { checkMediaElements, checkVideoSource, codecOf, MEDIA_ELEMENT_NAMES, probeVideoPlatform, videoMimeFor } from "../src/ambient/sources/mediaSupport";
 import { createVideoLoopSource } from "../src/ambient/sources/videoLoop";
 import { createImageLoopSource, fitRect } from "../src/ambient/sources/imageLoop";
 import { ANIMATION_CAP, checkAnimationCap, inspectAnimation } from "../src/ambient/sources/animationInfo";
@@ -44,6 +44,8 @@ describe("lab config persistence", () => {
 describe("video capability gate", () => {
   const none = () => "";
   const vp9Only = (t: string) => (t.startsWith("video/webm") ? "maybe" : "");
+  // A host with every element the gate looks for.
+  const full = MEDIA_ELEMENT_NAMES;
   test("types from names, URLs and MIME strings", () => {
     expect(videoMimeFor("loop.MP4")).toBe("video/mp4");
     expect(videoMimeFor("http://x/a/b.webm?v=1#t")).toBe("video/webm");
@@ -52,22 +54,22 @@ describe("video capability gate", () => {
     expect(videoMimeFor("notes.txt")).toBeNull();
   });
   test("platform probe: unavailable when every answer is empty, and a throwing canPlayType counts as no", () => {
-    expect(probeVideoPlatform(none).available).toBe(false);
-    expect(probeVideoPlatform(() => { throw new Error("x"); }).available).toBe(false);
-    expect(probeVideoPlatform(vp9Only).available).toBe(true);
+    expect(probeVideoPlatform(none, full).available).toBe(false);
+    expect(probeVideoPlatform(() => { throw new Error("x"); }, full).available).toBe(false);
+    expect(probeVideoPlatform(vp9Only, full).available).toBe(true);
   });
   test("per-source decision", () => {
-    expect(checkVideoSource(none, "a.mp4").ok).toBe(false);
-    expect(checkVideoSource(vp9Only, "a.mp4").ok).toBe(false);
-    expect(checkVideoSource(vp9Only, "a.webm")).toMatchObject({ ok: true, mime: "video/webm", answer: "maybe" });
-    expect(checkVideoSource(vp9Only, "a.bin").ok).toBe(false);
+    expect(checkVideoSource(none, "a.mp4", full).ok).toBe(false);
+    expect(checkVideoSource(vp9Only, "a.mp4", full).ok).toBe(false);
+    expect(checkVideoSource(vp9Only, "a.webm", full)).toMatchObject({ ok: true, mime: "video/webm", answer: "maybe" });
+    expect(checkVideoSource(vp9Only, "a.bin", full).ok).toBe(false);
   });
   test("a refused source is never assigned to the element", () => {
     const assigned: string[] = [];
-    const v = { paused: true, playbackRate: 1, defaultPlaybackRate: 1, loop: false, muted: false, style: { filter: "", objectFit: "" },
+    const v = { paused: true, playbackRate: 1, defaultPlaybackRate: 1, loop: false, muted: false, currentTime: 0, addEventListener() {}, removeEventListener() {}, style: { filter: "", objectFit: "" },
       _src: "", get src() { return this._src; }, set src(x: string) { assigned.push(x); this._src = x; },
       canPlayType: vp9Only, play() { v.paused = false; }, pause() { v.paused = true; }, load() {}, removeAttribute() { v._src = ""; } };
-    const s = createVideoLoopSource(v, { style: { opacity: "" } });
+    const s = createVideoLoopSource(v, { style: { opacity: "" } }, {}, full);
     s.setRunning(true);
     expect(s.setSource("http://x/a.mp4")).toBe(false);
     expect(s.getState().refused).toContain("video/mp4");
@@ -75,6 +77,43 @@ describe("video capability gate", () => {
     expect(v.paused).toBe(true);
     expect(s.setSource("http://x/b.mp4", "video/webm")).toBe(true); // a file's own type wins over its name
     expect(assigned).toEqual(["http://x/b.mp4"]);
+  });
+  test("host elements: demuxer, audio sink and a decoder are all required", () => {
+    const fedora = ["qtdemux", "matroskademux", "autoaudiosink", "avdec_h264", "vp9dec"]; // no AV1 decoder
+    expect(checkMediaElements(fedora, "video/mp4", "h264")).toEqual({ ok: true, missing: [] });
+    expect(checkMediaElements(fedora, "video/mp4", "av1").missing[0]).toContain("av1 decoder");
+    expect(checkMediaElements(fedora, "video/mp4", null).ok).toBe(true); // codec unknown: any decoder
+    expect(checkMediaElements(["qtdemux", "avdec_h264"], "video/mp4", "h264").missing).toEqual(["audio sink (autoaudiosink)"]);
+    expect(checkMediaElements(["autoaudiosink", "avdec_h264"], "video/webm", null).missing[0]).toContain("matroskademux");
+    expect(checkMediaElements(null, "video/mp4", "h264")).toEqual({ ok: false, missing: ["no GStreamer element report from the host"] });
+    expect(checkMediaElements([], "video/x-unknown", null).missing[0]).toBe("demuxer for video/x-unknown");
+  });
+  test("codec from a type's codecs parameter; file names carry none", () => {
+    expect(codecOf('video/mp4; codecs="avc1.640028"')).toBe("h264");
+    expect(codecOf('video/webm; codecs="vp9"')).toBe("vp9");
+    expect(codecOf('video/mp4; codecs="vp09.00.40.08"')).toBe("vp9");
+    expect(codecOf('video/mp4; codecs="av01.0.08M.08"')).toBe("av1");
+    expect(codecOf("loop.mp4")).toBeNull();
+  });
+  test("the platform is offered only with WebKit support and host elements together", () => {
+    const yes = () => "maybe";
+    // The crash case: WebKit would answer, but the audio sink is missing.
+    expect(probeVideoPlatform(yes, ["qtdemux", "matroskademux", "avdec_h264", "vp9dec"]).available).toBe(false);
+    expect(probeVideoPlatform(yes, null).available).toBe(false);
+    const p = probeVideoPlatform(yes, ["qtdemux", "autoaudiosink", "avdec_h264"]);
+    expect(p.available).toBe(true);
+    expect(p.missing['video/mp4; codecs="avc1.640028"']).toEqual([]);
+    expect(p.missing['video/webm; codecs="vp9"'].length).toBe(2); // no matroskademux, no VP9 decoder
+  });
+  test("a video source without a host report never attaches", () => {
+    const assigned: string[] = [];
+    const v = { paused: true, playbackRate: 1, defaultPlaybackRate: 1, loop: false, muted: false, currentTime: 0, addEventListener() {}, removeEventListener() {}, style: { filter: "", objectFit: "" },
+      _src: "", get src() { return this._src; }, set src(x: string) { assigned.push(x); this._src = x; },
+      canPlayType: () => "probably", play() {}, pause() {}, load() {}, removeAttribute() {} };
+    const s = createVideoLoopSource(v, { style: { opacity: "" } });
+    expect(s.setSource("http://x/a.mp4")).toBe(false);
+    expect(s.getState().refused).toContain("no GStreamer element report");
+    expect(assigned).toEqual([]);
   });
 });
 

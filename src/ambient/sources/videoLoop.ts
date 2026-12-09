@@ -5,11 +5,22 @@
  * pauses the video itself, not just the canvas.
  *
  * No input handlers, no audio (always muted), no controls, no remote playback.
+ *
+ * Looping: WebM/Matroska uses the element's `loop` attribute, which loops at full length in
+ * WebKitGTK 2.54.4. MP4/H.264 with `loop` wrapped early there (about 7.2–7.7 s into a 10 s
+ * clip, after the first loop), so other containers loop in script instead: seek to 0 on
+ * `ended` and play again while running.
  */
 
-import { checkVideoSource } from "./mediaSupport";
+import { checkVideoSource, type MediaElementReport } from "./mediaSupport";
 
 export type VideoFit = "cover" | "contain";
+export type LoopMode = "attribute" | "script";
+
+/** WebM/Matroska loop natively; every other container loops in script. */
+export function loopModeFor(mime: string | null): LoopMode {
+  return mime === "video/webm" || mime === "video/x-matroska" ? "attribute" : "script";
+}
 
 export interface VideoLoopOptions {
   /** 0 = untouched, 1 = fully covered by the app background. */
@@ -29,6 +40,9 @@ export interface VideoLike {
   loop: boolean;
   muted: boolean;
   src: string;
+  currentTime: number;
+  addEventListener(type: "ended", listener: () => void): void;
+  removeEventListener(type: "ended", listener: () => void): void;
   play(): Promise<void> | void;
   pause(): void;
   load(): void;
@@ -45,6 +59,9 @@ export interface VideoLoopState {
   lastError: string | null;
   /** Why the last source was not attached (capability gate), or null. */
   refused: string | null;
+  loopMode: LoopMode;
+  /** Times the script loop restarted playback. */
+  scriptLoops: number;
   disposed: boolean;
 }
 
@@ -83,6 +100,8 @@ export function createVideoLoopSource(
   video: VideoLike,
   dimmer: { style: { opacity: string } },
   initial: Partial<VideoLoopOptions> = {},
+  /** Host-reported GStreamer elements; without a report no source is ever attached. */
+  elements: MediaElementReport = null,
 ): VideoLoopSource {
   let options = normalizeVideoOptions(initial);
   let wantPlaying = false;
@@ -92,9 +111,19 @@ export function createVideoLoopSource(
   let lastError: string | null = null;
   let refused: string | null = null;
   let generation = 0;
+  let loopMode: LoopMode = "attribute";
+  let scriptLoops = 0;
 
   video.muted = true;
   video.loop = true;
+
+  const onEnded = () => {
+    if (disposed || loopMode !== "script") return;
+    scriptLoops++;
+    video.currentTime = 0;
+    reconcile(); // plays again only while running; otherwise waits at the start
+  };
+  video.addEventListener("ended", onEnded);
 
   function apply() {
     video.defaultPlaybackRate = options.speed;
@@ -147,19 +176,22 @@ export function createVideoLoopSource(
       lastError = null;
       refused = null;
       if (!video.paused) { pauseRequests++; video.pause(); }
-      const decision = src ? checkVideoSource((type) => video.canPlayType(type), typeHint || src) : null;
+      const decision = src ? checkVideoSource((type) => video.canPlayType(type), typeHint || src, elements) : null;
       if (decision && !decision.ok) refused = decision.reason;
+      loopMode = loopModeFor(decision?.mime ?? null);
+      video.loop = loopMode === "attribute";
       if (src && decision?.ok) video.src = src;
       else if (video.src) { video.removeAttribute("src"); video.load(); }
       apply(); // a new load resets playbackRate to defaultPlaybackRate
       reconcile();
       return refused === null;
     },
-    getState: () => ({ src: video.src, wantPlaying, playRequests, pauseRequests, lastError, refused, disposed }),
+    getState: () => ({ src: video.src, wantPlaying, playRequests, pauseRequests, lastError, refused, loopMode, scriptLoops, disposed }),
     dispose() {
       if (disposed) return;
       disposed = true;
       generation++;
+      video.removeEventListener("ended", onEnded);
       if (!video.paused) { pauseRequests++; video.pause(); }
       if (video.src) {
         video.removeAttribute("src");

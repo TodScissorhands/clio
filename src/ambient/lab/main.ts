@@ -15,7 +15,7 @@ import { createTopographyEngine } from "../engines/topography";
 import type { AmbientEngine } from "../engines/types";
 import { ANIMATION_CAP, checkAnimationCap, inspectAnimation, type AnimationInfo } from "../sources/animationInfo";
 import { createImageLoopSource } from "../sources/imageLoop";
-import { checkVideoSource, probeVideoPlatform } from "../sources/mediaSupport";
+import { checkVideoSource, probeVideoPlatform, type MediaElementReport } from "../sources/mediaSupport";
 import { createVideoLoopSource, type VideoLoopSource } from "../sources/videoLoop";
 import { configQuery, crossfadeMs, loadLabConfig, persistableConfig, STORAGE_KEY, type LabConfig, type SourceId } from "./config";
 import { FrameCostRecorder, measureInk } from "./metrics";
@@ -26,6 +26,8 @@ const GENERATOR_KEYS: readonly (keyof LabConfig)[] = ["engine", "appearance", "s
 const MEDIA_SCHEDULER_HZ = 1;
 /** Visible pauses dissolve into the still; hidden or reduced-motion pauses are instant. */
 const PAUSE_FADE_MS = 1000;
+/** Lab cost note for video (WebKitGTK 2.54.4, software decode, 1440×800, measured in the lab). */
+const VIDEO_COST_NOTE = "Video is opt-in. 1080p decodes in software: ~39% of a core for VP9, ~54% for H.264 (dense generator ~4%). Prefer WebM/VP9: MP4 loops in script.";
 /** Lab cost note for animated images (WebKitGTK, software decode, measured in the lab). */
 const ANIMATION_COST_NOTE = `animated images decode every frame in software: ~44% of a core for 1080p at 12 fps; capped at ${ANIMATION_CAP.maxLongSide}×${ANIMATION_CAP.maxShortSide}, ${ANIMATION_CAP.maxFps} fps`;
 
@@ -119,13 +121,34 @@ const videoNote = document.getElementById("video-note") as HTMLElement;
 const ctx = canvas.getContext("2d", { alpha: false });
 if (!ctx) throw new Error("2D canvas unavailable");
 
-// Capability gate: decided once from canPlayType, before any media source exists.
-const videoPlatform = probeVideoPlatform((type) => videoElement.canPlayType(type));
+/**
+ * GStreamer elements present on the host. A page cannot read the registry, so the host
+ * provides it (the lab harness queries the real registry; in the app this would come from the
+ * native side). Read as unknown: anything but an array of strings counts as no report.
+ */
+function hostElementReport(): MediaElementReport {
+  const raw: unknown = (window as unknown as { __clioMediaElements?: unknown }).__clioMediaElements;
+  return Array.isArray(raw) && raw.every((x) => typeof x === "string") ? raw : null;
+}
+const mediaElements = hostElementReport();
+
+// Capability gate: decided once, before any media source exists.
+const videoPlatform = probeVideoPlatform((type) => videoElement.canPlayType(type), mediaElements);
 const videoOption = panel.querySelector<HTMLOptionElement>('select[name="source"] option[value="video"]');
 if (!videoPlatform.available) {
   if (videoOption) { videoOption.disabled = true; videoOption.textContent = "video loop (unavailable)"; }
   videoNote.hidden = false;
-  videoNote.textContent = "Video is unavailable: this WebKit reports no playable video type (GStreamer demuxer/decoder plugins missing). No video source is attached.";
+  const why = mediaElements === null
+    ? "the host reported no GStreamer elements"
+    : Object.values(videoPlatform.answers).every((a) => a === "") ? "this WebKit reports no playable video type" : `missing: ${[...new Set(Object.values(videoPlatform.missing).flat())].join("; ")}`;
+  videoNote.textContent = `Video is unavailable (${why}). No video source is attached.`;
+}
+
+/** The video note: why video is unavailable, or its cost while it is the chosen source. */
+function syncVideoNote() {
+  if (!videoPlatform.available) return;
+  videoNote.hidden = config.source !== "video";
+  videoNote.textContent = VIDEO_COST_NOTE;
 }
 
 let stageNote = "";
@@ -276,7 +299,7 @@ async function applyMedia(slot: Slot) {
     imageNote = resolved && !decision.animate ? `shown as a still: ${decision.reason} (${ANIMATION_COST_NOTE})` : "";
     imageSource.setSource(resolved?.url ?? "", { animate: decision.animate });
   } else if (resolved) {
-    videoSource ??= createVideoLoopSource(videoElement, layers.video.querySelector(".dimmer") as HTMLElement);
+    videoSource ??= createVideoLoopSource(videoElement, layers.video.querySelector(".dimmer") as HTMLElement, {}, mediaElements);
     videoSource.setOptions({ dim: config.dim, speed: config.speed, blurPx: config.vblur, fit: config.fit });
     if (!videoSource.setSource(resolved.url, resolved.type)) stageNote = `video not attached: ${videoSource.getState().refused}`;
   } else if (videoSource) {
@@ -370,6 +393,7 @@ function syncControls() {
   }
   panel.dataset.engine = config.engine;
   panel.dataset.source = config.source;
+  syncVideoNote();
 }
 
 function setConfig(patch: Partial<LabConfig>) {
@@ -407,7 +431,7 @@ panel.addEventListener("change", (event) => {
 async function pickFile(slot: Slot, file: File | undefined) {
   if (!file) return;
   if (slot === "video") {
-    const decision = checkVideoSource((type) => videoElement.canPlayType(type), file.type || file.name);
+    const decision = checkVideoSource((type) => videoElement.canPlayType(type), file.type || file.name, mediaElements);
     if (!decision.ok) { stageNote = `video not attached: ${decision.reason}`; renderReadout(); return; }
   }
   const stored = await putLocalFile(slot, file);
@@ -445,6 +469,7 @@ window.addEventListener("resize", () => {
   stop: () => scheduler.stop(),
   getVideo: () => (videoSource ? { ...videoSource.getState(), ...videoStats() } : null),
   canPlay: (types: string[]) => Object.fromEntries(types.map((t) => [t, videoElement.canPlayType(t)])),
+  mediaElements: () => mediaElements,
   getImage: () => ({ ...imageSource.getState(), imgDisplay: imageElement.style.display, frozenDisplay: frozenCanvas.style.display, info: imageInfo, note: imageNote }),
   getStage: () => ({
     source: config.source, shown: shownSource, note: stageNote, videoPlatform, fadeMs: crossfadeMs(config, scheduler.getState().reducedMotion),

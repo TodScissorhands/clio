@@ -1,8 +1,9 @@
 /**
  * Media capability gate. WebKitGTK aborts the whole web process when a media source is
  * attached and required GStreamer elements are missing (observed with WebKitGTK 2.54.2 and
- * no gst-plugins-good). So no source is ever attached unless the engine says it can play
- * that type: support is decided from canPlayType alone, before `src` is set.
+ * no gst-plugins-good: "autoaudiosink not found"). So no source is ever attached unless
+ * WebKit accepts the type (canPlayType) and the host reports the elements that playback
+ * needs (demuxer, decoder, audio sink). Both are decided before `src` is set.
  */
 
 export type CanPlayType = (type: string) => string;
@@ -47,15 +48,83 @@ function ask(canPlayType: CanPlayType, type: string): string {
   }
 }
 
+/**
+ * GStreamer element names present on the host, as the host reports them (the page cannot
+ * read the GStreamer registry). null means no report: video is then never offered, because
+ * WebKitGTK aborts the web process when a required element (seen: autoaudiosink) is missing.
+ */
+export type MediaElementReport = readonly string[] | null;
+
+type Codec = "h264" | "vp9" | "av1";
+
+const DEMUXERS: Record<string, readonly string[]> = {
+  "video/mp4": ["qtdemux"],
+  "video/quicktime": ["qtdemux"],
+  "video/webm": ["matroskademux"],
+  "video/x-matroska": ["matroskademux"],
+  "video/ogg": ["oggdemux"],
+  "video/mp2t": ["tsdemux"],
+};
+const DECODERS: Record<Codec, readonly string[]> = {
+  h264: ["avdec_h264", "openh264dec", "vah264dec", "vaapih264dec", "nvh264dec", "vulkanh264dec"],
+  vp9: ["vp9dec", "avdec_vp9", "vavp9dec", "vaapivp9dec", "nvvp9dec", "vulkanvp9dec"],
+  av1: ["dav1ddec", "av1dec", "avdec_av1", "vaav1dec", "nvav1dec"],
+};
+/** WebKitGTK's media player requires this sink even for muted video. */
+const AUDIO_SINKS: readonly string[] = ["autoaudiosink"];
+
+/** Every element name the gate may ask about: what a host should look up. */
+export const MEDIA_ELEMENT_NAMES: readonly string[] = [...new Set([...Object.values(DEMUXERS).flat(), ...Object.values(DECODERS).flat(), ...AUDIO_SINKS])].sort();
+
+/** Codec named by a type's codecs parameter, if any (file names carry no codec). */
+export function codecOf(type: string): Codec | null {
+  const codecs = /codecs\s*=\s*"?([^";]+)/i.exec(type)?.[1]?.toLowerCase() ?? "";
+  if (/\bavc[13]/.test(codecs)) return "h264";
+  if (/\bvp0?9/.test(codecs)) return "vp9";
+  if (/\bav01/.test(codecs)) return "av1";
+  return null;
+}
+
+export interface ElementDecision {
+  ok: boolean;
+  missing: string[];
+}
+
+/**
+ * Required: the container's demuxer, the audio sink, and a decoder (for the named codec, or
+ * any video decoder when the codec is unknown).
+ */
+export function checkMediaElements(report: MediaElementReport, mime: string, codec: Codec | null = null): ElementDecision {
+  if (!report) return { ok: false, missing: ["no GStreamer element report from the host"] };
+  const has = (names: readonly string[]) => names.some((name) => report.includes(name));
+  const missing: string[] = [];
+  const demuxers = DEMUXERS[mime];
+  if (!demuxers || !has(demuxers)) missing.push(`demuxer for ${mime}${demuxers ? ` (${demuxers.join(" or ")})` : ""}`);
+  if (!has(AUDIO_SINKS)) missing.push(`audio sink (${AUDIO_SINKS.join(" or ")})`);
+  const decoders = codec ? DECODERS[codec] : Object.values(DECODERS).flat();
+  if (!has(decoders)) missing.push(codec ? `${codec} decoder (${decoders.join(", ")})` : "any video decoder");
+  return { ok: missing.length === 0, missing };
+}
+
 export interface VideoPlatformSupport {
   available: boolean;
   answers: Record<string, string>;
+  /** Per probe type: elements missing on the host (empty when present). */
+  missing: Record<string, string[]>;
 }
 
-export function probeVideoPlatform(canPlayType: CanPlayType): VideoPlatformSupport {
+/** Video is offered only when WebKit accepts a type and the host has its elements. */
+export function probeVideoPlatform(canPlayType: CanPlayType, elements: MediaElementReport): VideoPlatformSupport {
   const answers: Record<string, string> = {};
-  for (const type of VIDEO_PROBE_TYPES) answers[type] = ask(canPlayType, type);
-  return { available: Object.values(answers).some(supportedAnswer), answers };
+  const missing: Record<string, string[]> = {};
+  let available = false;
+  for (const type of VIDEO_PROBE_TYPES) {
+    answers[type] = ask(canPlayType, type);
+    const check = checkMediaElements(elements, type.split(";")[0].trim(), codecOf(type));
+    missing[type] = check.missing;
+    if (supportedAnswer(answers[type]) && check.ok) available = true;
+  }
+  return { available, answers, missing };
 }
 
 export interface VideoSupportDecision {
@@ -65,12 +134,12 @@ export interface VideoSupportDecision {
   reason: string;
 }
 
-/** Decide before attaching: unknown types and empty answers are refused. */
-export function checkVideoSource(canPlayType: CanPlayType, nameOrType: string): VideoSupportDecision {
+/** Decide before attaching: unknown types, empty answers and missing host elements are refused. */
+export function checkVideoSource(canPlayType: CanPlayType, nameOrType: string, elements: MediaElementReport): VideoSupportDecision {
   const mime = videoMimeFor(nameOrType);
   if (!mime) return { ok: false, mime, answer: "", reason: "not a recognised video type" };
   const answer = ask(canPlayType, mime);
-  return supportedAnswer(answer)
-    ? { ok: true, mime, answer, reason: "" }
-    : { ok: false, mime, answer, reason: `this WebKit cannot play ${mime} (GStreamer demuxer/decoder plugins missing?)` };
+  if (!supportedAnswer(answer)) return { ok: false, mime, answer, reason: `this WebKit cannot play ${mime}` };
+  const check = checkMediaElements(elements, mime, codecOf(nameOrType));
+  return check.ok ? { ok: true, mime, answer, reason: "" } : { ok: false, mime, answer, reason: `missing on this system: ${check.missing.join("; ")}` };
 }
