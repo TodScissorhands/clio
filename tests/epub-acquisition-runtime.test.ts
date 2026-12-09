@@ -77,7 +77,7 @@ test("real Foliate/WebKit acquisition settles and retires every owned resource",
     expect(result.spine).toBe(3);
     expect(result.cases).toEqual([
       "foliate-single-session", "foliate-invalid-retention", "foliate-stale-success-and-failure",
-      "foliate-close-during-acquisition", "foliate-replacement-retires-search-and-listeners",
+      "foliate-close-during-acquisition-continues", "foliate-replacement-retires-search-and-listeners",
       "foliate-rapid-position-success-and-failure", "foliate-fresh-reopen",
     ]);
     expect(result.errors).toEqual([]);
