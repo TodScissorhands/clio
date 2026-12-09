@@ -11,8 +11,15 @@ import { useDocumentTitle } from "./reader/useDocumentTitle";
 import "./App.css";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { closeWithin, createReaderSession } from "./reader/session";
+import type { ReaderSession } from "./reader/session";
 
 type EpubSource = Extract<ReaderFileSource, { kind: "epub" }>;
+/**
+ * An EPUB candidate or committed EPUB. `lifecycle` is its reader session in the
+ * shell: opening until committed, ready while displayed, closed on retirement.
+ */
+type ActiveEpub = { session: FoliateSession | null; nativeId: string | null; path: string | null; generation: number; lifecycle: ReaderSession };
 type PendingPdfOwnership = {
   generation: number;
   task: PdfLoadingTask;
@@ -21,7 +28,7 @@ type PendingPdfOwnership = {
 
 function App() {
   const [nightMode, setNightMode] = useState(() => window.matchMedia("(prefers-color-scheme: dark)").matches);
-  const [activeEpub, setActiveEpub] = useState<{ session: FoliateSession | null; nativeId: string | null; path: string | null; generation: number } | null>(null);
+  const [activeEpub, setActiveEpub] = useState<ActiveEpub | null>(null);
   const [pendingPdfSource, setPendingPdfSource] = useState<PdfReaderOpenRequest | null>(null);
   const [documentName, setDocumentName] = useState<string | null>(null);
   const [openError, setOpenError] = useState("");
@@ -30,7 +37,8 @@ function App() {
   const openGenerationRef = useRef(0);
   const [openGeneration, setOpenGeneration] = useState(0);
   const pendingPdfOwnershipRef = useRef<PendingPdfOwnership | null>(null);
-  const pendingEpubAbortRef = useRef<AbortController | null>(null);
+  const pendingEpubRef = useRef<ReaderSession | null>(null);
+  const closedEpubWaitersRef = useRef(new Map<string, () => void>());
   const nativeAcquisitionRef = useRef<Promise<number> | null>(null);
   const activeEpubRef = useRef(activeEpub);
   const pdfPositionFlushRef = useRef<(() => Promise<void>) | null>(null);
@@ -48,9 +56,37 @@ function App() {
     if (pending) void pending.task.destroy().catch(() => undefined);
   }, []);
   const cancelPendingEpub = useCallback(() => {
-    const pending = pendingEpubAbortRef.current;
-    pendingEpubAbortRef.current = null;
-    pending?.abort();
+    const pending = pendingEpubRef.current;
+    pendingEpubRef.current = null;
+    pending?.transition("supersede");
+  }, []);
+  /**
+   * R5: a committed native reader drains its pending position saves and closes
+   * itself; closeWithin bounds the wait, then the session is retired anyway.
+   * Candidates have nothing to drain and retire at once.
+   */
+  const retireEpub = useCallback((epub: ActiveEpub | null) => {
+    if (!epub) return;
+    epub.session?.dispose();
+    const id = epub.nativeId;
+    const drain = id ? () => new Promise<void>(resolve => {
+      closedEpubWaitersRef.current.set(id, resolve);
+      invoke<boolean>("retire_epub_session", { sessionId: id, drain: true })
+        .then(draining => { if (!draining) resolve(); }, () => resolve());
+    }) : () => {};
+    void closeWithin(epub.lifecycle, drain).then(() => {
+      if (!id) return;
+      closedEpubWaitersRef.current.delete(id);
+      void invoke("retire_epub_session", { sessionId: id });
+    });
+  }, []);
+  /**
+   * R1: closing the committed document is its own event. It leaves any pending
+   * open (and the native acquisition generation) alone.
+   */
+  const closeCommittedDocument = useCallback(() => {
+    setOpenError("");
+    setDocumentName(null);
   }, []);
   const beginOpenRequest = useCallback(() => {
     const generation = ++openGenerationRef.current;
@@ -72,30 +108,30 @@ function App() {
     openGenerationRef.current += 1;
     cancelPendingPdf();
     cancelPendingEpub();
+    // The shell is going away: nothing can wait for a drain.
+    activeEpubRef.current?.lifecycle.transition("dispose");
     activeEpubRef.current?.session?.dispose();
     const nativeId = activeEpubRef.current?.nativeId;
     if (nativeId) void invoke("retire_epub_session", { sessionId: nativeId });
   }, [cancelPendingPdf, cancelPendingEpub]);
   const openEpub = useCallback(async (source: EpubSource, generation: number) => {
-    const retire = (epub: typeof activeEpub) => {
-      epub?.session?.dispose();
-      if (epub?.nativeId) void invoke("retire_epub_session", { sessionId: epub.nativeId });
-    };
-    const controller = new AbortController();
-    pendingEpubAbortRef.current = controller;
-    let candidate: typeof activeEpub = null;
+    const retire = retireEpub;
+    const lifecycle = createReaderSession();
+    lifecycle.transition("open");
+    pendingEpubRef.current = lifecycle;
+    let candidate: ActiveEpub | null = null;
     try {
-      let epub: NonNullable<typeof activeEpub>;
+      let epub: ActiveEpub;
       if (isTauriRuntime()) {
         if (!source.path) throw new Error("Open EPUB files with Clio's native file picker; pathless content cannot enter the privileged shell.");
         const nativeGeneration = await nativeAcquisitionRef.current;
         if (generation !== openGenerationRef.current) return;
         const id = await invoke<string>("create_epub_session", { canonicalPath: source.path, generation: nativeGeneration });
-        epub = { session: null, nativeId: id, path: source.path, generation };
+        epub = { session: null, nativeId: id, path: source.path, generation, lifecycle };
       } else {
         if (!source.bytes) throw new Error("Missing EPUB bytes");
-        const session = await prepareFoliateSession(new File([source.bytes.slice().buffer], source.name), controller.signal);
-        epub = { session, nativeId: null, path: source.path, generation };
+        const session = await prepareFoliateSession(new File([source.bytes.slice().buffer], source.name), lifecycle.signal);
+        epub = { session, nativeId: null, path: source.path, generation, lifecycle };
       }
       candidate = epub;
       if (generation !== openGenerationRef.current) { retire(epub); return; }
@@ -104,6 +140,7 @@ function App() {
       if (epub.nativeId) await invoke("commit_epub_session", { sessionId: epub.nativeId });
       if (generation !== openGenerationRef.current) { retire(epub); return; }
       setPendingPdfSource(null);
+      lifecycle.transition("commit");
       const previous = activeEpubRef.current;
       activeEpubRef.current = epub;
       setActiveEpub(epub);
@@ -113,9 +150,9 @@ function App() {
       if (candidate && activeEpubRef.current !== candidate) retire(candidate);
       throw error;
     } finally {
-      if (pendingEpubAbortRef.current === controller) pendingEpubAbortRef.current = null;
+      if (pendingEpubRef.current === lifecycle) pendingEpubRef.current = null;
     }
-  }, []);
+  }, [retireEpub]);
   const clearPendingPdfSource = useCallback((request: PdfReaderOpenRequest) => {
     const pending = pendingPdfOwnershipRef.current;
     if (pending?.request === request && pending.task === request.prepared?.task) {
@@ -125,9 +162,9 @@ function App() {
     setPendingPdfSource((current) => current === request ? null : current);
   }, []);
   const handlePdfDocumentChange = useCallback((name: string | null) => {
-    if (name === null) beginOpenRequest();
-    setDocumentName(name);
-  }, [beginOpenRequest]);
+    if (name === null) closeCommittedDocument();
+    else setDocumentName(name);
+  }, [closeCommittedDocument]);
   const openReaderSource = useCallback(async (
     source: ReaderFileSource,
     generation = beginOpenRequest(),
@@ -166,9 +203,7 @@ function App() {
       if (pending?.generation !== generation || pending.task !== prepared.task) return;
       pending.request = request;
       setPendingPdfSource(request);
-      activeEpubRef.current?.session?.dispose();
-      const nativeId = activeEpubRef.current?.nativeId;
-      if (nativeId) void invoke("retire_epub_session", { sessionId: nativeId });
+      retireEpub(activeEpubRef.current);
       activeEpubRef.current = null;
       setActiveEpub(null);
     } catch (cause) {
@@ -176,7 +211,7 @@ function App() {
       if (pendingPdfOwnershipRef.current === ownership) cancelPendingPdf();
       throw cause;
     }
-  }, [beginOpenRequest, cancelPendingPdf, openEpub]);
+  }, [beginOpenRequest, cancelPendingPdf, openEpub, retireEpub]);
   const restoreFocus = useCallback((generation: number) => {
     requestAnimationFrame(() => {
       if (generation === openGenerationRef.current) previousFocusRef.current?.();
@@ -215,16 +250,19 @@ function App() {
     if (!isTauriRuntime()) return;
     const subscriptions = [
       listen<string>("epub-session-closed", ({ payload }) => {
-        if (activeEpubRef.current?.nativeId !== payload) return;
-        beginOpenRequest();
+        closedEpubWaitersRef.current.get(payload)?.();
+        const closed = activeEpubRef.current;
+        if (closed?.nativeId !== payload) return;
+        // The reader closed its own session (it already drained its saves).
+        closed.lifecycle.transition("dispose");
         activeEpubRef.current = null;
         setActiveEpub(null);
-        setDocumentName(null);
+        closeCommittedDocument();
       }),
       listen("epub-request-open", () => openDocument()),
     ];
     return () => { void Promise.all(subscriptions).then(unlisten => unlisten.forEach(stop => stop())); };
-  }, [openDocument]);
+  }, [openDocument, closeCommittedDocument]);
 
   return (
     <main className="clio-app" data-night-mode={nightMode ? "true" : "false"}>
@@ -268,11 +306,11 @@ function App() {
       </div>}
       {activeEpub?.session
         ? <FoliateReader key={activeEpub.generation} prepared={activeEpub.session} canonicalPath={activeEpub.path} onClose={() => {
-            beginOpenRequest();
+            activeEpubRef.current?.lifecycle.transition("dispose");
             activeEpubRef.current?.session?.dispose();
             activeEpubRef.current = null;
             setActiveEpub(null);
-            setDocumentName(null);
+            closeCommittedDocument();
           }} onOpenDocument={openDocument} nightMode={nightMode} onToggleNightMode={toggleNightMode} />
         : <PdfReader
             key={activeEpub?.nativeId ?? "pdf"}

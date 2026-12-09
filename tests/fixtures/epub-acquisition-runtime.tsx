@@ -212,15 +212,21 @@ async function foliateLifecycle(a: Uint8Array, b: Uint8Array, invalid: Uint8Arra
       check(current() === winner && readable("B") && !document.querySelector(".error-banner"), "late A success/failure changed B");
     }
     cases.push("foliate-stale-success-and-failure");
+    // R1: closing the current document leaves a pending open running; the
+    // candidate then commits as the only live session.
     const closing = pendingInit = gate();
     select(a, "closing-a.epub");
     await bounded(closing.entered.promise, "close during preparation");
     await menu("Close document");
+    await until(() => !current() && document.title === "Clio", "close during acquisition did not close the current EPUB");
     closing.release.resolve();
-    await until(() => sessions.every(s => s.closed === 1), "cancelled candidate disposal");
+    await ready("A");
+    await until(() => sessions.filter(s => s.closed === 0).length === 1, "closed EPUB session not disposed");
     await checkpoint();
-    check(!current() && !document.querySelector(".foliate-reader") && document.title === "Clio", "closed acquisition reappeared");
-    cases.push("foliate-close-during-acquisition");
+    check(document.title === "closing-a.epub — Clio" && readable("A"), "close during acquisition cancelled the pending open");
+    cases.push("foliate-close-during-acquisition-continues");
+    await menu("Close document");
+    await until(() => !current() && sessions.every(s => s.closed === 1) && document.title === "Clio", "continued acquisition did not close");
     await open("A"); const searching = await ready("A");
     await searching.goTo(2);
     await until(() => readable("A", 2) && positions.get("/canonical/A.epub")?.cfi === searching.lastLocation?.cfi,

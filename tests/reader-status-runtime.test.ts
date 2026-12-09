@@ -110,12 +110,12 @@ test.skipIf(!probe || probe.exitCode !== 0).each(["complete", "epub-only"] as co
     expect(result.coverage).toEqual(mode === "epub-only" ? [
       "paged-and-page-turns", "nested-fragments-aliases-and-parent-gap", "continuous-scroll-and-layout-switch",
       "six-geometries-and-appearances", "resize-freshness", "empty-toc-and-section-fallback",
-      "cfi-close-reopen", "failed-epub-replacement", "epub-supersession-and-close", "browser-array-buffer-ordering", "literal-filename",
+      "cfi-close-reopen", "failed-epub-replacement", "epub-supersession-and-close-continues", "browser-array-buffer-ordering", "literal-filename",
     ] : [
       "paged-and-page-turns", "nested-fragments-aliases-and-parent-gap", "continuous-scroll-and-layout-switch",
       "six-geometries-and-appearances", "resize-freshness", "empty-toc-and-section-fallback",
       "cfi-close-reopen", "failed-replacements-both-formats", "pdf-status-navigation-and-close",
-      "prepared-pdf-supersession-and-close", "epub-supersession-and-close", "browser-array-buffer-ordering", "literal-filename",
+      "prepared-pdf-supersession-and-close-continues", "epub-supersession-and-close-continues", "browser-array-buffer-ordering", "literal-filename",
     ]);
     console.info("WebKit reader status results:", JSON.stringify(result));
   } finally {
