@@ -16,7 +16,10 @@ type NativeBridge = {
   __nativeClicked: () => string;
   webkit: { messageHandlers: { test: { postMessage: (value: string) => void } } };
 };
-type Case = { id: string; kind: "internal" | "inert"; section: number; target?: string };
+// internal: routed to its target. inert: href stripped by the sanitizer.
+// guarded: href kept but not routed by Foliate, so only Clio's fallback guard stops it.
+// `hit` names the element to position and click when the link has no box (an <area>).
+type Case = { id: string; kind: "internal" | "inert" | "guarded"; section: number; target?: string; hit?: string };
 const w = window as unknown as NativeBridge;
 const cases: string[] = [];
 const errors: string[] = [];
@@ -140,6 +143,8 @@ const CASES: Case[] = [
   { id: "link-footnote", kind: "internal", section: 0, target: "fn1" },
   { id: "link-svg", kind: "internal", section: 2, target: "target3" },
   { id: "link-external", kind: "inert", section: 0 },
+  { id: "link-badfragment", kind: "internal", section: 1, target: "h2" },
+  { id: "link-area", kind: "guarded", section: 0, hit: "map-image" },
 ];
 const routed: string[] = [];
 const observedViews = new WeakSet<FoliateView>();
@@ -149,15 +154,16 @@ async function linkCase(mode: string, test: Case) {
     observedViews.add(view);
     view.addEventListener("link", event => routed.push((event as CustomEvent<{ href: string }>).detail.href));
   }
-  await view.goTo(`EPUB/c1.xhtml#${test.id}`);
+  await view.goTo(`EPUB/c1.xhtml#${test.hit ?? test.id}`);
   await ready();
-  const link = findElement(test.id);
-  check(link && visibleInReader(link), `${mode} ${test.id}: link not visible after setup`);
+  const link = findElement(test.id), hit = findElement(test.hit ?? test.id);
+  check(link && hit && visibleInReader(hit), `${mode} ${test.id}: link not visible after setup`);
+  if (test.kind === "guarded") check(link.getAttribute("href")?.startsWith("#"), `${mode} ${test.id}: sanitizer did not keep the guarded href`);
   if (test.kind === "inert") check(!link.hasAttribute("href") && !link.hasAttributeNS("http://www.w3.org/1999/xlink", "href"),
     `${mode} ${test.id}: external href reached the publication`);
   const before = position(view);
   routed.length = 0;
-  await nativeClick(link);
+  await nativeClick(hit);
   // Wait for the outcome, or for the reader to settle where it is.
   const target = () => test.target ? findElement(test.target) : null;
   const arrived = () => {
@@ -175,7 +181,7 @@ async function linkCase(mode: string, test: Case) {
   if (test.kind === "internal") {
     check(arrived(), `${mode} ${test.id}: the reader did not move to #${test.target} ${detail()}`);
   } else {
-    check(position(view) === before && routed.length === 0, `${mode} ${test.id}: an external link moved the reader ${detail()}`);
+    check(position(view) === before && routed.length === 0, `${mode} ${test.id}: an unrouted link moved the reader ${detail()}`);
   }
   cases.push(`${mode}: ${test.id}`);
 }

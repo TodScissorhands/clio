@@ -28,13 +28,15 @@ try {
   if (window.canary || !doc.getElementById('text') || doc.querySelector('script,base,iframe,object,meta[http-equiv="refresh"]')) throw Error('Active content or redirect survived');
   if (doc.getElementById('internal').getAttribute('href') !== 'chapter2.xhtml#passage') throw Error('Internal link lost');
   if (doc.querySelector('a[href^="javascript:"]')) throw Error('Executable link survived');
-  const links = new DOMParser().parseFromString(sanitizePublication('<html xmlns="http://www.w3.org/1999/xhtml"><head><title>l</title></head><body><svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><a id="svg-internal" xlink:href="c2.xhtml#t"><text>in</text></a><a id="svg-external" xlink:href="https://example.invalid/"><text>out</text></a></svg><a id="malformed" href="c2.xhtml%E0%A4%A#x">bad</a><a id="encoded" href="c%204.xhtml#x">ok</a></body></html>', 'application/xhtml+xml'), 'application/xhtml+xml');
+  const links = new DOMParser().parseFromString(sanitizePublication('<html xmlns="http://www.w3.org/1999/xhtml"><head><title>l</title></head><body><svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><a id="svg-internal" xlink:href="c2.xhtml#t"><text>in</text></a><a id="svg-external" xlink:href="https://example.invalid/"><text>out</text></a></svg><a id="malformed" href="c2.xhtml%E0%A4%A#x">bad</a><a id="encoded" href="c%204.xhtml#x">ok</a><a id="bad-fragment" href="c2.xhtml#%E0%A4">frag</a></body></html>', 'application/xhtml+xml'), 'application/xhtml+xml');
   const xlink = 'http://www.w3.org/1999/xlink';
   const svgInternal = links.getElementById('svg-internal'), svgExternal = links.getElementById('svg-external');
   if (svgInternal.getAttribute('href') !== 'c2.xhtml#t' || svgInternal.hasAttributeNS(xlink, 'href')) throw Error('SVG xlink link not routed through href');
   if (svgExternal.hasAttribute('href') || svgExternal.hasAttributeNS(xlink, 'href')) throw Error('External SVG link survived');
   if (links.getElementById('malformed').hasAttribute('href')) throw Error('Undecodable link survived');
   if (links.getElementById('encoded').getAttribute('href') !== 'c%204.xhtml#x') throw Error('Percent-encoded link lost');
+  // Foliate decodes only the path (getElementById receives the raw fragment), so an undecodable fragment is safe to keep.
+  if (links.getElementById('bad-fragment').getAttribute('href') !== 'c2.xhtml#%E0%A4') throw Error('Link with undecodable fragment lost');
   if (getComputedStyle(doc.body).color !== 'rgb(10, 20, 30)') throw Error('Publisher style lost');
   if (doc.querySelector('meta[name="viewport"]')?.getAttribute('content') !== 'width=800,height=600') throw Error('Fixed-layout viewport lost');
   let rejected = false;

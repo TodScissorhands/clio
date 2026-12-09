@@ -12,8 +12,9 @@ const probe = process.platform === "linux" && process.env.DISPLAY && python
   : null;
 
 // Regression for Issue #5: a real click on an in-book link (cross-chapter, footnote, SVG
-// xlink) moves the reader to its target without blanking it, and neither those nor a
-// stripped external link may navigate a section frame. Paged and continuous layouts.
+// xlink, undecodable fragment) moves the reader to its target without blanking it; a
+// stripped external link and an image-map area that only Clio's fallback guard stops stay
+// inert; no click may navigate a section frame. Paged and continuous layouts.
 // X11/XTEST input only; native Wayland and physical input are not covered.
 test.skipIf(!probe || probe.exitCode !== 0)("native clicks on EPUB links navigate inside the reader and never navigate a frame", async () => {
   if (!Bun.which("xdotool")) throw new Error("xdotool is required for native EPUB link input");
@@ -62,7 +63,7 @@ test.skipIf(!probe || probe.exitCode !== 0)("native clicks on EPUB links navigat
     const result = JSON.parse(stdout);
     expect(result.passed).toBe(true);
     expect(result.cases).toEqual(["paged", "continuous"].flatMap(mode =>
-      ["link-cross", "link-footnote", "link-svg", "link-external"].map(id => `${mode}: ${id}`)));
+      ["link-cross", "link-footnote", "link-svg", "link-external", "link-badfragment", "link-area"].map(id => `${mode}: ${id}`)));
     console.info("WebKit EPUB in-book links results:", JSON.stringify(result));
   } finally {
     child?.kill(); server?.stop(true);
