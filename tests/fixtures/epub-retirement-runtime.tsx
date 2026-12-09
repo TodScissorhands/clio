@@ -175,7 +175,7 @@ const cases: Record<string, () => Promise<unknown>> = {
       switch (command) {
         case "read_epub_session": return bytes.slice(0);
         case "load_epub_session_position": return null;
-        case "ready_epub_session": retire = args.retire as { id: number } | undefined; ready = true; return null;
+        case "ready_epub_session": retire = args.lifecycle as { id: number } | undefined; ready = true; return null;
         case "save_epub_session_position": { const save = Promise.withResolvers<void>(); saves.push(save); return save.promise; }
         case "epub_bookmarks": return { records: [], changed: false };
         default: return null;
@@ -189,7 +189,7 @@ const cases: Record<string, () => Promise<unknown>> = {
     document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "PageDown", bubbles: true, cancelable: true }));
     document.body.dispatchEvent(new KeyboardEvent("keyup", { key: "PageDown", bubbles: true }));
     await until(() => saves.length >= 1, "page turn did not queue a position save");
-    callbacks.get(retire.id)?.({ message: null, index: 0 });
+    callbacks.get(retire.id)?.({ message: "retire", index: 0 });
     const queued = saves.length;
     await sleep(50);
     // A page turn after the retirement request must not start another save.
@@ -204,6 +204,48 @@ const cases: Record<string, () => Promise<unknown>> = {
     for (const save of saves) save.resolve();
     check(saves.length === queued, `page turn after retirement started ${saves.length - queued} new save(s)`);
     return { saves: saves.length };
+  },
+  // R3: the reader is ready before the shell commits its session. Highlights
+  // and a bookmark made before commit wait for the commit signal on the
+  // reader's channel; nothing polls or reaches the uncommitted session.
+  async "R3 reader waits for the commit signal instead of polling"() {
+    root?.unmount(); root = null;
+    const bytes = await (await fetch("/status.epub")).arrayBuffer();
+    let channel: { id: number } | undefined;
+    let ready = false, committed = false, listed = 0;
+    const rejected: string[] = [];
+    const marks: unknown[] = [];
+    readerBackend = async (command, args) => {
+      switch (command) {
+        case "read_epub_session": return bytes.slice(0);
+        case "load_epub_session_position": return null;
+        case "ready_epub_session":
+          channel = Object.values(args).find((value): value is { id: number } => typeof (value as { id?: unknown } | null)?.id === "number");
+          ready = true; return null;
+        case "epub_highlights":
+          if (!committed) { rejected.push(`highlights:${args.action}`); throw "Uncommitted EPUB session"; }
+          if (args.action === "list") listed++;
+          return args.action === "authorize" ? { authorized: true } : { records: [], changed: false };
+        case "epub_bookmarks":
+          if (!committed) { rejected.push(`bookmarks:${args.action}`); throw "Uncommitted EPUB session"; }
+          if (args.action === "add") marks.push(args.cfi);
+          return { records: marks.map((cfi, index) => ({ id: String(index), cfi, cfiModel: "foliate-html-v1", label: "Mark" })), changed: args.action === "add" };
+        default: return null;
+      }
+    };
+    root = createRoot(document.getElementById("root")!);
+    root.render(<StrictMode><FoliateReader sessionId="10" /></StrictMode>);
+    await until(() => ready && document.querySelector(".epub-status"), "reader did not become ready");
+    check(channel, "reader registered no channel with ready_epub_session");
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "m", bubbles: true, cancelable: true }));
+    document.body.dispatchEvent(new KeyboardEvent("keyup", { key: "m", bubbles: true }));
+    await sleep(1500);
+    committed = true;
+    callbacks.get(channel.id)?.({ message: "committed", index: 0 });
+    await until(() => marks.length === 1, `bookmark made before commit was not saved after commit (rejected: ${rejected.join(",") || "none"})`, 3000);
+    await until(() => listed >= 1, "highlights did not load after commit", 3000);
+    check(rejected.length === 0, `reader called the uncommitted session: ${rejected.join(",")}`);
+    return { listed, marks: marks.length };
   },
 };
 

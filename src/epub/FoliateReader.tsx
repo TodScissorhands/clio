@@ -66,6 +66,8 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     onMessage: (text, previous) => setMessage(current => previous === undefined || current === previous ? text : current),
     transact: async (action, ids) => {
       if (!sessionId) return null;
+      // A bookmark made before the shell commits the session waits for it.
+      await untilCommittedRef.current();
       const view = viewRef.current;
       const cfi = action === "add" ? view?.lastLocation?.cfi : undefined;
       if (action === "add" && !cfi) return null;
@@ -80,6 +82,9 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   const [activeMatch, setActiveMatch] = useState(-1);
   const [searching, setSearching] = useState(false);
   const sessionRef = useRef<ReaderSession | null>(null);
+  // Resolves once the shell commits this reader's native session (R3); rejects
+  // when the reader session ends first.
+  const untilCommittedRef = useRef<() => Promise<void>>(() => Promise.resolve());
   const searchIterator = useRef<SearchIterator | null>(null);
   const permitSave = useRef(false);
   const writeQueue = useRef(Promise.resolve());
@@ -344,6 +349,10 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     session.transition("open");
     sessionRef.current = session;
     const alive = session.operation("open");
+    let markCommitted = () => {};
+    const committed = sessionId ? new Promise<void>(resolve => { markCommitted = resolve; }) : Promise.resolve();
+    const untilCommitted = () => guard(alive, committed);
+    untilCommittedRef.current = untilCommitted;
     let restoring = true;
     setProgress(null);
     permitSave.current = false;
@@ -482,20 +491,24 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
         setBook(owned.book);
         updateLocation();
         if (sessionId) {
-          // R5: when the shell retires this reader, drain queued position saves
-          // (bounded by closeWithin's timeout), then close the session ourselves.
-          const retire = new Channel<null>(() => {
+          // The shell's lifecycle messages for this reader only:
+          // "committed" (R3) releases waiting highlight and bookmark transactions;
+          // "retire" (R5) drains queued position saves (bounded by closeWithin's
+          // timeout), then closes the session ourselves.
+          const lifecycle = new Channel<string>(message => {
+            if (message === "committed") { markCommitted(); return; }
+            if (message !== "retire") return;
             // Drain only saves already queued; start no new ones.
             permitSave.current = false;
             void closeWithin(session, () => writeQueue.current).then(() => invoke("close_epub_session", { sessionId }))
               .catch(() => { /* The shell already retired this session after its timeout. */ });
           });
-          await guard(alive, invoke("ready_epub_session", { sessionId, error: null, retire }));
+          await guard(alive, invoke("ready_epub_session", { sessionId, error: null, lifecycle }));
         }
         const publication = owned;
         const ownedView = view;
         highlightOwner = createHighlightSession({
-          format: "epub", sessionId,
+          format: "epub", sessionId, beforeTransaction: untilCommitted,
           current: () => !alive.aborted && viewRef.current === ownedView && publication.view === ownedView
             && publication.root.isConnected && publication.book === ownedView.book,
           capture: async guard => {

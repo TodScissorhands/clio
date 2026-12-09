@@ -9,7 +9,11 @@ const check=(v:unknown,m:string)=>{if(!v)throw Error(m)};
 const until=async(f:()=>unknown)=>{for(let i=0;i<200;i++){if(f())return;await sleep()}throw Error("Timed out")};
 const key=async(key:string,extra={})=>{document.activeElement!.dispatchEvent(new KeyboardEvent("keydown",{key,bubbles:true,cancelable:true,...extra}));await sleep()};
 let records:any[]=[],undo:any[]=[],position:any=null,failDelete=false;
-w.__TAURI_INTERNALS__={invoke:async(cmd:string,args:any)=>{
+// Channels (the reader's lifecycle channel) need callback registration. The
+// fake shell commits the session once the reader reports ready, as Rust does.
+const callbacks=new Map<number,(value:unknown)=>void>();let nextCallback=1;
+w.__TAURI_INTERNALS__={transformCallback:(callback:(value:unknown)=>void)=>{const id=nextCallback++;callbacks.set(id,callback);return id},unregisterCallback:(id:number)=>callbacks.delete(id),invoke:async(cmd:string,args:any)=>{
+ if(cmd==="ready_epub_session"){const id=args.lifecycle?.id;if(typeof id==="number")queueMicrotask(()=>callbacks.get(id)?.({message:"committed",index:0}));return}
  if(cmd==="load_epub_session_position")return position;
  if(cmd==="save_epub_session_position"){position={cfi:args.cfi,cfiModel:"foliate-html-v1"};return}
  if(cmd!=="epub_bookmarks")return;
