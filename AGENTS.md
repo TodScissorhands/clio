@@ -9,7 +9,7 @@ Clio is a document-first Tauri reader with separate PDF.js and Foliate engines. 
 - `reader/interactions.ts` is the single keyboard-command router and repeat owner. Preserve Task 08 PDF navigation, zoom, spread and wheel semantics.
 - Canonical-path CFI persistence stores position only. Reader preferences must not create a second position store or remount documents.
 - EPUB publications are untrusted. Keep publication scripting disabled, the sanitized-document CSP, existing sandbox and Tauri permission boundaries. Never inject publication scripts, add unrestricted messaging or hide input defects with focus theft.
-- Content-focused EPUB keyboard delivery and internal hyperlinks have documented WebKitGTK limitations; do not claim them fixed without native evidence.
+- In-book EPUB hyperlinks navigate inside the reader (native-tested since PR #14). Content-focused EPUB keyboard delivery has native X11/headless-sway evidence only; do not claim other platforms, compositors, physical input or IME fixed without native evidence.
 
 ## Delegation
 
@@ -27,7 +27,7 @@ Validate persisted data as unknown, retain backward compatibility and handle una
 Test consumer-visible behavior and boundary transitions. During development, use focused local tests and relevant WebKitGTK/Tauri smoke scenarios. At the PR acceptance gate, run these complete gates:
 
 ```
-GDK_SCALE=1 GDK_DPI_SCALE=1 bun test
+GDK_SCALE=1 GDK_DPI_SCALE=1 xvfb-run -a bash scripts/test-webkit-required.sh
 bunx tsc --noEmit
 bun run build
 cargo test --manifest-path src-tauri/Cargo.toml

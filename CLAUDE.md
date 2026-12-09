@@ -1,0 +1,27 @@
+# Working rules for AI sessions
+
+[AGENTS.md](AGENTS.md) is the source of truth for engineering, security, verification and preservation rules. Read it first; this file only adds what it does not cover. Orientation: [PROJECT.md](PROJECT.md), then [CURRENT-STATE.md](CURRENT-STATE.md).
+
+## Local testing
+
+- Run locally: `bunx tsc --noEmit`, `bun run build`, `cargo test --manifest-path src-tauri/Cargo.toml`, `git diff --check`, plus only the test files you touched.
+- Run touched Bun tests under Xvfb only, for example `GDK_SCALE=1 GDK_DPI_SCALE=1 xvfb-run -a bun test tests/<file>.test.ts`. Confirm the run is isolated (its own `DISPLAY`, Wayland variables unset) before trusting it.
+- Never run bare `bun test`, and never run tests or the app against the host display.
+- Leave the complete suite to CI, which runs `xvfb-run -a bash scripts/test-webkit-required.sh`. AGENTS.md lists the complete gate for PR acceptance.
+- Stop every process you start; leave no Xvfb, compositor or app instance behind. Do not touch processes or displays owned by other sessions.
+- Throwaway probes and evidence go in the session scratchpad, never in the repository.
+
+## Approval gates
+
+- No commit, push, pull request or merge without explicit approval in the current task. Merging is the owner's decision.
+- Ask before any manual run of the real app.
+- Approval of a document or plan is not approval to implement it.
+- Report git status at the end of a task.
+
+## Repository hygiene
+
+- Never open, modify, stage or commit `report.txt`. Preserve the untracked `.agents/` directory.
+- Stage explicit files only and run `git diff --cached --check`.
+- Branch from a freshly fetched `origin/master`.
+- Work only in this worktree. The Workspace and Motion worktrees belong to their own sessions ([PROJECT.md](PROJECT.md#workstreams-and-worktrees)); do not merge `master` into their branches.
+- Update [CURRENT-STATE.md](CURRENT-STATE.md) in any PR that changes what works, a known gap or a roadmap item.

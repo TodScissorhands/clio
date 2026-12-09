@@ -1,10 +1,12 @@
 # H1B explicit creation and persistent rendering
 
+> **Status:** shipped in `7e779d4`; invocation ownership refactored in PR #11. The acceptance narrative below is a dated record; task-local evidence paths were not retained.
+
 H1A/H1A.1 is committed separately as `51efd76c78dfeb38368357f67012dd3422cd2c56` (27 files). Its schema, canonical-path identity, native capabilities and publication security remain unchanged. H1B is creation/rendering only; there is no annotation index, deletion, note editing or color preference.
 
 ## Creation
 
-Select publication text, open the existing **Commands :** button, activate command mode with `:`, type `highlight`, then Enter. From the PDF reading surface, `:` opens the Index and a second `:` enters command mode. There is no additional shortcut and the six-command root is unchanged. Native EPUB content-focused keyboard delivery retains its documented limitation; the footer button provides the existing explicit command entry point. The PDF button opens from pointerdown when available and has a mousedown fallback for WebKitGTK event sequences that deliver mouse activation without pointerdown. Both paths prevent default selection/focus changes, deduplicate one mouse activation, and prepare the same session-owned draft.
+Select publication text, open the existing **Commands :** button, activate command mode with `:`, type `highlight`, then Enter. From the PDF reading surface, `:` opens the Index and a second `:` enters command mode. There is no additional shortcut and the six-command root is unchanged. Content-focused EPUB keyboard delivery reaches the router in native X11 and headless-sway tests ([PR #13](https://github.com/TodScissorhands/clio/pull/13)); niri, physical input and IME remain untested; the footer button remains an explicit command entry point. The PDF button opens from pointerdown when available and has a mousedown fallback for WebKitGTK event sequences that deliver mouse activation without pointerdown. Both paths prevent default selection/focus changes, deduplicate one mouse activation, and prepare the same session-owned draft.
 
 Opening Commands snapshots the selection before asynchronous authorization or focus changes. Only executing Highlight saves. The draft is validated and tied to the committed reader session; dismissal/replacement retires it. Highlight is disabled without a valid draft. Repeating an identical anchor reports “Already highlighted.” An in-progress save cannot be duplicated, and failed saves retain the validated draft for an explicit retry. Dismissing the Index after creation intent does not cancel an already accepted native save for the same owner.
 
@@ -37,7 +39,7 @@ xvfb-run -a -s '-screen 0 1440x1000x24' \
   bash -c 'export CLIO_NATIVE_DISPLAY="$DISPLAY"; bun tests/fixtures/run-highlight-native.ts'
 ```
 
-Set `CLIO_ANCHOR_REACT_MODE=development` in the test environment for actual development/StrictMode effect replay. Native X11/XTEST results do not establish native Wayland, physical-human hardware, IME, screen-reader or other-OS acceptance. Existing EPUB hyperlink and content-keyboard limitations remain open. Cross-section EPUB anchors and changed-source relocation remain unsupported and fail closed.
+Set `CLIO_ANCHOR_REACT_MODE=development` in the test environment for actual development/StrictMode effect replay. Native X11/XTEST results do not establish native Wayland, physical-human hardware, IME, screen-reader or other-OS acceptance. In-book EPUB links have since been fixed (PR #14); content-keyboard delivery beyond native X11/headless-sway remains unverified. Cross-section EPUB anchors and changed-source relocation remain unsupported and fail closed.
 
 ## H1B.2 combined-run diagnosis
 
@@ -47,11 +49,11 @@ The combined run also exposed test orchestration assumptions, corrected without 
 
 The native harness also defers the real save response while a newer Index is opened, and delays native EPUB commit to exercise initial record loading. These delays exist only in test-owned builds; authorization, storage transactions and actual UI actions remain real. The command-state fixture now calculates wrapping over enabled commands rather than assuming every advanced catalog row is enabled.
 
-The first final full-suite run reported 1,298 passes and two PDF resize-purity failures, both `ResizeObserver loop completed with undelivered notifications`. Disabling only the painter in a temporary test build made both pass. The hook returned a fresh empty record array before loading, repeatedly recreating the painter effect and observer during layout. A stable empty array fixes that lifetime; both unchanged development/production resize tests pass with painting enabled. Observer-triggered DOM cleanup also runs in the animation frame rather than during observer delivery. The temporary diagnostic seam was removed; the original failed run is retained at `/tmp/clio-h1b-delivery-full.log`.
+The first final full-suite run reported 1,298 passes and two PDF resize-purity failures, both `ResizeObserver loop completed with undelivered notifications`. Disabling only the painter in a temporary test build made both pass. The hook returned a fresh empty record array before loading, repeatedly recreating the painter effect and observer during layout. A stable empty array fixes that lifetime; both unchanged development/production resize tests pass with painting enabled. Observer-triggered DOM cleanup also runs in the animation frame rather than during observer delivery. The temporary diagnostic seam was removed; the original failed run is retained at a task-local path (not retained).
 
 ## Final evidence
 
-The original H1B acceptance passed 14 native groups in production and development (`/tmp/clio-h1b-final-{production,development}.log`). The accepted H1B.1 baseline passed 15 groups in each mode (`/tmp/clio-h1b1-final-{production,development}.log`). The extended H1B.2 suite passed **all 23 groups** in both modes: production evidence `/tmp/clio-h1a1-native-WnogCv`, development/StrictMode evidence `/tmp/clio-h1a1-native-GxPtXI`. These runs used fresh isolated Xvfb X11/XTEST displays and real Tauri/WebKitGTK windows. Existing preset raster inspection remains applicable to the unchanged painter; the current native suite also captured the seven presets plus Original, but arbitrary publication palettes remain unverified.
+The original H1B acceptance passed 14 native groups in production and development (task-local evidence, not retained). The accepted H1B.1 baseline passed 15 groups in each mode (task-local evidence, not retained). The extended H1B.2 suite passed **all 23 groups** in both modes: production evidence a task-local path (not retained), development/StrictMode evidence a task-local path (not retained). These runs used fresh isolated Xvfb X11/XTEST displays and real Tauri/WebKitGTK windows. Existing preset raster inspection remains applicable to the unchanged painter; the current native suite also captured the seven presets plus Original, but arbitrary publication palettes remain unverified.
 
 | Acceptance | Lane | Result |
 | --- | --- | --- |
@@ -74,52 +76,18 @@ The pre-commit review identified that a delayed Highlight completion could close
 
 The hook exposes a shared UI invocation invalidation operation. Reader command dispatch and non-command overlay transitions invalidate the initiating invocation, while the session owner remains live. Thus a successful native transaction still updates records and rendering for its document, and completion cannot close or refocus a superseding interface. Failure feedback was already limited to the current invocation; final review found that success and duplicate feedback were not. Both are now gated by the same invocation epoch, while accepted record updates remain owner-bound and proceed after UI invalidation. Ordinary completion with the originating Index still active keeps its normal behavior. This covers interface transitions generally, rather than special-casing Search.
 
+Since [PR #11](https://github.com/TodScissorhands/clio/pull/11), this invocation ownership lives in `src/reader/highlightInvocation.ts` (`createHighlightInvocations`): `prepare()` reports `superseded` only when a newer UI action (another prepare, an invalidation or a discard) replaced it, while a document-owner change only invalidates the draft. A request to open the Commands Index is therefore either honoured or replaced by a newer request, never silently dropped.
+
 The extended native test-only delayed-response seam holds the real save result while each reader transitions directly from the Index to Search, or dismisses and reopens the Index. Production and development/StrictMode X11/XTEST runs verify that the newer interface stays open, focused and retains its typed query, while a successful save updates and paints the same document. Delayed failures leave the newer Search intact, preserve existing records and introduce no new paint IDs. Replacement, retirement, stale IPC and focus checks remain in the harness. Physical desktop/Wayland behavior remains untested.
 
-H1B.2 closed both missing EPUB gaps: delayed success followed by Index dismissal/reopening, and delayed failure followed directly by Search. Each was first run independently, then both formats passed in complete extended production and development suites. The latest full runs after the success-feedback ownership correction passed all 23 native groups in production (`/tmp/clio-h1a1-native-Y0ANWh`) and development/StrictMode (`/tmp/clio-h1a1-native-EJmxL6`). The direct Search and reopened Index checks now also assert that stale success or duplicate feedback does not appear. The combined-run diagnosis and each test-only sequencing correction are recorded above; no failure was reclassified as intermittent.
+H1B.2 closed both missing EPUB gaps: delayed success followed by Index dismissal/reopening, and delayed failure followed directly by Search. Each was first run independently, then both formats passed in complete extended production and development suites. The latest full runs after the success-feedback ownership correction passed all 23 native groups in production (task-local evidence, not retained) and development/StrictMode (task-local evidence, not retained). The direct Search and reopened Index checks now also assert that stale success or duplicate feedback does not appear. The combined-run diagnosis and each test-only sequencing correction are recorded above; no failure was reclassified as intermittent.
 
-## Scoped file inventory
+## Commits
 
-H1A/H1A.1: `git show --stat 51efd76c78dfeb38368357f67012dd3422cd2c56` lists the 27 committed foundation files (native storage/permissions and session APIs, adapters, ownership integration, focused/native fixtures and two acceptance documents).
-
-H1B remains unstaged. Product changes: `src/reader/{useHighlights,highlightRendering,highlightAnchors,highlightSession,interactions,clioIndex,PdfReader}.ts[x]`, `src/pdf/selectionAnchors.ts`, `src/epub/{FoliateReader.tsx,foliate.d.ts}`, and `patches/foliate-js-clio.patch`. Verification changes: `tests/{highlight-anchors,highlight-session}.test.ts` and `tests/fixtures/{highlight-anchors-runtime.ts,highlight-native-driver.ts,reader-command-state-runtime.tsx,run-highlight-native.ts}`. Documentation changes: this file plus `docs/{DESIGN,ROADMAP,highlight-anchoring,reader-controls}.md`. No backend schema or native API change is part of H1B.
-
-User-owned `.agents/` and `report.txt` are excluded. There is no H1B commit or push.
+H1A/H1A.1: `51efd76` (27 files). H1B, H1B.1 and H1B.2: `7e779d4`. Use `git show --stat` on either commit for the file list.
 
 ## Complete gate results
 
-After the success-feedback ownership correction, the complete Bun run passed **1,300 tests across 37 files, zero failures and no skipped tests**, with 8,702 expectations (`/tmp/clio-h1b2-final-bun-after-feedback.log`). It used a fresh `xvfb-run` display, `GDK_BACKEND=x11`, `GDK_SCALE=1`, `GDK_DPI_SCALE=1`, Wayland/session environment unset, and `CLIO_FOLIATE_REAL_BOOKS=/tmp/clio-h1b-books.6ZsBKt`. Both corpus EPUB checksums were verified before the run.
+After the success-feedback ownership correction, the complete Bun run passed **1,300 tests across 37 files, zero failures and no skipped tests**, with 8,702 expectations (task-local evidence, not retained). It used a fresh `xvfb-run` display, `GDK_BACKEND=x11`, `GDK_SCALE=1`, `GDK_DPI_SCALE=1`, Wayland/session environment unset, and `CLIO_FOLIATE_REAL_BOOKS` pointing at a task-local corpus directory. Both corpus EPUB checksums were verified before the run.
 
-`bunx tsc --noEmit`, `bun run build`, and `cargo test --manifest-path src-tauri/Cargo.toml` (**33 passed, zero failed/ignored**) also pass after the production hook change. The build retains its existing large-chunk advisory. The Foliate patch dry-run against the clean pinned dependency remains accepted from H1B.1 (`/tmp/clio-h1b-patch-check.log`). The H1B.2 native evidence is Linux X11/Xvfb only and does not establish physical hardware, Wayland/niri, IME, assistive technology, or other-OS behavior. Temporary evidence may disappear after cleanup or reboot.
-
-### H1A committed files
-
-```text
-docs/highlight-anchoring.md
-docs/highlight-native-acceptance.md
-src-tauri/build.rs
-src-tauri/capabilities/default.json
-src-tauri/capabilities/epub-reader.json
-src-tauri/permissions/autogenerated/epub_highlights.toml
-src-tauri/permissions/autogenerated/pdf_highlights.toml
-src-tauri/src/bookmarks.rs
-src-tauri/src/epub_session.rs
-src-tauri/src/highlights.rs
-src-tauri/src/lib.rs
-src-tauri/src/pdf_bookmarks.rs
-src/epub/FoliateReader.tsx
-src/epub/selectionAnchors.ts
-src/pdf/selectionAnchors.ts
-src/platform/highlights.ts
-src/reader/PdfReader.tsx
-src/reader/highlightAnchors.ts
-src/reader/highlightSession.ts
-tests/fixtures/highlight-anchors-runtime.html
-tests/fixtures/highlight-anchors-runtime.ts
-tests/fixtures/highlight-native-driver.ts
-tests/fixtures/highlight-native-observer.rs
-tests/fixtures/run-highlight-native.ts
-tests/highlight-anchors-runtime.test.ts
-tests/highlight-anchors.test.ts
-tests/highlight-session.test.ts
-```
+`bunx tsc --noEmit`, `bun run build`, and `cargo test --manifest-path src-tauri/Cargo.toml` (**33 passed, zero failed/ignored**) also pass after the production hook change. The build retains its existing large-chunk advisory. The Foliate patch dry-run against the clean pinned dependency remains accepted from H1B.1 (task-local evidence, not retained). The H1B.2 native evidence is Linux X11/Xvfb only and does not establish physical hardware, Wayland/niri, IME, assistive technology, or other-OS behavior. Temporary evidence may disappear after cleanup or reboot.

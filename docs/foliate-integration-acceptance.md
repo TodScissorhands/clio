@@ -1,8 +1,10 @@
 # Foliate integration stabilization and acceptance
 
+> **Mostly historical.** Everything from here through *EPUB-C1.1* is the dated acceptance record of the Foliate migration (November 2026, PR #10 and follow-ups): worktree states, "no commit" notes and task-local evidence paths describe that time, not the repository now. The current sections are [Reader keyboard registration contract](#reader-keyboard-registration-contract), [Local verification prerequisites](#local-verification-prerequisites) and [EPUB preference implementation](#epub-preference-implementation).
+
 ## Integration contract (established before corrective changes)
 
-Target: `/home/tod/.omp/wt/clio-foliate-rebuild`, branch `task/foliate-epub-rebuild`, baseline `44ac4fd101271c49131a54be8b04d4066d914f14`. Initial state: 37 tracked changed paths and 20 untracked entries. `report.txt` is absent in this worktree and must not be created or modified. Initial evidence snapshot: `/tmp/clio-final-acceptance-7GXfud`.
+Target: a task-local worktree, branch `task/foliate-epub-rebuild`, baseline `44ac4fd101271c49131a54be8b04d4066d914f14`. Initial state: 37 tracked changed paths and 20 untracked entries. `report.txt` is absent in this worktree and must not be created or modified. Initial evidence snapshot: a task-local path (not retained).
 
 1. Navigation resolves manifest-relative destinations to a spine section and optional same-document fragment. Renderer primary selection is a rendering/navigation concern, not an independent reading-position oracle.
 2. Continuous relocation identifies the first visible publication passage, not viewport-centre content. One existing relocation pipeline supplies its range, section and CFI; no polling or duplicate location tracker. Upstream centre preference is intentional, but does not satisfy Clio's first-visible footer contract.
@@ -68,13 +70,13 @@ Patched source SHA-256:
 
 ## Fresh native acceptance
 
-Final candidate: `/home/tod/.cache/clio-final-native-7GXfud/target/debug/tauri-app`, freshly compiled with `bunx tauri build --debug --no-bundle` against the final production frontend (including updated license-description asset) in a task-owned Cargo target. Existing dependency compilation was seeded, but application compilation was observed. File and running `/proc/602215/exe` SHA-256 both:
+Final candidate: a task-local debug binary, freshly compiled with `bunx tauri build --debug --no-bundle` against the final production frontend (including updated license-description asset) in a task-owned Cargo target. Existing dependency compilation was seeded, but application compilation was observed. File and running `/proc/602215/exe` SHA-256 both:
 
 `6138bf233bc2590b9a141b9ee8c3943588687c1bae0869e1a877a2997f80aa7d`
 
 The complete native campaign below ran again on this final candidate with fresh `final-data`, `final-config` and `final-cache` profiles. The preliminary source-identical behavioral candidate was `8fc57ae5ca6b22c51e8e66d0ee3dd32d59b5e3f4b31b78957511f47cf8b02263`; it is not substituted for final-candidate proof. Neither is the historical accepted `e7f136a9…` executable.
 
-Environment: Arch Linux x86_64, kernel `7.3.4-arch1-1`; GTK **3.24.52**, WebKitGTK **2.54.2**, Bun **1.3.14**. Task-owned Cage headless/pixman compositor and Xwayland `DISPLAY=:2`; application `GDK_BACKEND=x11`, `GDK_SCALE=1`, `GDK_DPI_SCALE=1`; native windows **1280 × 720**. CSS DPR was not independently queried in the uninstrumented application. XDG data/config/cache are isolated below `/home/tod/.cache/clio-final-native-7GXfud`.
+Environment: Arch Linux x86_64, kernel `7.3.4-arch1-1`; GTK **3.24.52**, WebKitGTK **2.54.2**, Bun **1.3.14**. Task-owned Cage headless/pixman compositor and Xwayland `DISPLAY=:2`; application `GDK_BACKEND=x11`, `GDK_SCALE=1`, `GDK_DPI_SCALE=1`; native windows **1280 × 720**. CSS DPR was not independently queried in the uninstrumented application. XDG data/config/cache are isolated below a task-local path (not retained).
 
 Input used real X11/XTEST keyboard, pointer and wheel delivery through `xdotool`. AT-SPI observed text/focus/coordinates; GTK editable access supplied file paths only in the native acquisition chooser. No publication scripts, synthetic JS keyboard events or application-state instrumentation were used.
 
@@ -93,7 +95,7 @@ Input used real X11/XTEST keyboard, pointer and wheel delivery through `xdotool`
 
 **Explicitly unverified:** human physical keyboard/pointer, IME composition, native Wayland backend, screen-reader certification and other platforms/device layouts. XTEST is not physical-human evidence.
 
-Final-candidate screenshots, AT-SPI snapshots, real clipboard/position JSON and file/running hash proof are preserved outside version control at `/home/tod/.cache/clio-final-native-7GXfud/evidence/final-candidate/`. Preliminary/native runtime and boundary evidence remain in its parent `evidence/`. Both task-owned native applications were intentionally terminated after closed-state captures (SIGTERM/143, not an observed application crash); their Cage sessions exited. Consolidated command logs and initial source/status snapshot are at `/tmp/clio-final-acceptance-7GXfud/`, with a persistent copy under the evidence directory. No user process was stopped.
+Final-candidate screenshots, AT-SPI snapshots, real clipboard/position JSON and file/running hash proof were kept outside version control in task-local storage (not retained). Preliminary/native runtime and boundary evidence remain in its parent `evidence/`. Both task-owned native applications were intentionally terminated after closed-state captures (SIGTERM/143, not an observed application crash); their Cage sessions exited. Consolidated command logs and initial source/status snapshot are at a task-local path (not retained), with a persistent copy under the evidence directory. No user process was stopped.
 
 ## Consolidated automated results
 
@@ -137,7 +139,7 @@ GNU sparse-patch rejection is also a **tool compatibility limitation**, resolved
 
 ## Git and migration review
 
-Verified target at entry: `/home/tod/.omp/wt/clio-foliate-rebuild`, branch `task/foliate-epub-rebuild`, HEAD `44ac4fd101271c49131a54be8b04d4066d914f14`. The active OMP shell initially belonged to another worktree; all implementation, gates and native builds used the named target explicitly.
+Verified target at entry: a task-local worktree, branch `task/foliate-epub-rebuild`, HEAD `44ac4fd101271c49131a54be8b04d4066d914f14`. The active OMP shell initially belonged to another worktree; all implementation, gates and native builds used the named target explicitly.
 
 | State | Tracked changed paths | Untracked status entries | Staged paths |
 | --- | ---: | ---: | ---: |
@@ -271,7 +273,7 @@ Task-owned debug/no-bundle Tauri builds used isolated Cargo and XDG paths, Cage 
 
 Native internals (`primaryIndex`, live CFI and scrollTop) were observed in deterministic real-WebKitGTK fixtures, not extracted from the uninstrumented Tauri process. Native evidence supplies actual painted geometry, footer, input delivery and durable JSON; do not mistake those for a native internal-state trace. Native resize, physical-human input, IME, Wayland and accessibility certification remain unverified.
 
-Persistent evidence directory: `/home/tod/.cache/clio-s1-native/evidence/`. Includes before/after executable hashes, screenshots, AT-SPI/position JSON, deterministic navigation/resize/layout records and gate logs. Task-owned native applications/compositors were terminated intentionally; temporary control tooling was removed.
+Persistent evidence directory: a task-local path (not retained). Includes before/after executable hashes, screenshots, AT-SPI/position JSON, deterministic navigation/resize/layout records and gate logs. Task-owned native applications/compositors were terminated intentionally; temporary control tooling was removed.
 
 ### Files and proposed commit scope
 
@@ -317,7 +319,7 @@ Chapter commands derive their section from the existing `lastLocation.cfi` via `
 
 ### Focused evidence and owned files
 
-Evidence directory: `/tmp/clio-s2-native/`; candidate binaries: `/home/tod/.cache/clio-s2-native/`. `trace-before-observed.json` and `trace-after-corrected.json` record requested target, actual completion, primary/CFI indices, first painted character, footer, saved CFI, viewport/frame geometry and scroll coordinates on the supplied archive at 420/1000/1280px.
+Evidence directory: a task-local path (not retained); candidate binaries: a task-local path (not retained). `trace-before-observed.json` and `trace-after-corrected.json` record requested target, actual completion, primary/CFI indices, first painted character, footer, saved CFI, viewport/frame geometry and scroll coordinates on the supplied archive at 420/1000/1280px.
 
 Before correction, the added real-App fixture fails wide chapter arrival: target/return/CFI index 2, but first-painted index 0. After correction, both complete and EPUB-only WebKitGTK status cases pass: 27 settled chapter/boundary observations each, 420px single-column and 1000px multi-column, repeated reversal, nonlinear skipping, a short last chapter and Continuous next/previous controls. Existing destination/reflow/reopen/status/acquisition cases remain enabled. A 400ms observation window includes Foliate's debounced native scroll relocation rather than accepting only immediate `goTo` completion.
 
@@ -348,7 +350,7 @@ A matched 1280×720 Tauri round trip also passes. Initial and restored durable C
 
 Native footer pixels are retained in every per-action PNG. AT-SPI does not expose the hidden location span as text in this environment; the disposable WebKit fixture independently asserts footer/CFI agreement. The supplied archive starts with selection text and controls before its TOC `#start` heading, so the honest first-visible footer can be `Section 1`/`Section 2`, not the later heading label. It was not overridden to make navigation pass.
 
-Native internal primary/CFI/`goTo` telemetry comes from the separate disposable real-App WebKitGTK trace, not a production Tauri hook. Native Tauri itself establishes painted destination/geometry, trusted input and actual durable writes. Initial native probes encountered stale accessibility-bus configuration, shell-versus-reader window selection and chooser focus issues; the probes were corrected without application changes. An intermediate renderer patch had incorrect downstream hunk offsets and failed parsing; corrected offsets were reapplied with the frozen lockfile before successful focused/native execution. Failure logs remain under `/tmp/clio-s2-native/`.
+Native internal primary/CFI/`goTo` telemetry comes from the separate disposable real-App WebKitGTK trace, not a production Tauri hook. Native Tauri itself establishes painted destination/geometry, trusted input and actual durable writes. Initial native probes encountered stale accessibility-bus configuration, shell-versus-reader window selection and chooser focus issues; the probes were corrected without application changes. An intermediate renderer patch had incorrect downstream hunk offsets and failed parsing; corrected offsets were reapplied with the frozen lockfile before successful focused/native execution. Failure logs remain under a task-local path (not retained).
 
 Risk: explicit paged navigation now retires cached predecessor documents, so reversing intentional chapter navigation may reload them. Ordinary page turns retain existing sharing/preloading; continuous scrolling, publication scripting/CSP/sandbox, native capabilities, canonical-path `reading-positions.json` and `cfiModel: "foliate-html-v1"` are unchanged. No historical CFI migration, new position tracker or broader 09C acceptance is claimed.
 
@@ -360,13 +362,13 @@ Focused command: `CLIO_FOLIATE_REAL_BOOKS=/tmp/clio-foliate-books GDK_SCALE=1 GD
 
 Complete command `CLIO_FOLIATE_REAL_BOOKS=/tmp/clio-foliate-books GDK_SCALE=1 GDK_DPI_SCALE=1 bun test`: **1,258 passed, 0 failed, no skipped tests**, 8,527 expectations across 24 files, 318.23s. Real WebKitGTK status/reflow/reopen, historical two-book CFIs, security, acquisition, keyboard/listener lifecycle, EPUB preferences and the unchanged PDF suites ran. Full output is retained as `full-bun.log`; the final whitespace gate is retained as `diff-check.log`.
 
-Preserved evidence is also copied to `/home/tod/.cache/clio-s2-native/evidence/`. Native executable SHA-256: baseline `f6903e1dcf92a664d355aec5f6524240d6db03bd52f950b36e9bbd2cfd500125`, corrected `0c346e11f0ebda5b7a6a5dab378825983ed6d1de1e51166f5fb8acfeb0626ebc`. Task-owned native compositors/processes are stopped; disposable diagnostic scripts are removed.
+A copy was kept in task-local storage (not retained). Native executable SHA-256: baseline `f6903e1dcf92a664d355aec5f6524240d6db03bd52f950b36e9bbd2cfd500125`, corrected `0c346e11f0ebda5b7a6a5dab378825983ed6d1de1e51166f5fb8acfeb0626ebc`. Task-owned native compositors/processes are stopped; disposable diagnostic scripts are removed.
 
 Proposed commit scope: the six files listed above; subject `fix(epub): align paged chapter destinations with reading location`. No commit, push or merge performed. Physical-human/IME/native-Wayland qualification and the separate hyperlink/09C limitations remain open; these fixture results do not close those workstreams.
 
 ## EPUB-C1: continuous chapter destination investigation
 
-Baseline: `44ef1b1601b2b6625c2a61ab0209bc58add11db2` plus the eight unstaged S4C paths. Their entry patch, hashes and status are preserved under `/tmp/clio-epub-c1/baseline/`; S4C's original `/home/tod/.cache/clio-s4c/evidence/` is unchanged. No commit, staging, reset, dependency change or `report.txt` operation was performed.
+Baseline: `44ef1b1601b2b6625c2a61ab0209bc58add11db2` plus the eight unstaged S4C paths. Their entry patch, hashes and status were kept in task-local storage (not retained); S4C's original a task-local path (not retained) is unchanged. No commit, staging, reset, dependency change or `report.txt` operation was performed.
 
 ### Established cause: short final-section scroll clamping
 
@@ -397,11 +399,11 @@ The expanded assertion is retained, not suppressed: after Continuous → Paged �
 
 ### Evidence and limitations
 
-Evidence root: `/tmp/clio-epub-c1/evidence/`. `trace-before.json` and `probe-before.txt` retain the original four-case placement trace; `before-native.json` and `before-*.png` retain native paint/storage and Caps controls. `trace-mode.json`, `focused.log` and `focused-final.log` preserve failed assertions and geometry. Startup/chooser/accessibility failures are retained as harness failures, not application passes.
+Evidence root: a task-local path (not retained). `trace-before.json` and `probe-before.txt` retain the original four-case placement trace; `before-native.json` and `before-*.png` retain native paint/storage and Caps controls. `trace-mode.json`, `focused.log` and `focused-final.log` preserve failed assertions and geometry. Startup/chooser/accessibility failures are retained as harness failures, not application passes.
 
-Native provenance: fresh task-owned Cargo target `/home/tod/.cache/clio-epub-c1-target`, separate XDG data/config/cache and explicit disposable DBus/AT-SPI buses; WebKitGTK 2.54.2, GTK 3.24.52, Xwayland `:1`, `GDK_BACKEND=x11`, scale/DPI scale 1, `xdotool` XTEST. Publication scripting, CSP, sandbox and capabilities are untouched. Renderer internals come from the disposable WebKitGTK fixture, not production hooks in Tauri.
+Native provenance: fresh task-owned Cargo target (task-local), separate XDG data/config/cache and explicit disposable DBus/AT-SPI buses; WebKitGTK 2.54.2, GTK 3.24.52, Xwayland `:1`, `GDK_BACKEND=x11`, scale/DPI scale 1, `xdotool` XTEST. Publication scripting, CSP, sandbox and capabilities are untouched. Renderer internals come from the disposable WebKitGTK fixture, not production hooks in Tauri.
 
-The original Chapter 48 publication is still unavailable and explicitly unverified. The approved real-book directory `/tmp/clio-foliate-books` is absent; the existing corpus could not be found, and no replacement corpus was downloaded or synthesized. Physical-human input, IME, native Wayland and other platforms remain unverified. This investigation does not close the earlier hyperlink/content-input limitations.
+The original Chapter 48 publication is still unavailable and explicitly unverified. The approved real-book directory was absent; the existing corpus could not be found, and no replacement corpus was downloaded or synthesized. Physical-human input, IME, native Wayland and other platforms remain unverified. This investigation does not close the earlier hyperlink/content-input limitations.
 
 ### Complete gate results
 
@@ -430,11 +432,11 @@ Matched isolated 1400px native bounds: Chapter 3's heading is at screen `[173,21
 
 Native mode requests are not blanket mode-transition acceptance: one requested Paged transition still paints a continuous passage-9 viewport, so it is not reported as a completed Paged step or as proof that the heading was retained. Reopening preserves the actual saved passage in the observed paged range; it does not prove every mode round trip is correct. The failing real-App mode assertion above remains the acceptance blocker.
 
-Evidence is also preserved under `/home/tod/.cache/clio-epub-c1/evidence/`, including the S4C entry snapshot, native position files, original before trace, automation source and all gate/failure logs. Disposable instrumentation is not installed in production; task-owned native applications and the isolated compositor are stopped after capture.
+Evidence was also kept in task-local storage (not retained), including the S4C entry snapshot, native position files, original before trace, automation source and all gate/failure logs. Disposable instrumentation is not installed in production; task-owned native applications and the isolated compositor are stopped after capture.
 
 ## EPUB-C1.1: mode-round-trip anchoring and test recovery
 
-Entry: HEAD `44ef1b1601b2b6625c2a61ab0209bc58add11db2`, nine modified unstaged paths, empty index. The S4C changes and C1 investigation were preserved, including their original evidence and the fixture's Shift+J hunk. New evidence is isolated at `/home/tod/.cache/clio-epub-c1/evidence/c1-1-20261121-093525/`. No commit, push, reset, rebase, dependency-version change or `report.txt` modification.
+Entry: HEAD `44ef1b1601b2b6625c2a61ab0209bc58add11db2`, nine modified unstaged paths, empty index. The S4C changes and C1 investigation were preserved, including their original evidence and the fixture's Shift+J hunk. New evidence is isolated at a task-local path (not retained). No commit, push, reset, rebase, dependency-version change or `report.txt` modification.
 
 ### Original failures: real settled anchor loss, not clamping
 
@@ -465,7 +467,7 @@ The isolated renderer correction passes all eight geometry/direction combination
 
 ### Real-book prerequisite recovery
 
-No exact local copies were found. The existing provisioner restored the official manifest-pinned release assets into `/tmp/clio-foliate-books`; both EPUB ZIPs validate and their SHA-256 values match:
+No exact local copies were found. The existing provisioner restored the official manifest-pinned release assets into a task-local directory; both EPUB ZIPs validate and their SHA-256 values match:
 
 | File | SHA-256 |
 | --- | --- |
@@ -544,15 +546,17 @@ Task-owned native applications, registries, buses and compositor are stopped. Di
 
 ## Reader keyboard registration contract
 
+> **Current.** The sections from here to the end describe the code on `master`.
+
 Embedded keyboard registrations belong to the current Foliate reader's live publication Documents, including retained neighboring sections. Foliate load/relocate notifications register current Documents and retire detached or same-frame-replaced Documents. Close, replacement and effect cleanup remove each registration; effect replay seeds still-live content without duplicate handlers.
 
 The shared command router remains the sole keyboard/repeat owner. Publication scripts are removed and blocked by CSP; publication frames remain separate from the privileged shell's native capability set. The legacy epub.js keyboard/link limitations are documented in the [historical investigation](epub-keyboard-focus.md); they are not current Foliate implementation instructions.
 
 ## Local verification prerequisites
 
-Use `bun install --frozen-lockfile` to install the committed frontend dependency versions. The full verification gates are `bunx tsc --noEmit`, `bun run build`, `bun test`, and `cargo test --manifest-path src-tauri/Cargo.toml`.
+Use `bun install --frozen-lockfile` to install the committed frontend dependency versions. The full verification gates are `bunx tsc --noEmit`, `bun run build`, `xvfb-run -a bash scripts/test-webkit-required.sh` (the complete Bun suite), and `cargo test --manifest-path src-tauri/Cargo.toml`.
 
-The complete Bun suite requires real WebKitGTK 4.1, Python GObject bindings and an X11 display. Some runtime runners skip when prerequisites are unavailable; Foliate acceptance runners fail instead. On a configured Linux desktop, run `bash scripts/test-webkit-required.sh` to require that environment and execute the complete Bun suite. For headless Linux use `xvfb-run -a bash scripts/test-webkit-required.sh`. A missing native prerequisite is an error, not a passing-but-skipped run.
+The complete Bun suite requires real WebKitGTK 4.1, Python GObject bindings and an X11 display. Some runtime runners skip when prerequisites are unavailable; Foliate acceptance runners fail instead. Run `xvfb-run -a bash scripts/test-webkit-required.sh` to require that environment and execute the complete Bun suite on a private X server, never your desktop display. A missing native prerequisite is an error, not a passing-but-skipped run.
 
 Historical CFI compatibility also requires `CLIO_FOLIATE_REAL_BOOKS` containing `gutenberg-11.epub` and `gutenberg-1342.epub`. CI provisions checksum-pinned historical releases into runner-temporary storage; no publication archives enter the application bundle. See [fixture provenance and rights](../tests/fixtures/foliate-real-books.md), including the Pride edition's noncommercial cover restriction. To use the same corpus locally:
 

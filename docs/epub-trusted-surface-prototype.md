@@ -1,5 +1,7 @@
 # 09C trusted-surface prototype — stopped at acquisition
 
+> **Historical (epub.js era), superseded.** This prototype targeted the epub.js renderer, which was replaced by Foliate in PR #10; `patches/epubjs@0.3.93.patch`, `src/epub/engine.ts` and `tests/epub-paginated-visibility.test.ts` no longer exist. For current 09C status see [CURRENT-STATE.md](../CURRENT-STATE.md) and the [roadmap](ROADMAP.md).
+
 The initial stop report below is historical. **09C-A1 subsequently authorized the acquisition-only dependency correction recorded at the end of this document. The trusted-surface prototype remains stopped.**
 
 The approved bounded prototype hit its explicit acquisition stop condition before a trusted rendering surface could be accepted. No prototype or production correction is shipped. Production 09C remains unresolved.
@@ -38,7 +40,7 @@ The approved plan explicitly required stopping rather than patching epub.js, exp
 
 ## Reproduction and preserved work
 
-Standalone evidence is retained outside the repository in `/tmp/clio-09c-acquisition-evidence.tar.gz`. It contains the fixed browser probe, five-book generator, in-memory Vite runner, existing WebKit runner copy, result JSON and instructions. Extract it into a task-owned directory; with the Clio workspace as the current directory and its existing dependencies installed, run:
+Standalone evidence was kept in a task-local archive outside the repository; it is not retained. It contains the fixed browser probe, five-book generator, in-memory Vite runner, existing WebKit runner copy, result JSON and instructions. Extract it into a task-owned directory; with the Clio workspace as the current directory and its existing dependencies installed, run:
 
 ```sh
 bun /path/to/extracted-evidence/run.ts
@@ -117,7 +119,7 @@ The original stop evidence remains unchanged. The acquisition correction does **
 
 ### Retained correction evidence and cleanup
 
-At verification time, corrected reproduction, exact patch/source/regression provenance, native screenshots and isolated position records were archived as `/tmp/clio-09c-a1-retirement-evidence.tar.gz`. `gzip -t` passed; its recorded SHA-256 was `140111ff912baeadde96db8b4ff196d0b19b4a456243d6a19081d207d7632e6d`. Its `README-after.txt` distinguished expected cancellation rejections from late failures and recorded the native CFI limitation. **After session resume, neither this archive nor the original `/tmp/clio-09c-acquisition-evidence.tar.gz` is present in the current filesystem. These are historical paths, not available downloads.** The observed results above and permanent real-archive regressions remain available; raw archived screenshots cannot currently be supplied.
+At verification time, corrected reproduction, exact patch/source/regression provenance, native screenshots and isolated position records were archived in a task-local archive that is not retained. `gzip -t` passed; its recorded SHA-256 was `140111ff912baeadde96db8b4ff196d0b19b4a456243d6a19081d207d7632e6d`. Its `README-after.txt` distinguished expected cancellation rejections from late failures and recorded the native CFI limitation. **After session resume, neither this archive nor the original a task-local path (not retained) is present in the current filesystem. These are historical paths, not available downloads.** The observed results above and permanent real-archive regressions remain available; raw archived screenshots cannot currently be supplied.
 
 All five task-owned native process IDs were absent after service teardown. The extracted reproduction workspace, isolated installation/diagnostic workspace, native XDG directories and temporary instrumentation were removed after archiving. The original baseline evidence archive was not modified.
 

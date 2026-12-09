@@ -45,8 +45,8 @@ Adding a delay, polling, a host-only partial pager or a refocus trick cannot est
 
 ## Evidence, alternatives and limits
 
-- `/tmp/clio-09c-wheel-evidence.tar.gz`: initial delivery/cancellation/hit-testing probe, generated EPUB, observation bundle/scripts, labelled native records, fingerprints and genuine native-window screenshots.
-- `/tmp/clio-09c-wheel-candidate-failure.tar.gz`: rejected candidate source and its native regression harness. It is inert evidence, not runtime code or a green test suite. The final milestone evidence archive also retains the decisive queued-pointer failure output and candidate Tauri records.
+- Delivery-probe archive (task-local, not retained): initial delivery/cancellation/hit-testing probe, generated EPUB, observation bundle/scripts, labelled native records, fingerprints and genuine native-window screenshots.
+- Candidate-failure archive (task-local, not retained): rejected candidate source and its native regression harness. It is inert evidence, not runtime code or a green test suite. The final milestone evidence archive also retains the decisive queued-pointer failure output and candidate Tauri records.
 - A realistic supported direction is an upstream WebKit correction preserving pressed-button data/order on retargeted wheel events, or a **separately authorized** widget-local native input feasibility task. No available upgrade is claimed to fix this; native GTK integration is outside 09C.
 - Physical touchpad momentum, native Wayland, IME and assistive technology were not certified. Future physical acceptance must include slow/fast and separated bursts, diagonal input/reversal, momentum during reflow, held presses before selection, drag/copy, links/controls and nested-scroll boundaries in both layouts/widths.
-- Content-focused keyboard delivery and internal hyperlink activation remain unresolved. This investigation does not repair either boundary or change PDF input behavior.
+- Content-focused keyboard delivery and internal hyperlink activation were unresolved when this was written. Since then, in-book links navigate inside the reader (PR #14) and content-focused keys have native X11/headless-sway evidence (PR #13). This investigation does not repair either boundary or change PDF input behavior.
