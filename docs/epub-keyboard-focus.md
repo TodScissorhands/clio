@@ -7,7 +7,7 @@ Historical reconciliation against `origin/master` at `ebbb079` on 2026-11-08. Ta
 - **09C-A1:** [merged PR #2](https://github.com/TodScissorhands/clio/pull/2) corrected acquisition retirement and a pre-existing fractional-page visibility defect that could save the preceding chapter's CFI. Task 10B's successful fixture reopen remains a scoped observation, not proof that all chapter positions were correct. See [the final native acceptance](epub-trusted-surface-prototype.md#final-native-acceptance-and-review-handoff).
 - **09C-A2:** [draft PR #4](https://github.com/TodScissorhands/clio/pull/4) records the trusted shell's opaque-origin stop: nested `contentDocument` was null and access threw `SecurityError` in both `srcdoc` and `write` trials. No trusted-surface implementation shipped; neither publication scripting nor relaxing isolation is authorized.
 - **09C-A3:** [Issue #5](https://github.com/TodScissorhands/clio/issues/5) records destination URLs reaching Tauri's URL-only callback, but Wry 0.57.1 handles `NavigationAction` before a later `with_webview()` policy handler. WebKit's general asynchronous-policy API and Task 10B's observed signal therefore do not establish a usable Clio interception path, live source attribution or generation-safe routing. A3 shipped no production change.
-- **Current decision:** in-content EPUB hyperlinks are deferred under Issue #5, not a 09D blocker. Ordinary reading keyboard/focus reliability remains unresolved; 09C is not fully accepted. The [roadmap](ROADMAP.md#09c-acceptance-and-deferred-hyperlinks) owns priorities and the unchanged wheel policy. This report does not start another prototype, renderer migration or 09E implementation.
+- **Current decision:** in-content EPUB hyperlinks navigate inside the reader since [PR #14](https://github.com/TodScissorhands/clio/pull/14) (Issue #5); the A3 navigation-policy route was not needed. Ordinary reading keyboard/focus reliability remains unresolved; 09C is not fully accepted. The [roadmap](ROADMAP.md#09c-acceptance-and-in-content-hyperlinks) owns priorities and the unchanged wheel policy. This report does not start another prototype, renderer migration or 09E implementation.
 
 ### Foliate window startup
 
@@ -58,7 +58,7 @@ It asserts that the click focused the clicked section Document, that the key was
 - dev mode (`tauri dev` with the dev server and React StrictMode);
 - assistive technology.
 
-The original report could not be reproduced, so this records missing evidence of a defect, not proof that none exists. Focus problems after clicking links inside publications remain deferred under [Issue #5](https://github.com/TodScissorhands/clio/issues/5).
+The original report could not be reproduced, so this records missing evidence of a defect, not proof that none exists. In-book link activation is handled separately: since [PR #14](https://github.com/TodScissorhands/clio/pull/14), link clicks navigate inside the reader and cannot navigate a section frame (X11 evidence; see the [roadmap](ROADMAP.md#09c-acceptance-and-in-content-hyperlinks)).
 
 ### Historical evidence availability
 
