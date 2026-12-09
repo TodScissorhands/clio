@@ -1165,9 +1165,17 @@ async function run() {
       if (terminate === "replace") { await open("status.epub", "latest.epub"); await readyEpub(); await until(() => document.title === "latest.epub — Clio", "replacement EPUB did not commit"); }
       else await close();
     } finally { gate.release(); }
+    if (terminate === "close") {
+      // R1: closing the current EPUB leaves the pending PDF open running; it commits.
+      await readyPdf("held-pdf.pdf");
+      check(document.title === "held-pdf.pdf — Clio" && gate.destroys === 0, "closing the current EPUB cancelled the pending PDF open");
+      await close();
+      await until(() => gate.destroys === 1, "continued PDF was not closed exactly once by its reader");
+      continue;
+    }
     await until(() => gate.destroys === 1, "unclaimed prepared PDF task was not released exactly once");
     await settle();
-    check(document.title === (terminate === "replace" ? "latest.epub — Clio" : "Clio"), "stale prepared PDF resurrected its document/title");
+    check(document.title === "latest.epub — Clio", "stale prepared PDF resurrected its document/title");
   }
   // A successfully transferred prepared candidate is owned by PdfReader, not App.
   await open("status.epub"); await readyEpub();
@@ -1175,7 +1183,7 @@ async function run() {
   try { transferred.release(); await readyPdf("held-pdf.pdf"); check(transferred.destroys === 0, "App destroyed the transferred active PDF"); await close(); }
   finally { transferred.release(); }
   await until(() => transferred.destroys === 1, "transferred PDF was not closed exactly once by its reader");
-  coverage.push("prepared-pdf-supersession-and-close");
+  coverage.push("prepared-pdf-supersession-and-close-continues");
   } else {
     await close();
     coverage.push("failed-epub-replacement");
@@ -1191,10 +1199,17 @@ async function run() {
       }
       else await close();
     } finally { gate.release(); }
+    if (terminate === "close") {
+      // R1: closing the current EPUB leaves the pending EPUB open running; it commits.
+      await until(() => document.title === "held-epub.epub — Clio" && bar(), "closing the current EPUB cancelled the pending EPUB open");
+      await close();
+      await until(() => gate.destroys === 1 && document.title === "Clio", "continued EPUB was not closed exactly once");
+      continue;
+    }
     await until(() => gate.destroys === 1, "obsolete prepared EPUB was not destroyed exactly once");
-    check(document.title === (terminate === "replace" ? (epubOnly ? "replacement.epub — Clio" : "status.pdf — Clio") : "Clio"), "stale EPUB completion resurrected title");
+    check(document.title === (epubOnly ? "replacement.epub — Clio" : "status.pdf — Clio"), "stale EPUB completion resurrected title");
   }
-  coverage.push("epub-supersession-and-close");
+  coverage.push("epub-supersession-and-close-continues");
 
   const slow = new File([await bytes("status.epub")], "slow-A.epub");
   const fast = new File([await bytes(epubOnly ? "no-toc.epub" : "status.pdf")], epubOnly ? "fast-B.epub" : "fast-B.pdf");
