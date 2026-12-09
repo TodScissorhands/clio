@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
-  IllegalSessionTransition, SessionAbortError, createReaderSession, guard, isSessionAbort, nextSessionState, onAbort,
+  CLOSE_TIMEOUT_MS, IllegalSessionTransition, SessionAbortError, closeWithin, createReaderSession, guard, isSessionAbort,
+  nextSessionState, onAbort,
 } from "../src/reader/session";
 import type { SessionEvent, SessionState } from "../src/reader/session";
 
@@ -288,6 +289,15 @@ describe("onAbort", () => {
     expect(errors.map(e => (e as Error).message).sort()).toEqual(["async", "sync"]);
   });
 
+  test("a plain thenable release (e.g. another frame's promise) reports its rejection", async () => {
+    const session = sessionIn("ready");
+    const errors: unknown[] = [];
+    const thenable = { then(_: unknown, reject: (error: unknown) => void) { reject(new Error("cross-frame")); } };
+    onAbort(session.signal, () => thenable as unknown as PromiseLike<unknown>, e => errors.push(e));
+    session.transition("dispose");
+    expect(errors.map(e => (e as Error).message)).toEqual(["cross-frame"]);
+  });
+
   test("operation abort releases operation resources only", () => {
     const session = sessionIn("ready");
     const released: string[] = [];
@@ -298,4 +308,113 @@ describe("onAbort", () => {
     session.transition("dispose");
     expect(released).toEqual(["iterator", "renderer"]);
   });
+});
+
+describe("closeWithin", () => {
+  const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+  test("defaults to the 5 s position-flush budget", () => {
+    expect(CLOSE_TIMEOUT_MS).toBe(5000);
+  });
+
+  test("drains with the live session signal, then finishes", async () => {
+    const session = sessionIn("ready");
+    const search = session.operation("search");
+    let drainedWith: AbortSignal | null = null;
+    const result = closeWithin(session, async signal => {
+      drainedWith = signal;
+      expect(session.state).toBe("closing");
+      expect(signal.aborted).toBe(false);
+      expect(search.aborted).toBe(true);
+    });
+    expect(await result).toEqual({ outcome: "drained" });
+    expect(drainedWith!).toBe(session.signal);
+    expect(session.state).toBe("closed");
+    expect(reasonOf(session.signal)).toBe("closed");
+  });
+
+  test("a synchronous drain closes immediately", async () => {
+    const session = sessionIn("ready");
+    expect(await closeWithin(session, () => {})).toEqual({ outcome: "drained" });
+    expect(session.state).toBe("closed");
+  });
+
+  test("a drain that never settles cannot keep the session closing", async () => {
+    const session = sessionIn("ready");
+    const never = new Promise<void>(() => {});
+    const result = closeWithin(session, () => never, 20);
+    await wait(5);
+    expect(session.state).toBe("closing");
+    expect(await result).toEqual({ outcome: "timeout" });
+    expect(session.state).toBe("closed");
+    expect(reasonOf(session.signal)).toBe("closed");
+  });
+
+  test("a failing drain still closes and reports the error", async () => {
+    const session = sessionIn("ready");
+    const failure = new Error("save failed");
+    expect(await closeWithin(session, () => Promise.reject(failure))).toEqual({ outcome: "error", error: failure });
+    const thrown = sessionIn("ready");
+    const result = await closeWithin(thrown, () => { throw failure; });
+    expect(result).toEqual({ outcome: "error", error: failure });
+    expect([session.state, thrown.state]).toEqual(["closed", "closed"]);
+  });
+
+  test("accepts a plain thenable drain", async () => {
+    const session = sessionIn("ready");
+    const thenable = { then(resolve: (value: unknown) => void) { resolve(1); } };
+    expect(await closeWithin(session, () => thenable as unknown as PromiseLike<unknown>)).toEqual({ outcome: "drained" });
+    expect(session.state).toBe("closed");
+  });
+
+  test("concurrent closes share one drain", async () => {
+    const session = sessionIn("ready");
+    let drains = 0;
+    const gate = deferred<void>();
+    const first = closeWithin(session, () => { drains++; return gate.promise; });
+    const second = closeWithin(session, () => { drains++; });
+    expect(second).toBe(first);
+    gate.resolve();
+    expect(await second).toEqual({ outcome: "drained" });
+    expect(drains).toBe(1);
+  });
+
+  test("a session already closing by transition is drained and finished", async () => {
+    const session = sessionIn("closing");
+    expect(await closeWithin(session, () => {})).toEqual({ outcome: "drained" });
+    expect(session.state).toBe("closed");
+  });
+
+  for (const [from, reason] of [["opening", "closed"], ["idle", "disposed"], ["failed", "failed"]] as [SessionState, string][]) {
+    test(`${from} sessions close without draining`, async () => {
+      const session = sessionIn(from);
+      let drained = false;
+      expect(await closeWithin(session, () => { drained = true; })).toEqual({ outcome: "skipped" });
+      expect(drained).toBe(false);
+      expect(session.state).toBe("closed");
+      expect(reasonOf(session.signal)).toBe(reason);
+    });
+  }
+
+  test("a closed session is skipped", async () => {
+    const session = sessionIn("closed");
+    expect(await closeWithin(session, () => { throw new Error("unreachable"); })).toEqual({ outcome: "skipped" });
+  });
+
+  test("a disposed drain does not resurrect or re-finish the session", async () => {
+    const session = sessionIn("ready");
+    const gate = deferred<void>();
+    const result = closeWithin(session, () => gate.promise);
+    session.transition("dispose");
+    gate.resolve();
+    expect(await result).toEqual({ outcome: "drained" });
+    expect(session.state).toBe("closed");
+    expect(reasonOf(session.signal)).toBe("disposed");
+  });
+});
+
+test("guard accepts a plain thenable", async () => {
+  const controller = new AbortController();
+  const thenable = { then(resolve: (value: number) => void) { resolve(3); } };
+  expect(await guard(controller.signal, thenable as unknown as PromiseLike<number>)).toBe(3);
 });

@@ -15,6 +15,11 @@
  *                  opening --fail--> failed
  *                  opening --supersede | close--> closed
  *   any state except closed --dispose--> closed
+ *
+ * A ready session cannot go to "failed" by design: "failed" means a candidate
+ * never committed, so the previously committed document is retained. Once
+ * committed, the only exits are close (flush, then finish) or dispose.
+ * `closeWithin` bounds closing so a session cannot stay in "closing" forever.
  */
 
 export type SessionState = "idle" | "opening" | "ready" | "closing" | "closed" | "failed";
@@ -139,6 +144,62 @@ export function createReaderSession(options: {
   return session;
 }
 
+/** Default drain budget for closing, shared with the reading-position flush (R5). */
+export const CLOSE_TIMEOUT_MS = 5000;
+
+export type CloseOutcome =
+  | { outcome: "drained" }
+  | { outcome: "timeout" }
+  | { outcome: "error"; error: unknown }
+  | { outcome: "skipped" };
+
+const closing = new WeakMap<ReaderSession, Promise<CloseOutcome>>();
+
+/**
+ * Closes `session` and always ends in "closed" within `ms`.
+ *
+ * A ready (or already closing) session runs `drain` with its still-live signal,
+ * e.g. to flush pending position saves. Draining that settles, fails or
+ * outlasts `ms` all end with `finish`, which aborts the session; the outcome
+ * says which happened so callers can report it. Sessions with nothing
+ * committed (idle, opening, failed) close without draining. Concurrent calls
+ * for the same session share one close; a closed session is "skipped".
+ */
+export function closeWithin(
+  session: ReaderSession,
+  drain: (signal: AbortSignal) => PromiseLike<unknown> | void,
+  ms = CLOSE_TIMEOUT_MS,
+): Promise<CloseOutcome> {
+  const running = closing.get(session);
+  if (running) return running;
+  if (session.state === "closed") return Promise.resolve({ outcome: "skipped" });
+  if (session.state !== "ready" && session.state !== "closing") {
+    session.transition(session.state === "opening" ? "close" : "dispose");
+    return Promise.resolve({ outcome: "skipped" });
+  }
+  if (session.state === "ready") session.transition("close");
+  const done = new Promise<CloseOutcome>(resolve => {
+    const timer = setTimeout(() => resolve({ outcome: "timeout" }), ms);
+    const settle = (outcome: CloseOutcome) => { clearTimeout(timer); resolve(outcome); };
+    try {
+      const work = drain(session.signal);
+      if (isThenable(work)) work.then(() => settle({ outcome: "drained" }), error => settle({ outcome: "error", error }));
+      else settle({ outcome: "drained" });
+    } catch (error) { settle({ outcome: "error", error }); }
+  }).then(outcome => {
+    if (session.state === "closing") session.transition("finish");
+    return outcome;
+  });
+  closing.set(session, done);
+  return done;
+}
+
+/** Promise detection that also accepts other frames' promises and plain thenables. */
+function isThenable(value: unknown): value is PromiseLike<unknown> {
+  return (typeof value === "object" || typeof value === "function") && value !== null
+    && typeof (value as { then?: unknown }).then === "function";
+}
+
 function abortReason(signal: AbortSignal): unknown {
   return signal.reason instanceof SessionAbortError ? signal.reason : new SessionAbortError("disposed");
 }
@@ -148,11 +209,11 @@ function abortReason(signal: AbortSignal): unknown {
  * abort reason at once. `work` keeps running; its later result is ignored and
  * its rejection is handled.
  */
-export function guard<T>(signal: AbortSignal, work: Promise<T>): Promise<T> {
+export function guard<T>(signal: AbortSignal, work: PromiseLike<T>): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const onAbort = () => reject(abortReason(signal));
     if (signal.aborted) {
-      work.catch(() => undefined);
+      work.then(undefined, () => undefined);
       onAbort();
       return;
     }
@@ -171,7 +232,7 @@ export function guard<T>(signal: AbortSignal, work: Promise<T>): Promise<T> {
  */
 export function onAbort(
   signal: AbortSignal,
-  release: () => void | Promise<unknown>,
+  release: () => void | PromiseLike<unknown>,
   onError: (error: unknown) => void = () => {},
 ): () => void {
   let done = false;
@@ -180,7 +241,7 @@ export function onAbort(
     done = true;
     try {
       const result = release();
-      if (result instanceof Promise) result.catch(onError);
+      if (isThenable(result)) result.then(undefined, onError);
     } catch (error) { onError(error); }
   };
   if (signal.aborted) { run(); return () => {}; }
