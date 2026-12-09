@@ -24,6 +24,8 @@ import { getEpubCommandStates } from "../reader/commandState";
 import { EPUB_READER_COMMANDS, filterReaderCommands, useReaderKeyboard } from "../reader/interactions";
 import type { ReaderCommand, ReaderCommandId, ReaderOverlay } from "../reader/interactions";
 import { ReaderCommandPalette } from "../reader/ReaderCommandPalette";
+import { closeWithin, createReaderSession, guard, onAbort } from "../reader/session";
+import type { ReaderSession } from "../reader/session";
 import "../reader/Reader.css";
 import "../reader/ReaderStatus.css";
 import "../App.css";
@@ -58,7 +60,6 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   const [preferenceField, setPreferenceField] = useState<EpubPreferenceField>("fontScale");
   const [query, setQuery] = useState("");
   const [commandIndex, setCommandIndex] = useState(0);
-  const bookmarkOverlayGeneration = useRef(0);
   const statusLabelRef = useRef<(cfi: string) => string>(() => "EPUB");
   const bookmarks = useBookmarks({
     identity: sessionId ?? prepared ?? canonicalPath,
@@ -78,7 +79,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   const [matches, setMatches] = useState<SearchMatch[]>([]);
   const [activeMatch, setActiveMatch] = useState(-1);
   const [searching, setSearching] = useState(false);
-  const searchGeneration = useRef(0);
+  const sessionRef = useRef<ReaderSession | null>(null);
   const searchIterator = useRef<SearchIterator | null>(null);
   const permitSave = useRef(false);
   const writeQueue = useRef(Promise.resolve());
@@ -145,22 +146,26 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   };
   const runSearch = async () => {
     const view = viewRef.current;
-    if (!view) return;
-    const generation = ++searchGeneration.current;
-    await searchIterator.current?.return("done");
-    if (generation !== searchGeneration.current || view !== viewRef.current) return;
-    view.clearSearch();
-    if (activeCfi.current) await view.deleteAnnotation({ value: activeCfi.current });
-    activeCfi.current = null;
-    setMatches([]); setActiveMatch(-1);
-    if (!searchQuery.trim()) { setSearching(false); return; }
-    setSearching(true);
-    const iterator = view.search({ query: searchQuery });
-    searchIterator.current = iterator;
-    const found: SearchMatch[] = [];
+    const session = sessionRef.current;
+    if (!view || !session) return;
+    // The latest search (or query edit) wins; a superseded search unwinds at
+    // its next await instead of resetting or restarting the newer one (R4).
+    const signal = session.operation("search");
     try {
+      await guard<unknown>(signal, searchIterator.current?.return("done") ?? Promise.resolve());
+      if (view !== viewRef.current) return;
+      view.clearSearch();
+      if (activeCfi.current) await guard(signal, view.deleteAnnotation({ value: activeCfi.current }));
+      activeCfi.current = null;
+      setMatches([]); setActiveMatch(-1);
+      if (!searchQuery.trim()) { setSearching(false); return; }
+      setSearching(true);
+      const iterator = view.search({ query: searchQuery });
+      searchIterator.current = iterator;
+      onAbort(signal, () => iterator.return("done"));
+      const found: SearchMatch[] = [];
       for await (const result of iterator) {
-        if (generation !== searchGeneration.current || view !== viewRef.current) return;
+        if (signal.aborted || view !== viewRef.current) return;
         if (typeof result === "object") {
           if ("subitems" in result) found.push(...result.subitems);
           else if ("cfi" in result) found.push(result);
@@ -168,12 +173,12 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
         }
       }
       if (found.length) { setActiveMatch(0); await navigate(found[0].cfi); }
-    } catch (error) { if (generation === searchGeneration.current) setMessage(String(error)); }
-    finally { if (generation === searchGeneration.current) setSearching(false); }
+    } catch (error) { if (!signal.aborted) setMessage(String(error)); }
+    finally { if (!signal.aborted) setSearching(false); }
   };
   const closeOverlay = () => {
     highlights.discard();
-    bookmarkOverlayGeneration.current++; setBookmarkFeedback(""); setSelectedMarks(new Set()); index.reset(); setOverlay(null); setQuery(""); setMenu("root");
+    setBookmarkFeedback(""); setSelectedMarks(new Set()); index.reset(); setOverlay(null); setQuery(""); setMenu("root");
     restoreHostFocus.current = true;
   };
   const openMenu = async (next: typeof menu, selectedIndex = commandIndex) => {
@@ -327,17 +332,22 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   }, [overlay]);
 
   useEffect(() => {
-    let retired = false;
+    // One reader session per publication open: opening until the saved
+    // position is restored, then ready until cleanup closes it. `alive` is the
+    // open's operation; it ends as soon as the session starts closing, so the
+    // listeners, the checks after uninterruptible awaits and the highlight
+    // owner's currency all end with it.
+    const session = createReaderSession();
+    session.transition("open");
+    sessionRef.current = session;
+    const alive = session.operation("open");
     let restoring = true;
-    let progressRequest = 0;
     setProgress(null);
     permitSave.current = false;
     scrollStart.current = null;
     let owned: FoliateSession | undefined;
     let view: View | undefined;
     let highlightOwner: ReaderHighlightSession | undefined;
-    const controller = new AbortController();
-    const listeners = new AbortController();
     const registrations = new Map<Document, () => void>();
     const registerDocument = (doc: Document) => {
       for (const [previous, unregister] of registrations) {
@@ -365,11 +375,10 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     const open = async () => {
       if (prepared) owned = prepared;
       else if (sessionId) {
-        const bytes = await invoke<ArrayBuffer>("read_epub_session", { sessionId });
-        if (retired) return;
-        owned = await prepareFoliateSession(new File([bytes], "publication.epub", { type: "application/epub+zip" }), controller.signal);
+        const bytes = await guard(alive, invoke<ArrayBuffer>("read_epub_session", { sessionId }));
+        owned = await prepareFoliateSession(new File([bytes], "publication.epub", { type: "application/epub+zip" }), alive);
       }
-      if (!owned || retired) return;
+      if (!owned || alive.aborted) return;
       view = owned.view;
       view.addEventListener("draw-annotation", event => {
         const { annotation, draw, doc } = (event as CustomEvent<{
@@ -385,37 +394,37 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
           element.setAttribute("stroke-width", "2");
           return element;
         }, { color: "rgba(255,180,0,.4)" });
-      }, { signal: listeners.signal });
+      }, { signal: alive });
       view.addEventListener("create-overlay", () => {
         if (activeCfi.current) void view?.addAnnotation({ value: activeCfi.current });
-      }, { signal: listeners.signal });
+      }, { signal: alive });
       viewRef.current = view;
       host.current = owned.surface;
       owned.root.inert = false;
       owned.root.style.opacity = "";
       owned.root.style.pointerEvents = "";
       setMounted(owned);
-      view.addEventListener("external-link", event => event.preventDefault(), { signal: listeners.signal });
+      view.addEventListener("external-link", event => event.preventDefault(), { signal: alive });
       view.addEventListener("load", event => {
-        if (!retired) registerDocument((event as CustomEvent<{ doc: Document }>).detail.doc);
-      }, { signal: listeners.signal });
+        if (!alive.aborted) registerDocument((event as CustomEvent<{ doc: Document }>).detail.doc);
+      }, { signal: alive });
       for (const { doc } of view.renderer.getContents()) registerDocument(doc);
       view.addEventListener("link", event => {
         event.preventDefault();
         void navigate((event as CustomEvent<{ href: string }>).detail.href);
-      }, { signal: listeners.signal });
+      }, { signal: alive });
       const statusLabel = createFoliateStatusLabeler(view);
       statusLabelRef.current = statusLabel;
       const updateLocation = (event?: Event) => {
-        if (retired || !view?.lastLocation) return;
+        if (alive.aborted || !view?.lastLocation) return;
         const current = view.lastLocation;
         const live = view.renderer.getContents();
         for (const { doc } of live) registerDocument(doc);
         setLocation(statusLabel(current.cfi));
-        const request = ++progressRequest;
+        const progressOperation = session.operation("progress");
         const currentView = view;
         void currentView.getCFIProgress(current.cfi).catch(() => null).then(result => {
-          if (retired || request !== progressRequest || viewRef.current !== currentView) return;
+          if (progressOperation.aborted || viewRef.current !== currentView) return;
           const fraction = result?.fraction;
           setProgress(typeof fraction === "number" && Number.isFinite(fraction) && fraction >= 0 && fraction <= 1 ? fraction : null);
         });
@@ -430,7 +439,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
         // the durable position aligned with the same first-visible CFI.
         if (event && !restoring) queuePosition(view);
       };
-      view.renderer.addEventListener("relocate", updateLocation, { signal: listeners.signal });
+      view.renderer.addEventListener("relocate", updateLocation, { signal: alive });
       let saved: unknown = null;
       let positionWarning = "";
       try {
@@ -439,7 +448,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       } catch (error) {
         positionWarning = `Position storage unavailable: ${error}. Opening at start; existing position retained.`;
       }
-      if (retired) return;
+      if (alive.aborted) return;
       permitSave.current = false;
       if (saved !== null) {
         try {
@@ -447,9 +456,9 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
             || !/^epubcfi\(.+\)$/.test(saved.cfi)) throw Error("Invalid saved location");
           if ("cfiModel" in saved && saved.cfiModel !== "foliate-html-v1") throw Error("Unsupported CFI model");
           if (!("cfiModel" in saved) && !await owned.isLegacyCfiCompatible(saved.cfi)) throw Error("Legacy document structure changed");
-          if (retired) return;
+          if (alive.aborted) return;
           const restored = await view.goTo(saved.cfi);
-          if (retired) return;
+          if (alive.aborted) return;
           if (!restored) throw Error("Unresolved location");
           const targetDocument = view.renderer.getContents().find(({ index }) => index === restored.index)?.doc;
           if (!targetDocument || !restored.anchor) throw Error("Missing saved passage");
@@ -458,23 +467,23 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
           if (!node || !(targetDocument.body ?? targetDocument.documentElement).contains(node)) throw Error("Unresolved saved passage");
           setMessage("");
         } catch {
-          if (retired) return;
+          if (alive.aborted) return;
           await view.init({ showTextStart: true });
-          if (retired) return;
+          if (alive.aborted) return;
           setMessage("Saved EPUB position could not be restored. Original retained until you navigate.");
         }
       } else { setMessage(positionWarning); }
-      if (!retired) {
+      if (!alive.aborted) {
         restoring = false;
+        session.transition("commit");
         setBook(owned.book);
         updateLocation();
-        if (sessionId) await invoke("ready_epub_session", { sessionId, error: null });
-        if (retired) return;
+        if (sessionId) await guard(alive, invoke("ready_epub_session", { sessionId, error: null }));
         const publication = owned;
         const ownedView = view;
         highlightOwner = createHighlightSession({
           format: "epub", sessionId,
-          current: () => !retired && viewRef.current === ownedView && publication.view === ownedView
+          current: () => !alive.aborted && viewRef.current === ownedView && publication.view === ownedView
             && publication.root.isConnected && publication.book === ownedView.book,
           capture: async guard => {
             const selected = ownedView.renderer.getContents().filter(({ doc }) => {
@@ -497,22 +506,23 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       }
     };
     void open().catch(error => {
-      if (!retired) {
+      if (!alive.aborted) {
+        session.transition("fail");
         setMessage(`Cannot open publication: ${error}`);
         if (sessionId) void invoke("ready_epub_session", { sessionId, error: String(error) });
       }
     });
     return () => {
-      retired = true;
+      // Closing aborts `alive`, search (returning its iterator) and progress at
+      // once. Nothing is drained here: saving before retirement (R5) is App-owned.
+      void closeWithin(session, () => {});
+      if (sessionRef.current === session) sessionRef.current = null;
       highlightOwner?.retire();
       if (highlightSessionRef.current === highlightOwner) highlightSessionRef.current = null;
       bookmarks.retire();
-      searchGeneration.current++;
-      listeners.abort();
-      void searchIterator.current?.return("done");
       for (const unregister of registrations.values()) unregister();
       viewRef.current = null;
-      if (!prepared) { controller.abort(); owned?.dispose(); }
+      if (!prepared) owned?.dispose();
       host.current = null;
     };
   }, [sessionId, canonicalPath, prepared]);
@@ -552,9 +562,9 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
         <label htmlFor="epub-search" className="visually-hidden">Search document</label>
         <input ref={searchInput} id="epub-search" className="status-input" aria-label="Search query" value={searchQuery} placeholder="Search document" onChange={event => {
           setSearchQuery(event.target.value);
-          const generation = ++searchGeneration.current;
+          const edit = sessionRef.current?.operation("search");
           setMatches([]); setActiveMatch(-1); setSearching(false);
-          void searchIterator.current?.return("done").then(() => { if (generation === searchGeneration.current) viewRef.current?.clearSearch(); });
+          void searchIterator.current?.return("done").then(() => { if (edit && !edit.aborted) viewRef.current?.clearSearch(); });
         }} />
         <button className="status-commands" type="submit">Find</button>
         <button className="status-commands" type="button" aria-label="Previous search match" onClick={() => moveMatch(-1)}>Previous</button>
