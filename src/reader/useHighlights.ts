@@ -25,9 +25,8 @@ export function useHighlights(owner: ReaderHighlightSession | null) {
     recordOwner.current = null;
     saving.current = false;
     setReady(invocations.draft?.owner === owner); setPending(false); setRecords([]); setFeedback("");
-    let retry: number | undefined;
     const current = () => epoch === ownerEpoch.current && live.current === owner;
-    const load = async (attempt = 0) => {
+    const load = async () => {
       if (!owner || !current()) return;
       try {
         const result = await owner.list();
@@ -37,14 +36,13 @@ export function useHighlights(owner: ReaderHighlightSession | null) {
         }
       } catch (error) {
         if (!current()) return;
-        // Native EPUB readiness precedes shell commit; no file read has occurred yet.
-        if (error === "Uncommitted EPUB session" && attempt < 100) {
-          retry = window.setTimeout(() => void load(attempt + 1), 100);
-        } else setFeedback("Highlights unavailable");
+        // EPUB transactions wait for the shell's commit signal, so a listing
+        // never reaches an uncommitted session.
+        setFeedback("Highlights unavailable");
       }
     };
     void load();
-    return () => { ownerEpoch.current++; clearTimeout(retry); };
+    return () => { ownerEpoch.current++; };
   }, [owner]);
 
   useEffect(() => {

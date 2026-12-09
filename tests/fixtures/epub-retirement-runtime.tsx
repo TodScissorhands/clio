@@ -175,7 +175,7 @@ const cases: Record<string, () => Promise<unknown>> = {
       switch (command) {
         case "read_epub_session": return bytes.slice(0);
         case "load_epub_session_position": return null;
-        case "ready_epub_session": retire = args.retire as { id: number } | undefined; ready = true; return null;
+        case "ready_epub_session": retire = args.lifecycle as { id: number } | undefined; ready = true; return null;
         case "save_epub_session_position": { const save = Promise.withResolvers<void>(); saves.push(save); return save.promise; }
         case "epub_bookmarks": return { records: [], changed: false };
         default: return null;
@@ -189,7 +189,7 @@ const cases: Record<string, () => Promise<unknown>> = {
     document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "PageDown", bubbles: true, cancelable: true }));
     document.body.dispatchEvent(new KeyboardEvent("keyup", { key: "PageDown", bubbles: true }));
     await until(() => saves.length >= 1, "page turn did not queue a position save");
-    callbacks.get(retire.id)?.({ message: null, index: 0 });
+    callbacks.get(retire.id)?.({ message: "retire", index: 0 });
     const queued = saves.length;
     await sleep(50);
     // A page turn after the retirement request must not start another save.
