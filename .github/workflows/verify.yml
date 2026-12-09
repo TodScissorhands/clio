@@ -6,18 +6,83 @@ on:
   pull_request:
   workflow_dispatch:
 
+# A new push to a pull request cancels its older run. Runs on master are never
+# cancelled, so every merged commit gets a complete result.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
+env:
+  # Keep this equal to the number of entries in the native job's shard matrix.
+  NATIVE_SHARDS: 2
+
 jobs:
-  linux:
-    name: Linux / Bun / WebKitGTK / Rust
+  changes:
+    name: Classify changes
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 5
+    outputs:
+      docs_only: ${{ steps.classify.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Decide whether this is a docs-only pull request
+        id: classify
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # Pushes to master and manual runs always take the full path.
+          if [[ "$EVENT" != "pull_request" ]]; then
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed="$(git diff --name-only "$BASE...$HEAD")"
+          echo "Changed files:"
+          echo "$changed"
+          # Docs-only means every changed file is under docs/ or is a Markdown
+          # file at the repository root. Markdown elsewhere (tests/, src/, ...)
+          # and every other file take the full path.
+          docs_only=true
+          while IFS= read -r file; do
+            [[ -z "$file" ]] && continue
+            if [[ "$file" == docs/* || ( "$file" == *.md && "$file" != */* ) ]]; then
+              continue
+            fi
+            docs_only=false
+          done <<< "$changed"
+          [[ -z "$changed" ]] && docs_only=false
+          echo "docs_only=$docs_only" | tee -a "$GITHUB_OUTPUT"
+
+  docs:
+    name: Docs check
+    needs: changes
+    if: needs.changes.outputs.docs_only == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check whitespace in the pull request diff
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: git diff --check "$BASE...$HEAD"
+
+  fast:
+    name: TypeScript / build / Rust
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
@@ -25,7 +90,62 @@ jobs:
           bun-version: "1.3.14"
       - uses: dtolnay/rust-toolchain@stable
 
-      - name: Install native test and build dependencies
+      - name: Cache Bun packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            libgtk-3-dev librsvg2-dev libssl-dev pkg-config patchelf
+
+      - name: Install locked frontend dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Check TypeScript
+        run: bunx tsc --noEmit
+
+      - name: Build frontend
+        run: bun run build
+
+      - name: Check that native test shards cover every test file
+        run: bun scripts/test-shards.ts --check "$NATIVE_SHARDS"
+
+      - name: Test native Rust commands
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+
+  native:
+    name: Bun / WebKitGTK (shard ${{ matrix.shard }})
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.14"
+
+      - name: Cache Bun packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+
+      - name: Install native test dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -37,20 +157,42 @@ jobs:
       - name: Install locked frontend dependencies
         run: bun install --frozen-lockfile
 
-      - name: Check TypeScript
-        run: bunx tsc --noEmit
-
-      - name: Build frontend
-        run: bun run build
-
       - name: Provision checksummed real EPUB compatibility publications
         run: bash scripts/provision-foliate-real-books.sh "$RUNNER_TEMP/clio-foliate-real-books"
 
-      - name: Run all Bun tests with real WebKitGTK required
+      - name: Run this shard's Bun tests with real WebKitGTK required
         # Ubuntu's python3-gi package belongs to /usr/bin/python3.
         env:
           CLIO_FOLIATE_REAL_BOOKS: ${{ runner.temp }}/clio-foliate-real-books
-        run: PATH="/usr/bin:$PATH" xvfb-run -a bash scripts/test-webkit-required.sh
+          SHARD: ${{ matrix.shard }}
+        run: |
+          mapfile -t files < <(bun scripts/test-shards.ts "$SHARD" "$NATIVE_SHARDS")
+          if [[ ${#files[@]} -eq 0 ]]; then
+            echo "Shard $SHARD has no test files." >&2
+            exit 1
+          fi
+          printf 'Shard %s runs %d files:\n' "$SHARD" "${#files[@]}"
+          printf '  %s\n' "${files[@]}"
+          PATH="/usr/bin:$PATH" xvfb-run -a bash scripts/test-webkit-required.sh "${files[@]}"
 
-      - name: Test native Rust commands
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+  # One check that always reports, whichever path ran. Point branch protection
+  # at this job if a required check is added later.
+  verify:
+    name: Verify
+    needs: [changes, docs, fast, native]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every job that ran to pass
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Job results: $RESULTS"
+          for result in $RESULTS; do
+            if [[ "$result" != "success" && "$result" != "skipped" ]]; then
+              exit 1
+            fi
+          done
+          # The classifier itself must have succeeded, or nothing was checked.
+          [[ "${{ needs.changes.result }}" == "success" ]]
