@@ -168,16 +168,26 @@ export function PdfReader({
   const geometryRef = useRef<PdfPageGeometry | null>(null);
   const ownedTasksRef = useRef(new Set<PdfLoadingTask>());
   const backgroundGeometryRef = useRef<PdfPageGeometry | null>(null);
-  const generationRef = useRef(0);
+  // The shell's acquisition request; a newer one makes this reader's open stale.
   const openGenerationRef = useRef(openGeneration);
   openGenerationRef.current = openGeneration;
-  // Reader sessions: the candidate is "opening" in pendingOpenRef until it
-  // commits; the displayed document's session is "ready" in committedSessionRef
-  // until it is replaced, closed or unmounted.
-  const pendingOpenRef = useRef<{ generation: number; localGeneration: number; session: ReaderSession } | null>(null);
-  const committedSessionRef = useRef<ReaderSession | null>(null);
+  // Reader sessions. candidateRef holds the latest open: it is in flight until
+  // its own `finally` settles it, and is replaced by a newer open or cleared by
+  // cancellation, close or unmount. committedRef holds the displayed document
+  // and its "ready" session until it is replaced, closed or unmounted. Work
+  // tied to this reader's lifecycle is current while both keep their identity.
+  const candidateRef = useRef<{ session: ReaderSession; acquisition: number; settled: boolean } | null>(null);
+  const committedRef = useRef<{ session: ReaderSession; pdf: PdfDocument } | null>(null);
+  const inFlight = () => candidateRef.current !== null && !candidateRef.current.settled;
+  const lifecycleIsCurrent = useCallback(() => {
+    const candidate = candidateRef.current, committed = committedRef.current;
+    // A lifecycle survives its own candidate's commit, matching the old counter (bumped on open, cancel, close and unmount, never on commit).
+    return () => candidateRef.current === candidate &&
+      (committedRef.current === committed ||
+       (candidate !== null && committedRef.current?.session === candidate.session));
+  }, []);
   // Latest navigation wins, and it ends with the document it navigates.
-  const beginNavigation = useCallback(() => committedSessionRef.current?.operation("navigation") ?? AbortSignal.abort(), []);
+  const beginNavigation = useCallback(() => committedRef.current?.session.operation("navigation") ?? AbortSignal.abort(), []);
   const ensurePageGeometryRef = useRef<(page: number, mode?: ViewMode, fit?: FitMode, width?: number) => Promise<boolean>>(async () => false);
   const closingRef = useRef(false);
   const totalPages = document?.numPages ?? 0;
@@ -204,7 +214,7 @@ export function PdfReader({
     })();
   }, []);
   const reportSearchError = useCallback((message: string) => setError(message), []);
-  const currentSession = useCallback(() => committedSessionRef.current, []);
+  const currentSession = useCallback(() => committedRef.current, []);
   const search = usePdfSearch(document, selectSearchMatch, reportSearchError, currentSession);
   const {
     query: searchQuery,
@@ -356,10 +366,10 @@ export function PdfReader({
     const pdf = documentRef.current;
     const task = committedTaskRef.current;
     if (!geometry || !pdf || !task || !Number.isInteger(page) || page < 1 || page > pdf.numPages) return false;
-    const generation = generationRef.current;
+    const lifecycle = lifecycleIsCurrent();
     const appGeneration = openGenerationRef.current;
     const isCurrent = () => geometryRef.current === geometry && documentRef.current === pdf &&
-      committedTaskRef.current === task && generationRef.current === generation && openGenerationRef.current === appGeneration;
+      committedTaskRef.current === task && lifecycle() && openGenerationRef.current === appGeneration;
     const mode = requestedMode === "spread" &&
       availableWidth >= MIN_SPREAD_PAGE_WIDTH * 2 + SPREAD_GAP ? "spread" : "single";
     const pageIndex = page - 1;
@@ -593,45 +603,43 @@ export function PdfReader({
   }, []);
 
   useEffect(() => () => {
-    pendingOpenRef.current?.session.transition("dispose");
+    if (inFlight()) candidateRef.current?.session.transition("dispose");
+    candidateRef.current = null;
     // Unmount drains nothing here: position flushing stays with useReadingPosition.
-    if (committedSessionRef.current) void closeWithin(committedSessionRef.current, () => {});
-    committedSessionRef.current = null;
-    generationRef.current += 1;
+    if (committedRef.current) void closeWithin(committedRef.current.session, () => {});
+    committedRef.current = null;
     geometryRef.current?.cancel();
     geometryRef.current = null;
     loadingTaskRef.current = null;
     committedTaskRef.current = null;
-    pendingOpenRef.current = null;
     for (const task of ownedTasksRef.current) void releaseTask(task);
   }, [releaseTask]);
   /** Ends the pending open without touching the committed document. */
   const cancelPendingOpen = useCallback((event: Extract<SessionEvent, "supersede" | "close">) => {
-    const pending = pendingOpenRef.current;
-    if (!pending) return;
+    const pending = candidateRef.current;
+    if (!pending || pending.settled) return;
     if (pending.session.state === "opening") pending.session.transition(event);
-    generationRef.current += 1;
-    pendingOpenRef.current = null;
+    candidateRef.current = null;
     if (loadingTaskRef.current !== committedTaskRef.current) void releaseTask(loadingTaskRef.current);
     loadingTaskRef.current = committedTaskRef.current;
     setLoading(false);
   }, [releaseTask]);
   useEffect(() => {
-    const pending = pendingOpenRef.current;
-    if (!pending || pending.generation === openGeneration) return;
+    const pending = candidateRef.current;
+    if (!pending || pending.settled || pending.acquisition === openGeneration) return;
     cancelPendingOpen("supersede");
   }, [openGeneration, cancelPendingOpen]);
   const openPdfSource = useCallback(async (request: PdfReaderOpenRequest) => {
     if (request.generation !== openGenerationRef.current) return;
     const { source } = request;
-    const generation = ++generationRef.current;
     const session = createReaderSession();
     session.transition("open");
-    const superseded = pendingOpenRef.current?.session;
+    const superseded = candidateRef.current?.session;
     if (superseded?.state === "opening") superseded.transition("supersede");
-    const isCurrent = () => generation === generationRef.current
+    const candidate = { session, acquisition: request.generation, settled: false };
+    const isCurrent = () => candidateRef.current === candidate
       && request.generation === openGenerationRef.current && !session.signal.aborted;
-    pendingOpenRef.current = { generation: request.generation, localGeneration: generation, session };
+    candidateRef.current = candidate;
     search.cancelSearch();
     const previousTask = committedTaskRef.current;
     if (loadingTaskRef.current !== previousTask) void releaseTask(loadingTaskRef.current);
@@ -708,9 +716,9 @@ export function PdfReader({
       // Hand-off: the replacement commits, then the previous document's session
       // closes (its position was flushed above).
       session.transition("commit");
-      const retiring = committedSessionRef.current;
-      committedSessionRef.current = session;
-      if (retiring) void closeWithin(retiring, () => {});
+      const retiring = committedRef.current;
+      committedRef.current = { session, pdf };
+      if (retiring) void closeWithin(retiring.session, () => {});
       committedAcquisitionRef.current = request.generation;
       committedPdf = pdf;
       queueRestoration(source.path ? { page: restoredPage, offset: restoredOffset } : null);
@@ -744,7 +752,7 @@ export function PdfReader({
     } finally {
       if (committedPdf && previousTask && previousTask !== replacementTask) await releaseTask(previousTask);
       if (isCurrent()) {
-        if (pendingOpenRef.current?.localGeneration === generation) pendingOpenRef.current = null;
+        candidate.settled = true;
         setLoading(false);
       }
       // An open that ends without committing failed, or was abandoned as stale.
@@ -758,9 +766,9 @@ export function PdfReader({
     return deferPdfOpen(() => {
       if (initialSource.generation !== openGenerationRef.current) return;
       const opening = openPdfSource(initialSource);
-      const generation = generationRef.current;
+      const lifecycle = lifecycleIsCurrent();
       void opening.finally(() => {
-        if (generation === generationRef.current && initialSource.generation === openGenerationRef.current) {
+        if (lifecycle() && initialSource.generation === openGenerationRef.current) {
           focusReader();
         }
       });
@@ -771,12 +779,12 @@ export function PdfReader({
   const closeDocument = useCallback(async () => {
     // R2: closing while a replacement loads cancels only that load; the
     // committed document stays open.
-    if (pendingOpenRef.current?.session.state === "opening") { cancelPendingOpen("close"); return; }
+    if (inFlight() && candidateRef.current?.session.state === "opening") { cancelPendingOpen("close"); return; }
     if (loading || closingRef.current) return;
     closingRef.current = true;
-    const generation = generationRef.current;
+    const lifecycle = lifecycleIsCurrent();
     const acquisition = openGenerationRef.current;
-    const isCurrent = () => generation === generationRef.current && acquisition === openGenerationRef.current;
+    const isCurrent = () => lifecycle() && acquisition === openGenerationRef.current;
     setLoading(true);
     try {
       await flushPositionSave();
@@ -785,10 +793,11 @@ export function PdfReader({
       bookmarkSessionRef.current = null; setBookmarkSession(null);
       // The final save succeeded, so the session can close now; a failed or
       // timed-out save returns above and keeps the document and its session.
-      const closing = committedSessionRef.current;
-      committedSessionRef.current = null;
-      if (closing) void closeWithin(closing, () => {});
-      generationRef.current += 1;
+      // Closing ends this reader's lifecycle: work captured before it is stale.
+      const closing = committedRef.current;
+      committedRef.current = null;
+      candidateRef.current = null;
+      if (closing) void closeWithin(closing.session, () => {});
       geometryRef.current?.cancel();
       geometryRef.current = null;
       backgroundGeometryRef.current = null;

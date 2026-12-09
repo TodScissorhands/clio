@@ -75,6 +75,11 @@ const evidence: Record<string, unknown> = {};
 async function run() {
   pdf = new Uint8Array(await (await fetch("/status.pdf")).arrayBuffer());
   await open("/canonical/A.pdf");
+  // The first PDF arrives as PdfReader's initialSource; once it commits, the
+  // reader focuses its viewer (one animation frame; open() already waits 100 ms).
+  await new Promise(resolve => requestAnimationFrame(resolve));
+  evidence.focusAfterFirstOpen = document.activeElement?.className ?? null;
+  check(document.activeElement === document.querySelector(".document-viewport"), `viewer not focused after the first PDF committed: ${document.activeElement?.tagName}.${document.activeElement?.className}`);
   await page(2);
   await command("Close document");
   await until(() => document.title === "Clio", "close did not complete");
