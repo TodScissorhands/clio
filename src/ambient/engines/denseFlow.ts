@@ -1,0 +1,736 @@
+import { createNoise3, type Noise3 } from "../core/noise";
+import type { AmbientPalette } from "../core/palette";
+import { createRng, deriveSeed } from "../core/rng";
+import type { AmbientEngine, EngineSize, EngineStyle } from "./types";
+
+/**
+ * Dense flow (idle surfaces only): many long, evenly spaced streamlines through a smooth
+ * curl-noise flow, with spacing and line weight driven by a low-frequency density field
+ * so the image has light and shadow.
+ *
+ * Cost model, all bounded per update:
+ *  - Tracing is resumable: at most `workPerUpdate` units (one integration step, or one
+ *    field node ×3) per update, and a single long line may span several updates.
+ *  - Finished lines are queued as stroke runs; at most `strokePointsPerUpdate` points are
+ *    stroked per update.
+ *  - Generation 0 grows visibly; then the image holds still (no drawing). The next
+ *    generation is built and stroked offscreen in the same slices, then crossfaded in
+ *    with one blit per frame.
+ *  - Reduced motion: `prepareStill()` builds generation 0 offscreen in the same slices
+ *    (driven by the scheduler), and `still()` shows it at once. `still()` never blocks.
+ * The engine never schedules anything itself.
+ */
+
+export interface DenseFlowOptions {
+  /** Streamline separation in CSS px in the darkest and lightest areas. */
+  minSeparation?: number;
+  maxSeparation?: number;
+  /** Lines never approach closer than this (CSS px), whatever the density. */
+  minClearance?: number;
+  /** Integration step in CSS px. */
+  stepCss?: number;
+  /** Maximum steps per direction. */
+  maxSteps?: number;
+  /** Lines shorter than this (CSS px) are discarded. */
+  minLengthCss?: number;
+  /** Flow feature size and density feature size in CSS px. */
+  featureCss?: number;
+  densityFeatureCss?: number;
+  /** Line width in CSS px in the lightest and darkest areas; capped by local spacing. */
+  minWidth?: number;
+  maxWidth?: number;
+  /** Maximum line width as a fraction of the local separation (keeps dense areas from merging). */
+  maxWidthToSeparation?: number;
+  /** Work units per update (≈ one integration step; a field node counts 1.5). */
+  workPerUpdate?: number;
+  /** Points stroked per update. */
+  strokePointsPerUpdate?: number;
+  /** Seconds of field time to hold a finished image before evolving. */
+  holdSeconds?: number;
+  /** Crossfade duration in field seconds. */
+  fadeSeconds?: number;
+  /** Field evolution (noise z) per generation. */
+  evolve?: number;
+}
+
+type Phase = "build-visible" | "hold" | "build-next" | "fade";
+type Ctx2D = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
+type Surface = { canvas: HTMLCanvasElement | OffscreenCanvas; ctx: Ctx2D };
+
+const FIELD_CELL_CSS = 6;
+const WIDTH_BUCKETS = 12;
+const RUN_POINTS = 8;
+const NODE_WORK = 1.5;
+
+interface Build {
+  z: number;
+  fieldRow: number;
+  done: boolean;
+  head: Int32Array;
+  next: Int32Array;
+  px: Float32Array;
+  py: Float32Array;
+  pid: Int32Array;
+  pidx: Int32Array;
+  count: number;
+  lineId: number;
+  queue: number[];
+  queueHead: number;
+  candidates: Float32Array;
+  candidateCursor: number;
+  lines: number;
+  points: number;
+  // Active (resumable) line.
+  active: boolean;
+  sx: number;
+  sy: number;
+  dir: -1 | 1;
+  x: number;
+  y: number;
+  prevX: number;
+  prevY: number;
+  steps: number;
+  inserted: number;
+  backX: number[];
+  backY: number[];
+  foreX: number[];
+  foreY: number[];
+}
+
+/** FIFO of stroke runs: flat [bucket, count, x0, y0, ...], consumed from `head`. */
+interface RunQueue {
+  data: number[];
+  head: number;
+}
+
+export function createDenseFlowEngine(options: DenseFlowOptions = {}): AmbientEngine {
+  const minSep = options.minSeparation ?? 3.5;
+  const maxSep = options.maxSeparation ?? 14;
+  const minClearance = options.minClearance ?? 2;
+  const h = options.stepCss ?? 1.25;
+  const maxSteps = options.maxSteps ?? 480;
+  const minPoints = Math.ceil((options.minLengthCss ?? 36) / h);
+  const featureCss = options.featureCss ?? 520;
+  const densityFeatureCss = options.densityFeatureCss ?? 420;
+  const minWidth = options.minWidth ?? 0.45;
+  const maxWidth = options.maxWidth ?? 1.5;
+  const maxWidthToSep = options.maxWidthToSeparation ?? 0.4;
+  const workPerUpdate = options.workPerUpdate ?? 900;
+  const strokePointsPerUpdate = options.strokePointsPerUpdate ?? 900;
+  const holdSeconds = options.holdSeconds ?? 14;
+  const fadeSeconds = options.fadeSeconds ?? 4;
+  const evolve = options.evolve ?? 0.12;
+  const hashCell = maxSep / 2;
+  const widthFloor = minWidth * 0.35;
+
+  let width = 0;
+  let height = 0;
+  let ppc = 1;
+  let seed = 0;
+  let palette: AmbientPalette | null = null;
+  let flowNoise: Noise3 = () => 0;
+  let densityNoise: Noise3 = () => 0;
+
+  let fCols = 0;
+  let fRows = 0;
+  let vx = new Float32Array(0);
+  let vy = new Float32Array(0);
+  let dens = new Float32Array(0);
+  let potential = new Float32Array(0);
+
+  let hCols = 0;
+  let hRows = 0;
+  let build: Build | null = null;
+  let generation = 0;
+  let phase: Phase = "build-visible";
+  let phaseStart = 0;
+  let fadeWeight = 0;
+  let clock = 0;
+
+  const visibleRuns: RunQueue = { data: [], head: 0 };
+  const incomingRuns: RunQueue = { data: [], head: 0 };
+  let visible: CanvasRenderingContext2D | null = null;
+  let current: Surface | null = null; // last completed image
+  let incoming: Surface | null = null; // generation being built offscreen
+  let needsFullDraw = true;
+  let pendingFadeBlit = false;
+  let pendingCopyToCurrent = false;
+  let preparingStill = false; // generation 0 is being completed offscreen for a reduced-motion still
+  let lastWork = 0;
+  let lastStroked = 0;
+  // Warm-up ramp: an engine's first field and tracing updates get smaller budgets, so
+  // not-yet-optimized (cold JIT) code never runs a full slice.
+  const RAMP_UNIT = 120;
+  let fieldUpdates = 0;
+  let traceUpdates = 0;
+  function budgetFor(b: Build): number {
+    const n = b.fieldRow < fRows ? fieldUpdates++ : traceUpdates++;
+    return Math.min(workPerUpdate, RAMP_UNIT * (n + 1));
+  }
+  // Generation-0 completion is staged across updates: 0 = not started, 1 = surface created, 2 = copied.
+  let completionStage = 0;
+  // Hold-phase preparation of the offscreen surface, one chore per update: 0 = none, 1 = created, 2 = cleared.
+  let incomingStage = 0;
+  // Reduced-motion preparation start, staged: 0 = not started, 1 = surface created, 2 = copied.
+  let prepStage = 0;
+
+  function makeSurface(): Surface | null {
+    const w = Math.max(1, Math.round(width * ppc));
+    const hgt = Math.max(1, Math.round(height * ppc));
+    const doc = (visible?.canvas as HTMLCanvasElement | undefined)?.ownerDocument ?? (typeof document !== "undefined" ? document : undefined);
+    if (doc) {
+      const canvas = doc.createElement("canvas");
+      canvas.width = w;
+      canvas.height = hgt;
+      const ctx = canvas.getContext("2d", { alpha: false });
+      return ctx ? { canvas, ctx } : null;
+    }
+    if (typeof OffscreenCanvas !== "undefined") {
+      const canvas = new OffscreenCanvas(w, hgt);
+      const ctx = canvas.getContext("2d", { alpha: false });
+      return ctx ? { canvas, ctx } : null;
+    }
+    return null;
+  }
+
+  function clearTo(ctx: Ctx2D) {
+    ctx.fillStyle = palette!.background;
+    ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+  }
+
+  // ---- Field ---------------------------------------------------------------
+
+  function fieldRowCompute(row: number, z: number) {
+    const y = row * FIELD_CELL_CSS;
+    for (let col = 0; col < fCols; col++) {
+      const x = col * FIELD_CELL_CSS;
+      const fx = x / featureCss;
+      const fy = y / featureCss;
+      potential[row * fCols + col] = flowNoise(fx, fy, z) + 0.45 * flowNoise(fx * 2.1 + 17, fy * 2.1 + 5, z * 1.3);
+      const d = 0.5 + 0.5 * (densityNoise(x / densityFeatureCss, y / densityFeatureCss, z * 0.7) * 1.4 + 0.35 * densityNoise(x / 140 + 9, y / 140 + 3, z));
+      const s = Math.min(1, Math.max(0, d));
+      dens[row * fCols + col] = s * s * (3 - 2 * s);
+    }
+  }
+
+  /** Curl of the potential for one row: divergence-free unit flow. Needs potential rows row-1..row+1. */
+  function curlRow(row: number) {
+    for (let col = 0; col < fCols; col++) {
+      const i = row * fCols + col;
+      const ax = potential[Math.min(fRows - 1, row + 1) * fCols + col] - potential[Math.max(0, row - 1) * fCols + col];
+      const ay = -(potential[row * fCols + Math.min(fCols - 1, col + 1)] - potential[row * fCols + Math.max(0, col - 1)]);
+      const len = Math.hypot(ax, ay);
+      vx[i] = len > 1e-6 ? ax / len : 0;
+      vy[i] = len > 1e-6 ? ay / len : 0;
+    }
+  }
+
+  let sampleX = 0;
+  let sampleY = 0;
+  function flowAt(x: number, y: number): boolean {
+    const fx = Math.min(fCols - 1.001, Math.max(0, x / FIELD_CELL_CSS));
+    const fy = Math.min(fRows - 1.001, Math.max(0, y / FIELD_CELL_CSS));
+    const ix = Math.floor(fx);
+    const iy = Math.floor(fy);
+    const u = fx - ix;
+    const v = fy - iy;
+    const i = iy * fCols + ix;
+    const j = i + fCols;
+    const ax = (vx[i] * (1 - u) + vx[i + 1] * u) * (1 - v) + (vx[j] * (1 - u) + vx[j + 1] * u) * v;
+    const ay = (vy[i] * (1 - u) + vy[i + 1] * u) * (1 - v) + (vy[j] * (1 - u) + vy[j + 1] * u) * v;
+    const len = Math.hypot(ax, ay);
+    if (len < 0.2) return false;
+    sampleX = ax / len;
+    sampleY = ay / len;
+    return true;
+  }
+
+  function densityAt(x: number, y: number): number {
+    const fx = Math.min(fCols - 1.001, Math.max(0, x / FIELD_CELL_CSS));
+    const fy = Math.min(fRows - 1.001, Math.max(0, y / FIELD_CELL_CSS));
+    const ix = Math.floor(fx);
+    const iy = Math.floor(fy);
+    const u = fx - ix;
+    const v = fy - iy;
+    const i = iy * fCols + ix;
+    const j = i + fCols;
+    return (dens[i] * (1 - u) + dens[i + 1] * u) * (1 - v) + (dens[j] * (1 - u) + dens[j + 1] * u) * v;
+  }
+
+  const separationAt = (x: number, y: number) => maxSep + (minSep - maxSep) * densityAt(x, y);
+  const clearanceAt = (x: number, y: number) => Math.max(minClearance, separationAt(x, y) * 0.5);
+
+  // ---- Spatial hash -----------------------------------------------------------
+
+  function newBuild(g: number): Build {
+    const capacity = Math.ceil((width * height) / (minSep * h)) + 4096;
+    const rng = createRng(deriveSeed(seed, 100 + g));
+    // Jittered candidate grid, written straight into a typed array and shuffled in place
+    // (no temporary arrays: this runs inside a single update).
+    const gridCols = Math.max(0, Math.ceil((width - maxSep / 2) / maxSep));
+    const gridRows = Math.max(0, Math.ceil((height - maxSep / 2) / maxSep));
+    const list = new Float32Array(gridCols * gridRows * 2);
+    let n = 0;
+    for (let row = 0; row < gridRows; row++) {
+      const y = maxSep / 2 + row * maxSep;
+      for (let col = 0; col < gridCols; col++) {
+        const x = maxSep / 2 + col * maxSep;
+        list[n++] = x + (rng() - 0.5) * maxSep;
+        list[n++] = y + (rng() - 0.5) * maxSep;
+      }
+    }
+    for (let i = n / 2 - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      const tx = list[i * 2];
+      const ty = list[i * 2 + 1];
+      list[i * 2] = list[j * 2];
+      list[i * 2 + 1] = list[j * 2 + 1];
+      list[j * 2] = tx;
+      list[j * 2 + 1] = ty;
+    }
+    // Reuse the previous generation's arrays (multi-MB) instead of allocating new ones.
+    const prev = build && build.px.length >= capacity && build.head.length === hCols * hRows ? build : null;
+    const head = prev ? prev.head : new Int32Array(hCols * hRows);
+    head.fill(-1);
+    return {
+      z: g * evolve, fieldRow: 0, done: false, head,
+      next: prev ? prev.next : new Int32Array(capacity), px: prev ? prev.px : new Float32Array(capacity), py: prev ? prev.py : new Float32Array(capacity),
+      pid: prev ? prev.pid : new Int32Array(capacity), pidx: prev ? prev.pidx : new Int32Array(capacity), count: 0, lineId: 0,
+      queue: [], queueHead: 0, candidates: list, candidateCursor: 0, lines: 0, points: 0,
+      active: false, sx: 0, sy: 0, dir: -1, x: 0, y: 0, prevX: 0, prevY: 0, steps: 0, inserted: 0,
+      backX: [], backY: [], foreX: [], foreY: [],
+    };
+  }
+
+  function grow(b: Build) {
+    const capacity = b.px.length * 2;
+    const resize = <T extends Float32Array | Int32Array>(a: T, make: (n: number) => T): T => { const n = make(capacity); n.set(a); return n; };
+    b.next = resize(b.next, (n) => new Int32Array(n));
+    b.px = resize(b.px, (n) => new Float32Array(n));
+    b.py = resize(b.py, (n) => new Float32Array(n));
+    b.pid = resize(b.pid, (n) => new Int32Array(n));
+    b.pidx = resize(b.pidx, (n) => new Int32Array(n));
+  }
+
+  const hashOf = (x: number, y: number) =>
+    Math.min(hRows - 1, Math.max(0, Math.floor(y / hashCell))) * hCols + Math.min(hCols - 1, Math.max(0, Math.floor(x / hashCell)));
+
+  function insert(b: Build, x: number, y: number, id: number, idx: number) {
+    if (b.count >= b.px.length) grow(b);
+    const p = b.count++;
+    const cell = hashOf(x, y);
+    b.px[p] = x;
+    b.py[p] = y;
+    b.pid[p] = id;
+    b.pidx[p] = idx;
+    b.next[p] = b.head[cell];
+    b.head[cell] = p;
+  }
+
+  /** Remove the most recent `n` points. Only one line is traced at a time, so they are the heads of their cells. */
+  function removeLast(b: Build, n: number) {
+    for (let k = 0; k < n; k++) {
+      const p = --b.count;
+      b.head[hashOf(b.px[p], b.py[p])] = b.next[p];
+    }
+  }
+
+  function near(b: Build, x: number, y: number, r: number, id: number, idx: number, selfSkip: number): boolean {
+    const r2 = r * r;
+    const cx = Math.floor(x / hashCell);
+    const cy = Math.floor(y / hashCell);
+    const reach = Math.ceil(r / hashCell);
+    for (let gy = Math.max(0, cy - reach); gy <= Math.min(hRows - 1, cy + reach); gy++) {
+      for (let gx = Math.max(0, cx - reach); gx <= Math.min(hCols - 1, cx + reach); gx++) {
+        for (let p = b.head[gy * hCols + gx]; p !== -1; p = b.next[p]) {
+          if (b.pid[p] === id && Math.abs(b.pidx[p] - idx) < selfSkip) continue;
+          const dx = b.px[p] - x;
+          const dy = b.py[p] - y;
+          if (dx * dx + dy * dy < r2) return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  // ---- Resumable streamline tracing ---------------------------------------------
+
+  /** Advance the active line by one step; returns false when this direction ends. */
+  function traceStep(b: Build): boolean {
+    if (b.steps >= maxSteps) return false;
+    if (!flowAt(b.x, b.y)) return false;
+    const kx = sampleX * b.dir;
+    const ky = sampleY * b.dir;
+    if (!flowAt(b.x + kx * h * 0.5, b.y + ky * h * 0.5)) return false;
+    const dx = sampleX * b.dir;
+    const dy = sampleY * b.dir;
+    if (b.steps > 0 && dx * b.prevX + dy * b.prevY < 0.2) return false;
+    const nx = b.x + dx * h;
+    const ny = b.y + dy * h;
+    if (nx < 0 || ny < 0 || nx >= width || ny >= height) return false;
+    const sep = separationAt(nx, ny);
+    const idx = b.dir * (b.steps + 1);
+    if (near(b, nx, ny, clearanceAt(nx, ny), b.lineId, idx, Math.ceil((sep * 3) / h))) return false;
+    insert(b, nx, ny, b.lineId, idx);
+    b.inserted++;
+    if (b.dir < 0) { b.backX.push(nx); b.backY.push(ny); } else { b.foreX.push(nx); b.foreY.push(ny); }
+    b.x = nx;
+    b.y = ny;
+    b.prevX = dx;
+    b.prevY = dy;
+    b.steps++;
+    return true;
+  }
+
+  const lineX: number[] = [];
+  const lineY: number[] = [];
+
+  function finishLine(b: Build, out: RunQueue) {
+    b.active = false;
+    const total = b.inserted;
+    if (total < minPoints) {
+      removeLast(b, total);
+      return;
+    }
+    lineX.length = lineY.length = 0;
+    for (let i = b.backX.length - 1; i >= 0; i--) { lineX.push(b.backX[i]); lineY.push(b.backY[i]); }
+    lineX.push(b.sx); lineY.push(b.sy);
+    for (let i = 0; i < b.foreX.length; i++) { lineX.push(b.foreX[i]); lineY.push(b.foreY[i]); }
+    b.lines++;
+    b.points += total;
+    const stride = Math.max(2, Math.round(separationAt(b.sx, b.sy) / h));
+    for (let i = 0; i < lineX.length; i += stride) {
+      const i2 = Math.min(lineX.length - 1, i + 1);
+      const i1 = i2 === i ? i - 1 : i;
+      const tx = lineX[i2] - lineX[i1];
+      const ty = lineY[i2] - lineY[i1];
+      const tl = Math.hypot(tx, ty) || 1;
+      const s = separationAt(lineX[i], lineY[i]);
+      b.queue.push(lineX[i] - (ty / tl) * s, lineY[i] + (tx / tl) * s, lineX[i] + (ty / tl) * s, lineY[i] - (tx / tl) * s);
+    }
+    queueLine(lineX, lineY, out);
+  }
+
+  /** Begin a line at (x, y) if the spot is free; returns whether a line became active. */
+  function startLine(b: Build, x: number, y: number): boolean {
+    if (x < 0 || y < 0 || x >= width || y >= height) return false;
+    if (near(b, x, y, Math.max(minClearance, separationAt(x, y) * 0.9), -1, 0, 0)) return false;
+    b.lineId++;
+    b.active = true;
+    b.sx = b.x = x;
+    b.sy = b.y = y;
+    b.dir = -1;
+    b.steps = 0;
+    b.prevX = b.prevY = 0;
+    b.inserted = 1;
+    b.backX.length = b.backY.length = b.foreX.length = b.foreY.length = 0;
+    insert(b, x, y, b.lineId, 0);
+    return true;
+  }
+
+  /** Advance the build by about `budget` work units; returns work spent. */
+  function advance(b: Build, budget: number, out: RunQueue): number {
+    let work = 0;
+    // Field rows, with the curl lagging one row behind (it needs the next potential row).
+    while (b.fieldRow < fRows && work < budget) {
+      fieldRowCompute(b.fieldRow, b.z);
+      if (b.fieldRow > 0) curlRow(b.fieldRow - 1);
+      b.fieldRow++;
+      if (b.fieldRow === fRows) curlRow(fRows - 1);
+      work += fCols * NODE_WORK;
+    }
+    while (b.fieldRow === fRows && !b.done && work < budget) {
+      if (b.active) {
+        work++;
+        if (traceStep(b)) continue;
+        if (b.dir < 0) {
+          b.dir = 1;
+          b.x = b.sx;
+          b.y = b.sy;
+          b.steps = 0;
+          b.prevX = b.prevY = 0;
+        } else {
+          finishLine(b, out);
+          work += 4;
+        }
+        continue;
+      }
+      work++;
+      if (b.queueHead < b.queue.length) {
+        const x = b.queue[b.queueHead++];
+        const y = b.queue[b.queueHead++];
+        startLine(b, x, y);
+        if (b.queueHead > 65536) { b.queue = b.queue.slice(b.queueHead); b.queueHead = 0; }
+      } else if (b.candidateCursor < b.candidates.length) {
+        const x = b.candidates[b.candidateCursor++];
+        const y = b.candidates[b.candidateCursor++];
+        startLine(b, x, y);
+      } else {
+        b.done = true;
+      }
+    }
+    return work;
+  }
+
+  // ---- Stroke runs --------------------------------------------------------------
+
+  const bucketWidth = (bucket: number) => (widthFloor + ((maxWidth - widthFloor) * bucket) / (WIDTH_BUCKETS - 1)) * ppc;
+
+  /** Split a line into runs bucketed by width (density, capped by spacing, tapered ends). */
+  function queueLine(xs: number[], ys: number[], out: RunQueue) {
+    const n = xs.length;
+    for (let start = 0; start < n - 1; start += RUN_POINTS) {
+      const end = Math.min(n - 1, start + RUN_POINTS);
+      const mid = (start + end) >> 1;
+      const along = Math.min(mid, n - 1 - mid) / Math.max(1, n * 0.15);
+      const taper = Math.min(1, 0.35 + 0.65 * along);
+      const d = densityAt(xs[mid], ys[mid]);
+      const w = Math.min(minWidth + (maxWidth - minWidth) * d, separationAt(xs[mid], ys[mid]) * maxWidthToSep) * taper;
+      const bucket = Math.min(WIDTH_BUCKETS - 1, Math.max(0, Math.round(((w - widthFloor) / (maxWidth - widthFloor)) * (WIDTH_BUCKETS - 1))));
+      out.data.push(bucket, end - start + 1);
+      for (let i = start; i <= end; i++) out.data.push(xs[i], ys[i]);
+    }
+  }
+
+  const queueEmpty = (q: RunQueue) => q.head >= q.data.length;
+  const bucketScratch: number[][] = Array.from({ length: WIDTH_BUCKETS }, () => []);
+
+  /** Stroke up to `budget` points from the queue onto ctx; returns points stroked. */
+  function drain(q: RunQueue, ctx: Ctx2D | null, budget: number): number {
+    let points = 0;
+    while (!queueEmpty(q) && points < budget) {
+      const bucket = q.data[q.head];
+      const count = q.data[q.head + 1];
+      const run = bucketScratch[bucket];
+      run.push(count);
+      for (let k = 0; k < count * 2; k++) run.push(q.data[q.head + 2 + k]);
+      q.head += 2 + count * 2;
+      points += count;
+    }
+    if (q.head > 1 << 16 && queueEmpty(q)) { q.data.length = 0; q.head = 0; }
+    else if (q.head > 1 << 18) { q.data = q.data.slice(q.head); q.head = 0; }
+    if (ctx && palette) {
+      ctx.strokeStyle = palette.stroke;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+    }
+    for (let bucket = 0; bucket < WIDTH_BUCKETS; bucket++) {
+      const runs = bucketScratch[bucket];
+      if (runs.length === 0) continue;
+      if (ctx) {
+        ctx.lineWidth = bucketWidth(bucket);
+        ctx.beginPath();
+        for (let i = 0; i < runs.length; ) {
+          const count = runs[i++];
+          ctx.moveTo(runs[i] * ppc, runs[i + 1] * ppc);
+          for (let k = 1; k < count; k++) ctx.lineTo(runs[i + k * 2] * ppc, runs[i + k * 2 + 1] * ppc);
+          i += count * 2;
+        }
+        ctx.stroke();
+      }
+      runs.length = 0;
+    }
+    return points;
+  }
+
+  // ---- Generations --------------------------------------------------------------
+
+  function startGeneration(g: number) {
+    generation = g;
+    build = newBuild(g);
+  }
+
+  function step(t: number) {
+    clock = t;
+    if (!build) return;
+    lastWork = 0;
+    if (phase === "build-visible") {
+      if (!build.done) lastWork = advance(build, budgetFor(build), visibleRuns);
+      // Strokes happen in draw(); the phase ends once everything is built and drawn.
+    } else if (phase === "hold") {
+      // One-off surface chores happen in separate updates while holding, never together.
+      if (incomingStage === 0) {
+        incoming = incoming ?? makeSurface();
+        incomingStage = 1;
+        return;
+      }
+      if (t - phaseStart < holdSeconds) return;
+      if (!incoming) { phaseStart = t; return; }
+      if (incomingStage === 1) {
+        clearTo(incoming.ctx);
+        incomingStage = 2;
+        return;
+      }
+      startGeneration(generation + 1);
+      incomingRuns.data.length = 0;
+      incomingRuns.head = 0;
+      incomingStage = 0;
+      phase = "build-next";
+    } else if (phase === "build-next") {
+      if (!build.done) lastWork = advance(build, budgetFor(build), incomingRuns);
+      lastStroked = drain(incomingRuns, incoming?.ctx ?? null, strokePointsPerUpdate);
+      if (build.done && queueEmpty(incomingRuns)) {
+        phase = "fade";
+        phaseStart = t;
+        fadeWeight = 0;
+      }
+    } else if (phase === "fade") {
+      pendingFadeBlit = true;
+    }
+  }
+
+  /** Finish generation 0 in two updates: create the offscreen surface, then copy into it. */
+  function completeGeneration0(ctx: Ctx2D) {
+    if (completionStage === 0 && !current) {
+      current = makeSurface();
+      completionStage = 1;
+      return;
+    }
+    if (current && current.ctx !== ctx) current.ctx.drawImage(ctx.canvas as CanvasImageSource, 0, 0);
+    pendingCopyToCurrent = false;
+    completionStage = 0;
+    phase = "hold";
+    phaseStart = clock;
+  }
+
+  const engine: AmbientEngine = {
+    name: "dense-flow",
+    init(size: EngineSize, nextSeed, nextPalette, _style: EngineStyle) {
+      width = size.cssWidth;
+      height = size.cssHeight;
+      ppc = size.pixelsPerCss;
+      seed = nextSeed;
+      palette = nextPalette;
+      flowNoise = createNoise3(deriveSeed(seed, 11));
+      densityNoise = createNoise3(deriveSeed(seed, 12));
+      fCols = Math.ceil(width / FIELD_CELL_CSS) + 1;
+      fRows = Math.ceil(height / FIELD_CELL_CSS) + 1;
+      vx = new Float32Array(fCols * fRows);
+      vy = new Float32Array(fCols * fRows);
+      dens = new Float32Array(fCols * fRows);
+      potential = new Float32Array(fCols * fRows);
+      hCols = Math.ceil(width / hashCell);
+      hRows = Math.ceil(height / hashCell);
+      visibleRuns.data.length = 0;
+      visibleRuns.head = 0;
+      incomingRuns.data.length = 0;
+      incomingRuns.head = 0;
+      current = null;
+      incoming = null;
+      visible = null;
+      needsFullDraw = true;
+      preparingStill = false;
+      completionStage = incomingStage = prepStage = 0;
+      fieldUpdates = traceUpdates = 0;
+      phase = "build-visible";
+      phaseStart = 0;
+      clock = 0;
+      startGeneration(0);
+    },
+    update(t) {
+      step(t);
+    },
+    draw(ctx) {
+      if (!palette) return;
+      if (ctx !== visible) { visible = ctx; needsFullDraw = true; }
+      if (preparingStill && current) {
+        // Reduced motion ended mid-preparation: continue on the visible surface from the offscreen progress.
+        preparingStill = false;
+        needsFullDraw = true;
+      }
+      if (needsFullDraw) {
+        clearTo(ctx);
+        if (current) ctx.drawImage(current.canvas as CanvasImageSource, 0, 0);
+        needsFullDraw = false;
+      }
+      if (phase === "build-visible") {
+        lastStroked = drain(visibleRuns, ctx, strokePointsPerUpdate);
+        if (build?.done && queueEmpty(visibleRuns)) pendingCopyToCurrent = true;
+        if (pendingCopyToCurrent) completeGeneration0(ctx);
+      }
+      if (pendingFadeBlit && incoming) {
+        pendingFadeBlit = false;
+        // One blit per frame: blending with 1/(remaining) keeps the incoming weight linear in time.
+        const target = Math.min(1, (clock - phaseStart) / fadeSeconds);
+        const alpha = target >= 1 ? 1 : (target - fadeWeight) / (1 - fadeWeight);
+        if (alpha > 0) {
+          ctx.globalAlpha = Math.min(1, alpha);
+          ctx.drawImage(incoming.canvas as CanvasImageSource, 0, 0);
+          ctx.globalAlpha = 1;
+        }
+        fadeWeight = target;
+        if (target >= 1) {
+          [current, incoming] = [incoming, current];
+          phase = "hold";
+          phaseStart = clock;
+        }
+      }
+    },
+    still(ctx) {
+      // Never blocks: the completed image if there is one, otherwise the bare background.
+      visible = ctx;
+      if (!palette) return;
+      clearTo(ctx);
+      if (current && phase !== "build-visible") ctx.drawImage(current.canvas as CanvasImageSource, 0, 0);
+      needsFullDraw = false;
+    },
+    prepareStill() {
+      if (!palette || !build) return true;
+      if (phase !== "build-visible") {
+        if (phase !== "hold") { phase = "hold"; phaseStart = clock; }
+        return true;
+      }
+      if (!preparingStill) {
+        // Continue generation 0 offscreen, starting from whatever is already on the visible
+        // surface. Surface creation and the first copy happen in separate slices.
+        if (prepStage === 0) {
+          current = current ?? makeSurface();
+          if (!current) return true;
+          prepStage = 1;
+          return false;
+        }
+        clearTo(current!.ctx);
+        if (visible) current!.ctx.drawImage(visible.canvas as CanvasImageSource, 0, 0);
+        prepStage = 0;
+        preparingStill = true;
+        return false;
+      }
+      if (!build.done) lastWork = advance(build, budgetFor(build), visibleRuns);
+      lastStroked = drain(visibleRuns, current!.ctx, strokePointsPerUpdate);
+      if (build.done && queueEmpty(visibleRuns)) {
+        preparingStill = false;
+        phase = "hold";
+        phaseStart = clock;
+        return true;
+      }
+      return false;
+    },
+    stillReady() {
+      return phase !== "build-visible" && current !== null;
+    },
+    dispose() {
+      build = null;
+      current = null;
+      incoming = null;
+      visible = null;
+      visibleRuns.data.length = 0;
+      incomingRuns.data.length = 0;
+      palette = null;
+    },
+    describe() {
+      return {
+        phase,
+        generation,
+        lines: build?.lines ?? 0,
+        points: build?.points ?? 0,
+        lastWork,
+        lastStroked,
+        queued: (visibleRuns.data.length - visibleRuns.head) + (incomingRuns.data.length - incomingRuns.head),
+        fieldProgress: build ? build.fieldRow / fRows : 0,
+        done: build?.done ?? false,
+        preparingStill,
+      };
+    },
+  };
+  return engine;
+}

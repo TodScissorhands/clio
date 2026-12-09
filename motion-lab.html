@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Clio motion lab (dev only)</title>
+    <!--
+      Dev-only experiment page for docs/MOTION-GENERATIVE-ART.md (M0).
+      Served by `bun run dev` at /motion-lab.html. Deliberately absent from
+      build.rollupOptions.input in vite.config.ts; not part of the application.
+    -->
+    <style>
+      :root { color-scheme: light; --app-bg: #F7F7F7; --text: #303640; --muted: #6f7782; }
+      :root[data-appearance="dark"] { color-scheme: dark; --app-bg: #000000; --text: #f5f5f5; --muted: #999; }
+      html, body { margin: 0; width: 100%; height: 100%; background: var(--app-bg); overflow: auto; }
+      body { font: 11px/1.4 ui-monospace, monospace; color: var(--text); }
+      #stage { position: relative; overflow: hidden; background: var(--app-bg); }
+      #ambient { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+      /* Mirrors the production .status-bar empty-state prompt, for legibility checks. */
+      .mock-footer {
+        position: absolute; right: 0; bottom: 0; left: 0; z-index: 2;
+        display: flex; align-items: center; height: 24px; padding: 0 12px;
+        background: #000; color: var(--muted); white-space: nowrap;
+        font: 11px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      }
+      #panel {
+        position: fixed; top: 8px; right: 8px; z-index: 3; width: 300px; max-height: calc(100% - 48px);
+        overflow: auto; padding: 8px; border: 1px solid var(--muted); background: var(--app-bg);
+      }
+      #panel[hidden] { display: none; }
+      #panel label { display: flex; justify-content: space-between; gap: 8px; margin: 2px 0; }
+      #panel select, #panel input:not([type="checkbox"]) { width: 120px; font: inherit; }
+      #panel .buttons { display: flex; gap: 4px; margin: 6px 0; }
+      #panel[data-engine="flow"] .topo-only, #panel[data-engine="topo"] .flow-only,
+      #panel:not([data-engine="dense"]) .dense-only, #panel[data-engine="dense"] .flow-only, #panel[data-engine="dense"] .topo-only { display: none; }
+      #readout { margin: 6px 0 0; white-space: pre-wrap; }
+    </style>
+  </head>
+  <body>
+    <div id="stage">
+      <canvas id="ambient" aria-hidden="true"></canvas>
+      <div class="mock-footer">Ctrl+O Open PDF or EPUB</div>
+    </div>
+    <form id="panel">
+      <strong>motion lab · dev only</strong>
+      <label>engine <select name="engine"><option value="flow">flow field</option><option value="topo">topography</option><option value="dense">dense flow (idle)</option></select></label>
+      <label>appearance <select name="appearance"><option value="light">light</option><option value="dark">dark</option></select></label>
+      <label>seed <input name="seed" type="number" min="0" step="1" /></label>
+      <label>viewport <select name="viewport"><option value="window">window</option><option value="1000x700">1000×700</option><option value="1440x800">1440×800</option></select></label>
+      <label>resolution <select name="res"><option value="0.5">0.5× device</option><option value="1">1× device</option></select></label>
+      <label>updates/s <input name="hz" type="number" min="1" max="30" step="1" /></label>
+      <label>settle (s, 0=never) <input name="settle" type="number" min="0" step="5" /></label>
+      <label>reduced motion <select name="rm"><option value="system">system</option><option value="reduce">override: reduce</option><option value="no-preference">override: off</option></select></label>
+      <label>pause on blur <input name="blur" type="checkbox" /></label>
+      <label>stroke contrast <input name="contrast" type="number" min="1.05" max="1.5" step="0.05" /></label>
+      <label>accent element <input name="accent" type="checkbox" /></label>
+      <label>pixelated scaling <input name="pixelated" type="checkbox" /></label>
+      <label>time incl. readback <input name="readback" type="checkbox" /></label>
+      <label class="dense-only">ink strength <input name="ink" type="number" min="0.2" max="1" step="0.05" /></label>
+      <label class="flow-only">directions <select name="dirs"><option value="0">continuous</option><option value="8">8</option><option value="16">16</option></select></label>
+      <label class="topo-only">interpolate <input name="interp" type="checkbox" /></label>
+      <label class="topo-only">level shift <input name="shift" type="checkbox" /></label>
+      <div class="buttons">
+        <button type="button" id="wake">wake</button>
+        <button type="button" id="reseed">next seed</button>
+        <button type="button" id="ink">measure ink</button>
+      </div>
+      <pre id="readout"></pre>
+    </form>
+    <script type="module" src="/src/ambient/lab/main.ts"></script>
+  </body>
+</html>
