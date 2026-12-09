@@ -18,6 +18,11 @@ declare global {
 }
 import "../../src/index.css";
 
+// epubjs's bundled types omit Spine.length and declare Section.load() as
+// returning a Document; at runtime it resolves to the section's root Element.
+type LegacySpine = { length: number; get(target: number): { load(request: Function): Promise<Element>; cfiFromRange(range: Range): string } };
+const legacySpine = (book: { spine: unknown }) => book.spine as LegacySpine;
+
 const cases: string[] = [];
 let failureObservation: unknown;
 const runtimeErrors: string[] = [];
@@ -268,8 +273,8 @@ async function positionCompatibility() {
       const buffer = await (await fetch(`/__fixtures/${name}`)).arrayBuffer();
       const legacy = ePub(buffer);
       await legacy.ready;
-      const sectionIndex = legacy.spine.length > 5 ? 5 : 1;
-      const section = legacy.spine.get(sectionIndex);
+      const sectionIndex = legacySpine(legacy).length > 5 ? 5 : 1;
+      const section = legacySpine(legacy).get(sectionIndex);
       const chapter = await section.load(legacy.load.bind(legacy));
       const passage = chapter.querySelector("p") ?? chapter.querySelector("h1,h2");
       check(passage, `No legacy CFI passage in ${name}`);
@@ -471,8 +476,8 @@ async function run() {
     const buffer = await (await fetch(`/__fixtures/${name}`)).arrayBuffer();
     const legacy = ePub(buffer);
     await legacy.ready;
-    const sectionIndex = legacy.spine.length > 5 ? 5 : 1;
-    const section = legacy.spine.get(sectionIndex);
+    const sectionIndex = legacySpine(legacy).length > 5 ? 5 : 1;
+    const section = legacySpine(legacy).get(sectionIndex);
     const chapter = await section.load(legacy.load.bind(legacy));
     const passage = chapter.querySelector("p") ?? chapter.querySelector("h1,h2");
     check(passage, `No legacy CFI passage in ${name}`);
@@ -538,7 +543,7 @@ async function run() {
   const legacyPrefix = ePub(prefixBytes);
   try {
     await legacyPrefix.ready;
-    const section = legacyPrefix.spine.get(0);
+    const section = legacySpine(legacyPrefix).get(0);
     const original = await section.load(legacyPrefix.load.bind(legacyPrefix));
     const range = original.ownerDocument.createRange();
     range.selectNodeContents(original.querySelector("#cfi")!); range.collapse(true);

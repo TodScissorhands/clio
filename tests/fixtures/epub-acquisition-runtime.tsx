@@ -230,7 +230,9 @@ async function foliateLifecycle(a: Uint8Array, b: Uint8Array, invalid: Uint8Arra
     const searchHold = gate();
     const search = searching.search.bind(searching);
     let returned = false;
-    searching.search = options => {
+    // The wrapper implements the async-iterator protocol the reader uses
+    // (next/return/throw), not AsyncGenerator's [Symbol.asyncDispose].
+    searching.search = (options => {
       const iterator = search(options);
       let first = true;
       return {
@@ -243,7 +245,7 @@ async function foliateLifecycle(a: Uint8Array, b: Uint8Array, invalid: Uint8Arra
         async return(value) { returned = true; return iterator.return(value); },
         throw(error) { return iterator.throw(error); },
       };
-    };
+    }) as typeof searching.search;
     await menu("Search document");
     const input = document.querySelector<HTMLInputElement>('input[aria-label="Search query"]')!;
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Paragraph");

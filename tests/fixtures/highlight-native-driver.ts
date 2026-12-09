@@ -83,7 +83,7 @@ async function clearNativeSelection(session:any,record:any,title:string) {
 }
 async function createFromIndex(session:any,title:string,increment=1,options:any={}) {
  const before=await session.list();
- const paintedIds=()=>role==='main'?[...document.querySelectorAll<HTMLElement>('.clio-persistent-highlights [data-highlight-id]')].map(e=>e.dataset.highlightId!).filter(Boolean):w.__h1aEpub.view.renderer.getContents().flatMap((c:any)=>[...c.overlayer?.element.querySelectorAll<HTMLElement>('[data-highlight-id]')??[]].map((e:HTMLElement)=>e.dataset.highlightId).filter(Boolean));
+ const paintedIds=()=>role==='main'?[...document.querySelectorAll<HTMLElement>('.clio-persistent-highlights [data-highlight-id]')].map(e=>e.dataset.highlightId!).filter(Boolean):w.__h1aEpub.view.renderer.getContents().flatMap((c:any)=>[...(c.overlayer?.element as Element | undefined)?.querySelectorAll<HTMLElement>('[data-highlight-id]')??[]].map((e:HTMLElement)=>e.dataset.highlightId).filter(Boolean));
  const paintBefore=new Set<string>(paintedIds());
  const button=document.querySelector<HTMLElement>('.status-commands')!;check(button,'Commands button missing');
  const rect=button.getBoundingClientRect();const x=(rect.left+rect.width/2)*devicePixelRatio,y=(rect.top+rect.height/2)*devicePixelRatio;
