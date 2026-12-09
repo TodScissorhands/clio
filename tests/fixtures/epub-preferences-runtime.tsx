@@ -181,7 +181,7 @@ async function run() {
     const input = document.querySelector<HTMLInputElement>(".command-filter")!;
     check(input.value === "" && document.activeElement === input, `${field} did not start with a focused empty filter`);
     await choose(choice);
-    check(document.activeElement === input && input.value === choice && stored()[savedField] === expected,
+    check(document.activeElement === input && (input.value as string) === choice && stored()[savedField] === expected,
       `${field} did not apply immediately while preserving its filter`);
     await choose("Back to Reading preferences");
     check(input.value === `${field}…` && document.querySelector('[aria-selected="true"]')?.textContent?.includes(field),
