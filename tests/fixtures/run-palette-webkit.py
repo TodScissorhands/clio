@@ -84,36 +84,40 @@ def receive(_manager, message):
         persistent.add(view)
         persistent.show_all()
         view.grab_focus()
-        GLib.timeout_add(500, lambda: (view.evaluate_javascript("window.__snapshotDone=true", -1, None, None, None, None, None), GLib.SOURCE_REMOVE)[1])
-    elif "nativeClickKeys" in payload:
-        # Real X11 pointer click on a page-chosen point, then real key presses.
-        # The page reports focus between the two through window.__nativeClicked().
-        native = persistent
-        xid = lambda: str(native.get_window().get_xid())
-        def acknowledge_keys():
+        def mapped():
+            # Poll for a mapped, allocated X11 window instead of a fixed delay.
+            if not (persistent.get_mapped() and persistent.get_window() and view.get_allocated_width() > 1):
+                return GLib.SOURCE_CONTINUE
             view.evaluate_javascript("window.__snapshotDone=true", -1, None, None, None, None, None)
             return GLib.SOURCE_REMOVE
-        def send_keys(widget=None, response=None, _data=None):
-            if widget is not None:
-                widget.evaluate_javascript_finish(response)
+        GLib.timeout_add(20, mapped)
+    elif "nativeClickKeys" in payload:
+        # Real X11 pointer click on a page-chosen point, then real key presses.
+        # window.__nativeClicked() returns "pending" until the page has seen the click;
+        # the page then polls for each key's outcome, so no fixed delays are needed.
+        native = persistent
+        xid = lambda: str(native.get_window().get_xid())
+        def send_keys():
             if payload["nativeClickKeys"]:
                 subprocess.run(["xdotool", "windowfocus", "--sync", xid(), "key", "--clearmodifiers", "--delay", "150",
                     *payload["nativeClickKeys"]], check=True)
-            GLib.timeout_add(300, acknowledge_keys)
-        def clicked():
-            view.evaluate_javascript("String(window.__nativeClicked())", -1, None, None, None, send_keys, None)
+            view.evaluate_javascript("window.__snapshotDone=true", -1, None, None, None, None, None)
+        def click_seen(widget, response, _data=None):
+            if widget.evaluate_javascript_finish(response).to_string() == "pending":
+                GLib.timeout_add(20, poll_click)
+            else:
+                send_keys()
+        def poll_click():
+            view.evaluate_javascript("String(window.__nativeClicked())", -1, None, None, None, click_seen, None)
             return GLib.SOURCE_REMOVE
         def point_ready(widget, response, _data=None):
             x, y = (str(round(value)) for value in json.loads(widget.evaluate_javascript_finish(response).to_string()))
             subprocess.run(["xdotool", "windowfocus", "--sync", xid(), "mousemove", "--window", xid(), x, y, "click", "1"], check=True)
-            GLib.timeout_add(250, clicked)
-        def begin_click():
-            if payload.get("click", True):
-                view.evaluate_javascript("JSON.stringify(window.__nativeClickPoint())", -1, None, None, None, point_ready, None)
-            else:
-                send_keys()
-            return GLib.SOURCE_REMOVE
-        GLib.timeout_add(250, begin_click)
+            poll_click()
+        if payload.get("click", True):
+            view.evaluate_javascript("JSON.stringify(window.__nativeClickPoint())", -1, None, None, None, point_ready, None)
+        else:
+            send_keys()
     elif "snapshot" in payload:
         directory = "/tmp/clio-index-evidence"
         os.makedirs(directory, exist_ok=True)

@@ -51,6 +51,7 @@ const paletteOpen = () => !!document.querySelector(".command-palette");
 
 // Test-owned observation of the clicked publication Document (not production code).
 let clickTarget: Document | null = null;
+let clickSeen = false;
 let clicked: { focusedPublication: boolean; sameDocument: boolean; collapsed: boolean } | null = null;
 let publicationKeys: PublicationKey[] = [];
 let hostKeys: string[] = [];
@@ -80,6 +81,7 @@ w.__nativeClickPoint = () => {
         if (x > 24 && x < innerWidth - 24 && y > 24 && y < innerHeight - 64) {
           clickTarget = doc;
           observe(doc);
+          doc.defaultView!.addEventListener("click", () => { clickSeen = true; }, { capture: true, once: true });
           return [x * devicePixelRatio, y * devicePixelRatio];
         }
       }
@@ -88,6 +90,7 @@ w.__nativeClickPoint = () => {
   throw new Error("no visible publication paragraph to click");
 };
 w.__nativeClicked = () => {
+  if (!clickSeen) return "pending";
   const focused = liveDocuments(reader()).find(doc => doc.hasFocus()) ?? null;
   clicked = {
     focusedPublication: !!focused,
@@ -99,13 +102,14 @@ w.__nativeClicked = () => {
 };
 async function native(keys: string[], click = true) {
   clicked = null;
+  clickSeen = false;
   publicationKeys = [];
   hostKeys = [];
   w.__snapshotDone = false;
   bridge({ nativeClickKeys: keys, click });
   await until(() => w.__snapshotDone, `native input ${keys.join(" ")} timed out`, 15_000);
 }
-function assertContentFocused(label: string, key: string) {
+async function assertContentFocused(label: string, key: string) {
   check(clicked?.focusedPublication && clicked.sameDocument,
     `${label}: native click did not focus the clicked publication Document ${JSON.stringify(clicked)}`);
   check(clicked.collapsed, `${label}: plain click unexpectedly created a selection`);
@@ -113,9 +117,12 @@ function assertContentFocused(label: string, key: string) {
   // A key whose command synchronously retires the clicked section (e.g. `n`) detaches
   // the frame mid-dispatch, so later listeners there never run. Then require that the
   // host saw no such key; the caller's outcome check proves the router handled it.
-  const seenInClicked = publicationKeys.some(entry => entry.key === key && entry.trusted && entry.clicked);
-  const retiredByKey = !clickTarget?.defaultView?.frameElement?.isConnected && !hostKeys.includes(key);
-  check(!hostKeys.includes(key) && (seenInClicked || retiredByKey),
+  const seenInClicked = () => publicationKeys.some(entry => entry.key === key && entry.trusted && entry.clicked);
+  const retiredByKey = () => !clickTarget?.defaultView?.frameElement?.isConnected && !hostKeys.includes(key);
+  // Native delivery is asynchronous: poll until the key lands somewhere, then judge where.
+  const deadline = performance.now() + 8_000;
+  while (!seenInClicked() && !retiredByKey() && !hostKeys.includes(key) && performance.now() < deadline) await settle();
+  check(!hostKeys.includes(key) && (seenInClicked() || retiredByKey()),
     `${label}: native ${key} was not delivered inside the clicked publication ${JSON.stringify({ publicationKeys, hostKeys,
       clickedFrameConnected: !!clickTarget?.defaultView?.frameElement?.isConnected, position: position(reader()) })}`);
 }
@@ -134,8 +141,14 @@ async function ready() {
     return view && liveDocuments(view).length > 0 && view.lastLocation;
   }, "real App EPUB did not become ready", 15_000);
   await Promise.all(liveDocuments(reader()).map(doc => doc.fonts.ready));
-  await new Promise(resolve => setTimeout(resolve, 300));
-  await settle();
+  // Poll for a settled reader (same position and section set for three frame pairs).
+  let last = "", stable = 0;
+  await until(() => {
+    const now = `${position(reader())}|${liveDocuments(reader()).length}`;
+    stable = now === last ? stable + 1 : 0;
+    last = now;
+    return stable >= 3;
+  }, "reader position did not settle");
 }
 async function command(id: ReaderCommandId) {
   // Setup only: open the Index from the host and run a layout command.
@@ -166,7 +179,7 @@ async function modeCases(mode: "paged" | "continuous") {
   }
   // 1. Click text, then ':' opens the Index through the router.
   await native(["colon"]);
-  assertContentFocused(`${mode} colon`, ":");
+  await assertContentFocused(`${mode} colon`, ":");
   await until(paletteOpen, `${mode}: native ':' after a text click did not open the Index`);
   await closeIndexNatively(`${mode} colon`);
   cases.push(`${mode}: click text, ':' opens the Index`);
@@ -176,7 +189,7 @@ async function modeCases(mode: "paged" | "continuous") {
     await ready();
     const before = position(reader());
     await native([key]);
-    assertContentFocused(`${mode} ${label}`, label);
+    await assertContentFocused(`${mode} ${label}`, label);
     await until(() => position(reader()) !== before, `${mode}: native ${label} after a text click did not move the reader (${before})`);
     cases.push(`${mode}: click text, ${label} moves the reader`);
   }
@@ -185,7 +198,7 @@ async function modeCases(mode: "paged" | "continuous") {
   await ready();
   const section = reader().renderer.primaryIndex;
   await native(["n"]);
-  assertContentFocused(`${mode} n`, "n");
+  await assertContentFocused(`${mode} n`, "n");
   await until(() => reader().renderer.primaryIndex !== section, `${mode}: native n after a text click did not change chapter`);
   await ready();
   await native(["colon"], false);
