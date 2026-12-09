@@ -229,6 +229,40 @@ async function option(label: string) {
   Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find(el => el.textContent?.includes(label))!.click();
   await frame();
 }
+// R4: hold the stale search at its active-match cleanup (the await before it
+// resets results and starts Foliate's search), run a newer search to
+// completion, then release the stale one. It must not clear the newer results,
+// remove their highlights, or leave the search marked as running.
+async function overlappingSearches(view: View, input: HTMLInputElement, active: () => SVGGraphicsElement | null | undefined) {
+  const status = () => document.querySelector(".search-status")?.textContent ?? "";
+  const type = async (value: string) => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true })); await frame();
+  };
+  check(active(), "R4 setup needs an active match");
+  const release = Promise.withResolvers<void>();
+  let held = false;
+  view.deleteAnnotation = (annotation => {
+    // Foliate's own search highlights are prefixed; the active match is a bare CFI.
+    if (held || String(annotation.value).startsWith("foliate-search:")) return Object.getPrototypeOf(view).deleteAnnotation.call(view, annotation);
+    held = true;
+    return release.promise.then(() => Object.getPrototypeOf(view).deleteAnnotation.call(view, annotation));
+  }) as View["deleteAnnotation"];
+  try {
+    button("Find");
+    await until(() => held, "stale search reached its active-match cleanup");
+    await type("CFI sentence");
+    button("Find");
+    await until(() => status().startsWith("1/3") && !status().includes("searching") && active()?.getBBox().height, "newer search completed");
+  } finally {
+    delete (view as Partial<View>).deleteAnnotation;
+    release.resolve();
+  }
+  for (let i = 0; i < 60; i++) await frame();
+  check(status().startsWith("1/3") && !status().includes("searching"), `Superseded search overwrote the newer one: "${status()}"`);
+  check(active()?.getBBox().height, "Superseded search removed the newer search highlight");
+  await type("Paragraph");
+}
 async function command(label: string) {
   await until(() => document.querySelector('button[aria-label="Open reader commands (:)"]'), "Commands footer control");
   button("Commands :");
@@ -430,6 +464,8 @@ async function run() {
   button("Previous");
   await until(() => document.querySelector('.search-status')?.textContent?.includes("1/24"), "Previous match");
   cases.push("full publication search count, excerpt, next/previous passage");
+  await overlappingSearches(second, input, active);
+  cases.push("superseded search cannot clear or stall the newer search (R4)");
   button("Close search");
   await command("Go to chapter");
   await until(() => Array.from(document.querySelectorAll('[role="option"]')).some(el => el.textContent?.includes("Acquisition B chapter 3")), "TOC entries");
