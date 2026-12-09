@@ -30,7 +30,7 @@ Question: after a click on publication text, do keys reach Clio's shared keyboar
 | Backend | Input | Result |
 | --- | --- | --- |
 | X11 (Xvfb) | XTEST via `xdotool` | 16/16 pass |
-| Wayland (headless sway 1.12, pixman, private runtime dir) | compositor `zwp_virtual_keyboard_v1` and `zwlr_virtual_pointer_v1` clients | 16/16 pass |
+| Wayland (headless sway 1.12, pixman, private runtime dir) | compositor `zwp_virtual_keyboard_v1` and `zwlr_virtual_pointer_v1` clients | 15/16, 1 inconclusive |
 
 - Clicks were real: on Wayland, `mousedown` was observed in the `about:srcdoc` section Document.
 - Keys after a click reached the router through the registered section Document.
