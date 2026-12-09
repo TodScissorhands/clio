@@ -16,6 +16,55 @@ Supersedes the minimal, sparse direction below for idle screens. The earlier sec
 - **Image quality rules:** a minimum line spacing and clearance so the densest areas never merge into a grey sheen (line width is also capped relative to local spacing), and a minimum line length so short edge stubs are dropped.
 - **Unchanged:** no kinetic typography, no publication text, no document data, independence from PDF.js and Foliate, and the ownership, lifecycle and security boundaries below.
 
+## Decided (2026-12-09): the idle screen is a "personal reading room"
+
+The idle screen (no book open) is a stage that plays one source: calm, personal, changing over minutes, and stopping when not looked at. Easing from the stage into the book being opened is a later step and not part of the lab work so far.
+
+- **Sources:**
+  - **Dense generator:** the default (`dense` engine).
+  - **Still images:** first-class.
+  - **Animated images (WebP/GIF):** capped at 720p and 15 fps, with a cost note. The cap means at most 1280 px on the long side and 720 px on the short side, with no frame shorter than 66 ms. Size and frame timing are read from the file headers. An animation over the cap, or one whose timing cannot be read (APNG, AVIF sequences), is shown as a still with the cost note instead of animating.
+  - **Video:** only where the platform can play it. Support is decided from `canPlayType` before any source exists, and a refused source is never assigned to the element. WebKitGTK 2.54.2 aborts the whole web process when a media source is attached without the required GStreamer plugins (observed with `gst-plugins-good` absent). Where no video type is playable, video is disabled with a note, and a stored video choice falls back to the generator.
+- **One pause owner:** the scheduler owns pause state for every source. Only the shown source moves, and only while the scheduler runs. Images and video pause under the same rules as the generator: hidden, unfocused, settled and reduced motion.
+- **Pausing an animated image:** it is drawn to a canvas, then the `<img>` stops rendering, which stops WebKit decoding it.
+  - A visible pause (settled, unfocused) dissolves into the still over 1 s. The animation keeps playing underneath for that second only.
+  - A hidden or reduced-motion pause is instant, and a fade in progress ends at once if the window becomes hidden. Resuming during a fade cancels it.
+  - Known limit: canvas `drawImage` of an animated image draws its first frame (HTML spec, observed in WebKitGTK), so the still is frame 0, not the frame on screen. The fade softens the jump.
+- **Switching sources:** a crossfade of a few seconds (lab default 3 s). The incoming layer fades in over the outgoing one, which stays opaque underneath and is hidden when the fade ends. Under reduced motion the switch is instant.
+- **Lab persistence:** the chosen source and its settings persist (lab `localStorage`, read as unknown and validated). A picked local file persists in the lab's IndexedDB.
+
+### Measured CPU (2026-12-09)
+
+**Method:** utime and stime from `/proc` for the WebKit process tree (UI and web processes), as % of one core. Windows are 60 s, or 8 s for the pause cycles. The setup is WebKitGTK 2.54.2 with software rendering on isolated Xvfb, a 1440×800 stage, and synthetic test content. Xvfb is reported separately and is not a real compositor.
+
+| Source | WebKit + UI processes (% of one core) | Xvfb (% of one core) |
+|---|---|---|
+| Dense generator (growing, then building the next image) | 3.9–5.4 | 1.2–1.3 |
+| Still image, 1920×1080 WebP | 0.7 | 0 |
+| Animated WebP 1280×720, 15 fps (within the cap) | 36.5 | 7.3 |
+| Animated GIF 960×540, 15 fps | 23.2 | 5.2 |
+| Animated WebP 1920×1080, 12 fps, animating (before the cap) | 44.5 | 4.5 |
+| Same, with CSS blur 8 px | 45.5 | 4.4 |
+| Same file over the cap (shown as a still) | 0.3 | 0 |
+| Capped animation paused: settled / unfocused / hidden / reduced motion | 0.4–0.6 | 0 |
+| Floor: lab hidden, nothing running | 0.3 | 0 |
+| Video (H.264, VP9, AV1) | not measurable: the web process aborts without GStreamer plugins | — |
+
+**Pause and resume** for the capped WebP, as running / paused / resumed:
+
+| Pause reason | Running | Paused | Resumed |
+|---|---|---|---|
+| Settled | 39.2 | 0.6 | 36.0 |
+| Unfocused | 34.3 | 0.5 | 35.7 |
+| Hidden | 29.6 | 0.4 | 34.6 |
+
+**Cost note:** animated images decode every frame in software. Even within the cap, an animation costs about 7 times the dense generator on this reference setup. A still image or a paused source costs almost nothing.
+
+**Video still needs:**
+- The GStreamer plugins `gst-plugins-good` (containers and the audio sink whose absence aborts WebKit) and `gst-libav` (decoders), plus a runtime element check before video is offered. The `canPlayType` gate alone cannot catch a system that reports support but lacks the audio sink.
+- Measurement of CPU per codec, the loop seam and native pause behaviour, once playback works.
+- For real user files: a narrow asset-protocol scope, `media-src` on the main window only, and file-picker capabilities. None of this is applied, and it needs separate approval.
+
 ## Confirmed direction (superseded for idle screens, 2026-12-09)
 
 - Ambient idle animation first.
@@ -164,7 +213,8 @@ Flow-field specifics: streamlines seeded on a jittered grid, separated by a coar
 - `motion-lab.html`: repository root, served by the dev server only and not added to the production build inputs.
 - `src/ambient/core/`: `rng.ts` (seeded generator), `noise.ts` (own implementation, no dependencies), `scheduler.ts` (frame cap, hidden/blur pause, settle timer, reduced motion), `palette.ts`, `marchingSquares.ts`.
 - `src/ambient/engines/`: `flowField.ts`, `topography.ts` (field-source interface), `pageTextureField.ts`.
-- `src/ambient/lab/`: plain TypeScript controls and metrics readout, no React.
+- `src/ambient/sources/`: `mediaSupport.ts` (video capability gate), `videoLoop.ts`, `imageLoop.ts` (pause to a still, 1 s fade), `animationInfo.ts` (GIF/WebP header inspection, 720p/15 fps cap).
+- `src/ambient/lab/`: plain TypeScript controls and metrics readout, no React. `config.ts` validates URL and stored settings: defaults, then stored settings, then URL parameters.
 
 ### Measurement notes
 
@@ -208,7 +258,7 @@ Short glyph/line fades limited to reader-owned layers. Document/mode transitions
 
 ## M0 implementation notes
 
-- Lab: `bun run dev`, then `/motion-lab.html`. Configuration is in the URL query (for example `?engine=topo&appearance=dark&viewport=1440x800&panel=0`), so runs are reproducible. `window.__clioMotionLab` exposes state, cost, palette, ink measurement and wake/start/stop for a harness.
+- Lab: `bun run dev`, then `/motion-lab.html`. Configuration is in the URL query (for example `?engine=topo&appearance=dark&viewport=1440x800&panel=0`), so runs are reproducible. URL parameters override the settings persisted in the lab's storage. `window.__clioMotionLab` exposes state, cost, palette, ink measurement and wake/start/stop for a harness.
 - The production build inputs are unchanged; `bun run build` output contains no lab page or ambient code.
 - Engine contract deviation: `still(ctx, t)` takes the context, because drawing needs one and engines hold no canvas.
 - Fairness defaults: seed 1, 1-buffer-pixel strokes, 0.5× device resolution with pixelated scaling, 10 updates/s, 60 s settle, stroke contrast 1.3:1 (palette clamps to ≤1.5:1).
