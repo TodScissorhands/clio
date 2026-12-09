@@ -14,7 +14,7 @@ describe("reader command discovery", () => {
     ["Ctrl+O", "open_document"],
     ["Shift+Enter", "previous_item"],
   ])("%s finds %s without changing execution identifiers", (query, id) => {
-    expect(filterReaderCommands(query, true).map((command) => command.id)).toContain(id);
+    expect<string[]>(filterReaderCommands(query, true).map((command) => command.id)).toContain(id);
   });
 
   test("no document and no matching commands keep unavailable actions out of results", () => {

@@ -3,6 +3,7 @@ import react from "@vitejs/plugin-react";
 import { build } from "vite";
 import type { Server, Subprocess } from "bun";
 import { join } from "node:path";
+import { assetBody } from "./fixtures/bun-io";
 
 // Real text, dense reading context, a two-line phrase and an image XObject.
 function pdf(pages: number, unicode = false) {
@@ -84,7 +85,7 @@ test("real WebKit PDF search markers, reveal, transitions and document ownership
       const path = new URL(request.url).pathname;
       if (path === "/") return new Response(html, { headers: { "content-type": "text/html" } });
       const asset = assets.get(path);
-      return asset === undefined ? new Response(null, { status: 404 }) : new Response(asset, { headers: {
+      return asset === undefined ? new Response(null, { status: 404 }) : new Response(assetBody(asset), { headers: {
         "content-type": /\.(?:js|mjs)$/.test(path) ? "application/javascript" : path.endsWith(".css") ? "text/css" : "application/octet-stream",
       } });
     } });

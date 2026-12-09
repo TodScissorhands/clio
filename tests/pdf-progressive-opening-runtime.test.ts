@@ -4,6 +4,8 @@ import { build } from "vite";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { assetBody } from "./fixtures/bun-io";
+import type { Subprocess } from "bun";
 
 const plugin = {
   name: "pdf-progressive-benchmark-observation", enforce: "pre" as const,
@@ -49,7 +51,7 @@ test("actual-reader progressive PDF opening and restoration in WebKitGTK", async
   expect(probe.exitCode).toBe(0);
   const directory = await mkdtemp(join(tmpdir(), "clio-progressive-pdf-"));
   let server: ReturnType<typeof Bun.serve> | undefined;
-  let child: ReturnType<typeof Bun.spawn> | undefined;
+  let child: Subprocess<"ignore", "pipe", "pipe"> | undefined;
   try {
     const made = Bun.spawnSync([python!, join(import.meta.dir, "fixtures/create-progressive-pdfs.py"), directory]);
     expect(made.exitCode).toBe(0);
@@ -67,7 +69,7 @@ test("actual-reader progressive PDF opening and restoration in WebKitGTK", async
     server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
       const path = new URL(request.url).pathname;
       const value = path === "/" ? html : assets.get(path);
-      return new Response(value ?? null, { status: value === undefined ? 404 : 200, headers: { "content-type": path === "/" ? "text/html" : /\.(js|mjs)$/.test(path) ? "application/javascript" : path.endsWith(".css") ? "text/css" : "application/octet-stream" } });
+      return new Response(assetBody(value), { status: value === undefined ? 404 : 200, headers: { "content-type": path === "/" ? "text/html" : /\.(js|mjs)$/.test(path) ? "application/javascript" : path.endsWith(".css") ? "text/css" : "application/octet-stream" } });
     } });
     child = Bun.spawn([python!, join(import.meta.dir, "fixtures/run-progressive-webkit.py"), `http://127.0.0.1:${server.port}/`], {
       env: { ...process.env, GDK_BACKEND: "x11", GDK_SCALE: "1", GDK_DPI_SCALE: "1" }, stdout: "pipe", stderr: "pipe",

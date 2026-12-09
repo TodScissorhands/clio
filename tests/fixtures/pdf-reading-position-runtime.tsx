@@ -27,6 +27,9 @@ window.__positionSave = async (path, position) => {
 };
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 function check(value: unknown, message: string): asserts value { if (!value) throw new Error(message); }
+// The app retitles the document across awaits; read it fresh so an earlier
+// asserted title does not narrow later comparisons.
+const title = (): string => document.title;
 async function until(predicate: () => unknown, message: string) {
   const end = performance.now() + 10_000;
   while (!predicate()) { check(performance.now() < end, message); await sleep(25); }
@@ -101,7 +104,7 @@ async function run() {
   await page(2);
   const replacing = open("/canonical/B.pdf");
   await until(() => calls.length === 1, "replacement did not flush A");
-  check(document.title === "A.pdf — Clio", "replacement retired A before persistence");
+  check(title() === "A.pdf — Clio", "replacement retired A before persistence");
   check(calls[0]!.path === "/canonical/A.pdf" && calls[0]!.position.page === 2, "A snapshot attributed to B");
   calls[0]!.release(); hold = false; await replacing;
   await page(3); await command("Close document");
@@ -147,7 +150,7 @@ async function run() {
   const epubBytes = new Uint8Array(await (await fetch("/status.epub")).arrayBuffer());
   const epubOpening = window.__positionApp.open({ kind: "epub", bytes: epubBytes, name: "status.epub", path: null });
   await until(() => calls.length === 1, "EPUB replacement did not flush");
-  check(document.title === "restored.pdf — Clio", "EPUB unmounted PDF before flush");
+  check(title() === "restored.pdf — Clio", "EPUB unmounted PDF before flush");
   hold = false; calls[0]!.release(); await epubOpening;
   await until(() => document.title === "status.epub — Clio" && document.querySelector(".epub-status"), "EPUB did not commit");
   check(records.get("/canonical/restored.pdf")?.page === 3, "EPUB retirement lost PDF location");
@@ -158,14 +161,14 @@ async function run() {
   calls.length = 0; hold = true; await command("Close document");
   await until(() => calls.length === 1, "failed close did not save");
   calls[0]!.reject(new Error("injected write failure")); await sleep(100);
-  check(document.title === "failure.pdf — Clio" && document.querySelector('[role="alert"]')?.textContent?.includes("injected write failure"), "failed flush retired document or hid error");
+  check(title() === "failure.pdf — Clio" && document.querySelector('[role="alert"]')?.textContent?.includes("injected write failure"), "failed flush retired document or hid error");
   hold = false; await command("Close document"); await until(() => document.title === "Clio", "retry after rejected save failed");
   check(records.get("/canonical/failure.pdf")?.page === 2, "rejected tail blocked later save");
 
   await open("/canonical/timeout.pdf"); await page(2);
   calls.length = 0; hold = true; await command("Close document");
   await until(() => document.querySelector('[role="alert"]')?.textContent?.includes("timed out"), "close timeout not reported");
-  check(document.title === "timeout.pdf — Clio", "timeout retired reader");
+  check(title() === "timeout.pdf — Clio", "timeout retired reader");
   await key("Escape"); await page(3); await sleep(850);
   check(calls.length === 1, "timeout allowed later write to overtake pending IPC");
   calls[0]!.release(); await until(() => calls.length === 2, "timeout queue did not recover");

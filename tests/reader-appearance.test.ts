@@ -277,7 +277,7 @@ describe("PDF appearance persistence compatibility", () => {
     }
     for (const activePreset of Object.keys(RECOLOR_PRESETS)) {
       const state = memoryStorage(JSON.stringify({ ...custom, activePreset }));
-      withWindow({ localStorage: state.storage }, () => expect(loadRecolorSettings().activePreset).toBe(activePreset));
+      withWindow({ localStorage: state.storage }, () => expect<string>(loadRecolorSettings().activePreset).toBe(activePreset));
     }
   });
 

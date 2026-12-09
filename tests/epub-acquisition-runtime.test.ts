@@ -5,6 +5,7 @@ import { build } from "vite";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { assetBody } from "./fixtures/bun-io";
 
 test("real Foliate/WebKit acquisition settles and retires every owned resource", async () => {
   const python = Bun.which("python3");
@@ -62,7 +63,7 @@ test("real Foliate/WebKit acquisition settles and retires every owned resource",
       if (path === "/") return new Response(html, { headers: { "content-type": "text/html" } });
       const asset = assets.get(path);
       const type = /\.(?:js|mjs)$/.test(path) ? "application/javascript" : path.endsWith(".css") ? "text/css" : "application/octet-stream";
-      return asset === undefined ? new Response(null, { status: 404 }) : new Response(asset, { headers: { "content-type": type } });
+      return asset === undefined ? new Response(null, { status: 404 }) : new Response(assetBody(asset), { headers: { "content-type": type } });
     } });
     child = Bun.spawn([python, join(import.meta.dir, "fixtures/run-palette-webkit.py"), `http://127.0.0.1:${server.port}/`], {
       env: { ...process.env, GDK_BACKEND: "x11", GDK_SCALE: "1", GDK_DPI_SCALE: "1" }, stdout: "pipe", stderr: "pipe",

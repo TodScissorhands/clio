@@ -1,8 +1,6 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from '../../src/App';
-import type { ReaderFileSource } from '../../src/platform/tauriReaderFiles';
-import type { ReadingPosition } from '../../src/platform/readingPosition';
 import {indexFilter,indexClose} from './index-driver';
 import '../../src/index.css';
 declare global {interface Window {
@@ -79,7 +77,7 @@ async function run(){
  viewer().focus();await hold('Control_L+plus',900,'ctrl-plus');await hold('Control_L+minus',900,'ctrl-minus');
  await hold('Shift_L+equal',900,'shift-equal-plus');await hold('Control_L+KP_Add',900,'ctrl-numpad-plus');await hold('Control_L+KP_Subtract',900,'ctrl-numpad-minus');
  await hold('plus',2500,'upper-limit');check(window.__zoomState.factor===3,'upper zoom limit');await hold('plus',900,'upper-limit-repeat');check(window.__zoomState.factor===3,'upper limit escaped');
- await hold('minus',3500,'lower-limit');check(window.__zoomState.factor===.5,'lower zoom limit');await hold('minus',900,'lower-limit-repeat');check(window.__zoomState.factor===.5,'lower limit escaped');
+ await hold('minus',3500,'lower-limit');check((window.__zoomState.factor as number)===.5,'lower zoom limit');await hold('minus',900,'lower-limit-repeat');check((window.__zoomState.factor as number)===.5,'lower limit escaped');
  await hold('plus',900,'focus-cancels-hold',true,300);
  viewer().focus();await hold('plus',1500,'overlay-cancels-hold',true,undefined,750);check(document.querySelector('.command-palette'),'overlay did not activate during hold');await indexClose();
  viewer().focus();await key(':');await indexFilter();document.querySelector<HTMLInputElement>('.command-filter')!.focus();await hold('minus',900,'filter-input-isolation',false);

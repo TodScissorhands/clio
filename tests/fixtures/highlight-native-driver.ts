@@ -83,7 +83,7 @@ async function clearNativeSelection(session:any,record:any,title:string) {
 }
 async function createFromIndex(session:any,title:string,increment=1,options:any={}) {
  const before=await session.list();
- const paintedIds=()=>role==='main'?[...document.querySelectorAll<HTMLElement>('.clio-persistent-highlights [data-highlight-id]')].map(e=>e.dataset.highlightId!).filter(Boolean):w.__h1aEpub.view.renderer.getContents().flatMap((c:any)=>[...c.overlayer?.element.querySelectorAll<HTMLElement>('[data-highlight-id]')??[]].map((e:HTMLElement)=>e.dataset.highlightId).filter(Boolean));
+ const paintedIds=()=>role==='main'?[...document.querySelectorAll<HTMLElement>('.clio-persistent-highlights [data-highlight-id]')].map(e=>e.dataset.highlightId!).filter(Boolean):w.__h1aEpub.view.renderer.getContents().flatMap((c:any)=>[...(c.overlayer?.element as Element | undefined)?.querySelectorAll<HTMLElement>('[data-highlight-id]')??[]].map((e:HTMLElement)=>e.dataset.highlightId).filter(Boolean));
  const paintBefore=new Set<string>(paintedIds());
  const button=document.querySelector<HTMLElement>('.status-commands')!;check(button,'Commands button missing');
  const rect=button.getBoundingClientRect();const x=(rect.left+rect.width/2)*devicePixelRatio,y=(rect.top+rect.height/2)*devicePixelRatio;
@@ -207,7 +207,7 @@ async function main(config:any) {
   await open();
   const spans=[...document.querySelectorAll('.textLayer span:not(.markedContent)')].filter((s:any)=>s.firstChild?.nodeType===3) as HTMLElement[];
   check(spans.length>=2,'Missing multi-item fixture');
-  const text=await physicalDrag(document,spans[0].firstChild as Text,spans[1].firstChild as Text,'status.pdf — Clio');
+  await physicalDrag(document,spans[0].firstChild as Text,spans[1].firstChild as Text,'status.pdf — Clio');
   check(document.getSelection()!.getRangeAt(0).startContainer!==document.getSelection()!.getRangeAt(0).endContainer,'Native selection did not span text items');
   const session=w.__h1aPdf.session;
   const captured=await capture(session,document);
@@ -356,7 +356,7 @@ async function epub(config:any) {
     const content=api().view.renderer.getContents().find((c:any)=>c.doc.querySelector('#text-0'));
     const node=content.doc.querySelector('#text-0').firstChild as Text;
     await physicalDrag(content.doc,node,node,'status.epub — Clio');
-    const captured=await capture(session,content.doc);
+    await capture(session,content.doc);
     const added=await createFromIndex(session,'status.epub — Clio',1,config);check(added?.changed,'EPUB native add');
     const record=added.records.find((r:any)=>r.version===1);
     check((await session.resolve(record.anchor)).status==='resolved','EPUB initial resolution');

@@ -4,6 +4,8 @@ import { build } from "vite";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { assetBody } from "./fixtures/bun-io";
+import type { Subprocess } from "bun";
 
 test("selection anchors resolve with actual PDF.js and Foliate in WebKitGTK", async () => {
   const python = Bun.which("python3");
@@ -13,7 +15,7 @@ test("selection anchors resolve with actual PDF.js and Foliate in WebKitGTK", as
   expect(probe.exitCode).toBe(0);
   const directory = await mkdtemp(join(tmpdir(), "clio-pdf-position-"));
   let server: ReturnType<typeof Bun.serve> | undefined;
-  let child: ReturnType<typeof Bun.spawn> | undefined;
+  let child: Subprocess<"ignore", "pipe", "pipe"> | undefined;
   try {
     const fixture = Bun.spawnSync([python!, join(import.meta.dir, "fixtures/create-reader-status-documents.py"), directory]);
     expect(fixture.exitCode).toBe(0);
@@ -34,7 +36,7 @@ test("selection anchors resolve with actual PDF.js and Foliate in WebKitGTK", as
     server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
       const path = new URL(request.url).pathname;
       const value = path === "/" ? html : assets.get(path);
-      return new Response(value ?? null, { status: value === undefined ? 404 : 200, headers: { "content-type": path === "/" ? "text/html" : /\.(js|mjs)$/.test(path) ? "application/javascript" : path.endsWith(".css") ? "text/css" : "application/octet-stream" } });
+      return new Response(assetBody(value), { status: value === undefined ? 404 : 200, headers: { "content-type": path === "/" ? "text/html" : /\.(js|mjs)$/.test(path) ? "application/javascript" : path.endsWith(".css") ? "text/css" : "application/octet-stream" } });
     } });
     child = Bun.spawn([python!, join(import.meta.dir, "fixtures/run-palette-webkit.py"), `http://127.0.0.1:${server.port}/`], {
       env: { ...process.env, GDK_BACKEND: "x11", GDK_SCALE: "1", GDK_DPI_SCALE: "1" }, stdout: "pipe", stderr: "pipe",

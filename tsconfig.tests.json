@@ -1,0 +1,9 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "types": ["bun"],
+    /* Tests run in Bun and WebKitGTK 2.54, both ES2023; application code stays at ES2020. */
+    "lib": ["ES2023", "DOM"]
+  },
+  "include": ["src", "tests"]
+}

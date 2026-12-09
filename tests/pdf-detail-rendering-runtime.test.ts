@@ -5,6 +5,7 @@ import { build } from "vite";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { assetBody } from "./fixtures/bun-io";
 
 const python = Bun.which("python3");
 const display = process.env.DISPLAY || process.env.WAYLAND_DISPLAY;
@@ -122,7 +123,7 @@ test.skipIf(!probe || probe.exitCode !== 0)(`real WebKit main/detail pixels, con
       const path = new URL(request.url).pathname;
       if (path === "/") return new Response(html, { headers: { "content-type": "text/html" } });
       const asset = assets.get(path);
-      return asset === undefined ? new Response(null, { status: 404 }) : new Response(asset, { headers: {
+      return asset === undefined ? new Response(null, { status: 404 }) : new Response(assetBody(asset), { headers: {
         "content-type": /\.(?:js|mjs)$/.test(path) ? "application/javascript" : path.endsWith(".css") ? "text/css" : "application/octet-stream",
       } });
     } });

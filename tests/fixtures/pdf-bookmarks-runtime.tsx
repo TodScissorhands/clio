@@ -131,7 +131,7 @@ async function run(){
  await until(()=>document.title==='E.pdf — Clio'&&document.querySelector('.textLayer')?.textContent?.includes('Status PDF page 1'),'E paint missing');await sleep(100);
  viewer().focus();await key('m');check(!store.get('/canonical/E.pdf')?.length,'reader remount forgot failed retirement');
  failRetire=false;await key('m');await until(()=>store.get('/canonical/E.pdf')?.length===1,'remount retirement retry failed');
- check(sessions.size===1,'outgoing native session leaked after remount retry');
+ check((sessions.size as number)===1,'outgoing native session leaked after remount retry');
  bridge({passed:true,errors:[],cases:['native-m','duplicate','distinct-offset','selection','delete-undo','filter-focus','painted-navigation','zoom-resize','spread-continuous','replacement','reopen','retirement-rejection','retirement-retry','stale-retirement-rejection','remount-retirement-barrier']});
 }
 let root=createRoot(document.getElementById('root')!);root.render(<StrictMode><App/></StrictMode>);

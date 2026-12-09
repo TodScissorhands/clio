@@ -3,7 +3,7 @@ import {
   CLOSE_TIMEOUT_MS, IllegalSessionTransition, SessionAbortError, closeWithin, createReaderSession, guard, isSessionAbort,
   nextSessionState, onAbort,
 } from "../src/reader/session";
-import type { SessionEvent, SessionState } from "../src/reader/session";
+import type { SessionAbortReason, SessionEvent, SessionState } from "../src/reader/session";
 
 const STATES: SessionState[] = ["idle", "opening", "ready", "closing", "closed", "failed"];
 const EVENTS: SessionEvent[] = ["open", "commit", "fail", "supersede", "close", "finish", "dispose"];
@@ -71,7 +71,7 @@ describe("transition table", () => {
 });
 
 describe("session signal", () => {
-  const cases: [SessionState, SessionEvent, string][] = [
+  const cases: [SessionState, SessionEvent, SessionAbortReason][] = [
     ["opening", "supersede", "superseded"], ["opening", "close", "closed"], ["opening", "fail", "failed"],
     ["opening", "dispose", "disposed"], ["closing", "finish", "closed"], ["ready", "dispose", "disposed"],
     ["idle", "dispose", "disposed"],
@@ -135,7 +135,7 @@ describe("operations", () => {
 
   for (const [from, event, reason] of [
     ["opening", "supersede", "superseded"], ["opening", "fail", "failed"], ["ready", "dispose", "disposed"],
-  ] as [SessionState, SessionEvent, string][]) test(`${event} from ${from} aborts operations as ${reason}`, () => {
+  ] as [SessionState, SessionEvent, SessionAbortReason][]) test(`${event} from ${from} aborts operations as ${reason}`, () => {
     const session = sessionIn(from);
     const operation = session.operation("search");
     session.transition(event);
@@ -385,7 +385,7 @@ describe("closeWithin", () => {
     expect(session.state).toBe("closed");
   });
 
-  for (const [from, reason] of [["opening", "closed"], ["idle", "disposed"], ["failed", "failed"]] as [SessionState, string][]) {
+  for (const [from, reason] of [["opening", "closed"], ["idle", "disposed"], ["failed", "failed"]] as [SessionState, SessionAbortReason][]) {
     test(`${from} sessions close without draining`, async () => {
       const session = sessionIn(from);
       let drained = false;

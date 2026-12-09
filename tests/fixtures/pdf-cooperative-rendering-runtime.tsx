@@ -323,7 +323,7 @@ async function run() {
   check((commits.get(unmountedSample.canvas) ?? 0) === unmountedSample.commits, "J unmounted target received a late commit");
   check(completedBeforeUnmount(unmountedSample.canvas) === undefined, "J unmount retained a completed pristine edge from a live target");
   metrics.push({ retainedTargetMetadataClearedOnUnmount: true });
-  check(cpu.started === cpu.settled && cpu.buffers === 0, "J unmount leaked CPU jobs"); cases.push("J pending unmount settles and releases");
+  check(cpu.started === cpu.settled && (cpu.buffers as number) === 0, "J unmount leaked CPU jobs"); cases.push("J pending unmount settles and releases");
 
   await update({ pdf: short, pageNumber: 1, scale: 1, recolorSettings: pixel }); await ready(short); await idle("K");
   exact(1, pixel, "K reopen exact recolor");

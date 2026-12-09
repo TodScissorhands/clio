@@ -3,6 +3,7 @@ import type { Server, Subprocess } from "bun";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { assetBody } from "./fixtures/bun-io";
 
 // Uses installed native tooling, without adding a browser/DOM dependency. Other
 // platforms or headless environments report this integration test as skipped.
@@ -45,7 +46,7 @@ test.skipIf(!probe || probe.exitCode !== 0)("shared palette focus, setting descr
         const path = new URL(request.url).pathname;
         if (path === "/") return new Response(html, { headers: { "content-type": "text/html" } });
         const asset = assets.get(path);
-        return asset ? new Response(asset.bytes, { headers: { "content-type": asset.type } }) : new Response(null, { status: 404 });
+        return asset ? new Response(assetBody(asset.bytes), { headers: { "content-type": asset.type } }) : new Response(null, { status: 404 });
       },
     });
     child = Bun.spawn(["python3", join(import.meta.dir, "fixtures/run-palette-webkit.py"), `http://127.0.0.1:${server.port}/`], {

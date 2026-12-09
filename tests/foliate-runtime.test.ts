@@ -4,6 +4,7 @@ import { build } from "vite";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { assetBody } from "./fixtures/bun-io";
 
 test.each(["complete", "positions"] as const)("Foliate %s real EPUB acquisition, navigation, search, CFI and cleanup in WebKitGTK", async mode => {
   if (!process.env.DISPLAY) throw Error("Native DISPLAY required for Foliate acceptance");
@@ -49,7 +50,7 @@ test.each(["complete", "positions"] as const)("Foliate %s real EPUB acquisition,
     if (path === "/") return new Response(html, { headers: { "content-type": "text/html" } });
     const content = assets.get(path);
     if (content === undefined) return new Response(null, { status: 404 });
-    return new Response(content, { headers: { "content-type": path.endsWith(".js") ? "application/javascript" : path.endsWith(".css") ? "text/css" : "application/octet-stream" } });
+    return new Response(assetBody(content), { headers: { "content-type": path.endsWith(".js") ? "application/javascript" : path.endsWith(".css") ? "text/css" : "application/octet-stream" } });
   } });
   const generated = Bun.spawnSync(["python3", join(import.meta.dir, "fixtures/create-foliate-security-document.py"), directory], { env: { ...process.env, CLIO_SECURITY_ORIGIN: server.url.origin } });
   if (generated.exitCode) { server.stop(true); throw Error(new TextDecoder().decode(generated.stderr)); }
