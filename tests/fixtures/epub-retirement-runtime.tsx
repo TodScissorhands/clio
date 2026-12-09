@@ -190,10 +190,19 @@ const cases: Record<string, () => Promise<unknown>> = {
     document.body.dispatchEvent(new KeyboardEvent("keyup", { key: "PageDown", bubbles: true }));
     await until(() => saves.length >= 1, "page turn did not queue a position save");
     callbacks.get(retire.id)?.({ message: null, index: 0 });
+    const queued = saves.length;
+    await sleep(50);
+    // A page turn after the retirement request must not start another save.
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "PageDown", bubbles: true, cancelable: true }));
+    document.body.dispatchEvent(new KeyboardEvent("keyup", { key: "PageDown", bubbles: true }));
     await sleep(300);
     check(named("close_epub_session", "9").length === 0, "reader closed before its queued save settled");
     for (const save of saves) save.resolve();
     await until(() => named("close_epub_session", "9").length === 1, "reader did not close after draining");
+    // A save queued behind the drained ones would reach the backend only now.
+    await sleep(300);
+    for (const save of saves) save.resolve();
+    check(saves.length === queued, `page turn after retirement started ${saves.length - queued} new save(s)`);
     return { saves: saves.length };
   },
 };

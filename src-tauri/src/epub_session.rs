@@ -61,6 +61,11 @@ fn save_session_position(sessions: &Sessions, caller: &str, id: &str, cfi: Strin
     // not write a stale CFI after a newer reader has opened the same path.
     let state = authorized_sessions(sessions, caller, id)?;
     let session = state.get(id).ok_or("Closed EPUB session")?;
+    // A draining older reader must not overwrite the position a newer
+    // committed reader of the same publication owns.
+    if state.values().any(|other| other.committed && other.path == session.path && other.generation > session.generation) {
+        return Err("Superseded EPUB session".into());
+    }
     super::with_position_lock(lock, || super::write_position(destination, session.path.clone(),
         super::StoredPosition::Epub(super::EpubReadingPosition { cfi, cfi_model: Some(super::EpubCfiModel::FoliateHtmlV1) })))
 }
@@ -226,6 +231,25 @@ pub fn close_epub_session(window: WebviewWindow, sessions: State<'_, Sessions>, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn older_committed_session_cannot_save_over_a_newer_one_for_the_same_path() {
+        let sessions = Sessions::default();
+        {
+            let mut state = sessions.0.lock().unwrap();
+            for (id, generation) in [("old", 1), ("new", 2)] {
+                state.insert(id.into(), Session { path: "/selected/book.epub".into(), bytes: Arc::from([]), ready: None, generation, committed: true, retire: None });
+            }
+        }
+        let destination = std::env::temp_dir().join(format!("clio-epub-superseded-{}-{}.json", std::process::id(), NEXT_SESSION.fetch_add(1, Ordering::Relaxed)));
+        let lock = Mutex::new(());
+        assert_eq!(save_session_position(&sessions, "epub-old", "old", "epubcfi(/6/2!/4/2/1:0)".into(), &destination, &lock),
+            Err("Superseded EPUB session".to_string()));
+        assert!(!destination.exists());
+        save_session_position(&sessions, "epub-new", "new", "epubcfi(/6/4!/4/2/1:20)".into(), &destination, &lock).unwrap();
+        assert!(std::fs::read_to_string(&destination).unwrap().contains("epubcfi(/6/4!/4/2/1:20)"));
+        std::fs::remove_file(destination).unwrap();
+    }
 
     #[test]
     fn drain_reaches_only_a_committed_reader_with_a_retirement_channel() {
