@@ -181,7 +181,10 @@ export function PdfReader({
   const inFlight = () => candidateRef.current !== null && !candidateRef.current.settled;
   const lifecycleIsCurrent = useCallback(() => {
     const candidate = candidateRef.current, committed = committedRef.current;
-    return () => candidateRef.current === candidate && committedRef.current === committed;
+    // A lifecycle survives its own candidate's commit, matching the old counter (bumped on open, cancel, close and unmount, never on commit).
+    return () => candidateRef.current === candidate &&
+      (committedRef.current === committed ||
+       (candidate !== null && committedRef.current?.session === candidate.session));
   }, []);
   // Latest navigation wins, and it ends with the document it navigates.
   const beginNavigation = useCallback(() => committedRef.current?.session.operation("navigation") ?? AbortSignal.abort(), []);
