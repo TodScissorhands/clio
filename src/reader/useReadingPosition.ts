@@ -3,6 +3,7 @@ import type { RefObject } from "react";
 import { pdfErrorMessage } from "../pdf/engine";
 import type { ReadingPosition } from "../platform/readingPosition";
 import { saveReadingPosition } from "../platform/readingPosition";
+import { CLOSE_TIMEOUT_MS } from "./session";
 
 export function useReadingPosition({
   path,
@@ -91,7 +92,7 @@ export function useReadingPosition({
     let timeout: number | undefined;
     try {
       await Promise.race([pending, new Promise<never>((_, reject) => {
-        timeout = window.setTimeout(() => reject(new Error("Reading-position save timed out; document retained.")), 5000);
+        timeout = window.setTimeout(() => reject(new Error("Reading-position save timed out; document retained.")), CLOSE_TIMEOUT_MS);
       })]);
     } finally {
       window.clearTimeout(timeout);

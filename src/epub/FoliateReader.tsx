@@ -10,7 +10,7 @@ import { commandLineMatches, useClioIndex } from "../reader/clioIndex";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { loadEpubReadingPosition, saveEpubReadingPosition } from "../platform/readingPosition";
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import type { View, Book, SearchMatch, SearchIterator, TOCItem } from "foliate-js/view.js";
 import { applyFoliatePreferences, foliatePreferenceRetention, prepareFoliateSession, restoreFoliateTypography } from "./foliateSession";
 import type { FoliateSession } from "./foliateSession";
@@ -478,7 +478,15 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
         session.transition("commit");
         setBook(owned.book);
         updateLocation();
-        if (sessionId) await guard(alive, invoke("ready_epub_session", { sessionId, error: null }));
+        if (sessionId) {
+          // R5: when the shell retires this reader, drain queued position saves
+          // (bounded by closeWithin's timeout), then close the session ourselves.
+          const retire = new Channel<null>(() => {
+            void closeWithin(session, () => writeQueue.current).then(() => invoke("close_epub_session", { sessionId }))
+              .catch(() => { /* The shell already retired this session after its timeout. */ });
+          });
+          await guard(alive, invoke("ready_epub_session", { sessionId, error: null, retire }));
+        }
         const publication = owned;
         const ownedView = view;
         highlightOwner = createHighlightSession({
