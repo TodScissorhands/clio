@@ -44,7 +44,7 @@ describe("PDF paged-mode wheel navigation", () => {
       for (let event = 0; event < 95; event++) {
         expect(getPagedWheelAction(state, input(direction * 0.5, event), fittedGroup, viewport)).toBe(0);
       }
-      expect(getPagedWheelAction(state, input(direction * 0.5, 95), fittedGroup, viewport)).toBe(direction);
+      expect<number | null>(getPagedWheelAction(state, input(direction * 0.5, 95), fittedGroup, viewport)).toBe(direction);
     }
   });
 
@@ -457,7 +457,7 @@ describe("PDF Control-wheel zoom", () => {
         for (const sign of [-1, 1]) {
           const state = createWheelZoomState();
           expect(getWheelZoomDirection(state, input(sign * 16 / unit, 0, deltaMode), height)).toBe(0);
-          expect(getWheelZoomDirection(state, input(sign * 32 / unit, 1, deltaMode), height)).toBe(-sign);
+          expect<number | null>(getWheelZoomDirection(state, input(sign * 32 / unit, 1, deltaMode), height)).toBe(-sign);
         }
       }
     }
@@ -469,7 +469,7 @@ describe("PDF Control-wheel zoom", () => {
       for (let event = 0; event < 95; event++) {
         expect(getWheelZoomDirection(state, input(sign * 0.5, event), pageHeight)).toBe(0);
       }
-      expect(getWheelZoomDirection(state, input(sign * 0.5, 95), pageHeight)).toBe(-sign);
+      expect<number | null>(getWheelZoomDirection(state, input(sign * 0.5, 95), pageHeight)).toBe(-sign);
     }
   });
 
@@ -477,19 +477,19 @@ describe("PDF Control-wheel zoom", () => {
     for (const sign of [-1, 1]) {
       const state = createWheelZoomState();
       for (const now of [0, 1, 10, 199, 398]) {
-        expect(getWheelZoomDirection(state, input(sign * 48, now), pageHeight)).toBe(-sign);
+        expect<number | null>(getWheelZoomDirection(state, input(sign * 48, now), pageHeight)).toBe(-sign);
       }
-      expect(getWheelZoomDirection(state, input(-sign * 48, 399), pageHeight)).toBe(sign);
+      expect<number | null>(getWheelZoomDirection(state, input(-sign * 48, 399), pageHeight)).toBe(sign);
     }
   });
 
   test("one huge event produces only one step and discards all overshoot", () => {
     for (const sign of [-1, 1]) {
       const state = createWheelZoomState();
-      expect(getWheelZoomDirection(state, input(sign * 1_000_000, 0), pageHeight)).toBe(-sign);
+      expect<number | null>(getWheelZoomDirection(state, input(sign * 1_000_000, 0), pageHeight)).toBe(-sign);
       expect(getWheelZoomDirection(state, input(sign, 1), pageHeight)).toBe(0);
       expect(getWheelZoomDirection(state, input(sign * 46.5, 2), pageHeight)).toBe(0);
-      expect(getWheelZoomDirection(state, input(sign * 0.5, 3), pageHeight)).toBe(-sign);
+      expect<number | null>(getWheelZoomDirection(state, input(sign * 0.5, 3), pageHeight)).toBe(-sign);
     }
   });
 
@@ -499,7 +499,7 @@ describe("PDF Control-wheel zoom", () => {
       expect(getWheelZoomDirection(state, input(sign * 32, 0), pageHeight)).toBe(0);
       expect(getWheelZoomDirection(state, input(-sign * 16, 1), pageHeight)).toBe(0);
       expect(getWheelZoomDirection(state, input(-sign * 31.5, 2), pageHeight)).toBe(0);
-      expect(getWheelZoomDirection(state, input(-sign * 0.5, 3), pageHeight)).toBe(sign);
+      expect<number | null>(getWheelZoomDirection(state, input(-sign * 0.5, 3), pageHeight)).toBe(sign);
     }
   });
 
@@ -519,12 +519,12 @@ describe("PDF Control-wheel zoom", () => {
     for (const sign of [-1, 1]) {
       const active = createWheelZoomState();
       expect(getWheelZoomDirection(active, input(sign * 32, 0), pageHeight)).toBe(0);
-      expect(getWheelZoomDirection(active, input(sign * 16, 199), pageHeight)).toBe(-sign);
+      expect<number | null>(getWheelZoomDirection(active, input(sign * 16, 199), pageHeight)).toBe(-sign);
 
       const idle = createWheelZoomState();
       expect(getWheelZoomDirection(idle, input(sign * 32, 0), pageHeight)).toBe(0);
       expect(getWheelZoomDirection(idle, input(sign * 16, 200), pageHeight)).toBe(0);
-      expect(getWheelZoomDirection(idle, input(sign * 32, 201), pageHeight)).toBe(-sign);
+      expect<number | null>(getWheelZoomDirection(idle, input(sign * 32, 201), pageHeight)).toBe(-sign);
     }
   });
 
