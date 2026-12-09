@@ -10,7 +10,7 @@ const timers = new Map<number, { at: number; run: () => void }>();
 window.setTimeout = ((run: () => void, delay = 0) => {
   const id = ++nextTimer; timers.set(id, { at: now + delay, run }); return id;
 }) as typeof setTimeout;
-window.clearTimeout = id => { timers.delete(id); };
+window.clearTimeout = ((id?: number) => { if (id !== undefined) timers.delete(id); }) as typeof clearTimeout;
 const settle = () => new Promise<void>(resolve => nativeSetTimeout(resolve, 30));
 const check = (value: unknown, message: string) => { if (!value) throw Error(message); };
 let manager: ReturnType<typeof useBookmarks>;

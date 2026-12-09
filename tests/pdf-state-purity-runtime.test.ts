@@ -5,6 +5,7 @@ import { build } from "vite";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { assetBody } from "./fixtures/bun-io";
 
 // Observation-only build seams. State, storage, PDF.js and reader effects are real.
 const observation = {
@@ -77,7 +78,7 @@ for (const runtime of ["development", "production"]) {
       server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
         const path = new URL(request.url).pathname;
         const value = path === "/" ? html : assets.get(path);
-        return new Response(value ?? null, { status: value === undefined ? 404 : 200, headers: { "content-type": path === "/" ? "text/html" : /\.(js|mjs)$/.test(path) ? "application/javascript" : path.endsWith(".css") ? "text/css" : "application/octet-stream" } });
+        return new Response(assetBody(value), { status: value === undefined ? 404 : 200, headers: { "content-type": path === "/" ? "text/html" : /\.(js|mjs)$/.test(path) ? "application/javascript" : path.endsWith(".css") ? "text/css" : "application/octet-stream" } });
       } });
       child = Bun.spawn([python!, join(import.meta.dir, "fixtures/run-palette-webkit.py"), `http://127.0.0.1:${server.port}/`, "120"], {
         env: { ...process.env, GDK_BACKEND: "x11", GDK_SCALE: "1", GDK_DPI_SCALE: "1" }, stdout: "pipe", stderr: "pipe",

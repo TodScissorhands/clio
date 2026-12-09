@@ -5,6 +5,7 @@ import { build } from "vite";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { assetBody } from "./fixtures/bun-io";
 
 const python = Bun.which("python3");
 const probe = process.platform === "linux" && process.env.DISPLAY && python
@@ -65,7 +66,7 @@ test.skipIf(!probe || probe.exitCode !== 0)("real App EPUB typography, themes, P
       if (path === "/") return new Response(html, { headers: { "content-type": "text/html" } });
       const asset = assets.get(path);
       const type = /\.(?:js|mjs)$/.test(path) ? "application/javascript" : path.endsWith(".css") ? "text/css" : "application/octet-stream";
-      return new Response(asset ?? null, { status: asset === undefined ? 404 : 200, headers: { "content-type": type } });
+      return new Response(assetBody(asset), { status: asset === undefined ? 404 : 200, headers: { "content-type": type } });
     } });
     child = Bun.spawn([python!, join(import.meta.dir, "fixtures/run-palette-webkit.py"), `http://127.0.0.1:${server.port}/`], {
       env: { ...process.env, GDK_BACKEND: "x11", GDK_SCALE: "1", GDK_DPI_SCALE: "1" }, stdout: "pipe", stderr: "pipe",
