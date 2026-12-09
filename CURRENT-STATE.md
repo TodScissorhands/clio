@@ -43,7 +43,7 @@ Stable orientation: [PROJECT.md](PROJECT.md). Planning detail: [docs/ROADMAP.md]
 
 | # | Item | Status |
 |---|---|---|
-| 6 | Reader sessions as explicit state machines with cancellation | Not started |
+| 6 | Reader sessions as explicit state machines with cancellation | In progress: session module ([PR #18](https://github.com/TodScissorhands/clio/pull/18)); EPUB reader open, search and progress moved onto it, fixing overlapping EPUB searches (PR B) |
 | 7 | Layered tests: pure logic, headless WebKit, a few real-app smoke tests | Not started |
 | 8 | Serializable reader state | Not started |
 | 9 | Per-book origin and per-webview permissions | Not started |
