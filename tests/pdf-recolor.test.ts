@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
   computeSvgColorMatrix,
-  DEFAULT_RECOLOR_SETTINGS,
   formatHexColor,
   isValidHexColor,
   normalizeHexColor,

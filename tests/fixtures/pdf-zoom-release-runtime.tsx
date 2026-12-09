@@ -1,8 +1,6 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from '../../src/App';
-import type { ReaderFileSource } from '../../src/platform/tauriReaderFiles';
-import type { ReadingPosition } from '../../src/platform/readingPosition';
 import {indexFilter,indexClose} from './index-driver';
 import '../../src/index.css';
 declare global {interface Window {
