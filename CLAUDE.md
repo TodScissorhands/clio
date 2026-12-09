@@ -4,7 +4,7 @@
 
 ## Local testing
 
-- Run locally: `bunx tsc --noEmit`, `bun run build`, `cargo test --manifest-path src-tauri/Cargo.toml`, `git diff --check`, plus only the test files you touched.
+- Run locally: `bun run typecheck` (application and tests), `bun run build`, `cargo test --manifest-path src-tauri/Cargo.toml`, `git diff --check`, plus only the test files you touched.
 - Run touched Bun tests under Xvfb only, for example `GDK_SCALE=1 GDK_DPI_SCALE=1 xvfb-run -a bun test tests/<file>.test.ts`. Confirm the run is isolated (its own `DISPLAY`, Wayland variables unset) before trusting it.
 - Never run bare `bun test`, and never run tests or the app against the host display.
 - Leave the complete suite to CI, which runs `xvfb-run -a bash scripts/test-webkit-required.sh`. AGENTS.md lists the complete gate for PR acceptance.

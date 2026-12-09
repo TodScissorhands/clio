@@ -111,8 +111,8 @@ jobs:
       - name: Install locked frontend dependencies
         run: bun install --frozen-lockfile
 
-      - name: Check TypeScript
-        run: bunx tsc --noEmit
+      - name: Check TypeScript (application and tests)
+        run: bun run typecheck
 
       - name: Build frontend
         run: bun run build
