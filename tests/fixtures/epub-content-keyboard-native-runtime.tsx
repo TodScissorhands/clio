@@ -1,0 +1,215 @@
+// Native regression: a real X11 click on publication text, then real key presses,
+// must reach the shared reader router through the focused Foliate section Document.
+// Synthetic events are used only for setup (layout switching); every assertion
+// follows xdotool input delivered by run-palette-webkit.py.
+import { createRoot } from "react-dom/client";
+import App from "../../src/App";
+import type { ReaderCommandId } from "../../src/reader/interactions";
+import type { View as FoliateView } from "foliate-js/view.js";
+import { foliateView } from "./foliate-test-reader";
+import { indexClose, indexFilter } from "./index-driver";
+import "../../src/index.css";
+
+type NativeBridge = {
+  __snapshotDone: boolean;
+  __nativeClickPoint: () => [number, number];
+  __nativeClicked: () => string;
+  webkit: { messageHandlers: { test: { postMessage: (value: string) => void } } };
+};
+type PublicationKey = { key: string; trusted: boolean; clicked: boolean };
+const w = window as unknown as NativeBridge;
+const cases: string[] = [];
+const errors: string[] = [];
+const started = performance.now();
+const check: (condition: unknown, message: string) => asserts condition = (condition, message) => {
+  if (!condition) throw new Error(message);
+};
+const settle = () => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+async function until(predicate: () => unknown, message: string, timeout = 8_000) {
+  const deadline = performance.now() + timeout;
+  while (!predicate()) {
+    check(performance.now() < deadline && performance.now() - started < 100_000, message);
+    await settle();
+  }
+  await settle();
+}
+window.addEventListener("error", event => errors.push(event.message));
+window.addEventListener("unhandledrejection", event => errors.push(String(event.reason)));
+const bridge = (value: object) => w.webkit.messageHandlers.test.postMessage(JSON.stringify(value));
+
+function reader() {
+  const view = foliateView();
+  check(view, "missing real App Foliate reader");
+  return view;
+}
+const liveDocuments = (view: FoliateView) => view.renderer.getContents().map(({ doc }) => doc).filter(Boolean);
+const position = (view: FoliateView) => {
+  const renderer = view.renderer as FoliateView["renderer"] & { start?: number };
+  return `${renderer.primaryIndex}:${renderer.page}:${Math.round(renderer.start ?? 0)}`;
+};
+const paletteOpen = () => !!document.querySelector(".command-palette");
+
+// Test-owned observation of the clicked publication Document (not production code).
+let clickTarget: Document | null = null;
+let clicked: { focusedPublication: boolean; sameDocument: boolean; collapsed: boolean } | null = null;
+let publicationKeys: PublicationKey[] = [];
+let hostKeys: string[] = [];
+window.addEventListener("keydown", event => hostKeys.push(event.key), true);
+const observed = new WeakSet<Document>();
+function observe(doc: Document) {
+  if (observed.has(doc) || !doc.defaultView) return;
+  observed.add(doc);
+  doc.defaultView.addEventListener("keydown", event => {
+    publicationKeys.push({ key: event.key, trusted: event.isTrusted, clicked: doc === clickTarget });
+  }, true);
+}
+w.__nativeClickPoint = () => {
+  const view = reader();
+  for (const doc of liveDocuments(view)) {
+    const frame = doc.defaultView?.frameElement?.getBoundingClientRect();
+    if (!frame) continue;
+    for (const paragraph of doc.querySelectorAll("p")) {
+      const text = paragraph.firstChild;
+      if (!text || text.nodeType !== Node.TEXT_NODE || (text as Text).length < 16) continue;
+      const range = doc.createRange();
+      range.setStart(text, 2);
+      range.setEnd(text, 14);
+      for (const rect of range.getClientRects()) {
+        const x = frame.left + rect.left + rect.width / 2;
+        const y = frame.top + rect.top + rect.height / 2;
+        if (x > 24 && x < innerWidth - 24 && y > 24 && y < innerHeight - 64) {
+          clickTarget = doc;
+          observe(doc);
+          return [x * devicePixelRatio, y * devicePixelRatio];
+        }
+      }
+    }
+  }
+  throw new Error("no visible publication paragraph to click");
+};
+w.__nativeClicked = () => {
+  const focused = liveDocuments(reader()).find(doc => doc.hasFocus()) ?? null;
+  clicked = {
+    focusedPublication: !!focused,
+    sameDocument: focused === clickTarget,
+    collapsed: focused?.getSelection()?.isCollapsed ?? false,
+  };
+  for (const doc of liveDocuments(reader())) observe(doc);
+  return "observed";
+};
+async function native(keys: string[], click = true) {
+  clicked = null;
+  publicationKeys = [];
+  hostKeys = [];
+  w.__snapshotDone = false;
+  bridge({ nativeClickKeys: keys, click });
+  await until(() => w.__snapshotDone, `native input ${keys.join(" ")} timed out`, 15_000);
+}
+function assertContentFocused(label: string, key: string) {
+  check(clicked?.focusedPublication && clicked.sameDocument,
+    `${label}: native click did not focus the clicked publication Document ${JSON.stringify(clicked)}`);
+  check(clicked.collapsed, `${label}: plain click unexpectedly created a selection`);
+  // The router's capture listener was registered at section load, before this observer.
+  // A key whose command synchronously retires the clicked section (e.g. `n`) detaches
+  // the frame mid-dispatch, so later listeners there never run. Then require that the
+  // host saw no such key; the caller's outcome check proves the router handled it.
+  const seenInClicked = publicationKeys.some(entry => entry.key === key && entry.trusted && entry.clicked);
+  const retiredByKey = !clickTarget?.defaultView?.frameElement?.isConnected && !hostKeys.includes(key);
+  check(!hostKeys.includes(key) && (seenInClicked || retiredByKey),
+    `${label}: native ${key} was not delivered inside the clicked publication ${JSON.stringify({ publicationKeys, hostKeys,
+      clickedFrameConnected: !!clickTarget?.defaultView?.frameElement?.isConnected, position: position(reader()) })}`);
+}
+
+async function openFile(bytes: Uint8Array) {
+  const transfer = new DataTransfer();
+  transfer.items.add(new File([Uint8Array.from(bytes).buffer], "content-keyboard.epub"));
+  const input = document.querySelector<HTMLInputElement>('input[type="file"]');
+  check(input, "real App did not mount its file input");
+  input.files = transfer.files;
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+}
+async function ready() {
+  await until(() => {
+    const view = foliateView();
+    return view && liveDocuments(view).length > 0 && view.lastLocation;
+  }, "real App EPUB did not become ready", 15_000);
+  await Promise.all(liveDocuments(reader()).map(doc => doc.fonts.ready));
+  await new Promise(resolve => setTimeout(resolve, 300));
+  await settle();
+}
+async function command(id: ReaderCommandId) {
+  // Setup only: open the Index from the host and run a layout command.
+  document.querySelector<HTMLElement>('[aria-label="EPUB reading area"]')?.dispatchEvent(
+    new KeyboardEvent("keydown", { key: ":", code: "Semicolon", shiftKey: true, bubbles: true, cancelable: true }));
+  await until(paletteOpen, "Index did not open for setup");
+  await indexFilter();
+  const filter = document.querySelector<HTMLInputElement>(".command-filter");
+  check(filter, "Index filter missing");
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(filter, id);
+  filter.dispatchEvent(new Event("input", { bubbles: true }));
+  await settle();
+  const rows = document.querySelectorAll<HTMLElement>('.command-list [role="option"]');
+  check(rows.length === 1, `missing or ambiguous command ${id}`);
+  rows[0]!.click();
+  await until(() => !paletteOpen(), `${id} did not close the Index`);
+}
+async function closeIndexNatively(label: string) {
+  await native(["Escape"], false);
+  await until(() => !paletteOpen(), `${label}: native Escape did not close the Index`);
+}
+
+async function modeCases(mode: "paged" | "continuous") {
+  if (mode === "continuous") {
+    await command("continuous_layout");
+    await until(() => reader().renderer.getAttribute("flow") === "scrolled", "continuous layout not applied");
+    await ready();
+  }
+  // 1. Click text, then ':' opens the Index through the router.
+  await native(["colon"]);
+  assertContentFocused(`${mode} colon`, ":");
+  await until(paletteOpen, `${mode}: native ':' after a text click did not open the Index`);
+  await closeIndexNatively(`${mode} colon`);
+  cases.push(`${mode}: click text, ':' opens the Index`);
+
+  // 2–3. Click text, then a navigation key moves the reader.
+  for (const [key, label] of [["Next", "PageDown"], ["j", "j"]] as const) {
+    await ready();
+    const before = position(reader());
+    await native([key]);
+    assertContentFocused(`${mode} ${label}`, label);
+    await until(() => position(reader()) !== before, `${mode}: native ${label} after a text click did not move the reader (${before})`);
+    cases.push(`${mode}: click text, ${label} moves the reader`);
+  }
+
+  // 4. Click text, 'n' changes chapter; ':' still works afterwards without a new click.
+  await ready();
+  const section = reader().renderer.primaryIndex;
+  await native(["n"]);
+  assertContentFocused(`${mode} n`, "n");
+  await until(() => reader().renderer.primaryIndex !== section, `${mode}: native n after a text click did not change chapter`);
+  await ready();
+  await native(["colon"], false);
+  await until(paletteOpen, `${mode}: native ':' after a chapter change did not open the Index`);
+  await closeIndexNatively(`${mode} after n`);
+  cases.push(`${mode}: click text, n changes chapter and ':' still works`);
+}
+
+async function run() {
+  w.__snapshotDone = false;
+  bridge({ nativeHost: true });
+  await until(() => w.__snapshotDone, "native host window was not mapped", 15_000);
+  const root = createRoot(document.getElementById("root")!);
+  root.render(<App />);
+  await until(() => document.querySelector('input[type="file"]'), "real App did not mount");
+  const bytes = new Uint8Array(await (await fetch("/__fixtures/lifecycle.epub")).arrayBuffer());
+  await openFile(bytes);
+  await ready();
+  await modeCases("paged");
+  await modeCases("continuous");
+  if (paletteOpen()) await indexClose();
+  root.unmount();
+  await settle();
+  check(errors.length === 0, `unexpected runtime errors: ${errors.join("; ")}`);
+  return { passed: true, cases, elapsedMs: Math.round(performance.now() - started) };
+}
+run().then(bridge, error => bridge({ passed: false, error: `${String(error)}\n${error?.stack ?? ""}`, cases, errors }));

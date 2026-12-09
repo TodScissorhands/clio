@@ -15,11 +15,58 @@ The Foliate reader is prepared with native window and WebView focus deferred. Se
 
 Commit `575ec81` records scoped native Wayland startup acceptance: 20/20 cold, 20/20 warm, 3/3 fresh-footer and 3/3 focus-return trials. This corrects startup activation; it does not establish resolution of all content-focused keyboard or hyperlink issues. First-input acceptance concerns actual keyboard delivery to the router/palette, not window activation alone. Preserve the distinction between physical-input evidence and automated repetitions. The epub.js-era mechanisms and results below remain historical; current Foliate lifecycle and consolidated fixture acceptance are documented in [the registration contract](foliate-integration-acceptance.md#reader-keyboard-registration-contract) and [Foliate integration acceptance](foliate-integration-acceptance.md).
 
+### Foliate content-focused keyboard evidence (2026-12-09)
+
+Question: after a click on publication text, do keys reach Clio's shared keyboard router? On current `master` (`600107b`), with Foliate, WebKitGTK 2.54.2 and GTK 3.24.52, the answer was yes in every native run below. No defect was reproduced and no production code was changed.
+
+**Why the epub.js-era cause no longer applies.** The [historical boundary](#exact-event-boundary) is WebKit bug 218086: `JSEventListener::handleEvent` skips every listener, host-created ones included, whose target frame is sandboxed without `allow-scripts`. epub.js used `sandbox="allow-same-origin"`. Foliate's paginator and fixed-layout renderer set `sandbox="allow-same-origin allow-scripts"` precisely to work around that bug, and Clio's Foliate patch keeps that. Publication scripts stay blocked by the sanitizer and the publication CSP (`script-src 'none'`, `src/epub/foliateSecurity.ts`), not by the sandbox flag. Host listeners therefore run in section Documents. `registerKeyboardTarget` (`src/reader/interactions.ts`) adds capture listeners directly on each same-origin section Window, as registered by `FoliateReader`. There is no messaging bridge and no publication script.
+
+**Native evidence.** We used a throwaway, uncommitted observer build of the real App bundle. It counted router entries per Document and logged `isTrusted`, `isComposing` and `keyCode`. The matrix was paged and continuous layouts, each with eight cases:
+- click text, then each of `:`, PageDown, `j` and `n`;
+- `n`, then `:` in the new section;
+- Index Escape, click text, then a key;
+- held `j` across a click.
+
+| Backend | Input | Result |
+| --- | --- | --- |
+| X11 (Xvfb) | XTEST via `xdotool` | 16/16 pass |
+| Wayland (headless sway 1.12, pixman, private runtime dir) | compositor `zwp_virtual_keyboard_v1` and `zwlr_virtual_pointer_v1` clients | 16/16 pass |
+
+- Clicks were real: on Wayland, `mousedown` was observed in the `about:srcdoc` section Document.
+- Keys after a click reached the router through the registered section Document.
+- No events were composing, had `keyCode` 229 or were untrusted.
+- No key reached an unregistered Document.
+
+Two sub-results have limits:
+- On Wayland, in the paged held-`j` case, the click during the hold was not delivered, so that sub-case is inconclusive.
+- On Wayland, repeats of a held key stayed on the host; `:` after release went to the section.
+
+**Committed regression.** `tests/epub-content-keyboard-native-runtime.test.ts` runs the real App on the existing Xvfb/`xdotool` runner, in paged then continuous layout. In each layout it does a native click on publication text, then:
+- native `:` opens the Index;
+- PageDown moves the reader;
+- `j` moves the reader;
+- `n` changes chapter, and a following native `:` still opens the Index.
+
+It asserts that the click focused the clicked section Document, that the key was a trusted event delivered there and not to the host, and that the outcome came from the router. If `FoliateReader` stops registering section Documents, it fails at the first `:`.
+- A key whose command retires the clicked section, such as `n`, detaches that frame during dispatch, so later listeners in it never run. For that case the test checks that the frame was detached, that the host never saw the key, and that the chapter changed.
+- This is X11 only. It cannot detect a defect that exists only on Wayland.
+
+**Not established.** The following remain untested:
+- the user's own compositor (niri);
+- physical keyboard and touchpad input;
+- an active input method;
+- dev mode (`tauri dev` with the dev server and React StrictMode);
+- assistive technology.
+
+The original report could not be reproduced, so this records missing evidence of a defect, not proof that none exists. Focus problems after clicking links inside publications remain deferred under [Issue #5](https://github.com/TodScissorhands/clio/issues/5).
+
 ### Historical evidence availability
 
 The recorded `/tmp/clio-09C1-evidence.tar.gz` and `/tmp/clio-10b-native-evidence.tar.gz` archives, `/tmp/clio-h03a-9zkfbh9n/H03A-audit.md` and `/tmp/clio-h03b1-p9oz0a25/H03B1-report.md` are absent at their documented paths. A scoped search of Clio project/worktree and temporary evidence names found no Task 10B replacement archive. The historical contents, hashes and native measurements below have not been revalidated from raw artifacts in this reconciliation. They are not available downloads or currently reproducible archive-based checks; replay instructions require recovering and verifying the original archive first.
 
 ## Outcome
+
+*Historical (epub.js, Task 09C1). Superseded for Foliate by [the 2026-12-09 evidence](#foliate-content-focused-keyboard-evidence-2026-12-09).*
 
 No production correction is applied. The defect remains **blocked by platform constraints for ordinary browser-level event handling on WebKitGTK 2.52.6 with the existing sandbox**. A deferred host-focus workaround restores shortcuts in one case but breaks native copying after text selection. Shipping it would misrepresent keyboard reliability and violate interaction safety.
 
