@@ -34,6 +34,9 @@ export interface LabConfig {
   readback: boolean;
   /** Dense (idle-surface) engine only: ink mix from background toward the text colour. */
   ink: number;
+  /** Dense engine: attractor/vortex count (0–3) and quiet areas (0–2). */
+  attractors: number;
+  quiet: number;
   /** Crossfade between sources, seconds (0 under reduced motion regardless). */
   fade: number;
   /** Image source: URL, or "local:<name>" for a file kept in the lab's IndexedDB. */
@@ -69,6 +72,8 @@ export const DEFAULTS: LabConfig = {
   panel: true,
   readback: false,
   ink: 0.85,
+  attractors: 0,
+  quiet: 0,
   fade: 3,
   image: "",
   idim: 0.35,
@@ -125,6 +130,8 @@ export function parseLabConfig(get: (key: string) => string | null): LabConfig {
     panel: bool("panel", DEFAULTS.panel),
     readback: bool("readback", DEFAULTS.readback),
     ink: clamp("ink", DEFAULTS.ink, 0.2, 1),
+    attractors: Math.trunc(clamp("attractors", DEFAULTS.attractors, 0, 3)),
+    quiet: Math.trunc(clamp("quiet", DEFAULTS.quiet, 0, 2)),
     fade: clamp("fade", DEFAULTS.fade, 0, 10),
     image: url("image"),
     idim: clamp("idim", DEFAULTS.idim, 0, 1),

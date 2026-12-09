@@ -4,7 +4,7 @@ import { createPalette, createRichPalette } from "../src/ambient/core/palette";
 import { createFlowFieldEngine } from "../src/ambient/engines/flowField";
 import { createTopographyEngine } from "../src/ambient/engines/topography";
 import { createPageTextureField } from "../src/ambient/engines/pageTextureField";
-import { createDenseFlowEngine } from "../src/ambient/engines/denseFlow";
+import { createDenseFlowEngine, placeFieldFeatures } from "../src/ambient/engines/denseFlow";
 
 // Pure-logic tests for the dev-only motion lab (src/ambient). No canvas, no WebKit:
 // the scheduler runs on a fake clock and engines draw into recording contexts.
@@ -342,5 +342,70 @@ describe("dense flow", () => {
     expect(e.describe!().phase).toBe("hold");
     expect(e.stillReady!()).toBe(true);
     delete (globalThis as any).OffscreenCanvas;
+  });
+});
+
+describe("dense field features", () => {
+  test("placement is seeded, clamped and counter-rotating, and every vortex has a calm eye", () => {
+    const a = placeFieldFeatures(7, 1440, 800, 3, 2);
+    expect(placeFieldFeatures(7, 1440, 800, 3, 2)).toEqual(a);
+    expect(placeFieldFeatures(8, 1440, 800, 3, 2)).not.toEqual(a);
+    expect(a.attractors.length).toBe(3);
+    expect(a.quiet.length).toBe(5); // 3 eyes + 2 quiet areas
+    expect(a.attractors.map((v) => Math.sign(v.rotation))).toEqual([1, -1, 1]);
+    for (const v of a.attractors) {
+      expect(v.x).toBeGreaterThan(0); expect(v.x).toBeLessThan(1440);
+      expect(v.y).toBeGreaterThan(0); expect(v.y).toBeLessThan(800);
+      expect(a.quiet.some((q) => q.x === v.x && q.y === v.y)).toBe(true);
+    }
+    expect(placeFieldFeatures(1, 100, 100, 9, 9).attractors.length).toBe(3);
+    expect(placeFieldFeatures(1, 100, 100, -1, -1)).toEqual({ attractors: [], quiet: [] });
+  });
+});
+
+describe("dense flow features", () => {
+  const size = { cssWidth: 600, cssHeight: 400, pixelsPerCss: 1 };
+  const style = { strokeWidth: 1, useAccent: false };
+  function fakeCtx(w = 600, h = 400) {
+    const blits: number[][] = [];
+    const ctx: any = { canvas: { width: w, height: h }, fillRect() {}, clearRect() {}, fillText() {}, beginPath() {}, stroke() {}, moveTo() {}, lineTo() {},
+      drawImage(...a: any[]) { if (a.length === 9) blits.push(a.slice(1)); },
+      set strokeStyle(_: string) {}, set lineCap(_: string) {}, set lineJoin(_: string) {}, set fillStyle(_: string) {}, set lineWidth(_: number) {},
+      set globalAlpha(_: number) {}, set font(_: string) {}, set textAlign(_: string) {}, set textBaseline(_: string) {} };
+    return { ctx, blits };
+  }
+  test("quiet areas thin the lines; attractors change the field", () => {
+    const run = (opts: Record<string, number>) => {
+      const e = createDenseFlowEngine({ workPerUpdate: 50000, strokePointsPerUpdate: 50000, ...opts });
+      e.init(size, 4, createRichPalette("light"), style);
+      const r = fakeCtx();
+      let t = 0;
+      while (e.describe!().phase === "build-visible") { e.update(t); e.draw(r.ctx); t += 0.1; }
+      return e.describe!() as any;
+    };
+    const plain = run({});
+    const quiet = run({ quietAreas: 2 });
+    const vortex = run({ attractors: 3 });
+    expect(quiet.points).toBeLessThan(plain.points);
+    expect(vortex.points).not.toBe(plain.points);
+    expect([vortex.attractors, quiet.quietAreas]).toEqual([3, 2]);
+  });
+  test("quiet areas fade to near-empty: spacing widens well beyond the maximum", () => {
+    const pts = (opts: Record<string, number>) => {
+      const e = createDenseFlowEngine({ workPerUpdate: 50000, strokePointsPerUpdate: 50000, ...opts });
+      e.init(size, 6, createRichPalette("light"), style);
+      const xs: number[] = [];
+      const r = fakeCtx();
+      r.ctx.moveTo = r.ctx.lineTo = (x: number, y: number) => { xs.push(x, y); };
+      let t = 0;
+      while (e.describe!().phase === "build-visible") { e.update(t); e.draw(r.ctx); t += 0.1; }
+      return xs;
+    };
+    const { quiet } = placeFieldFeatures(6, 600, 400, 0, 2);
+    const inside = (xs: number[]) => { let n = 0; for (let i = 0; i < xs.length; i += 2) if (quiet.some((q) => Math.hypot(xs[i] - q.x, xs[i + 1] - q.y) < q.sigma * 0.5)) n++; return n; };
+    const plain = inside(pts({}));
+    const quietPts = inside(pts({ quietAreas: 2 }));
+    expect(plain).toBeGreaterThan(200);
+    expect(quietPts).toBeLessThan(plain * 0.25);
   });
 });

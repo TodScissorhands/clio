@@ -51,6 +51,47 @@ export interface DenseFlowOptions {
   fadeSeconds?: number;
   /** Field evolution (noise z) per generation. */
   evolve?: number;
+  /**
+   * Attractors (0–3), seeded: vortices added to the stream function (alternating, so
+   * neighbours counter-rotate, each with a calm eye), some also pulling in or pushing out
+   * (a radial component, so the flow spirals).
+   */
+  attractors?: number;
+  /** Quiet areas (0–2), seeded: line spacing widens far beyond `maxSeparation` and lines thin, fading to near-empty space. */
+  quietAreas?: number;
+  /** Spacing multiplier at the centre of a fully quiet area (1 = no widening). */
+  quietSpread?: number;
+}
+
+/** Seeded placement of attractors and quiet areas, in CSS px. Pure, for the engine and tests. */
+export interface FieldFeatures {
+  attractors: { x: number; y: number; sigma: number; rotation: number; radial: number }[];
+  /** Vortex eyes thin the density only; quiet areas also widen the spacing. */
+  quiet: { x: number; y: number; sigma: number; depth: number; spread: boolean }[];
+}
+
+export function placeFieldFeatures(seed: number, width: number, height: number, attractors: number, quietAreas: number): FieldFeatures {
+  const rng = createRng(deriveSeed(seed, 900));
+  const short = Math.min(width, height);
+  const out: FieldFeatures = { attractors: [], quiet: [] };
+  const n = Math.max(0, Math.min(3, Math.floor(attractors)));
+  for (let i = 0; i < n; i++) {
+    const x = width * (0.15 + 0.7 * rng());
+    const y = height * (0.18 + 0.64 * rng());
+    const sigma = short * (0.12 + 0.1 * rng());
+    // Alternate the sense of rotation so neighbouring vortices counter-rotate.
+    const rotation = (i % 2 === 0 ? 1 : -1) * (0.9 + 0.6 * rng());
+    const kind = rng();
+    const radial = kind < 0.35 ? 0.7 : kind < 0.6 ? -0.7 : 0; // attract, repel, or pure vortex
+    out.attractors.push({ x, y, sigma, rotation, radial });
+    // Every vortex has a calm eye.
+    out.quiet.push({ x, y, sigma: sigma * 0.45, depth: 0.6, spread: false });
+  }
+  const q = Math.max(0, Math.min(2, Math.floor(quietAreas)));
+  for (let i = 0; i < q; i++) {
+    out.quiet.push({ x: width * (0.1 + 0.8 * rng()), y: height * (0.1 + 0.8 * rng()), sigma: short * (0.1 + 0.08 * rng()), depth: 0.85, spread: true });
+  }
+  return out;
 }
 
 type Phase = "build-visible" | "hold" | "build-next" | "fade";
@@ -120,8 +161,15 @@ export function createDenseFlowEngine(options: DenseFlowOptions = {}): AmbientEn
   const holdSeconds = options.holdSeconds ?? 14;
   const fadeSeconds = options.fadeSeconds ?? 4;
   const evolve = options.evolve ?? 0.12;
+  const attractorCount = options.attractors ?? 0;
+  const quietCount = options.quietAreas ?? 0;
+  const quietSpread = Math.max(1, options.quietSpread ?? 8);
+  let features: FieldFeatures = { attractors: [], quiet: [] };
+  let quietActive = false;
+  let nodeWork = NODE_WORK;
   const hashCell = maxSep / 2;
   const widthFloor = minWidth * 0.35;
+
 
   let width = 0;
   let height = 0;
@@ -136,6 +184,8 @@ export function createDenseFlowEngine(options: DenseFlowOptions = {}): AmbientEn
   let vx = new Float32Array(0);
   let vy = new Float32Array(0);
   let dens = new Float32Array(0);
+  /** 0 = normal, 1 = fully quiet (spacing widened by `quietSpread`). */
+  let calm = new Float32Array(0);
   let potential = new Float32Array(0);
 
   let hCols = 0;
@@ -206,9 +256,23 @@ export function createDenseFlowEngine(options: DenseFlowOptions = {}): AmbientEn
       const x = col * FIELD_CELL_CSS;
       const fx = x / featureCss;
       const fy = y / featureCss;
-      potential[row * fCols + col] = flowNoise(fx, fy, z) + 0.45 * flowNoise(fx * 2.1 + 17, fy * 2.1 + 5, z * 1.3);
+      let psi = flowNoise(fx, fy, z) + 0.45 * flowNoise(fx * 2.1 + 17, fy * 2.1 + 5, z * 1.3);
+      for (const a of features.attractors) {
+        const dx = x - a.x, dy = y - a.y;
+        psi += a.rotation * Math.exp(-(dx * dx + dy * dy) / (2 * a.sigma * a.sigma));
+      }
+      potential[row * fCols + col] = psi;
       const d = 0.5 + 0.5 * (densityNoise(x / densityFeatureCss, y / densityFeatureCss, z * 0.7) * 1.4 + 0.35 * densityNoise(x / 140 + 9, y / 140 + 3, z));
-      const s = Math.min(1, Math.max(0, d));
+      let quiet = 1;
+      let open = 1;
+      for (const q of features.quiet) {
+        const dx = x - q.x, dy = y - q.y;
+        const g = Math.exp(-(dx * dx + dy * dy) / (2 * q.sigma * q.sigma));
+        quiet *= 1 - q.depth * g;
+        if (q.spread) open *= 1 - g;
+      }
+      calm[row * fCols + col] = 1 - open;
+      const s = Math.min(1, Math.max(0, d * quiet));
       dens[row * fCols + col] = s * s * (3 - 2 * s);
     }
   }
@@ -217,8 +281,23 @@ export function createDenseFlowEngine(options: DenseFlowOptions = {}): AmbientEn
   function curlRow(row: number) {
     for (let col = 0; col < fCols; col++) {
       const i = row * fCols + col;
-      const ax = potential[Math.min(fRows - 1, row + 1) * fCols + col] - potential[Math.max(0, row - 1) * fCols + col];
-      const ay = -(potential[row * fCols + Math.min(fCols - 1, col + 1)] - potential[row * fCols + Math.max(0, col - 1)]);
+      let ax = potential[Math.min(fRows - 1, row + 1) * fCols + col] - potential[Math.max(0, row - 1) * fCols + col];
+      let ay = -(potential[row * fCols + Math.min(fCols - 1, col + 1)] - potential[row * fCols + Math.max(0, col - 1)]);
+      if (features.attractors.length) {
+        // Attraction/repulsion: a radial component proportional to the local flow, peaking at
+        // one sigma and vanishing at the centre, so lines spiral in or out.
+        const flow = Math.hypot(ax, ay);
+        const x = col * FIELD_CELL_CSS, y = row * FIELD_CELL_CSS;
+        for (const a of features.attractors) {
+          if (a.radial === 0) continue;
+          const dx = a.x - x, dy = a.y - y;
+          const r = Math.hypot(dx, dy);
+          if (r < 1e-3) continue;
+          const w = a.radial * (r / a.sigma) * Math.exp(0.5 - (r * r) / (2 * a.sigma * a.sigma)) * flow;
+          ax += (w * dx) / r;
+          ay += (w * dy) / r;
+        }
+      }
       const len = Math.hypot(ax, ay);
       vx[i] = len > 1e-6 ? ax / len : 0;
       vy[i] = len > 1e-6 ? ay / len : 0;
@@ -257,7 +336,25 @@ export function createDenseFlowEngine(options: DenseFlowOptions = {}): AmbientEn
     return (dens[i] * (1 - u) + dens[i + 1] * u) * (1 - v) + (dens[j] * (1 - u) + dens[j + 1] * u) * v;
   }
 
-  const separationAt = (x: number, y: number) => maxSep + (minSep - maxSep) * densityAt(x, y);
+  function calmAt(x: number, y: number): number {
+    const fx = Math.min(fCols - 1.001, Math.max(0, x / FIELD_CELL_CSS));
+    const fy = Math.min(fRows - 1.001, Math.max(0, y / FIELD_CELL_CSS));
+    const ix = Math.floor(fx);
+    const iy = Math.floor(fy);
+    const u = fx - ix;
+    const v = fy - iy;
+    const i = iy * fCols + ix;
+    const j = i + fCols;
+    return (calm[i] * (1 - u) + calm[i + 1] * u) * (1 - v) + (calm[j] * (1 - u) + calm[j + 1] * u) * v;
+  }
+
+  /** Local spacing: density sets it between min and max; quiet areas widen it well beyond max. */
+  function separationAt(x: number, y: number): number {
+    const base = maxSep + (minSep - maxSep) * densityAt(x, y);
+    if (!quietActive) return base;
+    const c = calmAt(x, y);
+    return base * (1 + (quietSpread - 1) * c);
+  }
   const clearanceAt = (x: number, y: number) => Math.max(minClearance, separationAt(x, y) * 0.5);
 
   // ---- Spatial hash -----------------------------------------------------------
@@ -437,7 +534,7 @@ export function createDenseFlowEngine(options: DenseFlowOptions = {}): AmbientEn
       if (b.fieldRow > 0) curlRow(b.fieldRow - 1);
       b.fieldRow++;
       if (b.fieldRow === fRows) curlRow(fRows - 1);
-      work += fCols * NODE_WORK;
+      work += fCols * nodeWork;
     }
     while (b.fieldRow === fRows && !b.done && work < budget) {
       if (b.active) {
@@ -608,9 +705,14 @@ export function createDenseFlowEngine(options: DenseFlowOptions = {}): AmbientEn
       vx = new Float32Array(fCols * fRows);
       vy = new Float32Array(fCols * fRows);
       dens = new Float32Array(fCols * fRows);
+      calm = new Float32Array(fCols * fRows);
       potential = new Float32Array(fCols * fRows);
       hCols = Math.ceil(width / hashCell);
       hRows = Math.ceil(height / hashCell);
+      features = placeFieldFeatures(seed, width, height, attractorCount, quietCount);
+      quietActive = features.quiet.some((q) => q.spread);
+      // Each feature adds one exp per field node; keep slices honest.
+      nodeWork = NODE_WORK + 0.15 * (features.attractors.length * 2 + features.quiet.length);
       visibleRuns.data.length = 0;
       visibleRuns.head = 0;
       incomingRuns.data.length = 0;
@@ -729,6 +831,8 @@ export function createDenseFlowEngine(options: DenseFlowOptions = {}): AmbientEn
         fieldProgress: build ? build.fieldRow / fRows : 0,
         done: build?.done ?? false,
         preparingStill,
+        attractors: features.attractors.length,
+        quietAreas: features.quiet.length - features.attractors.length,
       };
     },
   };
