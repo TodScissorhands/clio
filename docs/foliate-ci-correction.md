@@ -1,16 +1,14 @@
 # PR #10 — CI verification correction
 
-Date: 2026-11-18. Verdict: **PASS for the local corrective acceptance campaign**. The corrected GitHub-hosted job has not run; pushing remains unauthorized.
+> **Historical record.** PR #10 merged on 2026-11-18 and the `Verify` workflow now runs on every pull request; the pending-push statements below describe the state before merge.
 
-Worktree: `/home/tod/.omp/wt/clio-foliate-rebuild`. Branch: `task/foliate-epub-rebuild`. Accepted parent: `b0f28bc96d64a16cd19640c37a95b279bc1b2c5e`, unchanged. This correction is separate from that integration commit. No additional worktree, branch, dependency upgrade, push, merge or amendment was made. `report.txt` was not created or modified.
+Date: 2026-11-18. Verdict: **PASS for the local corrective acceptance campaign**. At the time of writing the corrected GitHub-hosted job had not run.
+
+Worktree: a task-local worktree (not retained). Branch: `task/foliate-epub-rebuild`. Accepted parent: `b0f28bc96d64a16cd19640c37a95b279bc1b2c5e`, unchanged. This correction is separate from that integration commit. No additional worktree, branch, dependency upgrade, push, merge or amendment was made. `report.txt` was not created or modified.
 
 ## Evidence and environment
 
-The complete [Verify job 134981909633](https://github.com/TodScissorhands/clio/actions/runs/44355365419/job/134981909633) log was downloaded and examined, including both serialized reader-status scrolling observations. Its result was 1,253 passed and five failed. Raw job logs, extracted scrolling observations, diagnostic snapshots, intermediate failures and final verification logs are preserved locally at:
-
-`/home/tod/.cache/clio-pr10-ci-correction-014RLK/`
-
-The original working evidence remains at `/tmp/clio-pr10-ci-correction-Fx6x3X/`. Neither location is a versioned application asset.
+The complete [Verify job 134981909633](https://github.com/TodScissorhands/clio/actions/runs/44355365419/job/134981909633) log was downloaded and examined, including both serialized reader-status scrolling observations. Its result was 1,253 passed and five failed. Raw job logs, extracted scrolling observations, diagnostic snapshots, intermediate failures and final verification logs were kept in task-local storage, and the original working evidence in a second task-local directory. Neither is retained or versioned.
 
 | Environment | WebKitGTK | GTK | Graphics / display | Default fonts |
 | --- | --- | --- | --- | --- |
@@ -142,7 +140,7 @@ The latter three source hashes are unchanged from integration acceptance. Indepe
 - The corrected GitHub-hosted workflow still requires an authorized push and actual Actions execution. Local representative Ubuntu acceptance is not a claim that a new hosted run occurred.
 - The precise scheduler interleaving behind the original first-render timeout was not captured; the startup explanation above is explicitly an inference.
 - This CI correction did not build and manually drive a fresh standalone Tauri executable. It exercised the corrected implementation through real native WebKitGTK regression runners and built the frontend. Physical-human keyboard input, IME and native Wayland were not newly verified.
-- The prior accepted native evidence remains available at `/home/tod/.cache/clio-final-native-7GXfud/evidence/`; its executable hash is not reused as proof of these corrections. `docs/foliate-integration-acceptance.md` is unchanged.
+- The prior accepted native evidence was kept in task-local storage (not retained); its executable hash is not reused as proof of these corrections. `docs/foliate-integration-acceptance.md` is unchanged.
 - Release availability is external; changed asset contents fail checksum verification. Publication rights outside the documented test use require separate review.
 
 No confirmed failing production behavior remains in the executed correction campaign. Push approval and the subsequent hosted verification remain outstanding.

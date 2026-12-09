@@ -1,0 +1,64 @@
+# Current state
+
+**As of 2026-12-09**, `master` after PR #15. Update this file in every PR that changes what works, what is known broken or where a phase stands.
+
+Stable orientation: [PROJECT.md](PROJECT.md). Planning detail: [docs/ROADMAP.md](docs/ROADMAP.md).
+
+## Works today
+
+- PDF reading with PDF.js: page layout, fit, zoom, spreads, appearance/recoloring, text search.
+- EPUB reading with Foliate: paged and continuous layouts, themes and typography preferences, whole-book search, table of contents, whole-book progress in the status bar.
+- The Clio Index command palette and the single keyboard router ([reader controls](docs/reader-controls.md)).
+- Reading positions per canonical path; PDF and EPUB bookmarks.
+- Persistent highlights: explicit creation with `:highlight`, repainted on reopen (`7e779d4`).
+- In-book EPUB links (TOC, footnotes, cross-references, SVG links) navigate inside the reader (PR #14, #15).
+- Content-focused EPUB keys reach the router after clicking publication text, with a native X11 regression test (PR #13).
+- Main-window Content Security Policy (PR #12); publication sanitizer, CSP and isolated EPUB sessions.
+- CI: TypeScript, build, the complete WebKitGTK suite under Xvfb, and Rust tests on every PR.
+
+## Known gaps
+
+- **09C not fully accepted.** EPUB keyboard delivery has native X11 and headless-sway evidence only; niri, physical keyboards, IME and dev mode are untested.
+- **[Issue #5](https://github.com/TodScissorhands/clio/issues/5) stays open.** Link clicks are fixed and tested on X11; native Wayland/niri, keyboard activation of links, middle-click and close/replacement during navigation are untested.
+- External links in publications are inert by design; opening them is a separate, undecided feature.
+- An EPUB viewport-sizing oscillation seen once at 1000×700 is unresolved ([record](docs/ROADMAP.md#foliate-migration-history-condensed)).
+- No notes, highlight management or highlight colours; no link-navigation history (Back after a link).
+- No OCR: image-only PDF pages are not searchable.
+- Physical input, screen-reader and cross-platform acceptance have not been done.
+- Global settings live in `localStorage`, and the app identifier is still the template's `com.tod.tauri-app` (Phase 2, item 10).
+
+## Roadmap phases
+
+**Phase 1: usable daily**
+
+| # | Item | Status |
+|---|---|---|
+| 1 | Commands Index race and Foliate patch fix | Done, [PR #11](https://github.com/TodScissorhands/clio/pull/11) |
+| 2 | Main-window CSP | Done, [PR #12](https://github.com/TodScissorhands/clio/pull/12) |
+| 3 | EPUB keyboard routing | Not reproducible on X11/sway; regression test in [PR #13](https://github.com/TodScissorhands/clio/pull/13) |
+| 4 | In-book links | Done, [PR #14](https://github.com/TodScissorhands/clio/pull/14) and [PR #15](https://github.com/TodScissorhands/clio/pull/15) |
+| 5 | Doc cleanup and shared context files | This PR |
+
+**Phase 2: foundations**
+
+| # | Item | Status |
+|---|---|---|
+| 6 | Reader sessions as explicit state machines with cancellation | Not started |
+| 7 | Layered tests: pure logic, headless WebKit, a few real-app smoke tests | Not started |
+| 8 | Serializable reader state | Not started |
+| 9 | Per-book origin and per-webview permissions | Not started |
+| 10 | Move global settings out of `localStorage` and fix the app identifier, in one migration | Not started |
+
+**Parallel workstreams**
+
+- **Motion lab** (`experimental/motion`) runs in parallel with both phases.
+- **Workspace** (`feature/document-workspace`) build starts after items 6, 8 and 9; until then it is design on paper.
+
+## Where to look next
+
+- Planning and milestone history: [docs/ROADMAP.md](docs/ROADMAP.md)
+- Interface rules: [docs/DESIGN.md](docs/DESIGN.md)
+- Engineering, security and verification rules: [AGENTS.md](AGENTS.md); AI session rules: [CLAUDE.md](CLAUDE.md)
+- EPUB input evidence and limits: [docs/epub-keyboard-focus.md](docs/epub-keyboard-focus.md)
+- Highlights: [docs/highlight-rendering.md](docs/highlight-rendering.md)
+- Local test prerequisites: [docs/foliate-integration-acceptance.md](docs/foliate-integration-acceptance.md#local-verification-prerequisites)

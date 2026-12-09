@@ -62,7 +62,7 @@ The original report could not be reproduced, so this records missing evidence of
 
 ### Historical evidence availability
 
-The recorded `/tmp/clio-09C1-evidence.tar.gz` and `/tmp/clio-10b-native-evidence.tar.gz` archives, `/tmp/clio-h03a-9zkfbh9n/H03A-audit.md` and `/tmp/clio-h03b1-p9oz0a25/H03B1-report.md` are absent at their documented paths. A scoped search of Clio project/worktree and temporary evidence names found no Task 10B replacement archive. The historical contents, hashes and native measurements below have not been revalidated from raw artifacts in this reconciliation. They are not available downloads or currently reproducible archive-based checks; replay instructions require recovering and verifying the original archive first.
+The recorded 09C1 and Task 10B evidence archives and the H03A and H03B1 reports are absent at their documented task-local paths. A scoped search of Clio project/worktree and temporary evidence names found no Task 10B replacement archive. The historical contents, hashes and native measurements below have not been revalidated from raw artifacts in this reconciliation. They are not available downloads or currently reproducible archive-based checks; replay instructions require recovering and verifying the original archive first.
 
 ## Outcome
 
@@ -78,8 +78,8 @@ This is the Task 09C1 stopping condition, not completion of EPUB keyboard accept
 - Only entry worktree item: untracked `report.txt`; left untouched.
 - Repository changes: this report and a README link to it. No application, epub.js patch, configuration, capability, dependency or existing test changes.
 - No commit, push, staging, reset or rebase.
-- H03A evidence: `/tmp/clio-h03a-9zkfbh9n/H03A-audit.md`, especially section 11.
-- H03B1 evidence: `/tmp/clio-h03b1-p9oz0a25/H03B1-report.md` and its native comparison/integration results. Its ownership correction is present in the accepted baseline; it did not claim to fix native delivery.
+- H03A evidence: a task-local path (not retained), especially section 11.
+- H03B1 evidence: a task-local path (not retained) and its native comparison/integration results. Its ownership correction is present in the accepted baseline; it did not claim to fix native delivery.
 
 ## Native method and provenance
 
@@ -191,7 +191,7 @@ The internal-link result is consistent with epub.js relying on a suppressed `onc
 
 No permanent green regression test was added for the unresolved defect. The historical report recorded a failing native acceptance reproducer with its evidence, rather than substituting a jsdom/synthetic callback test. That reproducer's archive is now unavailable at the recorded path; there is no passing-after implementation to compare.
 
-Historical evidence archive: `/tmp/clio-09C1-evidence.tar.gz`, **now unavailable at the recorded path**. It was reported to contain labeled `native-acceptance.json`, raw `results.jsonl`, `native-regression-result.json`, widget-native observations, native screenshots, generated inputs and disposable harness sources. The original replay instructions require recovering this archive: extract into an isolated directory, start `bun server.mjs` on port 1420, launch a task-owned native binary with isolated XDG directories (or `gtk-boundary.py` with `GDK_BACKEND=x11`), and run `DISPLAY=:1 python3 native-regression.py TASK_WINDOW_ID`. Never target a user's reader window. These instructions were not rerun during reconciliation.
+Historical evidence archive: **not retained** (task-local). It was reported to contain labeled `native-acceptance.json`, raw `results.jsonl`, `native-regression-result.json`, widget-native observations, native screenshots, generated inputs and disposable harness sources. The original replay instructions require recovering this archive: extract into an isolated directory, start `bun server.mjs` on port 1420, launch a task-owned native binary with isolated XDG directories (or `gtk-boundary.py` with `GDK_BACKEND=x11`), and run `DISPLAY=:1 python3 native-regression.py TASK_WINDOW_ID`. Never target a user's reader window. These instructions were not rerun during reconciliation.
 
 The probe's exposed reader getter can outlive an unmounted reader in diagnostic state. Only live DOM iframe inventory is used for close/format-switch observations; stale getter fields are not lifecycle/resource proof. Lifecycle ownership conclusions use the dedicated existing regression suite.
 
@@ -287,7 +287,7 @@ WebKit supports [retaining a policy decision asynchronously](https://webkitgtk.o
 
 ### Reproduction and retained evidence
 
-Historical evidence archive: `/tmp/clio-10b-native-evidence.tar.gz`, **now unavailable at the recorded path**. It was reported to contain script-free inputs, diagnostic server/C sources, Wayland protocol sources, a native screenshot, `acceptance.json`, clipboard results, `evidence-summary.json`, `host-events.jsonl`, `host-results.jsonl` and `native-final.jsonl`, with preliminary startup/origin diagnostics named separately. The following historical replay instructions are conditional on recovering and verifying that archive; they are not currently runnable from this repository alone.
+Historical evidence archive: **not retained** (task-local). It was reported to contain script-free inputs, diagnostic server/C sources, Wayland protocol sources, a native screenshot, `acceptance.json`, clipboard results, `evidence-summary.json`, `host-events.jsonl`, `host-results.jsonl` and `native-final.jsonl`, with preliminary startup/origin diagnostics named separately. The following historical replay instructions are conditional on recovering and verifying that archive; they are not currently runnable from this repository alone.
 
 1. Extract the archive into an isolated directory; adjust its diagnostic scripts' workspace path if necessary. Build the two C helpers with installed system headers/libraries as described in their sources, generate protocol sources with `wayland-scanner`, and run `python3 create-documents.py`.
 2. Start `bun server.mjs` on free IPv4 port 1420. Launch only a task-owned Clio instance with isolated XDG directories, `GDK_BACKEND=wayland`, the observer preload and trusted snapshot origin `http://localhost:1420`. The archived resolver preload is only needed to avoid the unrelated IPv6 listener; it is not application code.
@@ -314,7 +314,7 @@ Baseline: `master` at `44ef1b1601b2b6625c2a61ab0209bc58add11db2`, initially clea
 
 ### Evidence and native boundary
 
-Evidence directory: `/home/tod/.cache/clio-s4c/evidence/`. `baseline.log` and `baseline-routes.log` preserve failing source/resolver and production-hook WebKitGTK results. `focused-final-control.log` passes 46 tests; `migrated-fixtures.log` passes all three actual-reader feedback/status cases. Production-hook regressions exercise both formats/layouts, four Caps/Shift-shaped inputs, PDF pan/scroll versus navigation, Control navigation/fallback, repeat coalescing/release, input/textarea/search/palette exclusions and composition/229 suppression. These dispatched events prove routing, not native IME or Caps Lock delivery.
+Evidence directory: a task-local path (not retained). `baseline.log` and `baseline-routes.log` preserve failing source/resolver and production-hook WebKitGTK results. `focused-final-control.log` passes 46 tests; `migrated-fixtures.log` passes all three actual-reader feedback/status cases. Production-hook regressions exercise both formats/layouts, four Caps/Shift-shaped inputs, PDF pan/scroll versus navigation, Control navigation/fallback, repeat coalescing/release, input/textarea/search/palette exclusions and composition/229 suppression. These dispatched events prove routing, not native IME or Caps Lock delivery.
 
 Fresh final-source debug/no-bundle Tauri executable SHA-256: `134a8741b08753d3f450c91411dc9bc3496a0fb1510dc3c507c193840af5e6da`. Native runs use GTK 3.24.52, WebKitGTK 2.54.2, isolated Cage/headless-pixman/Xwayland `:2`, 1280×720, X11 backend, scale/DPI scale 1 and separate XDG directories. Native inputs use XTEST through xdotool, with actual Caps Lock toggles; no DOM keyboard dispatch or production instrumentation supplies native evidence. `native-source-final.log`, `native-final.json`, `native-analysis.json` and `final-*.png` retain requested input, XKB modifiers at delivery, accessible text/geometry, screenshots and actual durable position records. Native DOM `event.key` values were not instrumented; XKB states, not inferred DOM traces, are recorded.
 

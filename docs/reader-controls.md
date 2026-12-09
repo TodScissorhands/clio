@@ -1,6 +1,6 @@
 # Reader controls
 
-Shortcuts apply when the reader receives keyboard input and no editor owns it. Ctrl/Cmd means either Control or Meta for shared commands; PDF Control navigation and zoom specifically require Control. Shift shortcuts require Shift, not Caps Lock. Native EPUB content-focused delivery remains limited; the footer **Commands :** button provides an explicit entry point. See [native input evidence](epub-keyboard-focus.md).
+Shortcuts apply when the reader receives keyboard input and no editor owns it. Ctrl/Cmd means either Control or Meta for shared commands; PDF Control navigation and zoom specifically require Control. Shift shortcuts require Shift, not Caps Lock. Content-focused EPUB keyboard delivery reaches the router in native X11 and headless-sway tests ([PR #13](https://github.com/TodScissorhands/clio/pull/13)); niri, physical input and IME remain untested; the footer **Commands :** button provides an explicit entry point. See [native input evidence](epub-keyboard-focus.md).
 
 ## Clio Index
 
@@ -107,6 +107,6 @@ Bookmarks persist separately from reading positions; see [storage](reading-posit
 
 ## Persistent highlights
 
-Select text, open **Commands :**, press `:` to enter command mode, type `highlight`, then Enter. From the reading surface, the first `:` opens the Index; use another `:` for command mode. The six-command root is unchanged, and there is no additional shortcut. For a native EPUB selection, use the existing footer Commands button if content-focused keyboard delivery is unavailable.
+Select text, open **Commands :**, press `:` to enter command mode, type `highlight`, then Enter. From the reading surface, the first `:` opens the Index; use another `:` for command mode. The six-command root is unchanged, and there is no additional shortcut. For a native EPUB selection, the footer Commands button also works where content-focused keyboard delivery is unverified.
 
 Selection alone never saves. Commands captures a validated, session-owned draft before focus moves. Dismissing the Index discards an unused draft. Highlight is disabled without a valid selection; failed saving retains the draft for an explicit retry. Saved highlights return after reopening and do not intercept selection or copying. Management, removal, notes and multiple colors are deferred. See [rendering and acceptance](highlight-rendering.md).

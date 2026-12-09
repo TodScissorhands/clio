@@ -2,7 +2,7 @@
 
 Clio is a keyboard-first desktop reader for PDF and EPUB, built with Tauri, React, PDF.js and Foliate.
 
-Clio is under active development. PDF and EPUB reading, search, themes, EPUB reading preferences, reading-position persistence and PDF and EPUB bookmarks are implemented. Native input and accessibility acceptance are still in progress. See the [roadmap](docs/ROADMAP.md) for planned work and current priorities.
+Clio is under active development. PDF and EPUB reading, search, themes, EPUB reading preferences, reading-position persistence, PDF and EPUB bookmarks and persistent highlights are implemented. Native input and accessibility acceptance are still in progress. See the [roadmap](docs/ROADMAP.md) for planned work and current priorities.
 
 ## Features
 
@@ -11,6 +11,8 @@ Clio is under active development. PDF and EPUB reading, search, themes, EPUB rea
 - The floating **Clio Index** opens with `:` or the reader's Commands control. It has a compact contextual command list, command-line aliases, catalog filtering and focused choosers. Drag its header to reposition it; it returns to top-center when reopened.
 - PDF page layout, fit and appearance controls; EPUB paged/continuous layout, document themes and typography preferences.
 - Per-document reading positions, and PDF and EPUB bookmarks saved independently per canonical document path.
+- Persistent highlights: select text and run `:highlight` from the Clio Index; highlights are anchored per document and repainted when it reopens.
+- In-book EPUB links (table of contents, footnotes, cross-references) navigate inside the reader. External links are inert by design.
 - Native EPUB documents run in a separate session-restricted WebView. Publication scripting is disabled and native operations are authorized to the live reader session.
 
 ## Keyboard shortcuts
@@ -54,14 +56,15 @@ Tauri starts Vite on port 1420 through its configured development hook; do not s
 
 ## Architecture
 
-Tauri owns native windows, file acquisition and restricted EPUB session capabilities. React coordinates reader state and command routing. PDF.js renders PDFs in the application shell; Foliate renders EPUB in a separate native window with a restricted WebView. The readers retain their own renderer lifecycles. Reading positions use canonical paths and tagged EPUB CFIs; bookmarks use a separate versioned store. Moving or renaming a document gives it a new persistence identity. EPUB publication documents are sanitized with a script-blocking CSP and sandboxed separately from the privileged shell; this is a publication boundary, not a claim of a global application CSP. Foliate is pinned and patched through Bun; epub.js is development-only for historical CFI compatibility tests.
+Tauri owns native windows, file acquisition and restricted EPUB session capabilities. React coordinates reader state and command routing. PDF.js renders PDFs in the application shell; Foliate renders EPUB in a separate native window with a restricted WebView. The readers retain their own renderer lifecycles. Reading positions use canonical paths and tagged EPUB CFIs; bookmarks use a separate versioned store. Moving or renaming a document gives it a new persistence identity. EPUB publication documents are sanitized with a script-blocking CSP and sandboxed separately from the privileged shell. The application shell has its own Content Security Policy in `src-tauri/tauri.conf.json`. Foliate is pinned and patched through Bun; epub.js is development-only for historical CFI compatibility tests.
 
 ## Known limitations
 
 - Image-only PDF content has no searchable text; OCR is not implemented.
-- EPUB content-focused keyboard delivery and publication hyperlink behavior have documented WebKitGTK limitations. Do not assume those interactions work across platforms; see the [EPUB input notes](docs/epub-keyboard-focus.md).
+- EPUB content-focused keyboard delivery reaches the reader in native X11 and headless-sway tests; native Wayland on other compositors (including niri), physical input and IME remain unverified. See the [EPUB input notes](docs/epub-keyboard-focus.md).
+- External links in EPUB publications do not open; in-book links do.
 - Physical-keyboard, IME and screen-reader acceptance is not complete, and the project has not completed cross-platform release validation.
-- Persistent highlights and notes are not implemented.
+- Notes, highlight management and highlight colours are not implemented.
 
 ## Development and verification
 
@@ -70,22 +73,33 @@ Useful checks:
 ```sh
 bunx tsc --noEmit
 bun run build
-GDK_SCALE=1 GDK_DPI_SCALE=1 bun test
+GDK_SCALE=1 GDK_DPI_SCALE=1 xvfb-run -a bash scripts/test-webkit-required.sh
 cargo test --manifest-path src-tauri/Cargo.toml
 git diff --check
 ```
 
-The full Bun suite includes native WebKitGTK integration and requires its Python bindings and an X11 display. To make missing native prerequisites fail instead of allowing runtime checks to skip, run `bash scripts/test-webkit-required.sh`; for a headless Linux session use `xvfb-run -a bash scripts/test-webkit-required.sh`. Some Foliate CFI compatibility tests additionally need historical EPUB fixtures; see [Foliate integration acceptance](docs/foliate-integration-acceptance.md).
+The full Bun suite includes native WebKitGTK integration and requires its Python bindings and an X11 display. Run it through `scripts/test-webkit-required.sh`, which makes missing native prerequisites fail instead of letting runtime checks skip, under `xvfb-run -a` so it never uses your desktop display; CI runs the same command. Some Foliate CFI compatibility tests additionally need historical EPUB fixtures; see [Foliate integration acceptance](docs/foliate-integration-acceptance.md).
 
 ## Documentation
+
+Start with [PROJECT.md](PROJECT.md) (what Clio is, stack, workstreams) and [CURRENT-STATE.md](CURRENT-STATE.md) (what works today, known gaps, roadmap phases).
+
+Current reference:
 
 - [Reader controls and Clio Index](docs/reader-controls.md)
 - [Interface specification](docs/DESIGN.md)
 - [Roadmap](docs/ROADMAP.md)
 - [Reading-position and bookmark storage](docs/reading-position-storage.md)
+- [Highlight anchoring](docs/highlight-anchoring.md), [native anchor acceptance](docs/highlight-native-acceptance.md) and [highlight rendering](docs/highlight-rendering.md)
 - [Foliate integration acceptance and evidence](docs/foliate-integration-acceptance.md)
-- [PDF lifecycle and implementation notes](docs/pdf-reading-position-lifecycle.md)
-- [EPUB keyboard and focus limitations](docs/epub-keyboard-focus.md)
-- [EPUB wheel-input limitations](docs/epub-wheel-input.md)
+- [PDF reading-position lifecycle](docs/pdf-reading-position-lifecycle.md), [pristine-canvas lifecycle](docs/pdf-pristine-lifecycle.md), [progressive opening](docs/pdf-progressive-opening.md) and [cooperative recoloring](docs/pdf-cooperative-recoloring.md)
+- [EPUB keyboard and focus notes](docs/epub-keyboard-focus.md)
+- [EPUB wheel-input notes](docs/epub-wheel-input.md)
+
+Historical records (superseded, kept for provenance):
+
+- [Foliate CI correction](docs/foliate-ci-correction.md)
+- [EPUB reading status (epub.js era)](docs/epub-reading-status.md)
+- [EPUB trusted-surface prototype (epub.js era)](docs/epub-trusted-surface-prototype.md)
 
 For required native checks and historical EPUB fixture provisioning, see [local verification prerequisites](docs/foliate-integration-acceptance.md#local-verification-prerequisites). Dependency attribution is retained in [Foliate notices](public/licenses/foliate-js.txt).

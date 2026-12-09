@@ -1,6 +1,8 @@
 # Historical Task 09C2 — EPUB reading status and shared document identity
 
-Current implementation (`7b510c3`, with the accepted `600ccbf` p20 anchor correction): Foliate supplies whole-book percentage and first-visible chapter/section in both layouts. Percentage is CFI text progress weighted by linear section sizes; estimated book-wide pages remain deferred. Canonical-path persistence still stores position only. The separate approximately 0.025px viewport-width oscillation remains unresolved; see the [progress and sizing record](ROADMAP.md#whole-book-progress-regression-boundary).
+> **Historical (epub.js era).** Files it names (`src/epub/EpubReader.tsx`, `EpubReader.css`, `readingStatus.ts`, `tests/epub-reading-status.test.ts`) were removed in the Foliate migration (PR #10), and Foliate now sandboxes publications with `allow-same-origin allow-scripts` plus a script-blocking CSP. Screenshot evidence was task-local and is not retained.
+
+Current implementation (`7b510c3`, with the accepted `600ccbf` p20 anchor correction): Foliate supplies whole-book percentage and first-visible chapter/section in both layouts. Percentage is CFI text progress weighted by linear section sizes; estimated book-wide pages remain deferred. Canonical-path persistence still stores position only. The separate approximately 0.025px viewport-width oscillation remains unresolved; see the [progress and sizing record](ROADMAP.md#foliate-migration-history-condensed).
 
 The Task 09C2 and CI-01 sections below retain their original epub.js-era implementation, test results and limitations as historical evidence. Their in-section page/count descriptions are not the current Foliate footer contract.
 
@@ -112,19 +114,19 @@ There are **54 genuine native screenshots**: 18 unique baseline and 36 after scr
 
 | Scenario | Native image |
 | --- | --- |
-| Before, EPUB paged | [1000×700 light baseline](/tmp/clio-09C2-evidence/before-1000x700-light-paged.png) |
-| After, EPUB paged | [1000×700 paged](/tmp/clio-09C2-evidence/after-1000x700-light-paged.png) |
-| EPUB continuous | [1000×700 dark continuous](/tmp/clio-09C2-evidence/after-1000x700-dark-continuous.png) |
-| Chapter transition | [1000×700 chapter transition](/tmp/clio-09C2-evidence/after-1000x700-light-chapter-transition.png) |
-| Narrow reader | [420×600 EPUB](/tmp/clio-09C2-evidence/after-420x600-light-paged.png) |
-| Literal document title | [Corresponding EPUB surface](/tmp/clio-09C2-evidence/after-smoke-unusual-title.png), with genuine native title in the manifest |
-| Closed document | [Closed reader](/tmp/clio-09C2-evidence/after-smoke-closed.png) |
-| Failed replacement | [Invalid PDF retaining EPUB](/tmp/clio-09C2-evidence/after-smoke-invalid-pdf-retains-epub.png) |
-| PDF status | [420×600 PDF page 2](/tmp/clio-09C2-evidence/after-420x600-light-pdf.png) |
+| Before, EPUB paged | 1000×700 light baseline (not retained) |
+| After, EPUB paged | 1000×700 paged (not retained) |
+| EPUB continuous | 1000×700 dark continuous (not retained) |
+| Chapter transition | 1000×700 chapter transition (not retained) |
+| Narrow reader | 420×600 EPUB (not retained) |
+| Literal document title | Corresponding EPUB surface (not retained), with genuine native title in the manifest |
+| Closed document | Closed reader (not retained) |
+| Failed replacement | Invalid PDF retaining EPUB (not retained) |
+| PDF status | 420×600 PDF page 2 (not retained) |
 
 The compositor did not paint a native title bar in these captures. The screenshot manifest records the real native title alongside each corresponding screenshot; no title bar was synthesized.
 
-Inert screenshots and JSON evidence remain at `/tmp/clio-09C2-evidence/`. The complete local evidence archive is `/tmp/clio-09C2-evidence.tar.gz`, including archived disposable harness sources and fixture inputs. Local temporary evidence is not a tracked application dependency. Physical touchpad/keyboard, IME and screen-reader acceptance are not claimed by XTEST automation.
+Inert screenshots, JSON evidence and the complete local evidence archive (including disposable harness sources and fixture inputs) were task-local and are not retained. Local temporary evidence is not a tracked application dependency. Physical touchpad/keyboard, IME and screen-reader acceptance are not claimed by XTEST automation.
 
 ## Preserved limitations and files
 

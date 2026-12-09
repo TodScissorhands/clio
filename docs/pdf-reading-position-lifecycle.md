@@ -31,7 +31,7 @@ The original hook, PdfReader and App were also compiled from HEAD in a disposabl
 
 ## Native X11 evidence
 
-Evidence: `/home/tod/.cache/clio-s3b-native/evidence/`. Isolated Cage/headless-pixman/Xwayland `:2`, Tauri debug/no-bundle candidate, separate XDG directories, WebKitGTK 2.54.2 and trusted `xdotool` XTEST input. Screenshots and AT-SPI observe painted PDF text/footer; JSON snapshots read the actual app-data file. Binary hashes are recorded in `binary-hashes.txt`.
+Evidence: a task-local path (not retained). Isolated Cage/headless-pixman/Xwayland `:2`, Tauri debug/no-bundle candidate, separate XDG directories, WebKitGTK 2.54.2 and trusted `xdotool` XTEST input. Screenshots and AT-SPI observe painted PDF text/footer; JSON snapshots read the actual app-data file. Binary hashes are recorded in `binary-hashes.txt`.
 
 - Baseline S2 candidate: page 1 was durable before navigation. Page 2→immediate Ctrl+W kept page 1 in JSON; reopening painted `Status PDF page 1` / `Page 1 / 3`.
 - S3B candidate: the same sequence stored `{page:2,offset:0}` and reopened painted page 2. PDF A→B retained A=3, then closing B retained B=2 separately. Reopening A painted page 3.
@@ -175,7 +175,7 @@ close it; the trusted footer-palette command did. The existing EPUB keyboard
 delivery limitation remains, and no new per-key native modifier diagnostic or
 publication security exception was introduced.
 
-Evidence: `/home/tod/.cache/clio-s4d/20261121-105247/` contains original partial
+Evidence (task-local, not retained) contained original partial
 probes, complete before/after JSON, focused output, fresh-candidate build/hash,
 native screenshots/AX geometry, SQLite pixel observations and canonical JSON.
 The task-owned native application, session buses and compositor are stopped.
