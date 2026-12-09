@@ -35,8 +35,11 @@ export function usePdfSearch(
   pdf: PdfDocument | null,
   onSelectMatch: (match: SearchMatch) => void,
   onError: (message: string) => void,
-  /** The committed document's session; a search is its latest-wins "search" operation. */
-  currentSession: () => ReaderSession | null,
+  /**
+   * The committed document and its session; a search is the session's
+   * latest-wins "search" operation, and runs only on that session's document.
+   */
+  currentSession: () => { session: ReaderSession; pdf: PdfDocument } | null,
 ) {
   const [query, setQueryState] = useState("");
   const [searchedQuery, setSearchedQuery] = useState("");
@@ -48,7 +51,7 @@ export function usePdfSearch(
   const currentSessionRef = useRef(currentSession);
   currentSessionRef.current = currentSession;
   // Closing or replacing the document closes its session, which ends its search.
-  const cancelOperation = useCallback(() => currentSessionRef.current()?.cancelOperation("search"), []);
+  const cancelOperation = useCallback(() => currentSessionRef.current()?.session.cancelOperation("search"), []);
   const setQuery = useCallback((value: string) => {
     cancelOperation();
     setSearchedQuery("");
@@ -80,7 +83,10 @@ export function usePdfSearch(
   const runSearch = useCallback(async () => {
     if (searchingRef.current) return;
     const searchQuery = normalizeSearchQuery(query);
-    const signal = currentSessionRef.current()?.operation("search") ?? AbortSignal.abort();
+    // The rendered pdf can lag a commit by one render: search only when the
+    // committed session owns the document this search would read.
+    const committed = currentSessionRef.current();
+    const signal = committed && committed.pdf === pdf ? committed.session.operation("search") : AbortSignal.abort();
     setMatches([]);
     activeMatchRef.current = 0;
     setActiveMatch(0);
