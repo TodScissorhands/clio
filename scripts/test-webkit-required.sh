@@ -24,4 +24,6 @@ if ! command -v bun >/dev/null 2>&1; then
   exit 1
 fi
 
-GDK_SCALE=1 GDK_DPI_SCALE=1 bun test
+# With no arguments this runs the complete suite. CI passes one shard's file
+# paths (see scripts/test-shards.ts) to split the suite across runners.
+GDK_SCALE=1 GDK_DPI_SCALE=1 bun test "$@"
