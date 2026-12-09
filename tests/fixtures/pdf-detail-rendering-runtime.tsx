@@ -162,7 +162,7 @@ async function detailReady(label: string) {
     // unfixed baseline must fail for its white detail, not a missing map ref.
     pixels(configuration.recolorSettings, label);
     const pair = observed().details.get(viewer().currentPageNumber);
-    check(pair?.canvas === detail.canvas && pair.pristine !== detail.canvas && pair.pristine !== observed().map.get(viewer().currentPageNumber), `${label}: detail lacks its own current, independent source`);
+    check(pair && pair.canvas === detail.canvas && pair.pristine !== detail.canvas && pair.pristine !== observed().map.get(viewer().currentPageNumber), `${label}: detail lacks its own current, independent source`);
     check(pair.pristine.width === pair.canvas.width && pair.pristine.height === pair.canvas.height, `${label}: detail source is not crop-sized`);
     const [u, v] = local(pair.canvas, .26, .08);
     near(at(pair.pristine, u!, v!), [255, 255, 255], `${label}: detail source captured processed/main pixels`);

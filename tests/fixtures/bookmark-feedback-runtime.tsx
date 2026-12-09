@@ -13,9 +13,9 @@ window.setTimeout = ((run: () => void, delay = 0) => {
 window.clearTimeout = ((id?: number) => { if (id !== undefined) timers.delete(id); }) as typeof clearTimeout;
 const settle = () => new Promise<void>(resolve => nativeSetTimeout(resolve, 30));
 const check = (value: unknown, message: string) => { if (!value) throw Error(message); };
-let manager: ReturnType<typeof useBookmarks>;
-let identity: (value: string) => void;
-let replaceMessage: (value: string) => void;
+let manager!: ReturnType<typeof useBookmarks>;
+let identity!: (value: string) => void;
+let replaceMessage!: (value: string) => void;
 let response: BookmarkResult | Error = { records: [], changed: true, warning: null };
 let release: ((value: BookmarkResult) => void) | null = null;
 let held = false;
