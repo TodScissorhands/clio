@@ -21,7 +21,7 @@ import { configQuery, crossfadeMs, loadLabConfig, persistableConfig, STORAGE_KEY
 import { FrameCostRecorder, measureInk } from "./metrics";
 
 /** Settings that require a new generator engine; anything else is applied in place. */
-const GENERATOR_KEYS: readonly (keyof LabConfig)[] = ["engine", "appearance", "seed", "viewport", "res", "dirs", "interp", "shift", "accent", "contrast", "ink", "attractors", "quiet"];
+const GENERATOR_KEYS: readonly (keyof LabConfig)[] = ["engine", "appearance", "seed", "viewport", "res", "dirs", "interp", "shift", "accent", "contrast", "ink", "attractors", "quiet", "render"];
 /** Update rate while a media source is showing: the scheduler only tracks pause state then. */
 const MEDIA_SCHEDULER_HZ = 1;
 /** Visible pauses dissolve into the still; hidden or reduced-motion pauses are instant. */
@@ -32,7 +32,7 @@ const VIDEO_COST_NOTE = "Video is opt-in. 1080p decodes in software: ~39% of a c
 const ANIMATION_COST_NOTE = `animated images decode every frame in software: ~44% of a core for 1080p at 12 fps; capped at ${ANIMATION_CAP.maxLongSide}×${ANIMATION_CAP.maxShortSide}, ${ANIMATION_CAP.maxFps} fps`;
 
 function createEngine(config: LabConfig): AmbientEngine {
-  if (config.engine === "dense") return createDenseFlowEngine({ attractors: config.attractors, quietAreas: config.quiet });
+  if (config.engine === "dense") return createDenseFlowEngine({ attractors: config.attractors, quietAreas: config.quiet, render: config.render });
   return config.engine === "flow"
     ? createFlowFieldEngine({ directions: config.dirs })
     : createTopographyEngine(createPageTextureField(), { interpolate: config.interp, levelShiftRate: config.shift ? 1 / 60 : 0 });

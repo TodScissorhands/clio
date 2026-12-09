@@ -4,7 +4,7 @@ import { createPalette, createRichPalette } from "../src/ambient/core/palette";
 import { createFlowFieldEngine } from "../src/ambient/engines/flowField";
 import { createTopographyEngine } from "../src/ambient/engines/topography";
 import { createPageTextureField } from "../src/ambient/engines/pageTextureField";
-import { createDenseFlowEngine, placeFieldFeatures } from "../src/ambient/engines/denseFlow";
+import { chooseGlyph, createDenseFlowEngine, FAINT, GLYPH_ATLAS, GLYPH_RAMP, placeFieldFeatures } from "../src/ambient/engines/denseFlow";
 
 // Pure-logic tests for the dev-only motion lab (src/ambient). No canvas, no WebKit:
 // the scheduler runs on a fake clock and engines draw into recording contexts.
@@ -361,9 +361,29 @@ describe("dense field features", () => {
     expect(placeFieldFeatures(1, 100, 100, 9, 9).attractors.length).toBe(3);
     expect(placeFieldFeatures(1, 100, 100, -1, -1)).toEqual({ attractors: [], quiet: [] });
   });
+  test("glyph choice: direction where the flow is strong, density elsewhere, sparse dots where thin", () => {
+    expect(GLYPH_RAMP).toBe(" .:-=+*#%@");
+    const g = (o: Partial<Parameters<typeof chooseGlyph>[0]>) => chooseGlyph({ density: 0.8, strength: 1.5, angle: 0, calm: 0, hash: 0.5, onContour: null, ...o });
+    const glyph = (v: number) => GLYPH_ATLAS[v % FAINT];
+    // Direction glyphs follow the line through the cell (screen y down), in either flow sense.
+    expect([0, Math.PI / 4, Math.PI / 2, (3 * Math.PI) / 4, Math.PI, -Math.PI / 4].map((angle) => glyph(g({ angle })))).toEqual(["-", "\\", "|", "/", "-", "/"]);
+    expect(g({}) < FAINT).toBe(true); // dense: full ink
+    expect(g({ density: 0.3 }) >= FAINT).toBe(true); // lighter: faint ink
+    // Weak flow (vortex eyes, saddles): the density ramp, darker with density.
+    const ramp = [0.2, 0.4, 0.6, 0.9].map((density) => GLYPH_RAMP.indexOf(glyph(g({ density, strength: 0.2 }))));
+    expect(ramp.every((v, i) => v > 0 && (i === 0 || v >= ramp[i - 1]))).toBe(true);
+    // Thin areas: sparse dots, never all blank; quiet areas sparser still.
+    const dots = (calm: number) => Array.from({ length: 1000 }, (_, i) => g({ density: 0.05, hash: i / 1000, calm })).filter((v) => glyph(v) === ".").length;
+    expect(dots(0)).toBeGreaterThan(80);
+    expect(dots(1)).toBeLessThan(dots(0) * 0.4);
+    expect(dots(1)).toBeGreaterThan(0);
+    // Contour mode: level-set cells in full ink, others faint or sparse.
+    expect(g({ onContour: true }) < FAINT).toBe(true);
+    expect(g({ onContour: false, hash: 0.1 }) >= FAINT).toBe(true);
+  });
 });
 
-describe("dense flow features", () => {
+describe("dense flow features and ASCII render", () => {
   const size = { cssWidth: 600, cssHeight: 400, pixelsPerCss: 1 };
   const style = { strokeWidth: 1, useAccent: false };
   function fakeCtx(w = 600, h = 400) {
@@ -374,6 +394,48 @@ describe("dense flow features", () => {
       set globalAlpha(_: number) {}, set font(_: string) {}, set textAlign(_: string) {}, set textBaseline(_: string) {} };
     return { ctx, blits };
   }
+  const withOffscreen = (fn: () => void) => {
+    (globalThis as any).OffscreenCanvas = class { width: number; height: number; constructor(w: number, h: number) { this.width = w; this.height = h; }
+      getContext() { const c = fakeCtx(this.width, this.height).ctx; c.canvas = this; return c; } };
+    try { fn(); } finally { delete (globalThis as any).OffscreenCanvas; }
+  };
+  const growAscii = (opts: Record<string, unknown>, seed: number) => {
+    const e = createDenseFlowEngine({ render: "ascii", ...opts } as any);
+    e.init(size, seed, createRichPalette("dark"), style);
+    const r = fakeCtx();
+    let t = 0, n = 0;
+    while (e.describe!().phase === "build-visible" && n < 100000) { e.update(t); e.draw(r.ctx); t += 0.1; n++; }
+    return { e, r, n, t };
+  };
+  test("ASCII: a stable, whole-pixel glyph grid, identical regardless of slice size", () => {
+    withOffscreen(() => {
+      for (const seed of [1, 2]) {
+        const small = growAscii({ workPerUpdate: 150, glyphsPerUpdate: 90, attractors: 2, quietAreas: 1 }, seed);
+        const large = growAscii({ workPerUpdate: 50000, glyphsPerUpdate: 50000, attractors: 2, quietAreas: 1 }, seed);
+        expect(small.n).toBeGreaterThan(large.n);
+        const key = (b: number[][]) => b.map((x) => x.join(",")).sort();
+        expect(key(small.r.blits)).toEqual(key(large.r.blits));
+        expect(small.r.blits.length).toBeGreaterThan(100);
+        const cells = new Set<string>();
+        for (const [sx, sy, sw, sh, dx, dy, dw, dh] of small.r.blits) {
+          expect([sw, sh, dw, dh]).toEqual([7, 12, 7, 12]);
+          expect([0, 12]).toContain(sy); expect(sx % 7).toBe(0); expect(sx / 7).toBeGreaterThan(0); // never the blank glyph
+          expect(dx % 7).toBe(0); expect(dy % 12).toBe(0);
+          cells.add(`${dx},${dy}`);
+        }
+        expect(cells.size).toBe(small.r.blits.length); // each cell drawn once: no overdraw, no flicker
+      }
+    });
+  });
+  test("ASCII: nothing is redrawn while the image holds", () => {
+    withOffscreen(() => {
+      const { e, r, t } = growAscii({}, 3);
+      const before = r.blits.length;
+      for (let k = 1; k < 50; k++) { e.update(t + k * 0.1); e.draw(r.ctx); }
+      expect(e.describe!().phase).toBe("hold");
+      expect(r.blits.length).toBe(before);
+    });
+  });
   test("quiet areas thin the lines; attractors change the field", () => {
     const run = (opts: Record<string, number>) => {
       const e = createDenseFlowEngine({ workPerUpdate: 50000, strokePointsPerUpdate: 50000, ...opts });

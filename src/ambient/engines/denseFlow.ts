@@ -61,7 +61,20 @@ export interface DenseFlowOptions {
   quietAreas?: number;
   /** Spacing multiplier at the centre of a fully quiet area (1 = no widening). */
   quietSpread?: number;
+  /**
+   * "lines": streamlines. "ascii": the same field as a stable glyph grid: direction glyphs
+   * (- \\ | /) where the flow is strong, the density ramp " .:-=+*#%@" elsewhere, and a sparse
+   * dot texture where density is low. "ascii-contour": as "ascii", with the stream function's
+   * level sets (the streamlines) traced in full ink over fainter direction glyphs.
+   */
+  render?: "lines" | "ascii" | "ascii-contour";
+  /** ASCII cell size in CSS px and glyphs drawn per update. */
+  glyphCellCss?: { width: number; height: number };
+  glyphsPerUpdate?: number;
 }
+
+/** Glyph ramp, light to dark ink. */
+export const GLYPH_RAMP = " .:-=+*#%@";
 
 /** Seeded placement of attractors and quiet areas, in CSS px. Pure, for the engine and tests. */
 export interface FieldFeatures {
@@ -94,6 +107,47 @@ export function placeFieldFeatures(seed: number, width: number, height: number, 
   return out;
 }
 
+/** Atlas glyphs: the density ramp, then the direction glyphs. */
+export const GLYPH_ATLAS = GLYPH_RAMP + "|/\\";
+const DIRECTION_GLYPHS = [3, 12, 10, 11]; // - \ | / for flow at 0°, 45°, 90°, 135° (screen y down)
+/** Queued glyph values at or above this use the faint ink row. */
+export const FAINT = 32;
+
+export interface GlyphCell {
+  /** 0–1 line density. */
+  density: number;
+  /** Flow strength relative to the field's mean. */
+  strength: number;
+  /** Flow angle in radians (screen coordinates). */
+  angle: number;
+  /** 0 = normal, 1 = fully quiet. */
+  calm: number;
+  /** Stable 0–1 hash of the cell, for the sparse texture. */
+  hash: number;
+  /** Contour mode: the cell lies on a stream-function level set (null = not in contour mode). */
+  onContour: boolean | null;
+}
+
+/** Atlas index for a cell, plus FAINT for the faint ink row; 0 is blank. */
+export function chooseGlyph(c: GlyphCell): number {
+  const d = Math.min(1, Math.max(0, c.density));
+  const sparse = () => (c.hash < (0.1 + 0.5 * d) * (1 - 0.8 * c.calm) ? 1 + FAINT : 0);
+  const direction = () => {
+    let a = c.angle % Math.PI;
+    if (a < 0) a += Math.PI;
+    return DIRECTION_GLYPHS[Math.round(a / (Math.PI / 4)) % 4];
+  };
+  if (c.onContour !== null) {
+    if (d < 0.12) return sparse();
+    if (c.onContour) return direction();
+    return c.strength > 0.3 && c.hash < 0.35 + 0.5 * d ? direction() + FAINT : sparse();
+  }
+  if (d < 0.18) return sparse();
+  if (c.strength > 0.3) return direction() + (d < 0.5 ? FAINT : 0);
+  const ramp = 1 + Math.min(GLYPH_RAMP.length - 2, Math.floor(d * (GLYPH_RAMP.length - 1)));
+  return ramp + (d < 0.5 ? FAINT : 0);
+}
+
 type Phase = "build-visible" | "hold" | "build-next" | "fade";
 type Ctx2D = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 type Surface = { canvas: HTMLCanvasElement | OffscreenCanvas; ctx: Ctx2D };
@@ -102,10 +156,16 @@ const FIELD_CELL_CSS = 6;
 const WIDTH_BUCKETS = 12;
 const RUN_POINTS = 8;
 const NODE_WORK = 1.5;
+/** Work per ASCII cell (several bilinear samples and the choice). */
+const GLYPH_WORK = 1;
+/** Stream-function level sets per unit potential in contour mode. */
+const CONTOUR_LEVELS = 6;
 
 interface Build {
   z: number;
   fieldRow: number;
+  /** ASCII mode: next glyph row to compute. */
+  glyphRow: number;
   done: boolean;
   head: Int32Array;
   next: Int32Array;
@@ -164,12 +224,20 @@ export function createDenseFlowEngine(options: DenseFlowOptions = {}): AmbientEn
   const attractorCount = options.attractors ?? 0;
   const quietCount = options.quietAreas ?? 0;
   const quietSpread = Math.max(1, options.quietSpread ?? 8);
+  const render = options.render ?? "lines";
+  const glyphCell = options.glyphCellCss ?? { width: 7, height: 12 };
+  const glyphsPerUpdate = options.glyphsPerUpdate ?? 700;
   let features: FieldFeatures = { attractors: [], quiet: [] };
   let quietActive = false;
   let nodeWork = NODE_WORK;
+  // ASCII grid in device pixels (whole pixels, so glyphs never resample).
+  let cellW = 1;
+  let cellH = 1;
+  let gCols = 0;
+  let gRows = 0;
+  let atlas: Surface | null = null;
   const hashCell = maxSep / 2;
   const widthFloor = minWidth * 0.35;
-
 
   let width = 0;
   let height = 0;
@@ -186,6 +254,9 @@ export function createDenseFlowEngine(options: DenseFlowOptions = {}): AmbientEn
   let dens = new Float32Array(0);
   /** 0 = normal, 1 = fully quiet (spacing widened by `quietSpread`). */
   let calm = new Float32Array(0);
+  /** Flow strength (curl magnitude) per field node, and its running sum for the mean. */
+  let speed = new Float32Array(0);
+  let speedSum = 0;
   let potential = new Float32Array(0);
 
   let hCols = 0;
@@ -299,6 +370,8 @@ export function createDenseFlowEngine(options: DenseFlowOptions = {}): AmbientEn
         }
       }
       const len = Math.hypot(ax, ay);
+      speed[i] = len;
+      speedSum += len;
       vx[i] = len > 1e-6 ? ax / len : 0;
       vy[i] = len > 1e-6 ? ay / len : 0;
     }
@@ -390,7 +463,7 @@ export function createDenseFlowEngine(options: DenseFlowOptions = {}): AmbientEn
     const head = prev ? prev.head : new Int32Array(hCols * hRows);
     head.fill(-1);
     return {
-      z: g * evolve, fieldRow: 0, done: false, head,
+      z: g * evolve, fieldRow: 0, glyphRow: 0, done: false, head,
       next: prev ? prev.next : new Int32Array(capacity), px: prev ? prev.px : new Float32Array(capacity), py: prev ? prev.py : new Float32Array(capacity),
       pid: prev ? prev.pid : new Int32Array(capacity), pidx: prev ? prev.pidx : new Int32Array(capacity), count: 0, lineId: 0,
       queue: [], queueHead: 0, candidates: list, candidateCursor: 0, lines: 0, points: 0,
@@ -529,12 +602,21 @@ export function createDenseFlowEngine(options: DenseFlowOptions = {}): AmbientEn
   function advance(b: Build, budget: number, out: RunQueue): number {
     let work = 0;
     // Field rows, with the curl lagging one row behind (it needs the next potential row).
+    if (b.fieldRow === 0) speedSum = 0;
     while (b.fieldRow < fRows && work < budget) {
       fieldRowCompute(b.fieldRow, b.z);
       if (b.fieldRow > 0) curlRow(b.fieldRow - 1);
       b.fieldRow++;
       if (b.fieldRow === fRows) curlRow(fRows - 1);
       work += fCols * nodeWork;
+    }
+    if (render !== "lines") {
+      while (b.fieldRow === fRows && !b.done && work < budget) {
+        queueGlyphRow(b.glyphRow++, out);
+        work += gCols * GLYPH_WORK;
+        if (b.glyphRow >= gRows) b.done = true;
+      }
+      return work;
     }
     while (b.fieldRow === fRows && !b.done && work < budget) {
       if (b.active) {
@@ -568,6 +650,124 @@ export function createDenseFlowEngine(options: DenseFlowOptions = {}): AmbientEn
     }
     return work;
   }
+
+  // ---- ASCII glyph grid ---------------------------------------------------------
+
+  function potentialAt(x: number, y: number): number {
+    const fx = Math.min(fCols - 1.001, Math.max(0, x / FIELD_CELL_CSS));
+    const fy = Math.min(fRows - 1.001, Math.max(0, y / FIELD_CELL_CSS));
+    const ix = Math.floor(fx);
+    const iy = Math.floor(fy);
+    const u = fx - ix;
+    const v = fy - iy;
+    const i = iy * fCols + ix;
+    const j = i + fCols;
+    return (potential[i] * (1 - u) + potential[i + 1] * u) * (1 - v) + (potential[j] * (1 - u) + potential[j + 1] * u) * v;
+  }
+
+  function bilinear(a: Float32Array, x: number, y: number): number {
+    const fx = Math.min(fCols - 1.001, Math.max(0, x / FIELD_CELL_CSS));
+    const fy = Math.min(fRows - 1.001, Math.max(0, y / FIELD_CELL_CSS));
+    const ix = Math.floor(fx);
+    const iy = Math.floor(fy);
+    const u = fx - ix;
+    const v = fy - iy;
+    const i = iy * fCols + ix;
+    const j = i + fCols;
+    return (a[i] * (1 - u) + a[i + 1] * u) * (1 - v) + (a[j] * (1 - u) + a[j + 1] * u) * v;
+  }
+
+  const cellHash = (col: number, row: number) => {
+    let x = Math.imul(col + 1, 0x27d4eb2d) ^ Math.imul(row + 1, 0x165667b1) ^ Math.imul(seed + 1, 0x9e3779b1);
+    x = Math.imul(x ^ (x >>> 15), 0x85ebca6b);
+    x ^= x >>> 13;
+    return (x >>> 0) / 4294967296;
+  };
+
+  /** One glyph row as a run: [row, count, value...] (value = atlas index, + FAINT for faint ink). */
+  function queueGlyphRow(row: number, out: RunQueue) {
+    out.data.push(row, gCols);
+    const meanSpeed = speedSum / Math.max(1, fCols * fRows) || 1;
+    const contour = render === "ascii-contour";
+    const y = ((row + 0.5) * cellH) / ppc;
+    const dy = cellH / ppc;
+    for (let col = 0; col < gCols; col++) {
+      const x = ((col + 0.5) * cellW) / ppc;
+      let onContour: boolean | null = null;
+      if (contour) {
+        // A cell is on a level set when the level index changes towards its right or lower neighbour.
+        const level = Math.floor(potentialAt(x, y) * CONTOUR_LEVELS);
+        onContour = level !== Math.floor(potentialAt(x + cellW / ppc, y) * CONTOUR_LEVELS) || level !== Math.floor(potentialAt(x, y + dy) * CONTOUR_LEVELS);
+      }
+      const ax = bilinear(vx, x, y);
+      const ay = bilinear(vy, x, y);
+      out.data.push(chooseGlyph({
+        density: densityAt(x, y), strength: bilinear(speed, x, y) / meanSpeed, angle: Math.atan2(ay, ax),
+        calm: quietActive ? calmAt(x, y) : 0, hash: cellHash(col, row), onContour,
+      }));
+    }
+  }
+
+  /** Draw up to `budget` glyph cells from the queue (whole rows); returns cells drawn. */
+  function drainGlyphs(q: RunQueue, ctx: Ctx2D | null, budget: number): number {
+    let cells = 0;
+    while (!queueEmpty(q) && cells < budget) {
+      const row = q.data[q.head];
+      const count = q.data[q.head + 1];
+      if (ctx && atlas) {
+        const y = row * cellH;
+        for (let col = 0; col < count; col++) {
+          const value = q.data[q.head + 2 + col];
+          const index = value % FAINT;
+          if (index > 0) ctx.drawImage(atlas.canvas as CanvasImageSource, index * cellW, value >= FAINT ? cellH : 0, cellW, cellH, col * cellW, y, cellW, cellH);
+        }
+      }
+      q.head += 2 + count;
+      cells += count;
+    }
+    if (q.head > 1 << 16 && queueEmpty(q)) { q.data.length = 0; q.head = 0; }
+    return cells;
+  }
+
+  /** Glyph atlas on transparency, one cell per glyph: full ink on the first row, faint ink on the second. */
+  function buildAtlas() {
+    atlas = null;
+    if (render === "lines" || !palette) return;
+    const doc = typeof document !== "undefined" ? document : undefined;
+    let surface: Surface | null = null;
+    const w = cellW * GLYPH_ATLAS.length;
+    const ah = cellH * 2;
+    if (doc) {
+      const canvas = doc.createElement("canvas");
+      canvas.width = w;
+      canvas.height = ah;
+      const ctx = canvas.getContext("2d");
+      surface = ctx ? { canvas, ctx } : null;
+    } else if (typeof OffscreenCanvas !== "undefined") {
+      const canvas = new OffscreenCanvas(w, ah);
+      const ctx = canvas.getContext("2d");
+      surface = ctx ? { canvas, ctx } : null;
+    }
+    if (!surface) return;
+    const ctx = surface.ctx;
+    ctx.clearRect(0, 0, w, ah);
+    ctx.fillStyle = palette.stroke;
+    ctx.font = `${Math.round(cellH * 0.8)}px ui-monospace, "DejaVu Sans Mono", monospace`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    for (let i = 1; i < GLYPH_ATLAS.length; i++) {
+      ctx.globalAlpha = 1;
+      ctx.fillText(GLYPH_ATLAS[i], i * cellW + cellW / 2, cellH / 2);
+      ctx.globalAlpha = 0.45;
+      ctx.fillText(GLYPH_ATLAS[i], i * cellW + cellW / 2, cellH + cellH / 2);
+    }
+    ctx.globalAlpha = 1;
+    atlas = surface;
+  }
+
+  /** Draw queued work with the active renderer. */
+  const drainQueue = (q: RunQueue, ctx: Ctx2D | null, budget: number) =>
+    render !== "lines" ? drainGlyphs(q, ctx, glyphsPerUpdate) : drain(q, ctx, budget);
 
   // ---- Stroke runs --------------------------------------------------------------
 
@@ -665,7 +865,7 @@ export function createDenseFlowEngine(options: DenseFlowOptions = {}): AmbientEn
       phase = "build-next";
     } else if (phase === "build-next") {
       if (!build.done) lastWork = advance(build, budgetFor(build), incomingRuns);
-      lastStroked = drain(incomingRuns, incoming?.ctx ?? null, strokePointsPerUpdate);
+      lastStroked = drainQueue(incomingRuns, incoming?.ctx ?? null, strokePointsPerUpdate);
       if (build.done && queueEmpty(incomingRuns)) {
         phase = "fade";
         phaseStart = t;
@@ -691,7 +891,7 @@ export function createDenseFlowEngine(options: DenseFlowOptions = {}): AmbientEn
   }
 
   const engine: AmbientEngine = {
-    name: "dense-flow",
+    name: render === "lines" ? "dense-flow" : `dense-flow-${render}`,
     init(size: EngineSize, nextSeed, nextPalette, _style: EngineStyle) {
       width = size.cssWidth;
       height = size.cssHeight;
@@ -706,6 +906,7 @@ export function createDenseFlowEngine(options: DenseFlowOptions = {}): AmbientEn
       vy = new Float32Array(fCols * fRows);
       dens = new Float32Array(fCols * fRows);
       calm = new Float32Array(fCols * fRows);
+      speed = new Float32Array(fCols * fRows);
       potential = new Float32Array(fCols * fRows);
       hCols = Math.ceil(width / hashCell);
       hRows = Math.ceil(height / hashCell);
@@ -713,6 +914,11 @@ export function createDenseFlowEngine(options: DenseFlowOptions = {}): AmbientEn
       quietActive = features.quiet.some((q) => q.spread);
       // Each feature adds one exp per field node; keep slices honest.
       nodeWork = NODE_WORK + 0.15 * (features.attractors.length * 2 + features.quiet.length);
+      cellW = Math.max(1, Math.round(glyphCell.width * ppc));
+      cellH = Math.max(1, Math.round(glyphCell.height * ppc));
+      gCols = Math.ceil((width * ppc) / cellW);
+      gRows = Math.ceil((height * ppc) / cellH);
+      buildAtlas();
       visibleRuns.data.length = 0;
       visibleRuns.head = 0;
       incomingRuns.data.length = 0;
@@ -746,7 +952,7 @@ export function createDenseFlowEngine(options: DenseFlowOptions = {}): AmbientEn
         needsFullDraw = false;
       }
       if (phase === "build-visible") {
-        lastStroked = drain(visibleRuns, ctx, strokePointsPerUpdate);
+        lastStroked = drainQueue(visibleRuns, ctx, strokePointsPerUpdate);
         if (build?.done && queueEmpty(visibleRuns)) pendingCopyToCurrent = true;
         if (pendingCopyToCurrent) completeGeneration0(ctx);
       }
@@ -798,7 +1004,7 @@ export function createDenseFlowEngine(options: DenseFlowOptions = {}): AmbientEn
         return false;
       }
       if (!build.done) lastWork = advance(build, budgetFor(build), visibleRuns);
-      lastStroked = drain(visibleRuns, current!.ctx, strokePointsPerUpdate);
+      lastStroked = drainQueue(visibleRuns, current!.ctx, strokePointsPerUpdate);
       if (build.done && queueEmpty(visibleRuns)) {
         preparingStill = false;
         phase = "hold";
@@ -818,6 +1024,7 @@ export function createDenseFlowEngine(options: DenseFlowOptions = {}): AmbientEn
       visibleRuns.data.length = 0;
       incomingRuns.data.length = 0;
       palette = null;
+      atlas = null;
     },
     describe() {
       return {
@@ -831,8 +1038,10 @@ export function createDenseFlowEngine(options: DenseFlowOptions = {}): AmbientEn
         fieldProgress: build ? build.fieldRow / fRows : 0,
         done: build?.done ?? false,
         preparingStill,
+        render,
         attractors: features.attractors.length,
         quietAreas: features.quiet.length - features.attractors.length,
+        glyphRows: build?.glyphRow ?? 0,
       };
     },
   };
