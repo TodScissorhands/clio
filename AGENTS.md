@@ -24,7 +24,7 @@ Prefer small feature-owned modules, existing lifecycle boundaries and supported 
 
 Validate persisted data as unknown, retain backward compatibility and handle unavailable storage. Distinguish requested, applied and effective settings. Cancel deferred work on close/replacement; stale callbacks cannot affect another document.
 
-Test consumer-visible behavior and boundary transitions. During development, use focused local tests and relevant WebKitGTK/Tauri smoke scenarios. At the PR acceptance gate, run these complete gates:
+Test consumer-visible behavior and boundary transitions. During development, use focused local tests and relevant WebKitGTK/Tauri smoke scenarios. At the PR acceptance gate, run these complete gates; CI runs the complete Bun gate; locally, run only touched tests:
 
 ```
 GDK_SCALE=1 GDK_DPI_SCALE=1 xvfb-run -a bash scripts/test-webkit-required.sh

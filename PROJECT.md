@@ -8,14 +8,14 @@ This page is the stable orientation. What works today and what is next lives in 
 
 - Read PDF and EPUB comfortably and quickly, entirely offline.
 - Keyboard-first operation through a single command router, with equivalent explicit controls.
-- Remember each document's position, bookmarks and highlights by canonical path, without a library database.
+- Remember each document's position, bookmarks and highlights by canonical path.
 - Treat EPUB publications as untrusted content, isolated from the privileged application.
 - Stay small: prefer the existing renderers and lifecycle boundaries over new frameworks or rewrites.
 
 ## Non-goals
 
 - Cloud services, accounts or sync.
-- A library database, catalogue or collection manager.
+- No library or collection-management UI.
 - Elaborate chrome: persistent panels, toolbars or decorative UI.
 - Electron. Clio is a Tauri application and will stay one.
 - Running publication scripts.
