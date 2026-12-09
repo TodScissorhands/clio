@@ -15,7 +15,21 @@
       html, body { margin: 0; width: 100%; height: 100%; background: var(--app-bg); overflow: auto; }
       body { font: 11px/1.4 ui-monospace, monospace; color: var(--text); }
       #stage { position: relative; overflow: hidden; background: var(--app-bg); }
-      #ambient { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+      /*
+        Stage layers: one per source. The incoming layer fades in over the outgoing one, which
+        stays opaque underneath and is hidden only when the fade ends (no dip to background,
+        and no compositing cost for hidden layers afterwards). --fade is 0ms under reduced motion.
+      */
+      .layer {
+        position: absolute; inset: 0; pointer-events: none; z-index: 0;
+        opacity: 0; visibility: hidden;
+        transition: opacity 0s linear var(--fade, 0ms), visibility 0s linear var(--fade, 0ms);
+      }
+      .layer.active { z-index: 1; opacity: 1; visibility: visible; transition: opacity var(--fade, 0ms) ease-in-out, visibility 0s; }
+      .layer > * { position: absolute; inset: 0; width: 100%; height: 100%; }
+      .layer.media { background: var(--app-bg); }
+      #image, #loop { object-fit: cover; }
+      .dimmer { background: var(--app-bg); }
       /* Mirrors the production .status-bar empty-state prompt, for legibility checks. */
       .mock-footer {
         position: absolute; right: 0; bottom: 0; left: 0; z-index: 2;
@@ -31,19 +45,35 @@
       #panel label { display: flex; justify-content: space-between; gap: 8px; margin: 2px 0; }
       #panel select, #panel input:not([type="checkbox"]) { width: 120px; font: inherit; }
       #panel .buttons { display: flex; gap: 4px; margin: 6px 0; }
+      #panel:not([data-source="generator"]) .generator-only, #panel:not([data-source="image"]) .image-only,
       #panel[data-engine="flow"] .topo-only, #panel[data-engine="topo"] .flow-only,
-      #panel:not([data-engine="dense"]) .dense-only, #panel[data-engine="dense"] .flow-only, #panel[data-engine="dense"] .topo-only { display: none; }
+      #panel:not([data-engine="dense"]) .dense-only, #panel:not([data-source="video"]) .video-only,
+      #panel:not([data-source="generator"]) .flow-only, #panel:not([data-source="generator"]) .topo-only, #panel:not([data-source="generator"]) .dense-only, #panel[data-engine="dense"] .flow-only, #panel[data-engine="dense"] .topo-only { display: none; }
       #readout { margin: 6px 0 0; white-space: pre-wrap; }
+      .note { margin: 4px 0; color: var(--muted); }
     </style>
   </head>
   <body>
     <div id="stage">
-      <canvas id="ambient" aria-hidden="true"></canvas>
+      <div class="layer" id="layer-generator" aria-hidden="true"><canvas id="ambient"></canvas></div>
+      <div class="layer media" id="layer-image" aria-hidden="true">
+        <img id="image" alt="" decoding="async" />
+        <canvas id="image-frozen"></canvas>
+        <div class="dimmer"></div>
+      </div>
+      <!-- No src until the capability gate accepts the type; WebKitGTK aborts otherwise. -->
+      <div class="layer media" id="layer-video" aria-hidden="true">
+        <video id="loop" tabindex="-1" muted loop playsinline preload="auto" disableremoteplayback></video>
+        <div class="dimmer"></div>
+      </div>
       <div class="mock-footer">Ctrl+O Open PDF or EPUB</div>
     </div>
     <form id="panel">
       <strong>motion lab · dev only</strong>
-      <label>engine <select name="engine"><option value="flow">flow field</option><option value="topo">topography</option><option value="dense">dense flow (idle)</option></select></label>
+      <label>source <select name="source"><option value="generator">generator</option><option value="image">image loop</option><option value="video">video loop</option></select></label>
+      <p class="note" id="video-note" hidden></p>
+      <label>crossfade (s) <input name="fade" type="number" min="0" max="10" step="0.5" /></label>
+      <label class="generator-only">engine <select name="engine"><option value="flow">flow field</option><option value="topo">topography</option><option value="dense">dense flow (idle)</option></select></label>
       <label>appearance <select name="appearance"><option value="light">light</option><option value="dark">dark</option></select></label>
       <label>seed <input name="seed" type="number" min="0" step="1" /></label>
       <label>viewport <select name="viewport"><option value="window">window</option><option value="1000x700">1000×700</option><option value="1440x800">1440×800</option></select></label>
@@ -57,6 +87,17 @@
       <label>pixelated scaling <input name="pixelated" type="checkbox" /></label>
       <label>time incl. readback <input name="readback" type="checkbox" /></label>
       <label class="dense-only">ink strength <input name="ink" type="number" min="0.2" max="1" step="0.05" /></label>
+      <label class="image-only">image file <input id="image-file" type="file" accept="image/*" /></label>
+      <label class="image-only">image URL <input name="image" type="text" placeholder="/images/loop.webp" /></label>
+      <label class="image-only">dim <input name="idim" type="number" min="0" max="1" step="0.05" /></label>
+      <label class="image-only">blur (px) <input name="iblur" type="number" min="0" max="32" step="1" /></label>
+      <label class="image-only">fit <select name="ifit"><option value="cover">cover</option><option value="contain">contain</option></select></label>
+      <label class="video-only">video file <input id="video-file" type="file" accept="video/*" /></label>
+      <label class="video-only">video URL <input name="video" type="text" placeholder="/clips/loop.webm" /></label>
+      <label class="video-only">dim <input name="dim" type="number" min="0" max="1" step="0.05" /></label>
+      <label class="video-only">speed <input name="speed" type="number" min="0.25" max="2" step="0.25" /></label>
+      <label class="video-only">blur (px) <input name="vblur" type="number" min="0" max="32" step="1" /></label>
+      <label class="video-only">fit <select name="fit"><option value="cover">cover</option><option value="contain">contain</option></select></label>
       <label class="flow-only">directions <select name="dirs"><option value="0">continuous</option><option value="8">8</option><option value="16">16</option></select></label>
       <label class="topo-only">interpolate <input name="interp" type="checkbox" /></label>
       <label class="topo-only">level shift <input name="shift" type="checkbox" /></label>

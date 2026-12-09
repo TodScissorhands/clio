@@ -2,107 +2,32 @@
  * Motion lab (dev only). Served by the Vite dev server at /motion-lab.html and absent
  * from the production build inputs. Not part of the application.
  *
- * The controls here are lab tooling; the ambient engines and scheduler themselves
- * register no input handlers.
+ * The stage plays one source at a time (generator, image loop or video loop) and crossfades
+ * between them. One scheduler owns pause state for all of them. The controls here are lab
+ * tooling; the ambient engines, sources and scheduler register no input handlers.
  */
-import { createPalette, createRichPalette, parseHex, type AmbientPalette, type Appearance } from "../core/palette";
-import { createScheduler, type ReducedMotionMode, type Scheduler, type SchedulerState } from "../core/scheduler";
+import { createPalette, createRichPalette, parseHex, type AmbientPalette } from "../core/palette";
+import { createScheduler, type Scheduler, type SchedulerState } from "../core/scheduler";
 import { createDenseFlowEngine } from "../engines/denseFlow";
 import { createFlowFieldEngine } from "../engines/flowField";
 import { createPageTextureField } from "../engines/pageTextureField";
 import { createTopographyEngine } from "../engines/topography";
 import type { AmbientEngine } from "../engines/types";
+import { ANIMATION_CAP, checkAnimationCap, inspectAnimation, type AnimationInfo } from "../sources/animationInfo";
+import { createImageLoopSource } from "../sources/imageLoop";
+import { checkVideoSource, probeVideoPlatform } from "../sources/mediaSupport";
+import { createVideoLoopSource, type VideoLoopSource } from "../sources/videoLoop";
+import { configQuery, crossfadeMs, loadLabConfig, persistableConfig, STORAGE_KEY, type LabConfig, type SourceId } from "./config";
 import { FrameCostRecorder, measureInk } from "./metrics";
 
-type EngineId = "flow" | "topo" | "dense";
-type Viewport = "window" | "1000x700" | "1440x800";
-
-interface LabConfig {
-  engine: EngineId;
-  appearance: Appearance;
-  seed: number;
-  viewport: Viewport;
-  res: number;
-  hz: number;
-  settle: number; // seconds; 0 = never
-  rm: ReducedMotionMode;
-  blur: boolean;
-  dirs: 0 | 8 | 16;
-  interp: boolean;
-  shift: boolean;
-  accent: boolean;
-  pixelated: boolean;
-  contrast: number;
-  panel: boolean;
-  /** Lab timing only: include a 1×1 readback so pending canvas work is finished inside the timed region. */
-  readback: boolean;
-  /** Dense (idle-surface) engine only: ink mix from background toward the text colour. */
-  ink: number;
-}
-
-const DEFAULTS: LabConfig = {
-  engine: "flow",
-  appearance: "light",
-  seed: 1,
-  viewport: "window",
-  res: 0.5,
-  hz: 10,
-  settle: 60,
-  rm: "system",
-  blur: true,
-  dirs: 8,
-  interp: false,
-  shift: false,
-  accent: false,
-  pixelated: true,
-  contrast: 1.3,
-  panel: true,
-  readback: false,
-  ink: 0.85,
-};
-
-function readConfig(): LabConfig {
-  const p = new URLSearchParams(location.search);
-  const num = (k: string, d: number) => (p.has(k) && Number.isFinite(Number(p.get(k))) ? Number(p.get(k)) : d);
-  const bool = (k: string, d: boolean) => (p.has(k) ? p.get(k) === "1" : d);
-  const pick = <T extends string>(k: string, allowed: readonly T[], d: T): T => {
-    const v = p.get(k) as T | null;
-    return v !== null && allowed.includes(v) ? v : d;
-  };
-  const dirs = num("dirs", DEFAULTS.dirs);
-  return {
-    engine: pick("engine", ["flow", "topo", "dense"] as const, DEFAULTS.engine),
-    appearance: pick("appearance", ["light", "dark"] as const, DEFAULTS.appearance),
-    seed: Math.trunc(num("seed", DEFAULTS.seed)) >>> 0,
-    viewport: pick("viewport", ["window", "1000x700", "1440x800"] as const, DEFAULTS.viewport),
-    res: Math.min(1, Math.max(0.25, num("res", DEFAULTS.res))),
-    hz: Math.min(30, Math.max(1, num("hz", DEFAULTS.hz))),
-    settle: Math.max(0, num("settle", DEFAULTS.settle)),
-    rm: pick("rm", ["system", "reduce", "no-preference"] as const, DEFAULTS.rm),
-    blur: bool("blur", DEFAULTS.blur),
-    dirs: dirs === 0 || dirs === 16 ? dirs : 8,
-    interp: bool("interp", DEFAULTS.interp),
-    shift: bool("shift", DEFAULTS.shift),
-    accent: bool("accent", DEFAULTS.accent),
-    pixelated: bool("pixelated", DEFAULTS.pixelated),
-    contrast: Math.min(1.5, Math.max(1.05, num("contrast", DEFAULTS.contrast))),
-    panel: bool("panel", DEFAULTS.panel),
-    readback: bool("readback", DEFAULTS.readback),
-    ink: Math.min(1, Math.max(0.2, num("ink", DEFAULTS.ink))),
-  };
-}
-
-function writeConfig(config: LabConfig) {
-  const p = new URLSearchParams();
-  for (const [k, v] of Object.entries(config)) {
-    const value = typeof v === "boolean" ? (v ? "1" : "0") : String(v);
-    if (value !== String(typeof DEFAULTS[k as keyof LabConfig] === "boolean" ? (DEFAULTS[k as keyof LabConfig] ? "1" : "0") : DEFAULTS[k as keyof LabConfig])) {
-      p.set(k, value);
-    }
-  }
-  const query = p.toString();
-  history.replaceState(null, "", query ? `?${query}` : location.pathname);
-}
+/** Settings that require a new generator engine; anything else is applied in place. */
+const GENERATOR_KEYS: readonly (keyof LabConfig)[] = ["engine", "appearance", "seed", "viewport", "res", "dirs", "interp", "shift", "accent", "contrast", "ink"];
+/** Update rate while a media source is showing: the scheduler only tracks pause state then. */
+const MEDIA_SCHEDULER_HZ = 1;
+/** Visible pauses dissolve into the still; hidden or reduced-motion pauses are instant. */
+const PAUSE_FADE_MS = 1000;
+/** Lab cost note for animated images (WebKitGTK, software decode, measured in the lab). */
+const ANIMATION_COST_NOTE = `animated images decode every frame in software: ~44% of a core for 1080p at 12 fps; capped at ${ANIMATION_CAP.maxLongSide}×${ANIMATION_CAP.maxShortSide}, ${ANIMATION_CAP.maxFps} fps`;
 
 function createEngine(config: LabConfig): AmbientEngine {
   if (config.engine === "dense") return createDenseFlowEngine();
@@ -115,30 +40,126 @@ function paletteFor(config: LabConfig): AmbientPalette {
   return config.engine === "dense" ? createRichPalette(config.appearance, config.ink) : createPalette(config.appearance, config.contrast);
 }
 
+// ---- Storage (lab only) -----------------------------------------------------
+
+function readStored(): unknown {
+  try { return localStorage.getItem(STORAGE_KEY); } catch { return null; }
+}
+
+let storageNote = "";
+function writeStored(c: LabConfig) {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(persistableConfig(c)));
+    storageNote = "";
+  } catch {
+    storageNote = "settings not saved: storage unavailable";
+  }
+}
+
+type Slot = "image" | "video";
+interface StoredFile { name: string; type: string; blob: Blob }
+
+function openFiles(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open("clio-motion-lab", 1);
+    request.onupgradeneeded = () => request.result.createObjectStore("files");
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+async function putLocalFile(slot: Slot, file: File): Promise<boolean> {
+  try {
+    const db = await openFiles();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction("files", "readwrite");
+      tx.objectStore("files").put({ name: file.name, type: file.type, blob: file }, slot);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function getLocalFile(slot: Slot): Promise<StoredFile | null> {
+  try {
+    const db = await openFiles();
+    const value: unknown = await new Promise((resolve, reject) => {
+      const request = db.transaction("files").objectStore("files").get(slot);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    db.close();
+    if (!value || typeof value !== "object") return null;
+    const v = value as Record<string, unknown>;
+    return typeof v.name === "string" && typeof v.type === "string" && v.blob instanceof Blob ? { name: v.name, type: v.type, blob: v.blob } : null;
+  } catch {
+    return null;
+  }
+}
+
 // ---- DOM -------------------------------------------------------------------
 
 const stage = document.getElementById("stage") as HTMLDivElement;
 const canvas = document.getElementById("ambient") as HTMLCanvasElement;
 const panel = document.getElementById("panel") as HTMLFormElement;
 const readout = document.getElementById("readout") as HTMLPreElement;
+const layers: Record<SourceId, HTMLElement> = {
+  generator: document.getElementById("layer-generator") as HTMLElement,
+  image: document.getElementById("layer-image") as HTMLElement,
+  video: document.getElementById("layer-video") as HTMLElement,
+};
+const imageElement = document.getElementById("image") as HTMLImageElement;
+const frozenCanvas = document.getElementById("image-frozen") as HTMLCanvasElement;
+const videoElement = document.getElementById("loop") as HTMLVideoElement;
+const videoNote = document.getElementById("video-note") as HTMLElement;
 const ctx = canvas.getContext("2d", { alpha: false });
 if (!ctx) throw new Error("2D canvas unavailable");
 
-let config = readConfig();
+// Capability gate: decided once from canPlayType, before any media source exists.
+const videoPlatform = probeVideoPlatform((type) => videoElement.canPlayType(type));
+const videoOption = panel.querySelector<HTMLOptionElement>('select[name="source"] option[value="video"]');
+if (!videoPlatform.available) {
+  if (videoOption) { videoOption.disabled = true; videoOption.textContent = "video loop (unavailable)"; }
+  videoNote.hidden = false;
+  videoNote.textContent = "Video is unavailable: this WebKit reports no playable video type (GStreamer demuxer/decoder plugins missing). No video source is attached.";
+}
+
+let stageNote = "";
+let config = loadLabConfig(readStored(), location.search);
+if (config.source === "video" && !videoPlatform.available) {
+  config = { ...config, source: "generator" };
+  stageNote = "stored source was video; video is unavailable here, showing the generator";
+}
 let engine: AmbientEngine | null = null;
 let palette: AmbientPalette = paletteFor(config);
 let ink: { touched: number; weighted: number } | null = null;
 const recorder = new FrameCostRecorder();
 let pausedAtCallbacks: number | null = null;
 let lastReadout = 0;
+let shownSource: SourceId | null = null;
+let fadeStartedAt = 0;
+
+const imageSource = createImageLoopSource(imageElement, frozenCanvas, layers.image.querySelector(".dimmer") as HTMLElement);
+let videoSource: VideoLoopSource | null = null;
+let imageInfo: AnimationInfo | null = null;
+let imageNote = "";
+const objectUrls: Partial<Record<Slot, string>> = {};
+const mediaGeneration: Record<Slot, number> = { image: 0, video: 0 };
+const appliedMedia: Record<Slot, string | null> = { image: null, video: null };
+
+const schedulerHz = () => (config.source === "generator" ? config.hz : MEDIA_SCHEDULER_HZ);
 
 const scheduler: Scheduler = createScheduler({
-  updateHz: config.hz,
+  updateHz: schedulerHz(),
   settleMs: config.settle > 0 ? config.settle * 1000 : Infinity,
   reducedMotion: config.rm,
   pauseOnBlur: config.blur,
   onFrame(t) {
-    if (!engine) return;
+    if (!engine || config.source !== "generator") return;
     const phase = String(engine.describe?.().phase ?? "");
     const started = performance.now();
     engine.update(t);
@@ -150,12 +171,12 @@ const scheduler: Scheduler = createScheduler({
     if (ended - lastReadout > 250) renderReadout();
   },
   onStill(t) {
-    engine?.still(ctx, t);
+    if (config.source === "generator") engine?.still(ctx, t);
   },
   prepareStill: {
-    ready: () => !engine?.prepareStill || (engine.stillReady?.() ?? true),
+    ready: () => config.source !== "generator" || !engine?.prepareStill || (engine.stillReady?.() ?? true),
     step: () => {
-      if (!engine?.prepareStill) return true;
+      if (config.source !== "generator" || !engine?.prepareStill) return true;
       const started = performance.now();
       const done = engine.prepareStill();
       const ended = performance.now();
@@ -164,10 +185,18 @@ const scheduler: Scheduler = createScheduler({
     },
   },
   onStateChange(state) {
+    syncMedia(state);
     pausedAtCallbacks = state.running ? null : (pausedAtCallbacks ?? state.scheduledCallbacks);
     renderReadout();
   },
 });
+
+/** Only the shown source may move, and only while the scheduler runs. */
+function syncMedia(state: SchedulerState = scheduler.getState()) {
+  const instant = state.reasons.includes("hidden") || state.reasons.includes("reduced-motion") || config.source !== "image";
+  imageSource.setRunning(state.running && config.source === "image", instant ? 0 : PAUSE_FADE_MS);
+  videoSource?.setRunning(state.running && config.source === "video");
+}
 
 function stageSize(): { width: number; height: number } {
   if (config.viewport === "window") return { width: window.innerWidth, height: window.innerHeight };
@@ -175,32 +204,117 @@ function stageSize(): { width: number; height: number } {
   return { width, height };
 }
 
-function rebuild() {
+function layout() {
   const { width, height } = stageSize();
   document.documentElement.dataset.appearance = config.appearance;
   stage.style.width = `${width}px`;
   stage.style.height = `${height}px`;
   panel.hidden = !config.panel;
+  canvas.style.imageRendering = config.pixelated ? "pixelated" : "auto";
+  const dpr = window.devicePixelRatio || 1;
+  imageSource.setSize(width * dpr, height * dpr);
+}
+
+function rebuildGenerator() {
+  const { width, height } = stageSize();
   palette = paletteFor(config);
   const pixelsPerCss = (window.devicePixelRatio || 1) * config.res;
   canvas.width = Math.max(1, Math.round(width * pixelsPerCss));
   canvas.height = Math.max(1, Math.round(height * pixelsPerCss));
-  canvas.style.imageRendering = config.pixelated ? "pixelated" : "auto";
-
   engine?.dispose();
   engine = createEngine(config);
   engine.init({ cssWidth: width, cssHeight: height, pixelsPerCss }, config.seed, palette, { strokeWidth: 1, useAccent: config.accent });
+  imageSource.setBackground(palette.background);
   recorder.reset();
   ink = null;
+  scheduler.renderNow();
+}
+
+function showSource(next: SourceId, animate: boolean) {
+  if (next === shownSource) return;
+  const ms = animate ? crossfadeMs(config, scheduler.getState().reducedMotion) : 0;
+  stage.style.setProperty("--fade", `${ms}ms`);
+  for (const [id, layer] of Object.entries(layers) as [SourceId, HTMLElement][]) layer.classList.toggle("active", id === next);
+  shownSource = next;
+  fadeStartedAt = performance.now();
+}
+
+async function resolveMedia(slot: Slot, value: string): Promise<{ url: string; type: string; blob?: Blob } | null> {
+  if (value.startsWith("local:")) {
+    const file = await getLocalFile(slot);
+    if (!file) return null;
+    if (objectUrls[slot]) URL.revokeObjectURL(objectUrls[slot]!);
+    objectUrls[slot] = URL.createObjectURL(file.blob);
+    return { url: objectUrls[slot]!, type: file.type || file.name, blob: file.blob };
+  }
+  return value ? { url: new URL(value, location.href).href, type: "" } : null;
+}
+
+/** Read the image's container headers; unreadable images are treated as unknown animations. */
+async function inspectImage(resolved: { url: string; blob?: Blob }): Promise<AnimationInfo | null> {
+  try {
+    const bytes = resolved.blob ? await resolved.blob.arrayBuffer() : await (await fetch(resolved.url)).arrayBuffer();
+    return inspectAnimation(bytes);
+  } catch {
+    return null;
+  }
+}
+
+async function applyMedia(slot: Slot) {
+  const value = slot === "image" ? config.image : config.video;
+  // Video is attached only while it is the chosen source; otherwise it holds no decoder.
+  const wanted = slot === "video" && config.source !== "video" ? "" : value;
+  if (appliedMedia[slot] === wanted) return;
+  appliedMedia[slot] = wanted;
+  const token = ++mediaGeneration[slot];
+  const resolved = wanted ? await resolveMedia(slot, wanted) : null;
+  if (token !== mediaGeneration[slot]) return; // superseded while reading the file
+  if (slot === "image") {
+    imageInfo = resolved ? await inspectImage(resolved) : null;
+    if (token !== mediaGeneration[slot]) return;
+    const decision = imageInfo ? checkAnimationCap(imageInfo) : { animate: false, reason: "could not read the image to check for animation" };
+    imageNote = resolved && !decision.animate ? `shown as a still: ${decision.reason} (${ANIMATION_COST_NOTE})` : "";
+    imageSource.setSource(resolved?.url ?? "", { animate: decision.animate });
+  } else if (resolved) {
+    videoSource ??= createVideoLoopSource(videoElement, layers.video.querySelector(".dimmer") as HTMLElement);
+    videoSource.setOptions({ dim: config.dim, speed: config.speed, blurPx: config.vblur, fit: config.fit });
+    if (!videoSource.setSource(resolved.url, resolved.type)) stageNote = `video not attached: ${videoSource.getState().refused}`;
+  } else if (videoSource) {
+    videoSource.dispose();
+    videoSource = null;
+  }
+  syncMedia();
+  renderReadout();
+}
+
+function applyConfig(previous: LabConfig | null) {
+  const changed = (k: keyof LabConfig) => !previous || previous[k] !== config[k];
+  layout();
+  if (GENERATOR_KEYS.some(changed)) rebuildGenerator();
+  imageSource.setOptions({ dim: config.idim, blurPx: config.iblur, fit: config.ifit });
+  videoSource?.setOptions({ dim: config.dim, speed: config.speed, blurPx: config.vblur, fit: config.fit });
   scheduler.setOptions({
-    updateHz: config.hz,
+    updateHz: schedulerHz(),
     settleMs: config.settle > 0 ? config.settle * 1000 : Infinity,
     reducedMotion: config.rm,
     pauseOnBlur: config.blur,
   });
-  scheduler.renderNow();
-  scheduler.wake();
+  showSource(config.source, previous !== null);
+  void applyMedia("image");
+  void applyMedia("video");
+  syncMedia();
   renderReadout();
+}
+
+function videoStats() {
+  const v = videoElement;
+  const q = typeof v.getVideoPlaybackQuality === "function" ? v.getVideoPlaybackQuality() : null;
+  return {
+    paused: v.paused, currentTime: Number(v.currentTime.toFixed(3)), readyState: v.readyState, networkState: v.networkState,
+    videoWidth: v.videoWidth, videoHeight: v.videoHeight, playbackRate: v.playbackRate,
+    mediaError: v.error ? { code: v.error.code, message: v.error.message } : null,
+    decodedFrames: q?.totalVideoFrames ?? null, droppedFrames: q?.droppedVideoFrames ?? null,
+  };
 }
 
 function fmt(n: number, digits = 2) {
@@ -212,20 +326,28 @@ function renderReadout() {
   const s: SchedulerState = scheduler.getState();
   const cost = recorder.summary(lastReadout);
   const sincePause = pausedAtCallbacks === null ? "–" : String(s.scheduledCallbacks - pausedAtCallbacks);
+  const img = imageSource.getState();
   readout.textContent = [
-    `engine        ${engine?.name ?? "–"}  seed ${config.seed}`,
-    `buffer        ${canvas.width}×${canvas.height}  (${fmt((window.devicePixelRatio || 1) * config.res)} px/css)`,
+    `source        ${config.source}${stageNote ? `  (${stageNote})` : ""}`,
     `state         ${s.running ? "running" : "paused"}  [${s.reasons.join(", ") || "—"}]`,
     `reduced       ${s.reducedMotion ? "yes" : "no"}  (mode: ${config.rm}${config.rm === "system" ? "" : ", lab override"})`,
     `field t       ${fmt(s.fieldTime, 1)} s   since wake ${fmt(s.activeSinceWakeMs / 1000, 1)} s`,
-    `frame cost    median ${fmt(cost.medianMs)} ms  p95 ${fmt(cost.p95Ms)} ms  (n=${cost.samples}, ${config.readback ? "incl. 1×1 readback" : "script + canvas calls, no forced raster"})`,
-    `active fps    ${cost.activeFps}`,
     `callbacks     scheduled ${s.scheduledCallbacks}  fired ${s.firedCallbacks}  stale ${s.staleCallbacks}`,
-    `still prep    ${s.preparing ? "preparing" : "idle"}  slices ${s.prepareCallbacks}`,
     `while paused  ${sincePause} scheduled (expect 0)`,
-    `stroke        ${palette.stroke}  ${fmt(palette.strokeContrast)}:1   accent ${palette.accent} ${fmt(palette.accentContrast)}:1`,
-    `engine state  ${engine?.describe ? JSON.stringify(engine.describe()) : "–"}`,
-    `ink           ${ink ? `${fmt(ink.touched * 100)}% px touched, ${fmt(ink.weighted * 100)}% weighted` : "not measured"}`,
+    ...(config.source === "generator" ? [
+      `engine        ${engine?.name ?? "–"}  seed ${config.seed}  buffer ${canvas.width}×${canvas.height}`,
+      `frame cost    median ${fmt(cost.medianMs)} ms  p95 ${fmt(cost.p95Ms)} ms  (n=${cost.samples}, ${config.readback ? "incl. 1×1 readback" : "no forced raster"})`,
+      `still prep    ${s.preparing ? "preparing" : "idle"}  slices ${s.prepareCallbacks}`,
+      `engine state  ${engine?.describe ? JSON.stringify(engine.describe()) : "–"}`,
+      `ink           ${ink ? `${fmt(ink.touched * 100)}% px touched, ${fmt(ink.weighted * 100)}% weighted` : "not measured"}`,
+    ] : []),
+    ...(config.source === "image" ? [
+      `image         ${img.loaded ? "loaded" : "not loaded"}  showing ${img.showing}${img.fading ? " (fading)" : ""}  freezes ${img.freezes}${img.lastError ? `  error: ${img.lastError}` : ""}`,
+      `image file    ${imageInfo ? `${imageInfo.format} ${imageInfo.width}×${imageInfo.height}${imageInfo.animated ? ` animated ${imageInfo.frames} frames, ${imageInfo.minFrameMs ? (1000 / imageInfo.minFrameMs).toFixed(1) : "?"} fps` : " still"}` : "–"}`,
+      ...(imageNote ? [`image note    ${imageNote}`] : []),
+    ] : []),
+    `video         ${videoPlatform.available ? "available" : "unavailable (no playable type)"}${videoSource ? `  ${JSON.stringify(videoSource.getState())}` : ""}`,
+    ...(storageNote ? [`storage       ${storageNote}`] : []),
   ].join("\n");
 }
 
@@ -247,13 +369,25 @@ function syncControls() {
     else input.value = String(value);
   }
   panel.dataset.engine = config.engine;
+  panel.dataset.source = config.source;
 }
 
 function setConfig(patch: Partial<LabConfig>) {
-  config = { ...config, ...patch };
-  writeConfig(config);
+  if (patch.source === "video" && !videoPlatform.available) {
+    stageNote = "video is unavailable here; source unchanged";
+    const { source: _ignored, ...rest } = patch;
+    patch = rest;
+  } else if (patch.source !== undefined) {
+    stageNote = "";
+  }
+  const previous = config;
+  config = loadLabConfig(JSON.stringify(persistableConfig({ ...config, ...patch })), "");
+  config = { ...config, panel: patch.panel ?? previous.panel, readback: patch.readback ?? previous.readback };
+  const query = configQuery(config);
+  history.replaceState(null, "", query ? `?${query}` : location.pathname);
+  writeStored(config);
   syncControls();
-  rebuild();
+  applyConfig(previous);
 }
 
 panel.addEventListener("change", (event) => {
@@ -270,12 +404,28 @@ panel.addEventListener("change", (event) => {
   setConfig({ [key]: value } as Partial<LabConfig>);
 });
 
+async function pickFile(slot: Slot, file: File | undefined) {
+  if (!file) return;
+  if (slot === "video") {
+    const decision = checkVideoSource((type) => videoElement.canPlayType(type), file.type || file.name);
+    if (!decision.ok) { stageNote = `video not attached: ${decision.reason}`; renderReadout(); return; }
+  }
+  const stored = await putLocalFile(slot, file);
+  if (!stored) storageNote = `${slot} file not saved: IndexedDB unavailable`;
+  appliedMedia[slot] = null; // same "local:" value, new file
+  setConfig({ source: slot, [slot]: `local:${file.name}` } as Partial<LabConfig>);
+}
+
 panel.addEventListener("submit", (event) => event.preventDefault());
 document.getElementById("wake")?.addEventListener("click", () => scheduler.wake());
 document.getElementById("ink")?.addEventListener("click", () => doMeasureInk());
+document.getElementById("image-file")?.addEventListener("change", (event) => void pickFile("image", (event.target as HTMLInputElement).files?.[0]));
+document.getElementById("video-file")?.addEventListener("change", (event) => void pickFile("video", (event.target as HTMLInputElement).files?.[0]));
 document.getElementById("reseed")?.addEventListener("click", () => setConfig({ seed: (config.seed + 1) >>> 0 }));
 window.addEventListener("resize", () => {
-  if (config.viewport === "window") rebuild();
+  if (config.viewport !== "window") return;
+  layout();
+  rebuildGenerator();
 });
 
 // Harness hook for the WebKitGTK measurement runs (lab only).
@@ -293,8 +443,17 @@ window.addEventListener("resize", () => {
   wake: () => scheduler.wake(),
   start: () => scheduler.start(),
   stop: () => scheduler.stop(),
+  getVideo: () => (videoSource ? { ...videoSource.getState(), ...videoStats() } : null),
+  canPlay: (types: string[]) => Object.fromEntries(types.map((t) => [t, videoElement.canPlayType(t)])),
+  getImage: () => ({ ...imageSource.getState(), imgDisplay: imageElement.style.display, frozenDisplay: frozenCanvas.style.display, info: imageInfo, note: imageNote }),
+  getStage: () => ({
+    source: config.source, shown: shownSource, note: stageNote, videoPlatform, fadeMs: crossfadeMs(config, scheduler.getState().reducedMotion),
+    sinceFadeMs: performance.now() - fadeStartedAt,
+    layers: Object.fromEntries(Object.entries(layers).map(([id, el]) => [id, { opacity: Number(getComputedStyle(el).opacity), visibility: getComputedStyle(el).visibility }])),
+    videoElementSrc: videoElement.getAttribute("src"), stored: readStored(),
+  }),
 };
 
 syncControls();
-rebuild();
+applyConfig(null);
 scheduler.start();
