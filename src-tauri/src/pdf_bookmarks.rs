@@ -10,7 +10,7 @@ struct Session { path: String }
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
 fn activate(sessions: &PdfBookmarkSessions, _marks: &Bookmarks, caller: &str, path: String, generation: u64) -> Result<String, String> {
-    if caller != "main" { return Err("Only the shell may activate PDF bookmarks".into()); }
+    super::caller::require_shell(caller, "activate PDF bookmarks")?;
     let canonical = super::canonicalize_pdf_path_sync(path)?;
     let mut live = sessions.0.lock().map_err(|e| e.to_string())?;
     if generation != super::epub_session::OPEN_GENERATION.load(Ordering::SeqCst) {
@@ -23,13 +23,13 @@ fn activate(sessions: &PdfBookmarkSessions, _marks: &Bookmarks, caller: &str, pa
 
 #[tauri::command]
 pub async fn activate_pdf_bookmarks(app: AppHandle, window: WebviewWindow, sessions: State<'_, PdfBookmarkSessions>, path: String, generation: u64) -> Result<String, String> {
-    let caller = window.label().to_owned();
+    let caller = super::caller::webview_label(&window).to_owned();
     let state = PdfBookmarkSessions(Arc::clone(&sessions.0));
     super::blocking_io(move || activate(&state, &app.state::<Bookmarks>(), &caller, path, generation)).await
 }
 
 fn retire(sessions: &PdfBookmarkSessions, marks: &Bookmarks, caller: &str, id: &str) -> Result<(), String> {
-    if caller != "main" { return Err("Only the shell may retire PDF bookmarks".into()); }
+    super::caller::require_shell(caller, "retire PDF bookmarks")?;
     let mut live = sessions.0.lock().map_err(|e| e.to_string())?;
     if live.contains_key(id) {
         let mut undo = marks.0.lock().map_err(|e| e.to_string())?;
@@ -41,13 +41,13 @@ fn retire(sessions: &PdfBookmarkSessions, marks: &Bookmarks, caller: &str, id: &
 
 #[tauri::command]
 pub async fn retire_pdf_bookmarks(app: AppHandle, window: WebviewWindow, sessions: State<'_, PdfBookmarkSessions>, session_id: String) -> Result<(), String> {
-    let caller = window.label().to_owned();
+    let caller = super::caller::webview_label(&window).to_owned();
     let state = PdfBookmarkSessions(Arc::clone(&sessions.0));
     super::blocking_io(move || retire(&state, &app.state::<Bookmarks>(), &caller, &session_id)).await
 }
 
 fn session_transaction(sessions: &PdfBookmarkSessions, marks: &Bookmarks, caller: &str, id: &str, store: &std::path::Path, action: &str, location: Option<Location>, label: Option<String>, ids: Vec<String>) -> Result<serde_json::Value, String> {
-    if caller != "main" { return Err("Only the shell may manage PDF bookmarks".into()); }
+    super::caller::require_shell(caller, "manage PDF bookmarks")?;
     // Authorization remains held through the complete transaction. Retirement
     // and replacement cannot overtake an accepted operation on the old document.
     let live = sessions.0.lock().map_err(|e| e.to_string())?;
@@ -57,7 +57,7 @@ fn session_transaction(sessions: &PdfBookmarkSessions, marks: &Bookmarks, caller
 
 #[tauri::command]
 pub async fn pdf_bookmarks(app: AppHandle, window: WebviewWindow, sessions: State<'_, PdfBookmarkSessions>, session_id: String, action: String, page: Option<u32>, offset: Option<f64>, label: Option<String>, ids: Vec<String>) -> Result<serde_json::Value, String> {
-    let caller = window.label().to_owned();
+    let caller = super::caller::webview_label(&window).to_owned();
     let state = PdfBookmarkSessions(Arc::clone(&sessions.0));
     super::blocking_io(move || {
         let store = app.path().app_data_dir().map_err(|e| e.to_string())?.join("bookmarks.json");
@@ -182,7 +182,7 @@ mod tests {
 
 #[tauri::command]
 pub async fn pdf_highlights(app: AppHandle, window: WebviewWindow, sessions: State<'_, PdfBookmarkSessions>, session_id: String, action: String, draft: Option<serde_json::Value>) -> Result<serde_json::Value, String> {
-    let caller = window.label().to_owned();
+    let caller = super::caller::webview_label(&window).to_owned();
     let state = PdfBookmarkSessions(Arc::clone(&sessions.0));
     super::blocking_io(move || {
         let store = app.path().app_data_dir().map_err(|e|e.to_string())?.join("highlights.json");
@@ -191,7 +191,7 @@ pub async fn pdf_highlights(app: AppHandle, window: WebviewWindow, sessions: Sta
 }
 
 fn session_highlights(sessions: &PdfBookmarkSessions, caller: &str, id: &str, highlights: &super::highlights::Highlights, store: &std::path::Path, action: &str, draft: Option<serde_json::Value>) -> Result<serde_json::Value, String> {
-    if caller != "main" { return Err("Only the shell may manage PDF highlights".into()); }
+    super::caller::require_shell(caller, "manage PDF highlights")?;
     let live = sessions.0.lock().map_err(|e|e.to_string())?;
     let session = live.get(id).ok_or("Closed PDF session")?;
     if action == "authorize" { return Ok(serde_json::json!({"authorized":true})); }
