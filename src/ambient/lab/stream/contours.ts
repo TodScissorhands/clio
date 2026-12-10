@@ -8,6 +8,8 @@
  * Time moves the warp along circles in noise space and the centres along closed paths, so
  * the motion loops exactly (period 360 s / drift); the contour levels also creep, so rings
  * are slowly born at the peaks and widen outwards.
+ * Colours come from the shared theme (core/themes.ts): the ink ramp follows the field's height
+ * and a share of the lines, chosen by level, take the theme's spot colours.
  * Lines are antialiased with fwidth (OES_standard_derivatives); where they would crowd
  * closer than a few pixels they fade to their average tone instead of aliasing.
  *
@@ -38,6 +40,17 @@ const CENTRES = 4;
 const SCALE_CSS = 640;
 /** Contour levels that creep outwards per loop (an integer keeps the loop seamless). */
 const LEVEL_CREEP = 18;
+/** The creep wraps after this many levels (a multiple of LEVEL_CREEP), so line identities (spot colours) survive the wrap. */
+const CREEP_WRAP = LEVEL_CREEP * 4;
+
+type Rgb = [number, number, number];
+export interface ContourColours {
+  background: Rgb;
+  /** Five ramp samples, low to high. */
+  ramp: Rgb[];
+  spots: { rgb: Rgb; weight: number }[];
+  glow: boolean;
+}
 
 const vert = `attribute vec2 a_pos;
 void main() { gl_Position = vec4(a_pos, 0.0, 1.0); }`;
@@ -56,7 +69,18 @@ uniform float u_density;
 uniform float u_creep;
 uniform float u_width; // device px
 uniform vec3 u_bg;
-uniform vec3 u_ink;
+uniform vec3 u_ramp[5];   // ink ramp, low to high field (sampled in OKLCH)
+uniform vec3 u_spot[2];   // spot colours for a share of the lines
+uniform vec2 u_spotCut;   // cumulative shares of the spot colours
+uniform float u_glow;     // 1: a faint halo around each line (light-on-dark themes)
+
+// hash11, "Hash without Sine", Copyright (c) 2014 David Hoskins, MIT
+float hash11(float p) {
+  p = fract(p * .1031);
+  p *= p + 33.33;
+  p *= p + p;
+  return fract(p);
+}
 
 vec3 mod289(vec3 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
 vec2 mod289(vec2 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
@@ -119,7 +143,16 @@ void main() {
   float keepA = 1.0 - step(0.5, mod(n, keep));
   float keepB = 1.0 - step(0.5, mod(n, keep * 2.0));
   cov *= mix(keepA, keepB, smoothstep(0.0, 1.0, lod - l0));
-  gl_FragColor = vec4(mix(u_bg, u_ink, cov), 1.0);
+  // Ink: the ramp by field height; some lines (by level index) take a spot colour instead.
+  float rt = clamp(0.5 + 0.45 * f, 0.0, 1.0) * 4.0;
+  vec3 ink = mix(u_ramp[0], u_ramp[1], clamp(rt, 0.0, 1.0));
+  ink = mix(ink, u_ramp[2], clamp(rt - 1.0, 0.0, 1.0));
+  ink = mix(ink, u_ramp[3], clamp(rt - 2.0, 0.0, 1.0));
+  ink = mix(ink, u_ramp[4], clamp(rt - 3.0, 0.0, 1.0));
+  float pick = hash11(mod(n, ${CREEP_WRAP}.0) + 0.5);
+  ink = pick < u_spotCut.x ? u_spot[0] : pick < u_spotCut.y ? u_spot[1] : ink;
+  float halo = u_glow * 0.14 * exp(-px * px / (6.0 * hw * hw + 3.0)) * mix(keepA, keepB, smoothstep(0.0, 1.0, lod - l0));
+  gl_FragColor = vec4(mix(u_bg, ink, max(cov, halo)), 1.0);
 }`;
 
 function compile(gl: WebGLRenderingContext, type: number, source: string): WebGLShader {
@@ -136,7 +169,7 @@ export interface ContourRenderer {
 }
 
 /** Sets up the contour program on `gl` (throws if the shader cannot run there). */
-export function createContours(gl: WebGLRenderingContext, rng: Rng, params: ContourParams, ppc: number, bg: [number, number, number], ink: [number, number, number], cssWidth: number, cssHeight: number): ContourRenderer {
+export function createContours(gl: WebGLRenderingContext, rng: Rng, params: ContourParams, ppc: number, colours: ContourColours, cssWidth: number, cssHeight: number): ContourRenderer {
   if (!gl.getExtension("OES_standard_derivatives")) throw new Error("OES_standard_derivatives unavailable");
   const program = gl.createProgram()!;
   gl.attachShader(program, compile(gl, gl.VERTEX_SHADER, vert));
@@ -172,8 +205,12 @@ export function createContours(gl: WebGLRenderingContext, rng: Rng, params: Cont
   gl.uniform2f(u("u_offset"), offset[0], offset[1]);
   gl.uniform1f(u("u_density"), params.density);
   gl.uniform1f(u("u_width"), Math.max(0.3, params.width * ppc));
-  gl.uniform3fv(u("u_bg"), bg);
-  gl.uniform3fv(u("u_ink"), ink);
+  gl.uniform3fv(u("u_bg"), colours.background);
+  gl.uniform3fv(u("u_ramp[0]"), colours.ramp.flat());
+  const spots = [0, 1].map((i) => colours.spots[i] ?? { rgb: [0, 0, 0] as Rgb, weight: 0 });
+  gl.uniform3fv(u("u_spot[0]"), [...spots[0].rgb, ...spots[1].rgb]);
+  gl.uniform2f(u("u_spotCut"), spots[0].weight, spots[0].weight + spots[1].weight);
+  gl.uniform1f(u("u_glow"), colours.glow ? 1 : 0);
   const loc = { a: u("u_loopA"), b: u("u_loopB"), c: u("u_loopC"), centre: u("u_centre"), twist: u("u_twist"), creep: u("u_creep") };
 
   return {
@@ -192,7 +229,7 @@ export function createContours(gl: WebGLRenderingContext, rng: Rng, params: Cont
       });
       gl.uniform4fv(loc.centre, centreData);
       gl.uniform1fv(loc.twist, twistData);
-      gl.uniform1f(loc.creep, ((LEVEL_CREEP * th) / (Math.PI * 2)) % 1);
+      gl.uniform1f(loc.creep, ((LEVEL_CREEP * th) / (Math.PI * 2)) % CREEP_WRAP);
       gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
       gl.enableVertexAttribArray(aPos);
       gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);

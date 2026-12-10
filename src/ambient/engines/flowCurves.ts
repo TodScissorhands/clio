@@ -19,9 +19,9 @@
  * (they would read as specks).
  *
  * The image is built in bounded slices offscreen and shown once, finished: no draw-in
- * animation. After that the engine draws nothing. Theme-aware monochrome: the palette's
- * stroke on its background. Seedable: the same seed and size give the same image regardless
- * of how the work is sliced.
+ * animation. After that the engine draws nothing. Theme-aware: the palette's stroke on its
+ * background, or (Motion v1 themes) one ink per curve from the theme's ramp and spot colours.
+ * Seedable: the same seed and size give the same image regardless of how the work is sliced.
  */
 
 import { createNoise3, type Noise3 } from "../core/noise";
@@ -67,6 +67,11 @@ export interface FlowCurvesOptions {
   /** Work units per update and points stroked per update. */
   workPerUpdate?: number;
   strokePointsPerUpdate?: number;
+  /**
+   * Inks with relative weights, one picked per curve (Motion v1 themes: ramp samples and spot
+   * colours). Default: the palette's stroke only.
+   */
+  inks?: { colors: string[]; weights: number[] };
 }
 
 type Phase = "field" | "starts" | "trace" | "present" | "hold";
@@ -123,6 +128,19 @@ export function createFlowCurvesEngine(options: FlowCurvesOptions = {}): Ambient
   const minSteps = options.minSteps ?? 6;
   const workPerUpdate = options.workPerUpdate ?? 2600;
   const strokePointsPerUpdate = options.strokePointsPerUpdate ?? 2500;
+  const inks = options.inks && options.inks.colors.length > 0 ? options.inks : null;
+  const inkTotal = inks ? inks.weights.reduce((a, b) => a + b, 0) || 1 : 1;
+  /** The ink for the n-th stroked curve: a hash of its index, so slicing cannot change it. */
+  const inkFor = (n: number): string => {
+    if (!inks || !palette) return palette?.stroke ?? "#000";
+    let h = Math.imul(n + 0x9e3779b9, 0x85ebca6b) ^ inkSalt;
+    h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+    let x = (((h ^ (h >>> 16)) >>> 0) / 4294967296) * inkTotal;
+    for (let i = 0; i < inks.colors.length; i++) { x -= inks.weights[i] ?? 0; if (x < 0) return inks.colors[i]; }
+    return inks.colors[inks.colors.length - 1];
+  };
+  let inkSalt = 0;
+  let curvesStroked = 0;
 
   let width = 0;
   let height = 0;
@@ -499,6 +517,8 @@ export function createFlowCurvesEngine(options: FlowCurvesOptions = {}): Ambient
       const w = queue[queueHead];
       const k = queue[queueHead + 1];
       ctx.lineWidth = w * ppc;
+      if (inks) ctx.strokeStyle = inkFor(curvesStroked);
+      curvesStroked++;
       ctx.beginPath();
       ctx.moveTo(queue[queueHead + 2] * ppc, queue[queueHead + 3] * ppc);
       for (let i = 1; i < k; i++) ctx.lineTo(queue[queueHead + 2 + i * 2] * ppc, queue[queueHead + 3 + i * 2] * ppc);
@@ -555,6 +575,8 @@ export function createFlowCurvesEngine(options: FlowCurvesOptions = {}): Ambient
       warpX = createNoise3(deriveSeed(seed, 32));
       warpY = createNoise3(deriveSeed(seed, 33));
       rng = createRng(deriveSeed(seed, 34));
+      inkSalt = deriveSeed(seed, 35) | 0;
+      curvesStroked = 0;
       grid = flowGrid(width, height, gridFraction, margin);
       angles = new Float32Array(grid.cols * grid.rows);
       fieldRow = 0;

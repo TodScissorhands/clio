@@ -13,13 +13,24 @@ const KEY_S = 1; // field keyframe spacing (seconds of field time)
 const LOOP_RADIUS = 1.2;
 const FREQ = 1 / 520;
 
+/** Field shape: feature size in CSS px, fine-detail weight, and angle range in half-turns. */
+export interface FieldShape {
+  scaleCss: number;
+  detail: number;
+  angleRange: number;
+}
+export const DEFAULT_FIELD: FieldShape = { scaleCss: 1 / FREQ, detail: 0.4, angleRange: 1.4 };
+
 // ---- Field ----------------------------------------------------------------------------------
 
 /**
  * Drifting flow field on a coarse grid. Keyframes one second apart are computed in row slices
  * while the previous pair is interpolated, so no update recomputes the whole field.
  */
-export function createDriftField(seed: number, cssWidth: number, cssHeight: number) {
+export function createDriftField(seed: number, cssWidth: number, cssHeight: number, shape: FieldShape = DEFAULT_FIELD) {
+  const freq = 1 / shape.scaleCss;
+  const detail = shape.detail;
+  const range = Math.PI * shape.angleRange;
   const cols = Math.ceil(cssWidth / CELL_CSS) + 2;
   const rows = Math.ceil(cssHeight / CELL_CSS) + 2;
   const n = cols * rows;
@@ -37,10 +48,10 @@ export function createDriftField(seed: number, cssWidth: number, cssHeight: numb
     const c = Math.cos(phase) * LOOP_RADIUS, s = Math.sin(phase) * LOOP_RADIUS;
     for (let row = r0; row < r1; row++) {
       for (let col = 0; col < cols; col++) {
-        const x = (col - 1) * CELL_CSS * FREQ, y = (row - 1) * CELL_CSS * FREQ;
+        const x = (col - 1) * CELL_CSS * freq, y = (row - 1) * CELL_CSS * freq;
         // Two noise lanes, each walking one axis of the loop circle: the sum repeats exactly.
-        const v = 0.71 * (noiseA(x, y, c) + 0.4 * noiseA(x * 2.3, y * 2.3, c + 9)) + 0.71 * (noiseB(x + 40, y - 17, s) + 0.4 * noiseB(x * 2.3 + 40, y * 2.3, s + 9));
-        const a = base + v * Math.PI * 1.4;
+        const v = 0.71 * (noiseA(x, y, c) + detail * noiseA(x * 2.3, y * 2.3, c + 9)) + 0.71 * (noiseB(x + 40, y - 17, s) + detail * noiseB(x * 2.3 + 40, y * 2.3, s + 9));
+        const a = base + v * range;
         // Strength varies a little, so some currents run faster than others.
         const m = 0.55 + 0.45 * Math.abs(noiseA(x * 0.7 + 90, y * 0.7, c * 0.5 + s * 0.5));
         const i = row * cols + col;

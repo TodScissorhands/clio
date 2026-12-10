@@ -11,6 +11,7 @@ import { createScheduler, type Scheduler, type SchedulerState } from "../core/sc
 import { createDenseFlowEngine } from "../engines/denseFlow";
 import { createFlowCurvesEngine } from "../engines/flowCurves";
 import { createStreamEngine } from "./stream/engine";
+import { themeFor, themeInks, themePalette, type AmbientTheme } from "../core/themes";
 import { createFlowFieldEngine } from "../engines/flowField";
 import { createPageTextureField } from "../engines/pageTextureField";
 import { createTopographyEngine } from "../engines/topography";
@@ -23,7 +24,7 @@ import { configQuery, crossfadeMs, loadLabConfig, persistableConfig, STORAGE_KEY
 import { FrameCostRecorder, measureInk } from "./metrics";
 
 /** Settings that require a new generator engine; anything else is applied in place. */
-const GENERATOR_KEYS: readonly (keyof LabConfig)[] = ["engine", "appearance", "seed", "viewport", "res", "dirs", "interp", "shift", "accent", "contrast", "ink", "attractors", "quiet", "render", "cstart", "cdistort", "srender", "particles", "sspeed", "trail", "lwidth", "drift", "smode", "isolines", "isowidth"];
+const GENERATOR_KEYS: readonly (keyof LabConfig)[] = ["engine", "appearance", "seed", "viewport", "res", "dirs", "interp", "shift", "accent", "contrast", "ink", "attractors", "quiet", "render", "cstart", "cdistort", "srender", "particles", "sspeed", "trail", "lwidth", "drift", "smode", "isolines", "isowidth", "theme"];
 /** Update rate while a media source is showing: the scheduler only tracks pause state then. */
 const MEDIA_SCHEDULER_HZ = 1;
 /** Visible pauses dissolve into the still; hidden or reduced-motion pauses are instant. */
@@ -34,10 +35,13 @@ const VIDEO_COST_NOTE = "Video is opt-in. 1080p decodes in software: ~39% of a c
 const ANIMATION_COST_NOTE = `animated images decode every frame in software: ~44% of a core for 1080p at 12 fps; capped at ${ANIMATION_CAP.maxLongSide}×${ANIMATION_CAP.maxShortSide}, ${ANIMATION_CAP.maxFps} fps`;
 
 function createEngine(config: LabConfig): AmbientEngine {
-  if (config.engine === "curves") return createFlowCurvesEngine({ starts: config.cstart, distortion: config.cdistort });
+  if (config.engine === "curves") {
+    const theme = themeOf(config);
+    return createFlowCurvesEngine({ starts: config.cstart, distortion: config.cdistort, inks: theme.id === "mono" ? undefined : themeInks(theme, 4) });
+  }
   if (config.engine === "stream") {
     return createStreamEngine(
-      { renderer: config.srender, particles: config.particles, speed: config.sspeed, trail: config.trail, width: config.lwidth, drift: config.drift, mode: config.smode, contourDensity: config.isolines, contourWidth: config.isowidth },
+      { renderer: config.srender, particles: config.particles, speed: config.sspeed, trail: config.trail, width: config.lwidth, drift: config.drift, theme: themeOf(config), mode: config.smode, contourDensity: config.isolines, contourWidth: config.isowidth },
       document.getElementById("layer-generator") as HTMLElement,
     );
   }
@@ -47,8 +51,14 @@ function createEngine(config: LabConfig): AmbientEngine {
     : createTopographyEngine(createPageTextureField(), { interpolate: config.interp, levelShiftRate: config.shift ? 1 / 60 : 0 });
 }
 
+/** Motion v1 theme for the moving styles (stream lines, contours, flow-curve stills). */
+function themeOf(config: LabConfig): AmbientTheme {
+  return themeFor(config.theme, createRichPalette(config.appearance, config.ink));
+}
+
 function paletteFor(config: LabConfig): AmbientPalette {
-  return config.engine === "dense" || config.engine === "curves" || config.engine === "stream" ? createRichPalette(config.appearance, config.ink) : createPalette(config.appearance, config.contrast);
+  if (config.engine === "curves" || config.engine === "stream") return themePalette(themeOf(config), createRichPalette(config.appearance, config.ink));
+  return config.engine === "dense" ? createRichPalette(config.appearance, config.ink) : createPalette(config.appearance, config.contrast);
 }
 
 // ---- Storage (lab only) -----------------------------------------------------

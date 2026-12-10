@@ -38,12 +38,17 @@
  * - The sin-based rand() is replaced by hash12 from "Hash without Sine" by Dave Hoskins
  *   (https://www.shadertoy.com/view/4djSRW, MIT License, Copyright (c) 2014 David Hoskins):
  *   the original clustered respawn positions along straight lines (visible seams).
+ * - Light-trail pulse (Motion v1 streaks): brightness cycles per particle along its path.
+ * - Per-particle looks (Motion v1 streaks; lab presets): point size (hash of the particle index) with optional
+ *   antialiased round points, per-particle colour from a weighted palette (screen textures hold
+ *   premultiplied colour), and "dots" that stamp only every N-th step. With the defaults
+ *   (one size, one colour, no antialiasing, every step) it draws as before.
  * - The full-screen passes run at highp: at mediump (16-bit on Mesa radeonsi) the texture
  *   coordinates of some columns round to the neighbouring pixel, so every fade shifted those
  *   columns sideways and trails smeared into short horizontal bars.
  * - The particle update pass uses an unmirrored quad, so a particle keeps its slot (upstream's
  *   shared, mirrored quad swaps particles between slots each update, which is invisible when
- *   all particles look alike but would scramble any per-particle look).
+ *   all particles look alike but scrambles per-particle width, colour and dot phase).
  * - Higher default drop rate (particles live ~100 frames, as in earth), so they do not collect
  *   along the convergence lines of a noise field.
  */
@@ -140,9 +145,25 @@ attribute float a_index;
 
 uniform highp sampler2D u_particles;
 uniform float u_particles_res;
-uniform float u_point_size;
+uniform vec2 u_point_size; // min, max diameter (device px)
+uniform float u_rim;       // 1: antialiased round points get a 1 px rim
+uniform float u_dot_every; // 0: every step; N: stamp on one step in N (per-particle phase)
+uniform float u_tick;
+uniform float u_pulse;     // 0: steady; N: brightness pulses with a period of N steps
+uniform float u_pulse_min; // lowest brightness of a pulse
 
 varying vec2 v_particle_pos;
+varying float v_size;
+varying float v_pick;
+varying float v_pulse;
+
+// hash11, "Hash without Sine", Copyright (c) 2014 David Hoskins, MIT
+float hash11(float p) {
+    p = fract(p * .1031);
+    p *= p + 33.33;
+    p *= p + p;
+    return fract(p);
+}
 
 void main() {
     vec4 color = texture2D(u_particles, vec2(
@@ -154,8 +175,18 @@ void main() {
         color.r / 255.0 + color.b,
         color.g / 255.0 + color.a);
 
-    gl_PointSize = u_point_size;
-    gl_Position = vec4(2.0 * v_particle_pos.x - 1.0, 1.0 - 2.0 * v_particle_pos.y, 0, 1);
+    float h1 = hash11(a_index + 0.5);
+    float h2 = hash11(a_index * 1.37 + 7.1);
+    v_pick = h2;
+    // Light-trail look: each particle brightens and dims as it travels, so its trail reads dotted.
+    v_pulse = u_pulse > 0.5 ? mix(u_pulse_min, 1.0, 0.5 + 0.5 * cos(6.2831853 * (u_tick / u_pulse + fract(h1 * 7.13 + h2 * 3.7)))) : 1.0;
+    v_size = mix(u_point_size.x, u_point_size.y, h1 * h1); // skewed towards the thin end
+    gl_PointSize = v_size + u_rim;
+
+    float skip = 0.0;
+    if (u_dot_every > 0.5) skip = step(0.5, mod(u_tick + floor(h2 * 997.0), u_dot_every));
+    // Skipped particles are moved outside the clip volume (no discard in a vertex shader).
+    gl_Position = mix(vec4(2.0 * v_particle_pos.x - 1.0, 1.0 - 2.0 * v_particle_pos.y, 0, 1), vec4(4.0, 4.0, 0.0, 1.0), skip);
 }`;
 
 // Coverage by speed instead of a colour ramp.
@@ -167,14 +198,26 @@ uniform vec2 u_wind_max;
 uniform vec2 u_wind_scale;
 uniform vec2 u_wind_offset;
 uniform float u_alpha;
+uniform float u_aa;
+uniform vec3 u_colors[4];
+uniform vec3 u_weights; // cumulative thresholds for colours 0..2 (colour 3 takes the rest)
 
 varying vec2 v_particle_pos;
+varying float v_size;
+varying float v_pick;
+varying float v_pulse;
 
 void main() {
     vec2 velocity = mix(u_wind_min, u_wind_max, texture2D(u_wind, u_wind_offset + v_particle_pos * u_wind_scale).rg);
     float speed_t = length(velocity) / length(u_wind_max);
-    float a = u_alpha * (0.45 + 0.55 * clamp(speed_t * 1.4, 0.0, 1.0));
-    gl_FragColor = vec4(a);
+    float cover = 1.0;
+    if (u_aa > 0.5) {
+        float r = length(gl_PointCoord - 0.5) * (v_size + 1.0);
+        cover = clamp(v_size * 0.5 + 0.5 - r, 0.0, 1.0);
+    }
+    vec3 c = v_pick < u_weights.x ? u_colors[0] : v_pick < u_weights.y ? u_colors[1] : v_pick < u_weights.z ? u_colors[2] : u_colors[3];
+    float a = u_alpha * (0.45 + 0.55 * clamp(speed_t * 1.4, 0.0, 1.0)) * cover * v_pulse;
+    gl_FragColor = vec4(c * a, a); // premultiplied
 }`;
 
 const quadVert = `precision highp float;
@@ -226,13 +269,12 @@ precision mediump float;
 
 uniform sampler2D u_screen;
 uniform vec3 u_bg;
-uniform vec3 u_ink;
 
 varying vec2 v_tex_pos;
 
 void main() {
-    float a = texture2D(u_screen, 1.0 - v_tex_pos).a;
-    gl_FragColor = vec4(mix(u_bg, u_ink, a), 1.0);
+    vec4 c = texture2D(u_screen, 1.0 - v_tex_pos); // premultiplied
+    gl_FragColor = vec4(u_bg * (1.0 - c.a) + c.rgb, 1.0);
 }`;
 
 const updateFrag = `precision highp float;
@@ -322,10 +364,17 @@ export class WindGL {
   dropRate = 0.008; // how often the particles move to a random place
   dropRateBump = 0.01; // drop rate increase relative to individual particle speed
   substeps = 1; // draw + update passes per frame (speed is per substep)
-  pointSize = 1;
+  pointSize: [number, number] = [1, 1]; // min, max diameter in device px
+  antialias = false;
+  dotEvery = 0; // 0: every step; N: stamp one step in N
+  pulse = 0; // 0: steady; N: brightness pulse period in steps
+  pulseMin = 1;
   particleAlpha = 0.85;
   background: [number, number, number] = [1, 1, 1];
-  ink: [number, number, number] = [0, 0, 0];
+  /** Up to four colours (0–1 RGB) with weights; unused slots repeat the last colour. */
+  colors: [number, number, number][] = [[0, 0, 0]];
+  weights: number[] = [1];
+  private tick = 0;
 
   private drawProgram: ProgramWrapper;
   private screenProgram: ProgramWrapper;
@@ -487,7 +536,6 @@ export class WindGL {
     bindTexture(gl, texture, 2);
     gl.uniform1i(program.u_screen as WebGLUniformLocation, 2);
     gl.uniform3f(program.u_bg as WebGLUniformLocation, ...this.background);
-    gl.uniform3f(program.u_ink as WebGLUniformLocation, ...this.ink);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
   }
 
@@ -503,8 +551,22 @@ export class WindGL {
     gl.uniform1i(program.u_particles as WebGLUniformLocation, 1);
 
     gl.uniform1f(program.u_particles_res as WebGLUniformLocation, this.particleStateResolution);
-    gl.uniform1f(program.u_point_size as WebGLUniformLocation, this.pointSize);
+    gl.uniform2f(program.u_point_size as WebGLUniformLocation, ...this.pointSize);
+    gl.uniform1f(program.u_rim as WebGLUniformLocation, this.antialias ? 1 : 0);
+    gl.uniform1f(program.u_aa as WebGLUniformLocation, this.antialias ? 1 : 0);
+    gl.uniform1f(program.u_dot_every as WebGLUniformLocation, this.dotEvery);
+    gl.uniform1f(program.u_tick as WebGLUniformLocation, this.tick);
+    gl.uniform1f(program.u_pulse as WebGLUniformLocation, this.pulse);
+    gl.uniform1f(program.u_pulse_min as WebGLUniformLocation, this.pulseMin);
+    this.tick = (this.tick + 1) % 1000000;
     gl.uniform1f(program.u_alpha as WebGLUniformLocation, this.particleAlpha);
+    const cols = [0, 1, 2, 3].map((i) => this.colors[Math.min(i, this.colors.length - 1)]);
+    gl.uniform3fv(program["u_colors[0]"] as WebGLUniformLocation, cols.flat());
+    const total = this.weights.reduce((a, b) => a + b, 0) || 1;
+    const cum: number[] = [];
+    let acc = 0;
+    for (let i = 0; i < 3; i++) { acc += (this.weights[i] ?? 0) / total; cum.push(this.weights.length > i + 1 ? acc : 2); }
+    gl.uniform3f(program.u_weights as WebGLUniformLocation, cum[0], cum[1], cum[2]);
     gl.uniform2f(program.u_wind_min as WebGLUniformLocation, -1, -1);
     gl.uniform2f(program.u_wind_max as WebGLUniformLocation, 1, 1);
     gl.uniform2f(program.u_wind_scale as WebGLUniformLocation, ...wind.scale);
