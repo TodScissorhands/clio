@@ -55,13 +55,13 @@ async function handle(value:any): Promise<any> {
     if (value.kind === "result") { results.push(value); if (value.error) failure = value.error; if (value.done) completed = true; }
     if (value.kind === "queue") { requests[value.role].push(value.command); if (value.command.stage === "epub1") previousEpub = value.command; }
     if (value.kind === "future") {
-      const path = join(directory, "data/com.tod.tauri-app/highlights.json");
+      const path = join(directory, "data/io.github.todscissorhands.clio/highlights.json");
       const store = JSON.parse(await readFile(path, "utf8"));
       store.documents[value.path].push({ version: 9, id: "future", anchor: { model: "future" }, opaque: { keep: true } });
       await writeFile(path, JSON.stringify(store));
     }
     if(value.kind === "writePermission") {
-      const parent=join(directory,"data/com.tod.tauri-app");await mkdir(parent,{recursive:true});await chmod(parent,value.blocked?0o500:0o755);
+      const parent=join(directory,"data/io.github.todscissorhands.clio");await mkdir(parent,{recursive:true});await chmod(parent,value.blocked?0o500:0o755);
     }
     if (value.kind === "input") {
       if (!child?.pid) throw Error("No task-owned Tauri process");
@@ -118,7 +118,7 @@ try {
   const manifest=await readFile(join(native,"Cargo.toml"),"utf8");
   await writeFile(join(native,"Cargo.toml"),manifest+'\n[target.\'cfg(target_os = "linux")\'.dependencies]\nwebkit2gtk="2.0.2"\nglib="0.18"\n\n[[bin]]\nname="clio-h1a1-acceptance"\npath="src/main.rs"\n');
   const lib=await readFile(join(native,"src/lib.rs"),"utf8");
-  await writeFile(join(native,"src/lib.rs"),'mod h1a_observer;\n'+lib.replace('tauri::Builder::default()','tauri::Builder::default().setup(|app| { h1a_observer::install(app); Ok(()) })'));
+  await writeFile(join(native,"src/lib.rs"),'mod h1a_observer;\n'+lib.replace('create_shell_window(app)?;','create_shell_window(app)?; h1a_observer::install(app);'));
   await cp(join(import.meta.dir,"highlight-native-observer.rs"),join(native,"src/h1a_observer.rs"));
   console.info("Building disposable native observer",directory);
   await run(["cargo","build","--quiet","--manifest-path",join(native,"Cargo.toml"),"--target-dir",resolve("src-tauri/target"),"--bin","clio-h1a1-acceptance"]);
@@ -143,7 +143,7 @@ try {
   }
   if (failure || !completed) throw Error(failure ?? "Native acceptance timed out");
   let store:any=null;
-  try { store=JSON.parse(await readFile(join(directory,"data/com.tod.tauri-app/highlights.json"),"utf8")); }
+  try { store=JSON.parse(await readFile(join(directory,"data/io.github.todscissorhands.clio/highlights.json"),"utf8")); }
   catch(error) { if(process.env.CLIO_NATIVE_SCENARIO!=='epub-failure-search') throw error; }
   if (process.env.CLIO_NATIVE_SCENARIO==='epub-failure-search') {
     const records=store?.documents&&Object.entries(store.documents).filter(([p])=>p.endsWith('.epub')).flatMap(([,rows])=>rows as unknown[]);
