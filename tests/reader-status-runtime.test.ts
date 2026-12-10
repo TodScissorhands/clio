@@ -29,8 +29,8 @@ function observationPlugin() {
       }
       if (id.endsWith("/src/epub/foliateSession.ts")) {
         source = replace(source,
-          "export async function prepareFoliateSession(file: File, signal?: AbortSignal): Promise<FoliateSession> {",
-          'export async function prepareFoliateSession(file: File, signal?: AbortSignal): Promise<FoliateSession> {\n  window.__readerStatusEngine?.("epub");');
+          "export async function prepareFoliateSession(file: File, signal?: AbortSignal, preferences?: EpubPreferences): Promise<FoliateSession> {",
+          'export async function prepareFoliateSession(file: File, signal?: AbortSignal, preferences?: EpubPreferences): Promise<FoliateSession> {\n  window.__readerStatusEngine?.("epub");');
         return replace(source,
           "    return { book, view, root: staging, surface, chrome, isLegacyCfiCompatible, dispose };",
           '    await window.__readerStatusGate?.("epub", book);\n    return { book, view, root: staging, surface, chrome, isLegacyCfiCompatible, dispose };');

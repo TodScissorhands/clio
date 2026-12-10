@@ -6,6 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import type { ReaderFileSource } from "../../src/platform/tauriReaderFiles";
 import App from "../../src/App";
 import { FoliateReader } from "../../src/epub/FoliateReader";
+import { resetGlobalSettingsForTests } from "../../src/settings/globalSettings";
 import type { ReaderSnapshot } from "../../src/reader/snapshot";
 import { foliateView } from "./foliate-test-reader";
 import "../../src/index.css";
@@ -28,6 +29,7 @@ let nativeGeneration = 0;
 let nextSession = 1;
 let dialog: Held<string | null> | null = null;
 let readerBackend: ((command: string, args: Record<string, unknown>) => Promise<unknown>) | null = null;
+let heldSettings: Held<unknown> | null = null;
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 function check(value: unknown, message: string): asserts value { if (!value) throw new Error(message); }
@@ -78,6 +80,7 @@ runtime.__TAURI_INTERNALS__ = {
         return ++nativeGeneration;
       case "plugin:dialog|open": dialog = Promise.withResolvers(); return dialog.promise;
       case "canonicalize_epub_path": return args.path;
+      case "load_settings": return heldSettings ? heldSettings.promise : null;
       case "create_epub_session": {
         if (args.generation !== nativeGeneration) throw "Superseded EPUB acquisition";
         const id = String(nextSession++);
@@ -170,6 +173,25 @@ async function mountReader(id: string, opening: { position: unknown; snapshot: u
 }
 
 const cases: Record<string, () => Promise<unknown>> = {
+  // First launch after an upgrade: the reader reads stored preferences when it
+  // opens, so an EPUB opened while the shell still imports and loads settings
+  // must wait for them (item 10C).
+  async "R0 an EPUB opened before settings load waits for them"() {
+    resetGlobalSettingsForTests();
+    const held: Held<unknown> = heldSettings = Promise.withResolvers();
+    await mountApp();
+    const opening = window.__retirementApp.open({ kind: "epub", name: "zero.epub", path: "/books/zero.epub", bytes: null });
+    await sleep(300);
+    check(calls.some(call => call.command === "load_settings"), "settings load did not start");
+    check(!calls.some(call => call.command === "create_epub_session"), "EPUB session created before settings loaded");
+    heldSettings = null;
+    held.resolve({ revision: 0, pdfRecolor: {}, epub: {} });
+    await opening;
+    await until(() => document.title === "zero.epub — Clio", "zero.epub did not commit");
+    const order = calls.map(call => call.command);
+    check(order.indexOf("migrate_local_settings") < order.indexOf("load_settings") && order.indexOf("load_settings") < order.indexOf("create_epub_session"), `order: ${order.join(", ")}`);
+    return { order: order.filter(command => ["migrate_local_settings", "load_settings", "create_epub_session"].includes(command)) };
+  },
   // R1: the EPUB window closing while the shell's picker is open must not
   // cancel the open the user asked for.
   async "R1 pending open survives the current EPUB closing"() {

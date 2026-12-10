@@ -137,6 +137,9 @@ function App() {
       if (isTauriRuntime()) {
         if (!source.path) throw new Error("Open EPUB files with Clio's native file picker; pathless content cannot enter the privileged shell.");
         const nativeGeneration = await nativeAcquisitionRef.current;
+        // A reader reads the stored preferences when it opens: on the first
+        // launch after an upgrade they exist only once the shell's import has run.
+        await initGlobalSettings();
         if (generation !== openGenerationRef.current) return;
         const id = await invoke<string>("create_epub_session", { canonicalPath: source.path, generation: nativeGeneration, snapshot: source.snapshot ?? null });
         epub = { session: null, nativeId: id, path: source.path, generation, lifecycle };
