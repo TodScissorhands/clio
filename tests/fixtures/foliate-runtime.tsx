@@ -1,4 +1,4 @@
-import { indexFilter, indexBack, indexClose } from "./index-driver";
+import { indexFilter, indexBack, indexClose, indexOpened } from "./index-driver";
 import { StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { isTauri } from "@tauri-apps/api/core";
@@ -266,6 +266,7 @@ async function overlappingSearches(view: View, input: HTMLInputElement, active: 
 async function command(label: string) {
   await until(() => document.querySelector('button[aria-label="Open reader commands (:)"]'), "Commands footer control");
   button("Commands :");
+  await indexOpened();
   await option(label);
 }
 async function select(name: string) {
