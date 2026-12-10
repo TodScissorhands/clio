@@ -46,6 +46,7 @@ const CREEP_WRAP = LEVEL_CREEP * 4;
 type Rgb = [number, number, number];
 export interface ContourColours {
   background: Rgb;
+  sheen: Rgb;
   /** Five ramp samples, low to high. */
   ramp: Rgb[];
   spots: { rgb: Rgb; weight: number }[];
@@ -69,6 +70,7 @@ uniform float u_density;
 uniform float u_creep;
 uniform float u_width; // device px
 uniform vec3 u_bg;
+uniform vec3 u_sheen;   // background shade at the field's highs (a soft metal sheen)
 uniform vec3 u_ramp[5];   // ink ramp, low to high field (sampled in OKLCH)
 uniform vec3 u_spot[2];   // spot colours for a share of the lines
 uniform vec2 u_spotCut;   // cumulative shares of the spot colours
@@ -152,7 +154,8 @@ void main() {
   float pick = hash11(mod(n, ${CREEP_WRAP}.0) + 0.5);
   ink = pick < u_spotCut.x ? u_spot[0] : pick < u_spotCut.y ? u_spot[1] : ink;
   float halo = u_glow * 0.14 * exp(-px * px / (6.0 * hw * hw + 3.0)) * mix(keepA, keepB, smoothstep(0.0, 1.0, lod - l0));
-  gl_FragColor = vec4(mix(u_bg, ink, max(cov, halo)), 1.0);
+  vec3 bg = mix(u_bg, u_sheen, smoothstep(-0.7, 0.9, f));
+  gl_FragColor = vec4(mix(bg, ink, max(cov, halo)), 1.0);
 }`;
 
 function compile(gl: WebGLRenderingContext, type: number, source: string): WebGLShader {
@@ -206,6 +209,7 @@ export function createContours(gl: WebGLRenderingContext, rng: Rng, params: Cont
   gl.uniform1f(u("u_density"), params.density);
   gl.uniform1f(u("u_width"), Math.max(0.3, params.width * ppc));
   gl.uniform3fv(u("u_bg"), colours.background);
+  gl.uniform3fv(u("u_sheen"), colours.sheen);
   gl.uniform3fv(u("u_ramp[0]"), colours.ramp.flat());
   const spots = [0, 1].map((i) => colours.spots[i] ?? { rgb: [0, 0, 0] as Rgb, weight: 0 });
   gl.uniform3fv(u("u_spot[0]"), [...spots[0].rgb, ...spots[1].rgb]);

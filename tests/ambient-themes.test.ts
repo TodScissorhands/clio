@@ -1,41 +1,42 @@
 import { describe, expect, test } from "bun:test";
-import { createRichPalette } from "../src/ambient/core/palette";
-import { hexToOklch, mixOklch, oklchToHex, rampAt, rampSamples, themeFor, themeInks, themePalette, THEME_IDS } from "../src/ambient/core/themes";
+import { createRichPalette, contrastRatio } from "../src/ambient/core/palette";
+import { hexToOklch, METAL_RAMPS, mixOklch, oklchToHex, rampAt, rampSamples, themeFor, themeInks, themePalette, THEME_IDS, type MetalId } from "../src/ambient/core/themes";
+
+const metals = Object.keys(METAL_RAMPS) as MetalId[];
 
 describe("motion themes", () => {
   test("OKLCH round-trips sRGB colours", () => {
-    for (const hex of ["#24152a", "#bc713d", "#93c9cf", "#f6f4e2", "#000000", "#ffffff"]) expect(oklchToHex(hexToOklch(hex))).toBe(hex);
+    for (const hex of ["#040507", "#8a8e93", "#bd8a55", "#f5f1e9", "#000000", "#ffffff"]) expect(oklchToHex(hexToOklch(hex))).toBe(hex);
   });
 
-  test("ramps hit their stops and interpolate in OKLCH", () => {
-    const embers = themeFor("embers", createRichPalette("dark"));
-    expect(rampAt(embers, 0)).toBe("#bc713d");
-    expect(rampAt(embers, 0.5)).toBe("#d19a50");
-    expect(rampAt(embers, 1)).toBe("#e3c074");
-    // Lightness rises monotonically along a light-going ramp.
-    const ls = rampSamples(embers, 9).map((c) => hexToOklch(c)[0]);
+  test("OKLCH mixing hits its ends and keeps lightness monotonic", () => {
+    expect(mixOklch("#2C190B", "#BD8A55", 0)).toBe("#2c190b");
+    expect(mixOklch("#2C190B", "#BD8A55", 1)).toBe("#bd8a55");
+    const steel = themeFor("steel", createRichPalette("dark"));
+    const ls = rampSamples(steel, 9).map((c) => hexToOklch(c)[0]);
     for (let i = 1; i < ls.length; i++) expect(ls[i]).toBeGreaterThanOrEqual(ls[i - 1] - 1e-6);
-    expect(mixOklch("#515702", "#c9b26a", 0)).toBe("#515702");
+    expect(rampAt(steel, 0)).toBe(steel.ramp[0]);
   });
 
-  test("inks: spots keep their share, ramp samples split the rest", () => {
-    const paper = themeFor("paper", createRichPalette("light"));
-    const inks = themeInks(paper, 4);
-    expect(inks.colors).toEqual(["#1F1E1A", "#6D9C6D", "#D9CF73"]);
-    expect(inks.weights.reduce((a, b) => a + b, 0)).toBeCloseTo(1, 6);
-    const embers = themeInks(themeFor("embers", createRichPalette("dark")), 4);
-    expect(embers.colors.length).toBe(4);
-    expect(embers.weights[3]).toBeCloseTo(0.03, 6);
+  test("metal themes: darkest stop as background, soft lines, a rare glint", () => {
+    for (const id of metals) {
+      const theme = themeFor(id, createRichPalette("dark"));
+      expect(theme.background).toBe(METAL_RAMPS[id].stops[3]);
+      // Calm: the brightest line colour stays well below full contrast with the background.
+      const top = rampAt(theme, 1);
+      expect(contrastRatio(top, theme.background)).toBeLessThan(contrastRatio(METAL_RAMPS[id].stops[0], theme.background));
+      const inks = themeInks(theme, 4);
+      expect(inks.weights.reduce((a, b) => a + b, 0)).toBeCloseTo(1, 6);
+      expect(inks.weights[inks.weights.length - 1]).toBeCloseTo(0.02, 6);
+    }
   });
 
-  test("mono follows the light/dark palette; fixed themes set their own background", () => {
+  test("mono follows the light/dark palette; metal themes set their own background", () => {
     for (const appearance of ["light", "dark"] as const) {
       const mono = createRichPalette(appearance);
       expect(themePalette(themeFor("mono", mono), mono)).toBe(mono);
     }
-    for (const id of THEME_IDS.filter((t) => t !== "mono")) {
-      const p = themePalette(themeFor(id, createRichPalette("dark")), createRichPalette("dark"));
-      expect(p.background).toBe(themeFor(id, createRichPalette("dark")).background);
-    }
+    expect(THEME_IDS).toContain("graphite");
+    expect(themePalette(themeFor("bronze", createRichPalette("light")), createRichPalette("light")).background).toBe("#2C190B");
   });
 });

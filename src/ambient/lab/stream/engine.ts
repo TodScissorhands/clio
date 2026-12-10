@@ -216,6 +216,7 @@ function contourRenderer(host: HTMLElement, size: EngineSize, params: StreamPara
   if (!gl) return null;
   const contours = createContours(gl, rng, { density: params.contourDensity, width: params.contourWidth, drift: params.drift }, dpr, {
     background: rgb01(params.theme.background),
+    sheen: rgb01(params.theme.sheen),
     ramp: [0, 1, 2, 3, 4].map((i) => { const r = rampSamples(params.theme, 5); return rgb01(r[Math.min(i, r.length - 1)]); }),
     spots: params.theme.spots.map((s) => ({ rgb: rgb01(s.color), weight: s.weight })),
     glow: params.theme.glow,

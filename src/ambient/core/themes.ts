@@ -1,42 +1,69 @@
 /**
  * Motion v1 themes: one table that every moving style reads (living contours, streaks and the
- * flow-curve stills). A theme is a background, an ink ramp (interpolated in OKLCH, so the
- * steps between stops keep their lightness and hue evenly) and optional spot colours used on a
- * small share of lines or particles. "mono" follows the existing black-and-white light/dark
- * palette.
+ * flow-curve stills). Each theme is built from a metal ramp: a dark background, soft
+ * low-contrast line colours (interpolated in OKLCH, so the steps keep their lightness and hue
+ * evenly) and a rare light glint. Subtle and easy on the eyes, for idle screens. "mono"
+ * follows the existing black-and-white light/dark palette.
  *
  * OKLab conversion after Björn Ottosson, "A perceptual color space for image processing"
  * (https://bottosson.github.io/posts/oklab/), whose matrices are public domain.
  */
 import { parseHex, type AmbientPalette, type Appearance } from "./palette";
 
-export type ThemeId = "mono" | "embers" | "aubergine" | "perch" | "paper";
-export const THEME_IDS: readonly ThemeId[] = ["mono", "embers", "aubergine", "perch", "paper"];
+/** Metal ramps (stops at 0, 33, 67 and 100%, light to dark), from the user's palette references; the four suggested first. */
+export const METAL_RAMPS = {
+  graphite: { label: "Graphite", stops: ["#D3D5D8", "#8A8E93", "#3A3E43", "#040507"] },
+  steel: { label: "Steel", stops: ["#D6DEE6", "#8E9CAB", "#4D5A68", "#18202A"] },
+  titanium: { label: "Titanium", stops: ["#E3E1DD", "#ABA7A1", "#686863", "#282926"] },
+  bronze: { label: "Bronze", stops: ["#EBCFA8", "#BD8A55", "#7A4F2A", "#2C190B"] },
+  aluminum: { label: "Aluminum", stops: ["#E6EDF4", "#AFBDCB", "#6E7E8F", "#2A3441"] },
+  silver: { label: "Silver", stops: ["#FAFAFA", "#CDCDCE", "#8B8B8E", "#2F2F32"] },
+  platinum: { label: "Platinum", stops: ["#F5F1E9", "#D8CDBD", "#A69884", "#5C5040"] },
+  gold: { label: "Gold", stops: ["#F6E7B8", "#DDB866", "#A87B2C", "#4A3210"] },
+  brass: { label: "Brass", stops: ["#ECE2B6", "#C9B26A", "#8C7535", "#3B3014"] },
+  copper: { label: "Copper", stops: ["#F4CDB6", "#D98B62", "#9C4F2E", "#3E1A0D"] },
+} as const;
+export type MetalId = keyof typeof METAL_RAMPS;
+export type ThemeId = "mono" | MetalId;
+export const THEME_IDS: readonly ThemeId[] = ["mono", ...(Object.keys(METAL_RAMPS) as MetalId[])];
 
 export interface AmbientTheme {
   id: ThemeId;
   label: string;
   appearance: Appearance;
   background: string;
+  /** A slightly lighter shade of the background for a soft sheen (contours); equals `background` when flat. */
+  sheen: string;
   /** Ink ramp stops, low to high; one stop is a flat ink. */
   ramp: string[];
   /** Spot colours with the share of lines/particles that take them. */
   spots: { color: string; weight: number }[];
-  /** Light-on-dark themes may glow; print themes stay flat. */
+  /** Light-on-dark themes may glow; calm themes stay flat. */
   glow: boolean;
 }
 
-const FIXED: Record<Exclude<ThemeId, "mono">, AmbientTheme> = {
-  embers: { id: "embers", label: "Embers", appearance: "dark", background: "#24152A", ramp: ["#BC713D", "#D19A50", "#E3C074"], spots: [{ color: "#BFE9EC", weight: 0.03 }], glow: true },
-  aubergine: { id: "aubergine", label: "Aubergine", appearance: "dark", background: "#331423", ramp: ["#93C9CF"], spots: [], glow: true },
-  perch: { id: "perch", label: "Perch", appearance: "dark", background: "#23271D", ramp: ["#515702", "#C9B26A"], spots: [], glow: true },
-  paper: { id: "paper", label: "1956 paper", appearance: "light", background: "#F6F4E2", ramp: ["#1F1E1A"], spots: [{ color: "#6D9C6D", weight: 0.16 }, { color: "#D9CF73", weight: 0.1 }], glow: false },
-};
+/**
+ * A calm, low-contrast theme from a metal ramp: the darkest stop is the background, lines run
+ * from the 67% shade up towards (not quite to) the 33% shade, and a very few lines catch the
+ * lightest shade, like a glint on brushed metal.
+ */
+export function metalTheme(id: MetalId): AmbientTheme {
+  const { label, stops } = METAL_RAMPS[id];
+  const [s0, s33, s67, s100] = stops;
+  return {
+    id, label, appearance: "dark",
+    background: s100,
+    sheen: mixOklch(s100, s67, 0.22),
+    ramp: [mixOklch(s100, s67, 0.75), mixOklch(s67, s33, 0.55)],
+    spots: [{ color: mixOklch(s33, s0, 0.5), weight: 0.02 }],
+    glow: false,
+  };
+}
 
 /** The theme for `id`; "mono" is built from the black-and-white palette of the current appearance. */
 export function themeFor(id: ThemeId, mono: AmbientPalette): AmbientTheme {
-  if (id !== "mono") return FIXED[id];
-  return { id, label: mono.appearance === "dark" ? "Dark" : "Light", appearance: mono.appearance, background: mono.background, ramp: [mono.stroke], spots: [], glow: false };
+  if (id !== "mono") return metalTheme(id);
+  return { id, label: mono.appearance === "dark" ? "Dark" : "Light", appearance: mono.appearance, background: mono.background, sheen: mono.background, ramp: [mono.stroke], spots: [], glow: false };
 }
 
 /** An AmbientPalette view of a theme (background, mid-ramp stroke, first spot as accent). */

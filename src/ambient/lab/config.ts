@@ -4,6 +4,7 @@
  */
 import type { Appearance } from "../core/palette";
 import type { ReducedMotionMode } from "../core/scheduler";
+import { THEME_IDS, type ThemeId } from "../core/themes";
 
 export type EngineId = "flow" | "topo" | "dense" | "curves" | "stream";
 export type SourceId = "generator" | "image" | "video";
@@ -58,7 +59,7 @@ export interface LabConfig {
   isolines: number;
   isowidth: number;
   /** Motion v1 theme shared by every moving style ("mono" follows the light/dark appearance). */
-  theme: "mono" | "embers" | "aubergine" | "perch" | "paper";
+  theme: ThemeId;
   /** Crossfade between sources, seconds (0 under reduced motion regardless). */
   fade: number;
   /** Image source: URL, or "local:<name>" for a file kept in the lab's IndexedDB. */
@@ -110,7 +111,7 @@ export const DEFAULTS: LabConfig = {
   smode: "lines",
   isolines: 50,
   isowidth: 0.9,
-  theme: "mono",
+  theme: "steel",
   fade: 3,
   image: "",
   idim: 0.35,
@@ -183,7 +184,7 @@ export function parseLabConfig(get: (key: string) => string | null): LabConfig {
     smode: pick("smode", ["lines", "contours"] as const, DEFAULTS.smode),
     isolines: clamp("isolines", DEFAULTS.isolines, 4, 120),
     isowidth: clamp("isowidth", DEFAULTS.isowidth, 0.3, 4),
-    theme: pick("theme", ["mono", "embers", "aubergine", "perch", "paper"] as const, DEFAULTS.theme),
+    theme: pick("theme", THEME_IDS, DEFAULTS.theme),
     fade: clamp("fade", DEFAULTS.fade, 0, 10),
     image: url("image"),
     idim: clamp("idim", DEFAULTS.idim, 0, 1),
