@@ -56,8 +56,7 @@ describe("global settings in the app", () => {
     });
     await Promise.all([initGlobalSettings(backend), initGlobalSettings(backend)]);
     expect(calls.map(call => call.command)).toEqual(["migrate_local_settings", "load_settings"]);
-    // The EPUB reader still writes its key until 10C, so only PDF recolor is offered now.
-    expect(calls[0]!.args!.entries).toEqual({ [PDF_KEY]: '{"recolor":false}' });
+    expect(calls[0]!.args!.entries).toEqual({ [PDF_KEY]: '{"recolor":false}', [EPUB_KEY]: '{"version":1,"theme":"sepia"}' });
     expect(typeof calls[0]!.args!.origin).toBe("string");
     expect(currentRecolorSettings()).toEqual(stored);
     expect(local.data.get(PDF_KEY)).toBe('{"recolor":false}');

@@ -18,7 +18,9 @@ import { createFoliateStatusLabeler } from "./foliateStatus";
 import { clampSearchActive, parseReaderSnapshot } from "../reader/snapshot";
 import type { ReaderSnapshot } from "../reader/snapshot";
 import { Overlayer } from "foliate-js/overlayer.js";
-import { DEFAULT_EPUB_PREFERENCES, loadEpubPreferences, saveEpubPreferences } from "./preferences";
+import { DEFAULT_EPUB_PREFERENCES, loadEpubPreferences, normalizeEpubPreferences, saveEpubPreferences } from "./preferences";
+import type { EpubPreferences } from "./preferences";
+import { persistSessionPreferences } from "./sessionPreferences";
 import { DOCUMENT_THEMES } from "../reader/appearance";
 import { applyEpubPreferenceCommand, commandTheme, epubPreferenceCommands, epubPreferenceMenuCommands, searchableReaderCommands, themeCommands } from "../reader/appearanceCommands";
 import type { EpubPreferenceField } from "../reader/appearanceCommands";
@@ -54,7 +56,12 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   const [nativeNightMode, setNativeNightMode] = useState(() => window.matchMedia("(prefers-color-scheme: dark)").matches);
   const effectiveNightMode = nightMode ?? nativeNightMode;
   const [progress, setProgress] = useState<number | null>(null);
-  const [preferences, setPreferences] = useState(loadEpubPreferences);
+  // A session reader (its own window, roadmap item 10C) never touches
+  // localStorage: its preferences come from the Rust store with its opening and
+  // are saved through its session. Other readers keep this window's storage.
+  const [preferences, setPreferences] = useState<EpubPreferences>(() => sessionId ? DEFAULT_EPUB_PREFERENCES : loadEpubPreferences());
+  // The value last loaded, never written back: opening must not save.
+  const loadedPreferences = useRef<EpubPreferences>(preferences);
   const [mode, setMode] = useState<"paged" | "continuous">("paged");
   const [overlay, setOverlay] = useState<ReaderOverlay>(null);
   const index = useClioIndex();
@@ -412,11 +419,23 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       }, { signal: inputListeners.signal });
       registrations.set(doc, () => { unregister(); inputListeners.abort(); restoreFoliateTypography(doc); });
     };
+    // The saved position, any snapshot the shell handed over (untrusted) and the
+    // global EPUB preferences, requested first so preparation lays out with them.
+    const opening = sessionId
+      ? invoke<{ position?: unknown; snapshot?: unknown; preferences?: unknown } | null>("load_epub_session_position", { sessionId })
+      : null;
+    opening?.catch(() => {});
     const open = async () => {
+      let stored: EpubPreferences | null = null;
+      if (opening) {
+        const result = await guard(alive, opening.then(value => value, () => null));
+        if (result?.preferences != null) stored = normalizeEpubPreferences(result.preferences);
+      }
+      if (stored) { loadedPreferences.current = stored; setPreferences(stored); }
       if (prepared) owned = prepared;
       else if (sessionId) {
         const bytes = await guard(alive, invoke<ArrayBuffer>("read_epub_session", { sessionId }));
-        owned = await prepareFoliateSession(new File([bytes], "publication.epub", { type: "application/epub+zip" }), alive);
+        owned = await prepareFoliateSession(new File([bytes], "publication.epub", { type: "application/epub+zip" }), alive, stored ?? DEFAULT_EPUB_PREFERENCES);
       }
       if (!owned || alive.aborted) return;
       view = owned.view;
@@ -484,11 +503,10 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       let snapshot: ReaderSnapshot | null = null;
       let positionWarning = "";
       try {
-        if (sessionId) {
-          // The saved position, plus any snapshot the shell handed over (untrusted).
-          const opening = await invoke<{ position?: unknown; snapshot?: unknown } | null>("load_epub_session_position", { sessionId });
-          saved = opening?.position ?? null;
-          const parsed = opening?.snapshot == null ? null : parseReaderSnapshot(opening.snapshot);
+        if (opening) {
+          const result = await opening;
+          saved = result?.position ?? null;
+          const parsed = result?.snapshot == null ? null : parseReaderSnapshot(result.snapshot);
           snapshot = parsed?.format === "epub" ? parsed : null;
         } else saved = canonicalPath ? await loadEpubReadingPosition(canonicalPath) : null;
       } catch (error) {
@@ -616,9 +634,13 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   useEffect(() => {
     const view = viewRef.current;
     if (!book || !view) return;
-    saveEpubPreferences(preferences);
+    if (!sessionId) saveEpubPreferences(preferences);
+    else if (preferences !== loadedPreferences.current) {
+      loadedPreferences.current = preferences;
+      persistSessionPreferences(sessionId, preferences);
+    }
     applyFoliatePreferences(view, preferences, mode);
-  }, [preferences, mode, book]);
+  }, [preferences, mode, book, sessionId]);
 
   const excerpt = matches[activeMatch]?.excerpt;
   const snippet = excerpt ? `${excerpt.pre}${excerpt.match}${excerpt.post}` : "";

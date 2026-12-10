@@ -132,7 +132,8 @@ export type FoliateSession = {
 
 // Candidate rendering is attached but invisible: Foliate needs actual layout dimensions.
 // The old document retains ownership until this complete candidate can be committed.
-export async function prepareFoliateSession(file: File, signal?: AbortSignal): Promise<FoliateSession> {
+/** `preferences` defaults to this window's stored ones; a session reader passes the Rust store's. */
+export async function prepareFoliateSession(file: File, signal?: AbortSignal, preferences?: EpubPreferences): Promise<FoliateSession> {
   const book = await makeBook(file);
   const removePolicy = secureFoliateBook(book);
   const view = new View();
@@ -196,7 +197,7 @@ export async function prepareFoliateSession(file: File, signal?: AbortSignal): P
     signal?.throwIfAborted();
     await view.open(book);
     signal?.throwIfAborted();
-    applyFoliatePreferences(view, loadEpubPreferences(), "paged");
+    applyFoliatePreferences(view, preferences ?? loadEpubPreferences(), "paged");
     await view.init({ showTextStart: true });
     signal?.throwIfAborted();
     if (!view.lastLocation?.cfi) throw new Error("Publication has no readable starting location");

@@ -426,6 +426,7 @@ pub fn run() {
             epub_session::read_epub_session,
             epub_session::load_epub_session_position,
             epub_session::save_epub_session_position,
+            epub_session::save_epub_session_preferences,
             epub_session::close_epub_session,
             epub_session::ready_epub_session,
             epub_session::commit_epub_session,
