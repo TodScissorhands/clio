@@ -52,7 +52,7 @@ Stable orientation: [PROJECT.md](PROJECT.md). Planning detail: [docs/ROADMAP.md]
 **Parallel workstreams**
 
 - **Motion lab** (`experimental/motion`) runs in parallel with both phases.
-- **Workspace** (`feature/document-workspace`) build starts after items 6, 8 and 9; until then it is design on paper.
+- **Workspace** (`feature/document-workspace` holds the decision record). W0 is approach C, PDF tabs in the shell window, with EPUBs in their own windows. W0-1 adds the pure tab rules (`src/workspace/tabs.ts`: open, switch, close, reopen, one tab per path, the last three used tabs awake, busy tabs never sleep) and the [Document tabs](docs/DESIGN.md#document-tabs-workspace-w0) design section; nothing uses them yet. Next: W0-2 wires tabs into the app with the keys; W0-3 margin dots, title whisper and the Index Tabs list; W0-4 the Ctrl+Tab name switcher; a picture of a sleeping tab's last view while it reopens is a separate, optional speed change. There is no tab bar.
 
 ## Where to look next
 

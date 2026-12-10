@@ -51,6 +51,24 @@ Use Open/Close document, Search document, Next/Previous search match, Document t
 
 Letter case identifies a shortcut, not modifier intent: reverse chapter/search navigation requires `shiftKey` (`Shift+N`), as does PDF page navigation via Shift+J/K. Caps Lock alone retains unshifted n/j/k behavior; intentional Shift shortcuts still work with Caps Lock enabled. Ctrl+PageDown/PageUp remain unconditional PDF page commands.
 
+## Document tabs (Workspace W0)
+
+PDFs open as tabs inside the shell window; EPUBs keep their own window and never close or replace a PDF tab. One tab per canonical path: opening a file that is already open switches to its tab. Tabs are not restored after a restart.
+
+Ctrl+Tab and Ctrl+Shift+Tab move to the next and previous tab, wrapping; Ctrl+1 to Ctrl+8 pick a tab and Ctrl+9 the last one. Ctrl+W closes the active tab and activates its right neighbour, or its left one when it was last; closing the last tab leaves the empty reader. Ctrl+Shift+T reopens the most recently closed tab at its saved place (up to 10, in memory). Ctrl+PageUp/PageDown keep their PDF page meanings. All tab keys go through `reader/interactions.ts`.
+
+The active tab and the most recently used tabs, three in all, stay awake (their reader stays mounted). Older tabs sleep: they keep a `ReaderSnapshot` and reopen from it at the same page, zoom, spread, continuous scrolling and search query. A tab with an unfinished highlight draft or a running search never sleeps. Switching away from a tab records its snapshot. The open Index, text selection and exact scroll offset are not carried into a sleeping tab.
+
+The Index lists tabs and offers Close tab and Reopen closed tab. Switching tabs closes the Index and moves focus to the new tab's reader target; focus never returns to a retired reader.
+
+Ctrl+O opens a document in the active tab, replacing it (the replaced document joins the recently closed list); Ctrl+T opens a document in a new tab. **Tab principle:** tabs take as little space as possible, are efficient and discreet, and keep switching and reading smooth. Every tab interface choice is checked against it. There is no permanent tab bar. Tabs appear in three quiet ways; all are absent with a single tab:
+
+- **Switcher.** Holding Ctrl and pressing Tab shows a thin, faint row of document names along the bottom edge, above the status bar, in tab order. Long names are shortened in the middle. Nothing covers the middle of the page and nothing dims. Each Tab (Shift+Tab backwards) moves a soft highlight along the row; releasing Ctrl switches to the highlighted tab and the row fades out. Escape while Ctrl is held cancels. A quick Ctrl+Tab press and release switches to the next tab without visibly lingering.
+- **Title whisper.** After any switch, the tab's document name fades in at the top for about one second, then fades out. It never takes focus and is announced once to assistive technology.
+- **Margin dots.** A small column of dots in a page-free corner, one per tab in tab order. They are controls, not decoration: the active tab's dot is brighter, a sleeping tab's dot is hollow and an awake one filled; hovering shows the document name as text; clicking switches to that tab; middle-click closes it. Each dot is a button with an accessible name (document name, position, awake or asleep).
+
+The tab interface shows no page previews or thumbnails anywhere. For smooth switching only, a sleeping tab that wakes may show its last view as a still picture until its pages redraw; this is not a tab control. These fades are the only transition animation in the reader, an explicit exception to "no transition animation"; they stay short and respect reduced-motion settings (shown and hidden at once). The Index remains the full keyboard and assistive-technology route to every tab.
+
 ## EPUB reading preferences
 
 Replace the long all-options list with six small choosers, ordered Text size, Font, Line spacing, Alignment, Margins, Reading column, followed by Reset typography and layout to Publisher. Each entry summarizes its effective value; its choices include the existing Publisher/preset values only. Text size retains Smaller/Larger, its current percentage or Publisher, and existing limits. Back from a field returns to Reading preferences; Back there returns to commands. Root queries still reach qualified leaf choices directly.
