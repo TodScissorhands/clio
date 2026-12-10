@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { DEFAULT_RECOLOR_SETTINGS } from "../src/pdf/recolor";
 import type { PdfRecolorSettings } from "../src/pdf/recolor";
 import {
-  currentRecolorSettings, initGlobalSettings, persistRecolorSettings, resetGlobalSettingsForTests,
+  currentRecolorSettings, initGlobalSettings, persistRecolorSettings, resetGlobalSettingsForTests, settledSettingsSavesForTests,
 } from "../src/settings/globalSettings";
 
 const EPUB_KEY = "clio:epub-reading-preferences";
@@ -56,7 +56,8 @@ describe("global settings in the app", () => {
     });
     await Promise.all([initGlobalSettings(backend), initGlobalSettings(backend)]);
     expect(calls.map(call => call.command)).toEqual(["migrate_local_settings", "load_settings"]);
-    expect(calls[0]!.args!.entries).toEqual({ [EPUB_KEY]: '{"version":1,"theme":"sepia"}', [PDF_KEY]: '{"recolor":false}' });
+    // The EPUB reader still writes its key until 10C, so only PDF recolor is offered now.
+    expect(calls[0]!.args!.entries).toEqual({ [PDF_KEY]: '{"recolor":false}' });
     expect(typeof calls[0]!.args!.origin).toBe("string");
     expect(currentRecolorSettings()).toEqual(stored);
     expect(local.data.get(PDF_KEY)).toBe('{"recolor":false}');
@@ -102,6 +103,36 @@ describe("global settings in the app", () => {
     expect(currentRecolorSettings()).toEqual(unsaved);
     expect(local.data.get(PDF_KEY)).toBe('{"recolor":false}');
   });
+});
+
+test("quick changes send one save at a time and leave the newest value last", async () => {
+  const sent: PdfRecolorSettings[] = [];
+  const releases: (() => void)[] = [];
+  let inFlight = 0, most = 0;
+  const backend = async (command: string, args?: Record<string, unknown>) => {
+    if (command === "migrate_local_settings") return { imported: [] };
+    if (command === "load_settings") return { revision: 0, pdfRecolor: DEFAULT_RECOLOR_SETTINGS };
+    inFlight++; most = Math.max(most, inFlight);
+    sent.push(args!.value as PdfRecolorSettings);
+    // A save that would finish after a later one if they overlapped.
+    await new Promise<void>(resolve => releases.push(resolve));
+    inFlight--;
+    return { revision: sent.length, value: args!.value };
+  };
+  await initGlobalSettings(backend);
+  const first = { ...DEFAULT_RECOLOR_SETTINGS, recolor: true };
+  const second = { ...first, recolorKeephue: true };
+  const third = { ...second, recolorReverseVideo: true };
+  persistRecolorSettings(first);
+  persistRecolorSettings(second);
+  persistRecolorSettings(third);
+  expect(currentRecolorSettings()).toEqual(third);
+  const settled = settledSettingsSavesForTests();
+  // Release in reverse order of arrival: with one in flight it cannot matter.
+  while (releases.length || sent.length < 2) { await Promise.resolve(); releases.pop()?.(); }
+  await settled;
+  expect(most).toBe(1);
+  expect(sent).toEqual([first, third]);
 });
 
 describe("global settings outside the app", () => {
