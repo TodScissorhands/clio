@@ -4,6 +4,7 @@ mod epub_session;
 mod bookmarks;
 mod pdf_bookmarks;
 mod settings;
+mod data_migration;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
@@ -393,9 +394,23 @@ async fn save_epub_reading_position(
     .await
 }
 
+// The shell window is declared with `"create": false` so it is built only
+// after the data folder is migrated: no webview may touch the folder first.
+fn create_shell_window<R: tauri::Runtime>(app: &tauri::App<R>) -> tauri::Result<()> {
+    let config = app.config().app.windows.iter().find(|window| window.label == caller::SHELL)
+        .expect("tauri.conf.json declares the shell window").clone();
+    tauri::WebviewWindowBuilder::from_config(app, &config)?.build()?;
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .setup(|app| {
+            data_migration::run(app);
+            create_shell_window(app)?;
+            Ok(())
+        })
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(Arc::new(Mutex::new(())))
