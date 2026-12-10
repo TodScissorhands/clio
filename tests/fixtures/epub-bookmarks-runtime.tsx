@@ -14,7 +14,8 @@ let records:any[]=[],undo:any[]=[],position:any=null,failDelete=false;
 const callbacks=new Map<number,(value:unknown)=>void>();let nextCallback=1;
 w.__TAURI_INTERNALS__={transformCallback:(callback:(value:unknown)=>void)=>{const id=nextCallback++;callbacks.set(id,callback);return id},unregisterCallback:(id:number)=>callbacks.delete(id),invoke:async(cmd:string,args:any)=>{
  if(cmd==="ready_epub_session"){const id=args.lifecycle?.id;if(typeof id==="number")queueMicrotask(()=>callbacks.get(id)?.({message:"committed",index:0}));return}
- if(cmd==="load_epub_session_position")return position;
+ // The reply carries the saved position and any snapshot the shell handed over.
+ if(cmd==="load_epub_session_position")return {position,snapshot:null};
  if(cmd==="save_epub_session_position"){position={cfi:args.cfi,cfiModel:"foliate-html-v1"};return}
  if(cmd!=="epub_bookmarks")return;
  let changed=false;

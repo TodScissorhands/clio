@@ -4,7 +4,8 @@ import { open as openNativeDialog } from "@tauri-apps/plugin-dialog";
 export type ReaderFileSource =
   // A snapshot handed over with a PDF; PdfReader validates it (untrusted).
   | { kind: "pdf"; name: string; bytes: Uint8Array; path: string | null; snapshot?: unknown }
-  | { kind: "epub"; name: string; bytes: Uint8Array | null; path: string | null };
+  // A snapshot handed over with an EPUB; Rust and the reader validate it (untrusted).
+  | { kind: "epub"; name: string; bytes: Uint8Array | null; path: string | null; snapshot?: unknown };
 
 export function isTauriRuntime(): boolean {
   return isTauri();
