@@ -1,0 +1,387 @@
+//! Global reader settings, owned by Rust (roadmap item 10, PR 10A).
+//!
+//! One versioned `settings.json` in the app data folder holds every global
+//! setting. Each section is validated on its own: a bad field falls back to
+//! its default, unknown fields are dropped, and a bad section never spoils
+//! another. The rules mirror `src/epub/preferences.ts` and `src/pdf/recolor.ts`.
+//! Rust stores *requested* settings; readers still derive applied and
+//! effective values themselves.
+//!
+//! A file with an unsupported `version` is never rewritten: loads fall back to
+//! defaults with a warning and saves are refused. A malformed file is copied
+//! aside (quarantined) before the first save replaces it.
+use serde_json::{json, Map, Value};
+use std::{fs, io::Write, path::{Path, PathBuf}, sync::{Arc, Mutex}};
+use tauri::{AppHandle, Manager, State, WebviewWindow};
+
+const VERSION: u64 = 1;
+const FILE_NAME: &str = "settings.json";
+pub(crate) const SECTIONS: [&str; 2] = ["epub", "pdfRecolor"];
+
+/// Serializes every read-modify-write of `settings.json`.
+#[derive(Clone, Default)]
+pub struct SettingsLock(pub Arc<Mutex<()>>);
+
+const THEMES: [&str; 8] = ["original", "light", "dark", "sepia", "zathura-dark", "gruvbox-dark", "solarized-dark", "rose-pine-dawn"];
+const PRESETS: [&str; 9] = ["original", "light", "dark", "zathura-dark", "gruvbox-dark", "solarized-dark", "rose-pine-dawn", "sepia-warm", "custom"];
+
+fn default_epub() -> Value {
+    json!({"version":1,"theme":"original","fontFamily":"publisher","fontScale":null,"lineHeight":null,
+        "alignment":"publisher","margins":"publisher","columnWidth":"publisher"})
+}
+
+fn default_pdf_recolor() -> Value {
+    json!({"recolor":false,"recolorLightcolor":"#14161B","recolorDarkcolor":"#DCD7BA","recolorKeephue":false,
+        "recolorReverseVideo":false,"recolorAdjustLightness":false,"activePreset":"zathura-dark"})
+}
+
+pub(crate) fn default_section(section: &str) -> Option<Value> {
+    match section { "epub" => Some(default_epub()), "pdfRecolor" => Some(default_pdf_recolor()), _ => None }
+}
+
+fn choice(value: Option<&Value>, choices: &[&str], fallback: &Value) -> Value {
+    match value.and_then(Value::as_str) { Some(s) if choices.contains(&s) => json!(s), _ => fallback.clone() }
+}
+
+fn boolean(value: Option<&Value>, fallback: &Value) -> Value {
+    value.filter(|v| v.is_boolean()).cloned().unwrap_or_else(|| fallback.clone())
+}
+
+/// Mirrors `normalizeEpubPreferences`: anything but `version: 1` is defaults.
+pub(crate) fn normalize_epub(input: &Value) -> Value {
+    let defaults = default_epub();
+    let Some(value) = input.as_object() else { return defaults };
+    if value.get("version").and_then(Value::as_u64) != Some(1) || !value.get("version").is_some_and(Value::is_u64) { return defaults; }
+    let font_scale = value.get("fontScale").and_then(Value::as_f64)
+        .filter(|s| s.is_finite() && (80.0..=200.0).contains(s) && s.fract() == 0.0 && *s as u64 % 10 == 0)
+        .map(|s| json!(s as u64)).unwrap_or(Value::Null);
+    let line_height = value.get("lineHeight").and_then(Value::as_f64)
+        .filter(|h| [1.35, 1.6, 1.85].contains(h)).map(|h| json!(h)).unwrap_or(Value::Null);
+    json!({
+        "version": 1,
+        "theme": choice(value.get("theme"), &THEMES, &defaults["theme"]),
+        "fontFamily": choice(value.get("fontFamily"), &["publisher", "serif", "sans"], &defaults["fontFamily"]),
+        "fontScale": font_scale,
+        "lineHeight": line_height,
+        "alignment": choice(value.get("alignment"), &["publisher", "start", "justify"], &defaults["alignment"]),
+        "margins": choice(value.get("margins"), &["publisher", "compact", "comfortable", "generous"], &defaults["margins"]),
+        "columnWidth": choice(value.get("columnWidth"), &["publisher", "narrow", "comfortable", "wide"], &defaults["columnWidth"]),
+    })
+}
+
+/// Mirrors `isValidHexColor` plus `normalizeHexColor`: `#abc` becomes `#AABBCC`.
+fn hex_color(value: Option<&Value>, fallback: &Value) -> Value {
+    let Some(raw) = value.and_then(Value::as_str) else { return fallback.clone() };
+    let clean = raw.trim();
+    let clean = clean.strip_prefix('#').unwrap_or(clean);
+    if !clean.chars().all(|c| c.is_ascii_hexdigit()) { return fallback.clone(); }
+    match clean.len() {
+        3 => json!(format!("#{}", clean.chars().flat_map(|c| [c, c]).collect::<String>().to_ascii_uppercase())),
+        6 => json!(format!("#{}", clean.to_ascii_uppercase())),
+        _ => fallback.clone(),
+    }
+}
+
+/// Mirrors `loadRecolorSettings`: each field falls back on its own.
+pub(crate) fn normalize_pdf_recolor(input: &Value) -> Value {
+    let defaults = default_pdf_recolor();
+    let Some(value) = input.as_object() else { return defaults };
+    json!({
+        "recolor": boolean(value.get("recolor"), &defaults["recolor"]),
+        "recolorLightcolor": hex_color(value.get("recolorLightcolor"), &defaults["recolorLightcolor"]),
+        "recolorDarkcolor": hex_color(value.get("recolorDarkcolor"), &defaults["recolorDarkcolor"]),
+        "recolorKeephue": boolean(value.get("recolorKeephue"), &defaults["recolorKeephue"]),
+        "recolorReverseVideo": boolean(value.get("recolorReverseVideo"), &defaults["recolorReverseVideo"]),
+        "recolorAdjustLightness": boolean(value.get("recolorAdjustLightness"), &defaults["recolorAdjustLightness"]),
+        "activePreset": choice(value.get("activePreset"), &PRESETS, &defaults["activePreset"]),
+    })
+}
+
+pub(crate) fn normalize_section(section: &str, value: &Value) -> Result<Value, String> {
+    match section {
+        "epub" => Ok(normalize_epub(value)),
+        "pdfRecolor" => Ok(normalize_pdf_recolor(value)),
+        _ => Err(format!("Unknown settings section: {section}")),
+    }
+}
+
+/// What is on disk, as far as a writer is concerned.
+enum Stored {
+    /// No file yet.
+    Missing,
+    /// A supported store, as stored.
+    Valid(Map<String, Value>),
+    /// Not JSON, or not an object: quarantined before the next write.
+    Malformed(Vec<u8>),
+    /// A version this build does not understand: never rewritten.
+    Unsupported,
+}
+
+fn read_stored(path: &Path) -> Result<Stored, String> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Stored::Missing),
+        Err(e) => return Err(format!("Settings unavailable: {e}")),
+    };
+    let Ok(Value::Object(root)) = serde_json::from_slice::<Value>(&bytes) else { return Ok(Stored::Malformed(bytes)) };
+    if root.get("version").and_then(Value::as_u64) != Some(VERSION) || !root.get("version").is_some_and(Value::is_u64) {
+        return Ok(Stored::Unsupported);
+    }
+    Ok(Stored::Valid(root))
+}
+
+fn revision(root: &Map<String, Value>) -> u64 { root.get("revision").and_then(Value::as_u64).unwrap_or(0) }
+
+/// Every section normalized, defaults filling the gaps, plus the revision.
+/// Never fails on content: an unreadable store loads as defaults with a warning.
+pub(crate) fn load(path: &Path) -> Result<Value, String> {
+    let (root, warning) = match read_stored(path)? {
+        Stored::Missing => (Map::new(), None),
+        Stored::Valid(root) => (root, None),
+        Stored::Malformed(_) => (Map::new(), Some("Settings file is malformed; using defaults until the next save")),
+        Stored::Unsupported => (Map::new(), Some("Settings file is from a newer version; using defaults and leaving it untouched")),
+    };
+    let sections = &root;
+    let mut result = Map::new();
+    result.insert("revision".into(), json!(revision(&root)));
+    for name in SECTIONS {
+        let value = match sections.get(name) { Some(value) => normalize_section(name, value)?, None => default_section(name).unwrap() };
+        result.insert(name.into(), value);
+    }
+    if let Some(warning) = warning { result.insert("warning".into(), json!(warning)); }
+    Ok(Value::Object(result))
+}
+
+fn quarantine(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let directory = path.parent().ok_or("Invalid settings path")?;
+    let timestamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e| e.to_string())?.as_millis();
+    let (copy, mut file) = super::create_position_sibling(path, &format!("corrupt.{timestamp}"),
+        super::PositionWriteStage::QuarantineCandidate, &mut |_, _| Ok(()))?;
+    let result = file.write_all(bytes).and_then(|()| file.sync_all()).map_err(|e| e.to_string())
+        .and_then(|()| super::sync_position_directory(directory));
+    drop(file);
+    if let Err(error) = result { let _ = fs::remove_file(&copy); return Err(error); }
+    eprintln!("Quarantined malformed settings; original preserved at {}", copy.display());
+    Ok(())
+}
+
+fn write(path: &Path, value: &Value) -> Result<(), String> {
+    let directory = path.parent().ok_or("Invalid settings path")?;
+    fs::create_dir_all(directory).map_err(|e| e.to_string())?;
+    let bytes = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
+    let (temporary, mut file) = super::create_position_sibling(path, "tmp",
+        super::PositionWriteStage::TemporaryCandidate, &mut |_, _| Ok(()))?;
+    let result = file.write_all(&bytes).and_then(|()| file.sync_all()).map_err(|e| e.to_string());
+    drop(file);
+    if let Err(error) = result.and_then(|()| super::replace_position_file(&temporary, path)) {
+        let _ = fs::remove_file(&temporary);
+        return Err(error);
+    }
+    super::sync_position_directory(directory)
+}
+
+/// Validates and stores one section; returns it normalized with the new revision.
+/// Last write wins. Other sections, and unknown top-level keys, are kept as stored.
+pub(crate) fn save(path: &Path, section: &str, value: &Value) -> Result<Value, String> {
+    let normalized = normalize_section(section, value)?;
+    let mut root = match read_stored(path)? {
+        Stored::Unsupported => return Err("Settings file is from a newer version; not overwritten".into()),
+        Stored::Malformed(original) => { quarantine(path, &original)?; Map::new() }
+        Stored::Valid(root) => root,
+        Stored::Missing => Map::new(),
+    };
+    let revision = revision(&root) + 1;
+    root.insert("version".into(), json!(VERSION));
+    root.insert("revision".into(), json!(revision));
+    root.insert(section.into(), normalized.clone());
+    write(path, &Value::Object(root))?;
+    Ok(json!({"revision": revision, "value": normalized}))
+}
+
+fn with_lock<T>(lock: &Mutex<()>, work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    work()
+}
+
+fn settings_file(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(app.path().app_data_dir().map_err(|e| e.to_string())?.join(FILE_NAME))
+}
+
+// Shell-only. Until roadmap item 9A lands, the calling webview's label is the
+// window label; 9A replaces these checks with `caller::require_shell`.
+fn require_shell(caller: &str, action: &str) -> Result<(), String> {
+    if caller == "main" { Ok(()) } else { Err(format!("Only the shell may {action}")) }
+}
+
+#[tauri::command]
+pub async fn load_settings(app: AppHandle, window: WebviewWindow, lock: State<'_, SettingsLock>) -> Result<Value, String> {
+    require_shell(window.label(), "load settings")?;
+    let lock = lock.inner().clone();
+    super::blocking_io(move || with_lock(&lock.0, || load(&settings_file(&app)?))).await
+}
+
+#[tauri::command]
+pub async fn save_settings(app: AppHandle, window: WebviewWindow, lock: State<'_, SettingsLock>, section: String, value: Value) -> Result<Value, String> {
+    require_shell(window.label(), "save settings")?;
+    let lock = lock.inner().clone();
+    super::blocking_io(move || with_lock(&lock.0, || save(&settings_file(&app)?, &section, &value))).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    fn temp_store() -> PathBuf {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!("clio-settings-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir.join(FILE_NAME)
+    }
+
+    fn siblings(path: &Path, marker: &str) -> Vec<PathBuf> {
+        fs::read_dir(path.parent().unwrap()).unwrap().map(|e| e.unwrap().path())
+            .filter(|p| p.file_name().unwrap().to_string_lossy().contains(marker)).collect()
+    }
+
+    #[test]
+    fn missing_store_loads_defaults() {
+        let path = temp_store();
+        let loaded = load(&path).unwrap();
+        assert_eq!(loaded["revision"], 0);
+        assert_eq!(loaded["epub"], default_epub());
+        assert_eq!(loaded["pdfRecolor"], default_pdf_recolor());
+        assert!(loaded.get("warning").is_none());
+        assert!(!path.exists(), "loading never creates the file");
+    }
+
+    #[test]
+    fn saved_sections_round_trip_and_keep_each_other() {
+        let path = temp_store();
+        let epub = json!({"version":1,"theme":"sepia","fontFamily":"serif","fontScale":140,"lineHeight":1.85,"alignment":"justify","margins":"generous","columnWidth":"narrow"});
+        assert_eq!(save(&path, "epub", &epub).unwrap(), json!({"revision":1,"value":epub}));
+        let pdf = json!({"recolor":true,"recolorLightcolor":"#abc","recolorDarkcolor":"112233","recolorKeephue":true,
+            "recolorReverseVideo":false,"recolorAdjustLightness":true,"activePreset":"custom"});
+        let saved = save(&path, "pdfRecolor", &pdf).unwrap();
+        assert_eq!(saved["revision"], 2);
+        assert_eq!(saved["value"]["recolorLightcolor"], "#AABBCC");
+        assert_eq!(saved["value"]["recolorDarkcolor"], "#112233");
+        let loaded = load(&path).unwrap();
+        assert_eq!(loaded["revision"], 2);
+        assert_eq!(loaded["epub"], epub, "a later save of another section keeps this one");
+        assert_eq!(loaded["pdfRecolor"], saved["value"]);
+    }
+
+    #[test]
+    fn epub_fields_fall_back_one_by_one() {
+        let value = normalize_epub(&json!({"version":1,"theme":"neon","fontFamily":"sans","fontScale":145,"lineHeight":1.5,
+            "alignment":"start","margins":42,"columnWidth":"wide","extra":true}));
+        assert_eq!(value, json!({"version":1,"theme":"original","fontFamily":"sans","fontScale":null,"lineHeight":null,
+            "alignment":"start","margins":"publisher","columnWidth":"wide"}));
+        for scale in [json!(70), json!(210), json!(120.5), json!("120"), json!(-0.0)] {
+            assert_eq!(normalize_epub(&json!({"version":1,"fontScale":scale}))["fontScale"], Value::Null, "{scale}");
+        }
+        assert_eq!(normalize_epub(&json!({"version":1,"fontScale":120.0}))["fontScale"], json!(120));
+        for input in [json!({"version":2,"theme":"dark"}), json!({"theme":"dark"}), json!({"version":"1","theme":"dark"}), json!([1]), json!(null)] {
+            assert_eq!(normalize_epub(&input), default_epub(), "{input}");
+        }
+    }
+
+    #[test]
+    fn pdf_recolor_fields_fall_back_one_by_one() {
+        let value = normalize_pdf_recolor(&json!({"recolor":"yes","recolorLightcolor":"#12345","recolorDarkcolor":" #fff ",
+            "recolorKeephue":true,"activePreset":"neon","unknown":1}));
+        let mut expected = default_pdf_recolor();
+        expected["recolorDarkcolor"] = json!("#FFFFFF");
+        expected["recolorKeephue"] = json!(true);
+        assert_eq!(value, expected);
+        assert_eq!(normalize_pdf_recolor(&json!("nope")), default_pdf_recolor());
+        assert_eq!(normalize_pdf_recolor(&json!({"recolorLightcolor":"#ggg"}))["recolorLightcolor"], "#14161B");
+    }
+
+    #[test]
+    fn a_bad_section_on_disk_does_not_spoil_another() {
+        let path = temp_store();
+        fs::write(&path, br#"{"version":1,"revision":4,"epub":"broken","pdfRecolor":{"recolor":true}}"#).unwrap();
+        let loaded = load(&path).unwrap();
+        assert_eq!(loaded["revision"], 4);
+        assert_eq!(loaded["epub"], default_epub());
+        assert_eq!(loaded["pdfRecolor"]["recolor"], true);
+    }
+
+    #[test]
+    fn unknown_sections_are_refused_and_unknown_top_level_keys_kept() {
+        let path = temp_store();
+        assert!(save(&path, "window", &json!({})).is_err());
+        assert!(!path.exists());
+        fs::write(&path, br#"{"version":1,"revision":1,"migration":{"kept":true}}"#).unwrap();
+        save(&path, "epub", &default_epub()).unwrap();
+        let root: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(root["migration"], json!({"kept":true}));
+        assert_eq!(root["revision"], 2);
+    }
+
+    #[test]
+    fn a_newer_version_is_never_rewritten() {
+        let path = temp_store();
+        let original = br#"{"version":2,"epub":{"theme":"dark"}}"#;
+        fs::write(&path, original).unwrap();
+        let loaded = load(&path).unwrap();
+        assert_eq!(loaded["epub"], default_epub());
+        assert!(loaded["warning"].as_str().unwrap().contains("newer version"));
+        assert!(save(&path, "epub", &default_epub()).is_err());
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert!(siblings(&path, ".tmp.").is_empty());
+    }
+
+    #[test]
+    fn a_malformed_store_is_quarantined_before_the_next_save() {
+        let path = temp_store();
+        fs::write(&path, b"{broken").unwrap();
+        let loaded = load(&path).unwrap();
+        assert!(loaded["warning"].as_str().unwrap().contains("malformed"));
+        assert_eq!(fs::read(&path).unwrap(), b"{broken", "loading does not touch it");
+        save(&path, "epub", &default_epub()).unwrap();
+        let copies = siblings(&path, ".corrupt.");
+        assert_eq!(copies.len(), 1);
+        assert_eq!(fs::read(&copies[0]).unwrap(), b"{broken");
+        assert_eq!(load(&path).unwrap()["revision"], 1);
+    }
+
+    #[test]
+    fn an_unwritable_store_reports_and_keeps_the_original() {
+        let path = temp_store();
+        save(&path, "epub", &default_epub()).unwrap();
+        let before = fs::read(&path).unwrap();
+        let blocked = path.parent().unwrap().join("blocked");
+        fs::create_dir(&blocked).unwrap();
+        assert!(save(&blocked, "epub", &default_epub()).is_err(), "a directory where the file should be");
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert!(siblings(&path, ".tmp.").is_empty());
+    }
+
+    #[test]
+    fn concurrent_saves_all_land() {
+        let path = temp_store();
+        let lock = SettingsLock::default();
+        let workers: Vec<_> = (0..8).map(|i| {
+            let (path, lock) = (path.clone(), lock.clone());
+            std::thread::spawn(move || {
+                let section = if i % 2 == 0 { "epub" } else { "pdfRecolor" };
+                with_lock(&lock.0, || save(&path, section, &default_section(section).unwrap())).unwrap();
+            })
+        }).collect();
+        for worker in workers { worker.join().unwrap(); }
+        assert_eq!(load(&path).unwrap()["revision"], 8);
+        assert!(siblings(&path, ".tmp.").is_empty());
+    }
+
+    #[test]
+    fn only_the_shell_may_call_the_commands() {
+        assert!(require_shell("main", "load settings").is_ok());
+        for caller in ["epub-1", "", "Main", "main-2", "workspace"] {
+            assert!(require_shell(caller, "load settings").is_err(), "{caller:?}");
+        }
+    }
+}
