@@ -9,7 +9,7 @@ fn main() {
             "request_epub_open",
             "begin_epub_acquisition", "epub_bookmarks", "epub_highlights", "pdf_highlights",
             "activate_pdf_bookmarks", "retire_pdf_bookmarks", "pdf_bookmarks",
-            "load_settings", "save_settings",
+            "load_settings", "save_settings", "migrate_local_settings",
         ]),
     )).expect("build native command permissions");
 }

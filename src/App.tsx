@@ -13,6 +13,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { closeWithin, createReaderSession } from "./reader/session";
 import type { ReaderSession } from "./reader/session";
+import { initGlobalSettings } from "./settings/globalSettings";
 
 type EpubSource = Extract<ReaderFileSource, { kind: "epub" }>;
 /**
@@ -29,6 +30,15 @@ type PendingPdfOwnership = {
 function App() {
   const [nightMode, setNightMode] = useState(() => window.matchMedia("(prefers-color-scheme: dark)").matches);
   const [activeEpub, setActiveEpub] = useState<ActiveEpub | null>(null);
+  // In the app, readers mount only after the Rust settings store has loaded,
+  // so the PDF reader never paints default recoloring first.
+  const [settingsReady, setSettingsReady] = useState(() => !isTauriRuntime());
+  useEffect(() => {
+    if (settingsReady) return;
+    let live = true;
+    void initGlobalSettings().then(() => { if (live) setSettingsReady(true); });
+    return () => { live = false; };
+  }, [settingsReady]);
   const [pendingPdfSource, setPendingPdfSource] = useState<PdfReaderOpenRequest | null>(null);
   const [documentName, setDocumentName] = useState<string | null>(null);
   const [openError, setOpenError] = useState("");
@@ -314,7 +324,7 @@ function App() {
             setActiveEpub(null);
             closeCommittedDocument();
           }} onOpenDocument={openDocument} nightMode={nightMode} onToggleNightMode={toggleNightMode} />
-        : <PdfReader
+        : settingsReady && <PdfReader
             key={activeEpub?.nativeId ?? "pdf"}
             nightMode={nightMode}
             onToggleNightMode={toggleNightMode}

@@ -796,7 +796,15 @@ export function loadRecolorSettings(): PdfRecolorSettings {
   try {
     const raw = window.localStorage?.getItem(STORAGE_KEY);
     if (!raw) return { ...DEFAULT_RECOLOR_SETTINGS };
-    const parsed: unknown = JSON.parse(raw);
+    return normalizeRecolorSettings(JSON.parse(raw));
+  } catch {
+    return { ...DEFAULT_RECOLOR_SETTINGS };
+  }
+}
+
+/** Each field falls back on its own; the Rust store applies the same rules. */
+export function normalizeRecolorSettings(parsed: unknown): PdfRecolorSettings {
+  try {
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
       return { ...DEFAULT_RECOLOR_SETTINGS };
     }
