@@ -211,22 +211,16 @@ fn settings_file(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(app.path().app_data_dir().map_err(|e| e.to_string())?.join(FILE_NAME))
 }
 
-// Shell-only. Until roadmap item 9A lands, the calling webview's label is the
-// window label; 9A replaces these checks with `caller::require_shell`.
-fn require_shell(caller: &str, action: &str) -> Result<(), String> {
-    if caller == "main" { Ok(()) } else { Err(format!("Only the shell may {action}")) }
-}
-
 #[tauri::command]
 pub async fn load_settings(app: AppHandle, window: WebviewWindow, lock: State<'_, SettingsLock>) -> Result<Value, String> {
-    require_shell(window.label(), "load settings")?;
+    super::caller::require_shell(super::caller::webview_label(&window), "load settings")?;
     let lock = lock.inner().clone();
     super::blocking_io(move || with_lock(&lock.0, || load(&settings_file(&app)?))).await
 }
 
 #[tauri::command]
 pub async fn save_settings(app: AppHandle, window: WebviewWindow, lock: State<'_, SettingsLock>, section: String, value: Value) -> Result<Value, String> {
-    require_shell(window.label(), "save settings")?;
+    super::caller::require_shell(super::caller::webview_label(&window), "save settings")?;
     let lock = lock.inner().clone();
     super::blocking_io(move || with_lock(&lock.0, || save(&settings_file(&app)?, &section, &value))).await
 }
@@ -402,9 +396,11 @@ mod tests {
 
     #[test]
     fn only_the_shell_may_call_the_commands() {
+        use crate::caller::require_shell;
         assert!(require_shell("main", "load settings").is_ok());
         for caller in ["epub-1", "", "Main", "main-2", "workspace"] {
             assert!(require_shell(caller, "load settings").is_err(), "{caller:?}");
         }
+        // caller.rs pins the exact capability lists: settings are in the shell's only.
     }
 }
