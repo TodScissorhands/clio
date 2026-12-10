@@ -10,10 +10,10 @@ import { isTauriRuntime } from "../platform/tauriReaderFiles";
 import { DEFAULT_RECOLOR_SETTINGS, loadRecolorSettings, normalizeRecolorSettings, saveRecolorSettings } from "../pdf/recolor";
 import type { PdfRecolorSettings } from "../pdf/recolor";
 
-// Only keys whose last writer has moved to Rust. The EPUB reader still writes
-// `clio:epub-reading-preferences` until 10C, which adds it here; Rust records
-// each key per origin, so adding it later still imports it once.
-export const LOCAL_SETTINGS_KEYS = ["clio:pdf-recolor-settings"] as const;
+// Only keys whose last writer has moved to Rust. Rust records each key per
+// origin, so the EPUB key (added in 10C, once session readers stopped writing
+// it) is still imported once.
+export const LOCAL_SETTINGS_KEYS = ["clio:pdf-recolor-settings", "clio:epub-reading-preferences"] as const;
 
 export type SettingsBackend = (command: string, args?: Record<string, unknown>) => Promise<unknown>;
 
@@ -82,13 +82,16 @@ export function persistRecolorSettings(settings: PdfRecolorSettings): void {
   saving = (async () => {
     // Rust serves each command on its own thread, so overlapping saves could
     // land out of order. Sending one at a time keeps the newest on disk.
-    while (pendingRecolor) {
+    for (;;) {
       const value = pendingRecolor;
+      // Cleared in the same turn as the last check, so a value queued after it
+      // always starts a new drain.
+      if (!value) { saving = null; return; }
       pendingRecolor = null;
       await run("save_settings", { section: "pdfRecolor", value })
         .catch((error: unknown) => console.warn("PDF recolor settings were not saved; kept for this session", error));
     }
-  })().finally(() => { saving = null; });
+  })();
 }
 
 /** Tests only: settles once every queued save has been sent. */

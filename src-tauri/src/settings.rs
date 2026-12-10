@@ -255,12 +255,12 @@ pub(crate) fn save(path: &Path, section: &str, value: &Value) -> Result<Value, S
     Ok(json!({"revision": revision, "value": normalized}))
 }
 
-fn with_lock<T>(lock: &Mutex<()>, work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+pub(crate) fn with_lock<T>(lock: &Mutex<()>, work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     work()
 }
 
-fn settings_file(app: &AppHandle) -> Result<PathBuf, String> {
+pub(crate) fn settings_file(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(app.path().app_data_dir().map_err(|e| e.to_string())?.join(FILE_NAME))
 }
 

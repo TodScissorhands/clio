@@ -285,12 +285,21 @@ pub fn read_epub_session(window: WebviewWindow, sessions: State<'_, Sessions>, s
 /// The reader's opening state: its saved position and any snapshot the shell
 /// handed over with the session.
 #[derive(serde::Serialize)]
-pub struct EpubSessionOpening { position: Option<super::EpubReadingPosition>, snapshot: Option<serde_json::Value> }
+pub struct EpubSessionOpening { position: Option<super::EpubReadingPosition>, snapshot: Option<serde_json::Value>, preferences: serde_json::Value }
+
+/// The global EPUB preferences for a reader's opening. They never block it: an
+/// unavailable store opens with defaults (the store reports why to the shell).
+fn opening_preferences(path: &std::path::Path, lock: &Mutex<()>) -> serde_json::Value {
+    super::settings::with_lock(lock, || super::settings::load(path))
+        .map(|settings| settings["epub"].clone())
+        .unwrap_or_else(|_| super::settings::default_section("epub").unwrap())
+}
 
 #[tauri::command]
-pub async fn load_epub_session_position(app: AppHandle, window: WebviewWindow, sessions: State<'_, Sessions>, lock: State<'_, Arc<Mutex<()>>>, session_id: String) -> Result<EpubSessionOpening, String> {
+pub async fn load_epub_session_position(app: AppHandle, window: WebviewWindow, sessions: State<'_, Sessions>, lock: State<'_, Arc<Mutex<()>>>, settings_lock: State<'_, super::settings::SettingsLock>, session_id: String) -> Result<EpubSessionOpening, String> {
     let state = Arc::clone(&sessions.0);
     let lock = Arc::clone(lock.inner());
+    let settings_lock = settings_lock.inner().clone();
     let caller = super::caller::webview_label(&window).to_owned();
     super::blocking_io(move || {
         let sessions = Sessions(state);
@@ -301,8 +310,25 @@ pub async fn load_epub_session_position(app: AppHandle, window: WebviewWindow, s
             let mut positions = super::read_positions(&super::positions_file(&app)?)?;
             Ok(positions.remove(&session.path).and_then(super::StoredPosition::into_epub))
         })?;
-        Ok(EpubSessionOpening { position, snapshot })
+        drop(state);
+        let preferences = opening_preferences(&super::settings::settings_file(&app)?, &settings_lock.0);
+        Ok(EpubSessionOpening { position, snapshot, preferences })
     }).await
+}
+
+/// The one settings write a reader may make: its own session's EPUB
+/// preferences, validated, into the `epub` section only (roadmap item 10C).
+fn save_session_preferences(sessions: &Sessions, caller: &str, id: &str, preferences: &serde_json::Value, destination: &std::path::Path, lock: &Mutex<()>) -> Result<serde_json::Value, String> {
+    drop(authorized_sessions(sessions, caller, id)?);
+    super::settings::with_lock(lock, || super::settings::save(destination, "epub", preferences))
+}
+
+#[tauri::command]
+pub async fn save_epub_session_preferences(app: AppHandle, window: WebviewWindow, sessions: State<'_, Sessions>, settings_lock: State<'_, super::settings::SettingsLock>, session_id: String, preferences: serde_json::Value) -> Result<serde_json::Value, String> {
+    let state = Arc::clone(&sessions.0);
+    let settings_lock = settings_lock.inner().clone();
+    let caller = super::caller::webview_label(&window).to_owned();
+    super::blocking_io(move || save_session_preferences(&Sessions(state), &caller, &session_id, &preferences, &super::settings::settings_file(&app)?, &settings_lock.0)).await
 }
 
 #[tauri::command]
@@ -328,6 +354,33 @@ pub fn close_epub_session(window: WebviewWindow, sessions: State<'_, Sessions>, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reader_saves_only_its_own_sessions_epub_preferences() {
+        let sessions = Sessions::default();
+        sessions.0.lock().unwrap().insert("7".into(), Session { path: "/book.epub".into(), bytes: Arc::from([]), ready: None, generation: 1, committed: true, lifecycle: None, snapshot: None });
+        let directory = std::env::temp_dir().join(format!("clio-epub-preferences-{}-{}", std::process::id(), NEXT_SESSION.fetch_add(1, Ordering::Relaxed)));
+        std::fs::create_dir_all(&directory).unwrap();
+        let destination = directory.join("settings.json");
+        let lock = Mutex::new(());
+        let wanted = serde_json::json!({"version":1,"theme":"sepia","fontScale":130,"extra":true});
+        for caller in ["main", "epub-8", "epub-", "workspace"] {
+            assert!(save_session_preferences(&sessions, caller, "7", &wanted, &destination, &lock).is_err(), "{caller}");
+        }
+        assert!(save_session_preferences(&sessions, "epub-8", "8", &wanted, &destination, &lock).is_err(), "closed session");
+        assert!(!destination.exists());
+        std::fs::write(&destination, br#"{"version":1,"revision":2,"pdfRecolor":{"recolor":true}}"#).unwrap();
+        let saved = save_session_preferences(&sessions, "epub-7", "7", &wanted, &destination, &lock).unwrap();
+        assert_eq!(saved["value"]["theme"], "sepia");
+        assert!(saved["value"].get("extra").is_none(), "validated like any save");
+        let stored = super::super::settings::load(&destination).unwrap();
+        assert_eq!(stored["epub"]["fontScale"], 130);
+        assert_eq!(stored["pdfRecolor"]["recolor"], true, "only the epub section changes");
+        assert_eq!(opening_preferences(&destination, &lock)["theme"], "sepia");
+        std::fs::write(&destination, br#"{"version":9}"#).unwrap();
+        assert_eq!(opening_preferences(&destination, &lock), super::super::settings::default_section("epub").unwrap(), "a newer store opens with defaults");
+        std::fs::remove_dir_all(directory).unwrap();
+    }
 
     #[test]
     fn older_committed_session_cannot_save_over_a_newer_one_for_the_same_path() {

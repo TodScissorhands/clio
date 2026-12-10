@@ -1,0 +1,50 @@
+// A session reader (its own window) takes its EPUB preferences from the Rust
+// store with its opening and saves them through its session; it never touches
+// localStorage, so 9B can give each book its own origin (roadmap item 10C).
+import { StrictMode } from "react";
+import { createRoot } from "react-dom/client";
+import { FoliateReader } from "../../src/epub/FoliateReader";
+import { settledSessionPreferenceSaves } from "../../src/epub/sessionPreferences";
+import "../../src/index.css";
+const w=window as any;
+const bridge=(v:object)=>w.webkit.messageHandlers.test.postMessage(JSON.stringify(v));
+const sleep=(ms=80)=>new Promise(r=>setTimeout(r,ms));
+const check=(v:unknown,m:string)=>{if(!v)throw Error(m)};
+const until=async(f:()=>unknown,m:string)=>{for(let i=0;i<200;i++){if(f())return;await sleep()}throw Error(`Timed out: ${m}`)};
+const key=async(key:string)=>{document.activeElement!.dispatchEvent(new KeyboardEvent("keydown",{key,bubbles:true,cancelable:true}));await sleep()};
+let storageTouches=0;
+Object.defineProperty(window,"localStorage",{configurable:true,get(){storageTouches++;throw new Error("A session reader must not use localStorage")}});
+const stored={version:1,theme:"sepia",fontFamily:"serif",fontScale:140,lineHeight:null,alignment:"publisher",margins:"publisher",columnWidth:"publisher"};
+const saves:any[]=[];const order:string[]=[];
+let bytes:ArrayBuffer;
+const callbacks=new Map<number,(value:unknown)=>void>();let nextCallback=1;
+w.__TAURI_INTERNALS__={transformCallback:(callback:(value:unknown)=>void)=>{const id=nextCallback++;callbacks.set(id,callback);return id},unregisterCallback:(id:number)=>callbacks.delete(id),invoke:async(cmd:string,args:any)=>{
+ order.push(cmd);
+ if(cmd==="ready_epub_session"){const id=args.lifecycle?.id;if(typeof id==="number")queueMicrotask(()=>callbacks.get(id)?.({message:"committed",index:0}));return}
+ if(cmd==="load_epub_session_position")return {position:null,snapshot:null,preferences:{...stored,unknown:true}};
+ if(cmd==="read_epub_session")return bytes.slice(0);
+ if(cmd==="save_epub_session_preferences"){check(args.sessionId==="4","preferences saved through another session");saves.push(args.preferences);return {revision:saves.length,value:args.preferences}}
+ if(cmd==="epub_bookmarks"||cmd==="epub_highlights")return {records:[],changed:false,warning:null};
+}};
+async function command(name:string){
+ if(!document.querySelector('.command-palette')){document.querySelector<HTMLElement>('[aria-label="EPUB reading area"]')!.focus();await key(':')}
+ await key(':');const input=document.querySelector<HTMLInputElement>('.command-filter')!;
+ Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(input,name);input.dispatchEvent(new Event('input',{bubbles:true}));await sleep();await key('Enter');await sleep(150);
+}
+const sepiaSurface=()=>[...document.querySelectorAll<HTMLElement>('*')].some(e=>e.style.background.includes('251, 240, 217'));
+(async()=>{
+ bytes=await(await fetch('/book.epub')).arrayBuffer();
+ createRoot(document.getElementById('root')!).render(<StrictMode><FoliateReader sessionId="4"/></StrictMode>);
+ await until(()=>document.querySelector('.status-commands'),"reader ready");
+ check(order.indexOf("load_epub_session_position")<order.indexOf("read_epub_session"),"preferences must arrive before preparation");
+ await until(sepiaSurface,"stored sepia theme applied");
+ await sleep(300);await settledSessionPreferenceSaves();
+ check(saves.length===0,`opening saved preferences back: ${JSON.stringify(saves)}`);
+ await command('epub text larger');await key('Escape');await key('Escape');
+ await until(()=>saves.length>0,"preference save");await settledSessionPreferenceSaves();
+ const last=saves.at(-1);
+ check(last.fontScale===150&&last.theme==="sepia"&&last.fontFamily==="serif",`saved ${JSON.stringify(last)}`);
+ check(!("unknown" in last),"unvalidated fields sent back");
+ check(storageTouches===0,`session reader touched localStorage ${storageTouches} times`);
+ bridge({passed:true,cases:['opening-preferences-before-preparation','stored-theme-applied','no-save-on-open','save-through-session','no-localStorage'],errors:[]});
+})().catch(e=>bridge({passed:false,error:String(e),storageTouches,order:order.slice(0,30)}));
