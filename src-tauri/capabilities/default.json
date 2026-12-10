@@ -12,6 +12,7 @@
     "allow-read-pdf-file",
     "allow-load-settings",
     "allow-save-settings",
+    "allow-migrate-local-settings",
     "allow-canonicalize-epub-path",
     "allow-read-epub-file",
     "allow-load-reading-position",

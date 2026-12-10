@@ -184,16 +184,69 @@ fn write(path: &Path, value: &Value) -> Result<(), String> {
     super::sync_position_directory(directory)
 }
 
+/// The stored object a write starts from: a newer store is refused, a damaged
+/// one is quarantined first.
+fn root_for_write(path: &Path) -> Result<Map<String, Value>, String> {
+    match read_stored(path)? {
+        Stored::Unsupported => Err("Settings file is from a newer version; not overwritten".into()),
+        Stored::Malformed(original) => { quarantine(path, &original)?; Ok(Map::new()) }
+        Stored::Valid(root) => Ok(root),
+        Stored::Missing => Ok(Map::new()),
+    }
+}
+
+/// The `localStorage` keys each section was kept under before item 10.
+pub(crate) const LOCAL_STORAGE_KEYS: [(&str, &str); 2] = [
+    ("clio:epub-reading-preferences", "epub"),
+    ("clio:pdf-recolor-settings", "pdfRecolor"),
+];
+
+/// One-time import of the old `localStorage` values of one web origin.
+/// Each key is considered once per origin, so a key the shell starts sending
+/// later (EPUB preferences in 10C) is still imported then. A section already
+/// in the store is never replaced and unparsable values are skipped. The
+/// caller keeps its old keys. Returns the sections imported.
+pub(crate) fn import_local(path: &Path, origin: &str, entries: &std::collections::HashMap<String, Option<String>>) -> Result<Value, String> {
+    if origin.is_empty() || origin.len() > 256 { return Err("Invalid settings origin".into()); }
+    let mut root = root_for_write(path)?;
+    let record = root.get("migration").and_then(|m| m.get("localStorage")).and_then(|l| l.get(origin)).cloned();
+    let record = record.as_ref();
+    let mut considered: Vec<String> = record.and_then(|r| r.get("keys")).and_then(Value::as_array)
+        .map(|keys| keys.iter().filter_map(|k| k.as_str().map(str::to_string)).collect()).unwrap_or_default();
+    let mut imported: Vec<&str> = record.and_then(|r| r.get("imported")).and_then(Value::as_array)
+        .map(|sections| sections.iter().filter_map(|s| SECTIONS.iter().copied().find(|name| s == name)).collect()).unwrap_or_default();
+    let mut fresh: Vec<&str> = Vec::new();
+    let mut changed = false;
+    for (key, section) in LOCAL_STORAGE_KEYS {
+        if considered.iter().any(|k| k == key) { continue; }
+        let Some(entry) = entries.get(key) else { continue };
+        considered.push(key.to_string());
+        changed = true;
+        if root.contains_key(section) { continue; }
+        let Some(Ok(value)) = entry.as_deref().map(serde_json::from_str::<Value>) else { continue };
+        root.insert(section.into(), normalize_section(section, &value)?);
+        imported.push(section);
+        fresh.push(section);
+    }
+    if !changed { return Ok(json!({"imported": [], "alreadyImported": true})); }
+    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e| e.to_string())?.as_millis() as u64;
+    let migration = root.entry("migration").or_insert_with(|| json!({}));
+    if !migration.is_object() { *migration = json!({}); }
+    let local = migration.as_object_mut().unwrap().entry("localStorage").or_insert_with(|| json!({}));
+    if !local.is_object() { *local = json!({}); }
+    local.as_object_mut().unwrap().insert(origin.into(), json!({"at": at, "keys": considered, "imported": imported}));
+    let revision = revision(&root) + 1;
+    root.insert("version".into(), json!(VERSION));
+    root.insert("revision".into(), json!(revision));
+    write(path, &Value::Object(root))?;
+    Ok(json!({"imported": fresh, "alreadyImported": false}))
+}
+
 /// Validates and stores one section; returns it normalized with the new revision.
 /// Last write wins. Other sections, and unknown top-level keys, are kept as stored.
 pub(crate) fn save(path: &Path, section: &str, value: &Value) -> Result<Value, String> {
     let normalized = normalize_section(section, value)?;
-    let mut root = match read_stored(path)? {
-        Stored::Unsupported => return Err("Settings file is from a newer version; not overwritten".into()),
-        Stored::Malformed(original) => { quarantine(path, &original)?; Map::new() }
-        Stored::Valid(root) => root,
-        Stored::Missing => Map::new(),
-    };
+    let mut root = root_for_write(path)?;
     let revision = revision(&root) + 1;
     root.insert("version".into(), json!(VERSION));
     root.insert("revision".into(), json!(revision));
@@ -225,6 +278,13 @@ pub async fn save_settings(app: AppHandle, window: WebviewWindow, lock: State<'_
     super::blocking_io(move || with_lock(&lock.0, || save(&settings_file(&app)?, &section, &value))).await
 }
 
+#[tauri::command]
+pub async fn migrate_local_settings(app: AppHandle, window: WebviewWindow, lock: State<'_, SettingsLock>, origin: String, entries: std::collections::HashMap<String, Option<String>>) -> Result<Value, String> {
+    super::caller::require_shell(super::caller::webview_label(&window), "import settings")?;
+    let lock = lock.inner().clone();
+    super::blocking_io(move || with_lock(&lock.0, || import_local(&settings_file(&app)?, &origin, &entries))).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -241,6 +301,86 @@ mod tests {
     fn siblings(path: &Path, marker: &str) -> Vec<PathBuf> {
         fs::read_dir(path.parent().unwrap()).unwrap().map(|e| e.unwrap().path())
             .filter(|p| p.file_name().unwrap().to_string_lossy().contains(marker)).collect()
+    }
+
+    fn local(entries: &[(&str, Option<&str>)]) -> std::collections::HashMap<String, Option<String>> {
+        entries.iter().map(|(k, v)| (k.to_string(), v.map(str::to_string))).collect()
+    }
+
+    #[test]
+    fn local_storage_is_imported_once_per_origin_without_replacing_stored_sections() {
+        let path = temp_store();
+        let epub = r#"{"version":1,"theme":"sepia","fontScale":130}"#;
+        let pdf = r##"{"recolor":true,"recolorLightcolor":"#abc","activePreset":"custom"}"##;
+        let entries = local(&[("clio:epub-reading-preferences", Some(epub)), ("clio:pdf-recolor-settings", Some(pdf))]);
+        assert_eq!(import_local(&path, "tauri://localhost", &entries).unwrap(), json!({"imported":["epub","pdfRecolor"],"alreadyImported":false}));
+        let loaded = load(&path).unwrap();
+        assert_eq!(loaded["epub"]["theme"], "sepia");
+        assert_eq!(loaded["epub"]["fontScale"], 130);
+        assert_eq!(loaded["pdfRecolor"]["recolorLightcolor"], "#AABBCC");
+        assert_eq!(loaded["revision"], 1);
+        // A second launch of the same origin changes nothing.
+        let before = fs::read(&path).unwrap();
+        assert_eq!(import_local(&path, "tauri://localhost", &entries).unwrap()["alreadyImported"], true);
+        assert_eq!(fs::read(&path).unwrap(), before);
+        // Another origin never replaces a stored section.
+        let other = local(&[("clio:epub-reading-preferences", Some(r#"{"version":1,"theme":"dark"}"#))]);
+        assert_eq!(import_local(&path, "http://localhost:1420", &other).unwrap()["imported"], json!([]));
+        assert_eq!(load(&path).unwrap()["epub"]["theme"], "sepia");
+        let root: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert!(root["migration"]["localStorage"]["http://localhost:1420"].is_object());
+    }
+
+    #[test]
+    fn a_key_sent_later_is_still_imported_once_for_that_origin() {
+        let path = temp_store();
+        let pdf_only = local(&[("clio:pdf-recolor-settings", Some(r#"{"recolor":true}"#))]);
+        assert_eq!(import_local(&path, "tauri://localhost", &pdf_only).unwrap()["imported"], json!(["pdfRecolor"]));
+        let root: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert!(root.get("epub").is_none(), "a key not sent is not considered");
+        // 10C starts sending the EPUB key: it is imported then, once.
+        let both = local(&[("clio:pdf-recolor-settings", Some(r#"{"recolor":false}"#)), ("clio:epub-reading-preferences", Some(r#"{"version":1,"theme":"dark"}"#))]);
+        assert_eq!(import_local(&path, "tauri://localhost", &both).unwrap(), json!({"imported":["epub"],"alreadyImported":false}));
+        let loaded = load(&path).unwrap();
+        assert_eq!(loaded["epub"]["theme"], "dark");
+        assert_eq!(loaded["pdfRecolor"]["recolor"], true, "an already considered key is not imported again");
+        assert_eq!(import_local(&path, "tauri://localhost", &both).unwrap()["alreadyImported"], true);
+        let root: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(root["migration"]["localStorage"]["tauri://localhost"]["imported"], json!(["pdfRecolor", "epub"]));
+    }
+
+    #[test]
+    fn import_fills_only_missing_sections_and_skips_unusable_values() {
+        let path = temp_store();
+        save(&path, "pdfRecolor", &json!({"recolor":true})).unwrap();
+        let entries = local(&[("clio:epub-reading-preferences", Some("{broken")), ("clio:pdf-recolor-settings", Some(r#"{"recolor":false}"#)), ("unrelated", Some("{}"))]);
+        assert_eq!(import_local(&path, "tauri://localhost", &entries).unwrap()["imported"], json!([]));
+        let loaded = load(&path).unwrap();
+        assert_eq!(loaded["pdfRecolor"]["recolor"], true, "a stored section wins over the old key");
+        assert_eq!(loaded["epub"], default_epub());
+        let root: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert!(root.get("epub").is_none(), "an unparsable value is not imported");
+        // An absent key and a stored-but-invalid value.
+        let path = temp_store();
+        let entries = local(&[("clio:epub-reading-preferences", None), ("clio:pdf-recolor-settings", Some(r#"{"recolor":"yes"}"#))]);
+        assert_eq!(import_local(&path, "tauri://localhost", &entries).unwrap()["imported"], json!(["pdfRecolor"]));
+        assert_eq!(load(&path).unwrap()["pdfRecolor"], default_pdf_recolor());
+    }
+
+    #[test]
+    fn import_respects_newer_and_damaged_stores_and_origin_limits() {
+        let path = temp_store();
+        let newer = br#"{"version":2}"#;
+        fs::write(&path, newer).unwrap();
+        assert!(import_local(&path, "tauri://localhost", &local(&[])).is_err());
+        assert_eq!(fs::read(&path).unwrap(), newer);
+        let path = temp_store();
+        fs::write(&path, b"{broken").unwrap();
+        import_local(&path, "tauri://localhost", &local(&[("clio:pdf-recolor-settings", Some(r#"{"recolor":true}"#))])).unwrap();
+        assert_eq!(siblings(&path, ".corrupt.").len(), 1);
+        assert_eq!(load(&path).unwrap()["pdfRecolor"]["recolor"], true);
+        assert!(import_local(&temp_store(), "", &local(&[])).is_err());
+        assert!(import_local(&temp_store(), &"x".repeat(257), &local(&[])).is_err());
     }
 
     #[test]

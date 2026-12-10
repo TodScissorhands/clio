@@ -22,10 +22,9 @@ import type { ReadingPosition } from "../platform/readingPosition";
 import {
   computeSvgColorMatrix,
   isValidHexColor,
-  loadRecolorSettings,
   normalizeHexColor,
-  saveRecolorSettings,
 } from "../pdf/recolor";
+import { currentRecolorSettings, persistRecolorSettings } from "../settings/globalSettings";
 import type { PdfRecolorSettings } from "../pdf/recolor";
 import { applyPdfTheme, getPdfSearchAppearance, getPdfThemeState } from "../pdf/appearance";
 import { DOCUMENT_THEMES } from "./appearance";
@@ -134,12 +133,12 @@ export function PdfReader({
   const [commandQuery, setCommandQuery] = useState("");
   const [commandIndex, setCommandIndex] = useState(0);
   const [paletteMode, setPaletteMode] = useState<"commands" | "themes" | "advanced-appearance" | "page-layout" | "marks">("commands");
-  const [recolorSettings, setRecolorSettings] = useState<PdfRecolorSettings>(() => loadRecolorSettings());
+  const [recolorSettings, setRecolorSettings] = useState<PdfRecolorSettings>(() => currentRecolorSettings());
   const committedRecolorSettingsRef = useRef(recolorSettings);
   useEffect(() => {
     // Mount and StrictMode replay must not persist defaults or loaded settings.
     if (committedRecolorSettingsRef.current === recolorSettings) return;
-    saveRecolorSettings(recolorSettings);
+    persistRecolorSettings(recolorSettings);
     committedRecolorSettingsRef.current = recolorSettings;
   }, [recolorSettings]);
   const [customColorTarget, setCustomColorTarget] = useState<"light" | "dark" | null>(null);

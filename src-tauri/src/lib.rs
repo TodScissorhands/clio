@@ -415,6 +415,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             settings::load_settings,
             settings::save_settings,
+            settings::migrate_local_settings,
             pdf_bookmarks::activate_pdf_bookmarks,
             pdf_bookmarks::retire_pdf_bookmarks,
             pdf_bookmarks::pdf_bookmarks,
