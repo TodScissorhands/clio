@@ -91,11 +91,13 @@
       <label class="dense-only">attractors <input name="attractors" type="number" min="0" max="3" step="1" /></label>
       <label class="dense-only">quiet areas <input name="quiet" type="number" min="0" max="2" step="1" /></label>
       <label class="dense-only">render <select name="render"><option value="lines">lines</option><option value="ascii">ASCII glyphs</option><option value="ascii-contour">ASCII + flow contours</option></select></label>
-      <label class="stream-only">renderer <select name="srender"><option value="canvas">Canvas 2D (CPU, after earth)</option><option value="webgl">WebGL (after webgl-wind)</option></select></label>
+      <label class="stream-only">renderer <select name="srender"><option value="webgl">WebGL (after webgl-wind; Canvas 2D if unavailable)</option><option value="canvas">Canvas 2D (CPU, after earth)</option></select></label>
+      <label class="stream-only">updates/s (moving lines) <input name="shz" type="number" min="1" max="30" step="1" /></label>
       <label class="stream-only">particles (0 = default) <input name="particles" type="number" min="0" max="200000" step="500" /></label>
       <label class="stream-only">speed (px/s) <input name="sspeed" type="number" min="2" max="200" step="2" /></label>
       <label class="stream-only">trail length (s) <input name="trail" type="number" min="0.2" max="20" step="0.1" /></label>
       <label class="stream-only">line width (px) <input name="lwidth" type="number" min="0.5" max="4" step="0.1" /></label>
+      <label class="stream-only">pause on battery <input name="bpause" type="checkbox" /></label>
       <label class="stream-only">drift (loops per 6 min) <input name="drift" type="number" min="0" max="8" step="0.25" /></label>
       <label class="curves-only">start points <select name="cstart"><option value="pack">circle packing</option><option value="grid">grid</option><option value="random">random</option></select></label>
       <label class="curves-only">distortion <select name="cdistort"><option value="quantize">quantize π/10</option><option value="warp">domain warp</option><option value="none">none</option></select></label>

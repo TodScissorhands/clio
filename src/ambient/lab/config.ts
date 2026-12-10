@@ -48,6 +48,10 @@ export interface LabConfig {
   trail: number;
   lwidth: number;
   drift: number;
+  /** Pause the moving lines on battery power when the platform reports it. */
+  bpause: boolean;
+  /** Update rate for the moving lines (the lab's `hz` applies to the other engines). */
+  shz: number;
   /** Crossfade between sources, seconds (0 under reduced motion regardless). */
   fade: number;
   /** Image source: URL, or "local:<name>" for a file kept in the lab's IndexedDB. */
@@ -88,12 +92,14 @@ export const DEFAULTS: LabConfig = {
   render: "lines",
   cstart: "pack",
   cdistort: "quantize",
-  srender: "canvas",
+  srender: "webgl",
   particles: 0,
   sspeed: 28,
   trail: 2.5,
   lwidth: 1,
   drift: 1,
+  bpause: true,
+  shz: 15,
   fade: 3,
   image: "",
   idim: 0.35,
@@ -161,6 +167,8 @@ export function parseLabConfig(get: (key: string) => string | null): LabConfig {
     trail: clamp("trail", DEFAULTS.trail, 0.2, 20),
     lwidth: clamp("lwidth", DEFAULTS.lwidth, 0.5, 4),
     drift: clamp("drift", DEFAULTS.drift, 0, 8),
+    bpause: bool("bpause", DEFAULTS.bpause),
+    shz: clamp("shz", DEFAULTS.shz, 1, 30),
     fade: clamp("fade", DEFAULTS.fade, 0, 10),
     image: url("image"),
     idim: clamp("idim", DEFAULTS.idim, 0, 1),

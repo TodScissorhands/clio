@@ -70,7 +70,7 @@ function earthRenderer(ctx: CanvasRenderingContext2D, field: DriftField, params:
   };
 }
 
-function glRenderer(host: HTMLElement, W: number, H: number, size: EngineSize, field: DriftField, params: StreamParams, count: number, palette: AmbientPalette, rng: () => number): Renderer | null {
+function glRenderer(host: HTMLElement, W: number, H: number, size: EngineSize, field: DriftField, params: StreamParams, count: number, palette: AmbientPalette, rng: () => number, onLost: () => void): Renderer | null {
   const canvas = document.createElement("canvas");
   canvas.width = W;
   canvas.height = H;
@@ -87,7 +87,7 @@ function glRenderer(host: HTMLElement, W: number, H: number, size: EngineSize, f
   wind.ink = [ink[0], ink[1], ink[2]];
   wind.pointSize = Math.max(1, params.width * size.pixelsPerCss);
   let lost = false;
-  canvas.addEventListener("webglcontextlost", (e) => { e.preventDefault(); lost = true; });
+  canvas.addEventListener("webglcontextlost", (e) => { e.preventDefault(); lost = true; onLost(); });
   host.appendChild(canvas);
   const windField = {
     cols: field.cols, rows: field.rows, vx: field.vx, vy: field.vy,
@@ -125,6 +125,7 @@ export function createStreamEngine(params: StreamParams, glHost: HTMLElement): A
   let lastT: number | null = null;
   let pendingDt = 0;
   let fallback = "";
+  let glFailed = false; // once WebGL fails or is lost, this engine stays on Canvas 2D
   let frames = 0;
   let fieldMs = 0;
   let drawMs = 0;
@@ -133,17 +134,26 @@ export function createStreamEngine(params: StreamParams, glHost: HTMLElement): A
   const ensureRenderer = (ctx: CanvasRenderingContext2D) => {
     if (renderer || !size || !palette || !field) return;
     const rng = createRng(deriveSeed(seed, 75));
-    if (params.renderer === "webgl") {
+    if (params.renderer === "webgl" && !glFailed) {
       try {
-        renderer = glRenderer(glHost, ctx.canvas.width, ctx.canvas.height, size, field, params, count(), palette, rng);
-        if (!renderer) fallback = "webgl unavailable";
+        renderer = glRenderer(glHost, ctx.canvas.width, ctx.canvas.height, size, field, params, count(), palette, rng, () => {
+          // Context lost while running: drop to Canvas 2D at the next update.
+          fallback = "webgl context lost";
+          glFailed = true;
+          renderer?.dispose();
+          renderer = null;
+        });
+        if (!renderer) { fallback = "webgl unavailable"; glFailed = true; }
       } catch (error) {
         fallback = `webgl failed: ${String(error)}`;
+        glFailed = true;
         renderer = null;
       }
     }
     // Canvas 2D draws on the stage canvas, transparent over the theme background (set by the lab).
-    renderer ??= earthRenderer(ctx, field, params, count(), palette, size.pixelsPerCss, rng);
+    // Canvas 2D keeps its own (smaller) particle default when it stands in for WebGL.
+    const canvasCount = params.particles > 0 ? params.particles : DEFAULT_PARTICLES.canvas;
+    renderer ??= earthRenderer(ctx, field, params, canvasCount, palette, size.pixelsPerCss, rng);
     ctx.canvas.style.visibility = renderer.kind === "webgl" ? "hidden" : "visible";
   };
 

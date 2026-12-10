@@ -183,7 +183,43 @@ const objectUrls: Partial<Record<Slot, string>> = {};
 const mediaGeneration: Record<Slot, number> = { image: 0, video: 0 };
 const appliedMedia: Record<Slot, string | null> = { image: null, video: null };
 
-const schedulerHz = () => (config.source === "generator" ? config.hz : MEDIA_SCHEDULER_HZ);
+// ---- Battery (lab): moving lines pause on battery power, where the platform reports it ----
+type BatteryLike = EventTarget & { charging: boolean };
+const power = { api: "checking", charging: null as boolean | null, paused: false };
+
+/** Pause through the scheduler's own stop/start ("inactive"); blur/hidden pauses are unaffected. */
+function syncBatteryPause() {
+  const want = config.bpause && power.charging === false && config.source === "generator" && config.engine === "stream";
+  if (want && !power.paused) {
+    power.paused = true;
+    scheduler.stop();
+  } else if (!want && power.paused) {
+    power.paused = false;
+    scheduler.start();
+  }
+}
+
+async function watchBattery() {
+  const nav = navigator as Navigator & { getBattery?: () => Promise<BatteryLike> };
+  if (typeof nav.getBattery !== "function") {
+    power.api = "unavailable (no navigator.getBattery)";
+    return;
+  }
+  try {
+    const battery = await nav.getBattery();
+    power.api = "navigator.getBattery";
+    const apply = () => {
+      power.charging = battery.charging;
+      syncBatteryPause();
+    };
+    battery.addEventListener("chargingchange", apply);
+    apply();
+  } catch (error) {
+    power.api = `unavailable (getBattery failed: ${String(error)})`;
+  }
+}
+
+const schedulerHz = () => (config.source !== "generator" ? MEDIA_SCHEDULER_HZ : config.engine === "stream" ? config.shz : config.hz);
 
 const scheduler: Scheduler = createScheduler({
   updateHz: schedulerHz(),
@@ -357,6 +393,7 @@ async function applyMedia(slot: Slot) {
 function applyConfig(previous: LabConfig | null) {
   const changed = (k: keyof LabConfig) => !previous || previous[k] !== config[k];
   layout();
+  syncBatteryPause();
   if (GENERATOR_KEYS.some(changed)) {
     // A new curves configuration starts again at 1×.
     if (config.engine === "curves") Object.assign(curvesRes, { res: 1, fellBack: false, reason: "", slow: [] });
@@ -520,6 +557,7 @@ window.addEventListener("resize", () => {
   getVideo: () => (videoSource ? { ...videoSource.getState(), ...videoStats() } : null),
   canPlay: (types: string[]) => Object.fromEntries(types.map((t) => [t, videoElement.canPlayType(t)])),
   mediaElements: () => mediaElements,
+  getPower: () => ({ ...power }),
   getCurvesRes: () => ({ res: curvesRes.res, fellBack: curvesRes.fellBack, reason: curvesRes.reason, slow: curvesRes.slow.slice() }),
   getImage: () => ({ ...imageSource.getState(), imgDisplay: imageElement.style.display, frozenDisplay: frozenCanvas.style.display, info: imageInfo, note: imageNote }),
   getStage: () => ({
@@ -533,3 +571,4 @@ window.addEventListener("resize", () => {
 syncControls();
 applyConfig(null);
 scheduler.start();
+void watchBattery();
