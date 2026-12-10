@@ -1,0 +1,197 @@
+/**
+ * Lab only: "flow" as moving lines. Particles advect through the drifting noise flow field and
+ * leave fading trails. One switch, two engines:
+ * - canvas: Canvas 2D on the CPU, after cambecc/earth (see earthParticles.ts, MIT);
+ * - webgl: particle state, update and trails on the GPU, after mapbox/webgl-wind (see
+ *   windGl.ts, ISC). Falls back to canvas if WebGL is unavailable (requested vs effective is
+ *   reported in describe()).
+ * Driven by the lab stage scheduler: update(t) and draw() once per stage update, nothing else.
+ */
+import { parseHex, type AmbientPalette } from "../../core/palette";
+import { createRng, deriveSeed } from "../../core/rng";
+import type { AmbientEngine, EngineSize, EngineStyle } from "../../engines/types";
+import { createEarthAnimation, inkIntensityColorScale, INTENSITY_SCALE_STEP, type ParticleField } from "./earthParticles";
+import { CELL_CSS, createDriftField, type DriftField } from "./field";
+import { WindGL } from "./windGl";
+
+export type StreamRenderer = "canvas" | "webgl";
+
+export interface StreamParams {
+  renderer: StreamRenderer;
+  /** Particle count; 0 picks the renderer's default. */
+  particles: number;
+  /** Speed in CSS px per second at full field strength. */
+  speed: number;
+  /** Trail length in seconds (time for a trail to fade to ~2%). */
+  trail: number;
+  /** Line width in CSS px. */
+  width: number;
+  /** Field drift: loops per six minutes (0 holds the field still). */
+  drift: number;
+}
+
+export const DEFAULT_PARTICLES: Record<StreamRenderer, number> = { canvas: 2500, webgl: 10000 };
+
+interface Renderer {
+  readonly kind: StreamRenderer;
+  frame(dt: number): void;
+  dispose(): void;
+  info(): Record<string, unknown>;
+}
+
+function earthRenderer(ctx: CanvasRenderingContext2D, field: DriftField, params: StreamParams, count: number, palette: AmbientPalette, ppc: number, rng: () => number): Renderer {
+  const W = ctx.canvas.width, H = ctx.canvas.height;
+  const sample = new Float32Array(2);
+  let step = 0; // device px per unit field vector this frame
+  const pf = ((x: number, y: number, out: Float32Array) => {
+    if (!field.sample(x / ppc, y / ppc, sample)) return false;
+    out[0] = sample[0] * step;
+    out[1] = sample[1] * step;
+    out[2] = Math.hypot(sample[0], sample[1]);
+    return true;
+  }) as ParticleField;
+  pf.isDefined = (x, y) => x >= 0 && y >= 0 && x < W && y < H;
+  pf.randomize = (o) => {
+    o.x = rng() * W;
+    o.y = rng() * H;
+    return o;
+  };
+  const anim = createEarthAnimation(pf, count, inkIntensityColorScale(parseHex(palette.stroke), INTENSITY_SCALE_STEP, 1), rng);
+  ctx.clearRect(0, 0, W, H);
+  return {
+    kind: "canvas",
+    frame(dt) {
+      step = params.speed * dt * ppc;
+      anim.evolve();
+      anim.draw(ctx, { x: 0, y: 0, width: W, height: H }, Math.pow(0.02, dt / Math.max(0.1, params.trail)), params.width * ppc);
+    },
+    dispose() { ctx.clearRect(0, 0, W, H); },
+    info: () => ({ renderer: "canvas" }),
+  };
+}
+
+function glRenderer(host: HTMLElement, W: number, H: number, size: EngineSize, field: DriftField, params: StreamParams, count: number, palette: AmbientPalette, rng: () => number): Renderer | null {
+  const canvas = document.createElement("canvas");
+  canvas.width = W;
+  canvas.height = H;
+  canvas.className = "stream-gl";
+  canvas.style.cssText = "position:absolute;inset:0;width:100%;height:100%";
+  const gl = canvas.getContext("webgl", { alpha: false, antialias: false, depth: false, stencil: false, premultipliedAlpha: true, preserveDrawingBuffer: false });
+  if (!gl) return null;
+  const wind = new WindGL(gl, rng);
+  wind.numParticles = count;
+  wind.clear();
+  const bg = parseHex(palette.background).map((c) => c / 255);
+  const ink = parseHex(palette.stroke).map((c) => c / 255);
+  wind.background = [bg[0], bg[1], bg[2]];
+  wind.ink = [ink[0], ink[1], ink[2]];
+  wind.pointSize = Math.max(1, params.width * size.pixelsPerCss);
+  let lost = false;
+  canvas.addEventListener("webglcontextlost", (e) => { e.preventDefault(); lost = true; });
+  host.appendChild(canvas);
+  const windField = {
+    cols: field.cols, rows: field.rows, vx: field.vx, vy: field.vy,
+    scale: [size.cssWidth / CELL_CSS / field.cols, size.cssHeight / CELL_CSS / field.rows] as [number, number],
+    offset: [1 / field.cols, 1 / field.rows] as [number, number],
+  };
+  return {
+    kind: "webgl",
+    frame(dt) {
+      if (lost) return;
+      // Substeps keep successive points ≤ 0.75 device px apart at full field strength.
+      const move = params.speed * dt * size.pixelsPerCss;
+      wind.substeps = Math.max(1, Math.min(8, Math.ceil(move / 0.75)));
+      const per = (params.speed * dt) / wind.substeps;
+      wind.speed = [per / size.cssWidth, per / size.cssHeight];
+      wind.fadeOpacity = Math.pow(0.02, dt / Math.max(0.1, params.trail));
+      wind.setWind(windField);
+      wind.draw();
+    },
+    dispose() {
+      gl.getExtension("WEBGL_lose_context")?.loseContext();
+      canvas.remove();
+    },
+    info: () => ({ renderer: "webgl", lost, particles: wind.numParticles, substeps: wind.substeps }),
+  };
+}
+
+/** Moving-lines engine for the lab. `glHost` receives the WebGL canvas when that engine is used. */
+export function createStreamEngine(params: StreamParams, glHost: HTMLElement): AmbientEngine {
+  let field: DriftField | null = null;
+  let renderer: Renderer | null = null;
+  let size: EngineSize | null = null;
+  let palette: AmbientPalette | null = null;
+  let seed = 0;
+  let lastT: number | null = null;
+  let pendingDt = 0;
+  let fallback = "";
+  let frames = 0;
+  let fieldMs = 0;
+  let drawMs = 0;
+  const count = () => (params.particles > 0 ? params.particles : DEFAULT_PARTICLES[params.renderer]);
+
+  const ensureRenderer = (ctx: CanvasRenderingContext2D) => {
+    if (renderer || !size || !palette || !field) return;
+    const rng = createRng(deriveSeed(seed, 75));
+    if (params.renderer === "webgl") {
+      try {
+        renderer = glRenderer(glHost, ctx.canvas.width, ctx.canvas.height, size, field, params, count(), palette, rng);
+        if (!renderer) fallback = "webgl unavailable";
+      } catch (error) {
+        fallback = `webgl failed: ${String(error)}`;
+        renderer = null;
+      }
+    }
+    // Canvas 2D draws on the stage canvas, transparent over the theme background (set by the lab).
+    renderer ??= earthRenderer(ctx, field, params, count(), palette, size.pixelsPerCss, rng);
+    ctx.canvas.style.visibility = renderer.kind === "webgl" ? "hidden" : "visible";
+  };
+
+  return {
+    name: "stream",
+    init(s: EngineSize, sd: number, p: AmbientPalette, _style: EngineStyle) {
+      size = s; palette = p; seed = sd;
+      field = createDriftField(seed, s.cssWidth, s.cssHeight);
+      field.reset(0, params.drift);
+      lastT = null;
+    },
+    update(t: number) {
+      if (!field) return;
+      const started = performance.now();
+      pendingDt = lastT === null ? 0 : Math.min(0.1, Math.max(0, t - lastT));
+      lastT = t;
+      field.update(t);
+      fieldMs += performance.now() - started;
+    },
+    draw(ctx: CanvasRenderingContext2D) {
+      ensureRenderer(ctx);
+      if (!renderer || pendingDt <= 0) return;
+      const started = performance.now();
+      renderer.frame(pendingDt);
+      drawMs += performance.now() - started;
+      frames++;
+    },
+    still(ctx: CanvasRenderingContext2D, _t: number) {
+      // Paused (reduced motion, blur, hidden): the trails hold as they are; nothing new is drawn.
+      ensureRenderer(ctx);
+      lastT = null;
+    },
+    dispose() {
+      renderer?.dispose();
+      renderer = null;
+      field = null;
+      for (const el of Array.from(glHost.querySelectorAll("canvas.stream-gl"))) el.remove();
+    },
+    describe: () => ({
+      phase: "run",
+      requested: params.renderer,
+      effective: renderer?.kind ?? "none",
+      fallback,
+      particles: count(),
+      frames,
+      fieldMsPerFrame: frames ? Math.round((fieldMs / frames) * 1000) / 1000 : 0,
+      drawMsPerFrame: frames ? Math.round((drawMs / frames) * 1000) / 1000 : 0,
+      ...(renderer?.info() ?? {}),
+    }),
+  };
+}

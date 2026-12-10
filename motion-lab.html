@@ -48,7 +48,8 @@
       #panel:not([data-source="generator"]) .generator-only, #panel:not([data-source="image"]) .image-only,
       #panel[data-engine="flow"] .topo-only, #panel[data-engine="topo"] .flow-only,
       #panel:not([data-engine="dense"]) .dense-only, #panel:not([data-engine="curves"]) .curves-only, #panel:not([data-source="generator"]) .curves-only, #panel:not([data-source="video"]) .video-only,
-      #panel:not([data-source="generator"]) .flow-only, #panel:not([data-source="generator"]) .topo-only, #panel:not([data-source="generator"]) .dense-only, #panel[data-engine="dense"] .flow-only, #panel[data-engine="dense"] .topo-only, #panel[data-engine="curves"] .flow-only, #panel[data-engine="curves"] .topo-only { display: none; }
+      #panel:not([data-source="generator"]) .flow-only, #panel:not([data-source="generator"]) .topo-only, #panel:not([data-source="generator"]) .dense-only, #panel[data-engine="dense"] .flow-only, #panel[data-engine="dense"] .topo-only, #panel[data-engine="curves"] .flow-only, #panel[data-engine="curves"] .topo-only,
+      #panel:not([data-engine="stream"]) .stream-only, #panel:not([data-source="generator"]) .stream-only, #panel[data-engine="stream"] .flow-only, #panel[data-engine="stream"] .topo-only { display: none; }
       #readout { margin: 6px 0 0; white-space: pre-wrap; }
       .note { margin: 4px 0; color: var(--muted); }
     </style>
@@ -73,7 +74,7 @@
       <label>source <select name="source"><option value="generator">generator</option><option value="image">image loop</option><option value="video">video loop</option></select></label>
       <p class="note" id="video-note" hidden></p>
       <label>crossfade (s) <input name="fade" type="number" min="0" max="10" step="0.5" /></label>
-      <label class="generator-only">engine <select name="engine"><option value="flow">flow field</option><option value="topo">topography</option><option value="dense">dense flow (idle)</option><option value="curves">flow curves (still)</option></select></label>
+      <label class="generator-only">engine <select name="engine"><option value="flow">flow field</option><option value="topo">topography</option><option value="dense">dense flow (idle)</option><option value="curves">flow curves (still)</option><option value="stream">flow — moving lines</option></select></label>
       <label>appearance <select name="appearance"><option value="light">light</option><option value="dark">dark</option></select></label>
       <label>seed <input name="seed" type="number" min="0" step="1" /></label>
       <label>viewport <select name="viewport"><option value="window">window</option><option value="1000x700">1000×700</option><option value="1440x800">1440×800</option></select></label>
@@ -90,6 +91,12 @@
       <label class="dense-only">attractors <input name="attractors" type="number" min="0" max="3" step="1" /></label>
       <label class="dense-only">quiet areas <input name="quiet" type="number" min="0" max="2" step="1" /></label>
       <label class="dense-only">render <select name="render"><option value="lines">lines</option><option value="ascii">ASCII glyphs</option><option value="ascii-contour">ASCII + flow contours</option></select></label>
+      <label class="stream-only">renderer <select name="srender"><option value="canvas">Canvas 2D (CPU, after earth)</option><option value="webgl">WebGL (after webgl-wind)</option></select></label>
+      <label class="stream-only">particles (0 = default) <input name="particles" type="number" min="0" max="200000" step="500" /></label>
+      <label class="stream-only">speed (px/s) <input name="sspeed" type="number" min="2" max="200" step="2" /></label>
+      <label class="stream-only">trail length (s) <input name="trail" type="number" min="0.2" max="20" step="0.1" /></label>
+      <label class="stream-only">line width (px) <input name="lwidth" type="number" min="0.5" max="4" step="0.1" /></label>
+      <label class="stream-only">drift (loops per 6 min) <input name="drift" type="number" min="0" max="8" step="0.25" /></label>
       <label class="curves-only">start points <select name="cstart"><option value="pack">circle packing</option><option value="grid">grid</option><option value="random">random</option></select></label>
       <label class="curves-only">distortion <select name="cdistort"><option value="quantize">quantize π/10</option><option value="warp">domain warp</option><option value="none">none</option></select></label>
       <label class="image-only">image file <input id="image-file" type="file" accept="image/*" /></label>

@@ -10,6 +10,7 @@ import { createPalette, createRichPalette, parseHex, type AmbientPalette } from 
 import { createScheduler, type Scheduler, type SchedulerState } from "../core/scheduler";
 import { createDenseFlowEngine } from "../engines/denseFlow";
 import { createFlowCurvesEngine } from "../engines/flowCurves";
+import { createStreamEngine } from "./stream/engine";
 import { createFlowFieldEngine } from "../engines/flowField";
 import { createPageTextureField } from "../engines/pageTextureField";
 import { createTopographyEngine } from "../engines/topography";
@@ -22,7 +23,7 @@ import { configQuery, crossfadeMs, loadLabConfig, persistableConfig, STORAGE_KEY
 import { FrameCostRecorder, measureInk } from "./metrics";
 
 /** Settings that require a new generator engine; anything else is applied in place. */
-const GENERATOR_KEYS: readonly (keyof LabConfig)[] = ["engine", "appearance", "seed", "viewport", "res", "dirs", "interp", "shift", "accent", "contrast", "ink", "attractors", "quiet", "render", "cstart", "cdistort"];
+const GENERATOR_KEYS: readonly (keyof LabConfig)[] = ["engine", "appearance", "seed", "viewport", "res", "dirs", "interp", "shift", "accent", "contrast", "ink", "attractors", "quiet", "render", "cstart", "cdistort", "srender", "particles", "sspeed", "trail", "lwidth", "drift"];
 /** Update rate while a media source is showing: the scheduler only tracks pause state then. */
 const MEDIA_SCHEDULER_HZ = 1;
 /** Visible pauses dissolve into the still; hidden or reduced-motion pauses are instant. */
@@ -34,6 +35,12 @@ const ANIMATION_COST_NOTE = `animated images decode every frame in software: ~44
 
 function createEngine(config: LabConfig): AmbientEngine {
   if (config.engine === "curves") return createFlowCurvesEngine({ starts: config.cstart, distortion: config.cdistort });
+  if (config.engine === "stream") {
+    return createStreamEngine(
+      { renderer: config.srender, particles: config.particles, speed: config.sspeed, trail: config.trail, width: config.lwidth, drift: config.drift },
+      document.getElementById("layer-generator") as HTMLElement,
+    );
+  }
   if (config.engine === "dense") return createDenseFlowEngine({ attractors: config.attractors, quietAreas: config.quiet, render: config.render });
   return config.engine === "flow"
     ? createFlowFieldEngine({ directions: config.dirs })
@@ -41,7 +48,7 @@ function createEngine(config: LabConfig): AmbientEngine {
 }
 
 function paletteFor(config: LabConfig): AmbientPalette {
-  return config.engine === "dense" || config.engine === "curves" ? createRichPalette(config.appearance, config.ink) : createPalette(config.appearance, config.contrast);
+  return config.engine === "dense" || config.engine === "curves" || config.engine === "stream" ? createRichPalette(config.appearance, config.ink) : createPalette(config.appearance, config.contrast);
 }
 
 // ---- Storage (lab only) -----------------------------------------------------
@@ -278,6 +285,9 @@ function rebuildGenerator() {
   canvas.width = Math.max(1, Math.round(width * pixelsPerCss));
   canvas.height = Math.max(1, Math.round(height * pixelsPerCss));
   engine?.dispose();
+  // Moving lines draw trails on a transparent stage canvas over the theme background.
+  canvas.style.background = config.engine === "stream" ? palette.background : "";
+  canvas.style.visibility = "visible";
   engine = createEngine(config);
   engine.init({ cssWidth: width, cssHeight: height, pixelsPerCss }, config.seed, palette, { strokeWidth: 1, useAccent: config.accent });
   imageSource.setBackground(palette.background);
