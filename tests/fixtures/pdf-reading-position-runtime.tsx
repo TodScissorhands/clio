@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import App from "../../src/App";
 import type { ReaderFileSource } from "../../src/platform/tauriReaderFiles";
 import type { ReadingPosition } from "../../src/platform/readingPosition";
+import type { ReaderSnapshot } from "../../src/reader/snapshot";
 import "../../src/index.css";
 
 declare global {
@@ -12,12 +13,14 @@ declare global {
     __positionCommits: number;
     __positionLoad: (path: string) => Promise<ReadingPosition | null>;
     __positionSave: (path: string, position: ReadingPosition) => Promise<void>;
+    __positionSnapshots: { snapshot: ReaderSnapshot; document: { name: string; path: string | null } }[];
   }
 }
 const records = new Map<string, ReadingPosition>();
 const calls: { path: string; position: ReadingPosition; release: () => void; reject: (cause: Error) => void }[] = [];
 let hold = false;
 window.__positionCommits = 0;
+window.__positionSnapshots = [];
 window.__positionLoad = async path => records.get(path) ?? null;
 window.__positionSave = async (path, position) => {
   const gate = Promise.withResolvers<void>();
@@ -224,6 +227,73 @@ async function run() {
   await open("/canonical/after-cancel.pdf");
   check(title() === "after-cancel.pdf — Clio" && !document.querySelector(".loading-indicator"), `open after the cancelled load did not commit: "${title()}"`);
   evidence.closeWhileLoading = "load cancelled; B kept at page 3; next PDF committed";
+
+  // Item 8B: closing captures a snapshot after the final save; reopening with
+  // it restores position, zoom, spread, continuous scrolling and search.
+  await command("Close document"); await until(() => title() === "Clio", "close before snapshot case did not finish");
+  await open("/canonical/snapshot.pdf");
+  await command("Zoom in"); await sleep(200);
+  await command("Two page spread"); await sleep(200);
+  await command("Toggle continuous scrolling"); await sleep(300);
+  document.querySelector<HTMLElement>(".document-viewport")!.focus();
+  await key("/");
+  const searchInput = document.querySelector<HTMLInputElement>('[aria-label="Search document"]');
+  check(searchInput, "search input missing");
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(searchInput, "Status PDF");
+  searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+  await sleep(30); await key("Enter");
+  await until(() => document.querySelector(".status-bar")?.textContent?.includes("1 / 3 matches"), "search did not find 3 matches");
+  await key("Enter");
+  await until(() => document.querySelector(".status-bar")?.textContent?.includes("2 / 3 matches"), "search did not move to match 2");
+  await key("Escape"); await sleep(900);
+  const before = window.__positionSnapshots.length;
+  await command("Close document"); await until(() => title() === "Clio", "snapshot close did not finish");
+  check(window.__positionSnapshots.length === before + 1, `close emitted ${window.__positionSnapshots.length - before} snapshot(s)`);
+  const captured = window.__positionSnapshots.at(-1)!;
+  evidence.capturedSnapshot = captured;
+  check(captured.document.path === "/canonical/snapshot.pdf" && !("path" in captured.snapshot), "snapshot identity wrong or carries a path");
+  check(captured.snapshot.format === "pdf" && captured.snapshot.view.kind === "pdf", "snapshot is not a PDF snapshot");
+  check(captured.snapshot.view.viewMode === "spread" && captured.snapshot.view.continuous && captured.snapshot.view.zoom.mode === "manual",
+    `view not captured: ${JSON.stringify(captured.snapshot.view)}`);
+  check(captured.snapshot.search?.active === 1 && /status pdf/i.test(captured.snapshot.search.query), `search not captured: ${JSON.stringify(captured.snapshot.search)}`);
+  check(captured.snapshot.position.kind === "pdf" && records.get("/canonical/snapshot.pdf")?.page === captured.snapshot.position.page,
+    "snapshot position differs from the final save");
+
+  // The saved position names another page; the snapshot must win.
+  check(captured.snapshot.position.kind === "pdf" && captured.snapshot.position.page !== 3, "snapshot case needs a page other than 3");
+  records.set("/canonical/snapshot.pdf", { page: 3, offset: 0 });
+  const reopen = async (snapshot: unknown) => {
+    const commits = window.__positionCommits;
+    await window.__positionApp.open({ kind: "pdf", bytes: pdf.slice(), name: "snapshot.pdf", path: "/canonical/snapshot.pdf", snapshot });
+    await until(() => window.__positionCommits > commits && title() === "snapshot.pdf — Clio" && document.querySelector(".textLayer"), "snapshot reopen did not commit");
+    await sleep(300);
+  };
+  await reopen(captured.snapshot);
+  const restoredPage = captured.snapshot.position.kind === "pdf" ? captured.snapshot.position.page : 0;
+  await until(() => status().includes(`Page ${restoredPage} /`), `snapshot position not restored: ${status()}`);
+  await until(() => document.querySelector(".continuous-presentation"), "continuous scrolling not restored");
+  await sleep(900);
+  await command("Close document"); await until(() => title() === "Clio", "restored close did not finish");
+  const recaptured = window.__positionSnapshots.at(-1)!.snapshot;
+  evidence.recapturedSnapshot = recaptured;
+  check(JSON.stringify(recaptured.view) === JSON.stringify(captured.snapshot.view), `view not restored: ${JSON.stringify(recaptured.view)}`);
+  check(JSON.stringify(recaptured.search) === JSON.stringify(captured.snapshot.search), `search not restored: ${JSON.stringify(recaptured.search)}`);
+  check(recaptured.position.kind === "pdf" && captured.snapshot.position.kind === "pdf" && recaptured.position.page === captured.snapshot.position.page
+    && Math.abs(recaptured.position.offset - captured.snapshot.position.offset) < 0.05, `position not restored: ${JSON.stringify(recaptured.position)}`);
+
+  // Restore-side clamps: page beyond the document, active match beyond the results.
+  await reopen({ ...captured.snapshot, position: { kind: "pdf", page: 999, offset: 0.5 }, search: { query: "Status PDF", active: 40 } });
+  await until(() => status().includes("Page 3 / 3"), `stale page not clamped: ${status()}`);
+  await sleep(900);
+  await command("Close document"); await until(() => title() === "Clio", "clamped close did not finish");
+  check(window.__positionSnapshots.at(-1)!.snapshot.search?.active === 2, `active match not clamped: ${JSON.stringify(window.__positionSnapshots.at(-1)!.snapshot.search)}`);
+
+  // An invalid snapshot is ignored: the saved position and default view apply.
+  records.set("/canonical/snapshot.pdf", { page: 2, offset: 0 });
+  await reopen({ version: 1, format: "pdf", path: "/etc/passwd", position: { kind: "pdf", page: 3, offset: 0 }, view: captured.snapshot.view });
+  await until(() => status().includes("Page 2 /"), `invalid snapshot was not ignored: ${status()}`);
+  check(document.querySelector(".paged-presentation") && !document.querySelector(".continuous-presentation"), "invalid snapshot changed the view");
+  evidence.snapshot = "captured after final save; restored view, position and search; clamped page and match; invalid ignored";
 }
 let root = createRoot(document.getElementById("root")!);
 root.render(<StrictMode><App /></StrictMode>);

@@ -2,7 +2,8 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { open as openNativeDialog } from "@tauri-apps/plugin-dialog";
 
 export type ReaderFileSource =
-  | { kind: "pdf"; name: string; bytes: Uint8Array; path: string | null }
+  // A snapshot handed over with a PDF; PdfReader validates it (untrusted).
+  | { kind: "pdf"; name: string; bytes: Uint8Array; path: string | null; snapshot?: unknown }
   | { kind: "epub"; name: string; bytes: Uint8Array | null; path: string | null };
 
 export function isTauriRuntime(): boolean {

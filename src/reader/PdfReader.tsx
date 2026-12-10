@@ -60,6 +60,8 @@ import { deferPdfOpen } from "./deferPdfOpen";
 import { useReadingPosition } from "./useReadingPosition";
 import { closeWithin, createReaderSession } from "./session";
 import type { ReaderSession, SessionEvent } from "./session";
+import { clampPdfPosition, parseReaderSnapshot } from "./snapshot";
+import type { ReaderSnapshot } from "./snapshot";
 import "./Reader.css";
 import "./ReaderStatus.css";
 
@@ -94,6 +96,7 @@ export function PdfReader({
   onDocumentChange,
   openGeneration,
   onRegisterPositionFlush,
+  onSnapshot,
 }: {
   nightMode: boolean;
   onToggleNightMode: () => void;
@@ -103,6 +106,11 @@ export function PdfReader({
   onDocumentChange: (name: string | null) => void;
   openGeneration: number;
   onRegisterPositionFlush: (flush: () => Promise<void>) => () => void;
+  /**
+   * Receives the displayed document's snapshot when it closes or is replaced,
+   * after its final position save. The shell supplies the document identity.
+   */
+  onSnapshot?: (snapshot: ReaderSnapshot, document: { name: string; path: string | null }) => void;
 }) {
 
   const [documentPath, setDocumentPath] = useState<string | null>(null);
@@ -177,7 +185,7 @@ export function PdfReader({
   // and its "ready" session until it is replaced, closed or unmounted. Work
   // tied to this reader's lifecycle is current while both keep their identity.
   const candidateRef = useRef<{ session: ReaderSession; acquisition: number; settled: boolean } | null>(null);
-  const committedRef = useRef<{ session: ReaderSession; pdf: PdfDocument } | null>(null);
+  const committedRef = useRef<{ session: ReaderSession; pdf: PdfDocument; source: PdfReaderOpenRequest["source"] } | null>(null);
   const inFlight = () => candidateRef.current !== null && !candidateRef.current.settled;
   const lifecycleIsCurrent = useCallback(() => {
     const candidate = candidateRef.current, committed = committedRef.current;
@@ -390,7 +398,7 @@ export function PdfReader({
   const reportPositionError = useCallback((message: string) => setError(message), []);
   const positionLayout = useMemo(() => ({}),
     [pageElementsVersion, zoomState, viewerSize, effectiveViewMode, continuousScrolling, pageScale]);
-  const { handleViewportScroll, queueRestoration, retryRestoration, flushPositionSave } = useReadingPosition({
+  const { handleViewportScroll, queueRestoration, retryRestoration, flushPositionSave, capturePosition } = useReadingPosition({
     path: documentPath,
     pageNumber,
     pageNumberRef,
@@ -400,6 +408,26 @@ export function PdfReader({
     onError: reportPositionError,
   });
   useEffect(() => onRegisterPositionFlush(flushPositionSave), [onRegisterPositionFlush, flushPositionSave]);
+  // Snapshot inputs read outside render (close, replacement).
+  const snapshotStateRef = useRef({ zoomState, viewMode, continuousScrolling, searchedQuery, activeMatch });
+  snapshotStateRef.current = { zoomState, viewMode, continuousScrolling, searchedQuery, activeMatch };
+  const onSnapshotRef = useRef(onSnapshot);
+  onSnapshotRef.current = onSnapshot;
+  /** The displayed document's state as a ReaderSnapshot; null when nothing is committed. */
+  const captureSnapshot = useCallback((): ReaderSnapshot | null => {
+    if (!committedRef.current) return null;
+    const state = snapshotStateRef.current;
+    const position = capturePosition()?.position ?? { page: pageNumberRef.current, offset: 0 };
+    return parseReaderSnapshot({
+      version: 1, format: "pdf",
+      position: { kind: "pdf", page: position.page, offset: position.offset },
+      view: { kind: "pdf", zoom: state.zoomState, viewMode: state.viewMode, continuous: state.continuousScrolling },
+      ...(state.searchedQuery ? { search: { query: state.searchedQuery, active: state.activeMatch } } : {}),
+    });
+  }, [capturePosition]);
+  const emitSnapshot = useCallback((snapshot: ReaderSnapshot | null, source: PdfReaderOpenRequest["source"] | undefined) => {
+    if (snapshot && source) onSnapshotRef.current?.(snapshot, { name: source.name, path: source.path });
+  }, []);
   const focusReader = useCallback(() => {
     requestAnimationFrame(() => viewerRef.current?.focus());
   }, []);
@@ -670,10 +698,17 @@ export function PdfReader({
       }
       const { task, pdf, geometry } = prepared;
       if (!isCurrent()) { geometry.cancel(); await releaseTask(task); return; }
+      // The replaced document's snapshot, taken before its final save.
+      const retiringSnapshot = captureSnapshot(), retiringSource = committedRef.current?.source;
       await flushPositionSave();
       if (!isCurrent()) { geometry.cancel(); await releaseTask(task); return; }
-      let restoredPosition: ReadingPosition | null = null;
-      if (source.path) {
+      // A snapshot handed over with the source replaces the saved position.
+      const snapshot = source.snapshot === undefined ? null : parseReaderSnapshot(source.snapshot);
+      const restoring = snapshot?.format === "pdf" && snapshot.position.kind === "pdf" && snapshot.view.kind === "pdf"
+        ? { position: snapshot.position, view: snapshot.view, search: snapshot.search } : null;
+      let restoredPosition: ReadingPosition | null = restoring
+        ? clampPdfPosition(restoring.position, pdf.numPages) : null;
+      if (source.path && !restoring) {
         try {
           restoredPosition = await loadReadingPosition(source.path);
         } catch (cause) {
@@ -717,11 +752,12 @@ export function PdfReader({
       // closes (its position was flushed above).
       session.transition("commit");
       const retiring = committedRef.current;
-      committedRef.current = { session, pdf };
+      committedRef.current = { session, pdf, source };
       if (retiring) void closeWithin(retiring.session, () => {});
+      if (retiring) emitSnapshot(retiringSnapshot, retiringSource);
       committedAcquisitionRef.current = request.generation;
       committedPdf = pdf;
-      queueRestoration(source.path ? { page: restoredPage, offset: restoredOffset } : null);
+      queueRestoration(source.path || restoring ? { page: restoredPage, offset: restoredOffset } : null);
       setPageNumber(restoredPage);
       setDocumentPath(source.path);
       pageElementsRef.current = [];
@@ -730,9 +766,12 @@ export function PdfReader({
       setDocument(pdf);
       onDocumentChange(source.name);
       setPageSizes([...geometry.sizes]);
-      setZoomState({ mode: "fit-page" });
-      setContinuousScrolling(false);
+      setZoomState(restoring ? restoring.view.zoom : { mode: "fit-page" });
+      setContinuousScrolling(restoring ? restoring.view.continuous : false);
+      if (restoring) setViewMode(restoring.view.viewMode);
       search.clear();
+      // Rerun without navigating: the restored position wins.
+      if (restoring?.search) search.restore(pdf, restoring.search.query, restoring.search.active);
       if (previousBookmarkSession) await retireBookmarkSession(previousBookmarkSession);
     } catch (cause) {
       if (committedPdf) {
@@ -758,7 +797,7 @@ export function PdfReader({
       // An open that ends without committing failed, or was abandoned as stale.
       if (session.state === "opening") session.transition(failed ? "fail" : "supersede");
     }
-  }, [onDocumentChange, queueRestoration, releaseTask, search.cancelSearch, search.clear, flushPositionSave, retireBookmarkSession]);
+  }, [onDocumentChange, queueRestoration, releaseTask, search.cancelSearch, search.clear, search.restore, flushPositionSave, retireBookmarkSession, captureSnapshot, emitSnapshot]);
 
 
   useEffect(() => {
@@ -786,9 +825,12 @@ export function PdfReader({
     const acquisition = openGenerationRef.current;
     const isCurrent = () => lifecycle() && acquisition === openGenerationRef.current;
     setLoading(true);
+    const closingSnapshot = captureSnapshot(), closingSource = committedRef.current?.source;
     try {
       await flushPositionSave();
       if (!isCurrent()) return;
+      // The final save succeeded: hand over the closing document's snapshot.
+      emitSnapshot(closingSnapshot, closingSource);
       const retiredBookmarkSession = bookmarkSessionRef.current;
       bookmarkSessionRef.current = null; setBookmarkSession(null);
       // The final save succeeded, so the session can close now; a failed or
@@ -835,7 +877,7 @@ export function PdfReader({
       closingRef.current = false;
       if (isCurrent()) setLoading(false);
     }
-  }, [loading, cancelPendingOpen, onDocumentChange, queueRestoration, releaseTask, search.cancelSearch, search.clear, flushPositionSave, retireBookmarkSession]);
+  }, [loading, cancelPendingOpen, onDocumentChange, queueRestoration, releaseTask, search.cancelSearch, search.clear, flushPositionSave, retireBookmarkSession, captureSnapshot, emitSnapshot]);
 
   const goToPage = useCallback((page: number) => {
     cancelSearchReveal();

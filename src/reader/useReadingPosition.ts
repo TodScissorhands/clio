@@ -206,5 +206,5 @@ export function useReadingPosition({
     };
   }, [path]);
 
-  return { schedulePositionSave, flushPositionSave, handleViewportScroll, queueRestoration, retryRestoration };
+  return { schedulePositionSave, flushPositionSave, handleViewportScroll, queueRestoration, retryRestoration, capturePosition };
 }
