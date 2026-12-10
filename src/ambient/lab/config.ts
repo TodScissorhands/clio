@@ -60,6 +60,8 @@ export interface LabConfig {
   isowidth: number;
   /** Motion v1 theme shared by every moving style ("mono" follows the light/dark appearance). */
   theme: ThemeId;
+  /** Contour colours: the theme's four stops (default), or the full ramp sampled from the metal reference with a slow sheen. */
+  ramp: "stops" | "full";
   /** Crossfade between sources, seconds (0 under reduced motion regardless). */
   fade: number;
   /** Image source: URL, or "local:<name>" for a file kept in the lab's IndexedDB. */
@@ -112,6 +114,7 @@ export const DEFAULTS: LabConfig = {
   isolines: 50,
   isowidth: 0.9,
   theme: "steel",
+  ramp: "stops",
   fade: 3,
   image: "",
   idim: 0.35,
@@ -185,6 +188,7 @@ export function parseLabConfig(get: (key: string) => string | null): LabConfig {
     isolines: clamp("isolines", DEFAULTS.isolines, 4, 120),
     isowidth: clamp("isowidth", DEFAULTS.isowidth, 0.3, 4),
     theme: pick("theme", THEME_IDS, DEFAULTS.theme),
+    ramp: pick("ramp", ["stops", "full"] as const, DEFAULTS.ramp),
     fade: clamp("fade", DEFAULTS.fade, 0, 10),
     image: url("image"),
     idim: clamp("idim", DEFAULTS.idim, 0, 1),

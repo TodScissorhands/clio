@@ -14,6 +14,7 @@ import { createEarthAnimation, inkIntensityColorScale, INTENSITY_SCALE_STEP, typ
 import { createContours } from "./contours";
 import { CELL_CSS, createDriftField, DEFAULT_FIELD, type DriftField, type FieldShape } from "./field";
 import { rampSamples, themeInks, type AmbientTheme } from "../../core/themes";
+import { lutBytes } from "../../core/metalRamps";
 import { WindGL } from "./windGl";
 
 export type StreamRenderer = "canvas" | "webgl";
@@ -32,6 +33,8 @@ export interface StreamParams {
   drift: number;
   /** Shared Motion v1 theme: background, ink ramp and spot colours for every mode. */
   theme: AmbientTheme;
+  /** Contours: colours from the theme's full sampled ramp, with a slow sheen band, instead of its stops (off by default). */
+  fullRamp?: boolean;
   /** Lab only: a fixed look that replaces the theme's streaks (experimental presets). */
   look?: StreamLook;
   /** "lines": particles with trails; "contours": living contour lines (WebGL only). */
@@ -220,6 +223,7 @@ function contourRenderer(host: HTMLElement, size: EngineSize, params: StreamPara
     ramp: [0, 1, 2, 3, 4].map((i) => { const r = rampSamples(params.theme, 5); return rgb01(r[Math.min(i, r.length - 1)]); }),
     spots: params.theme.spots.map((s) => ({ rgb: rgb01(s.color), weight: s.weight })),
     glow: params.theme.glow,
+    lut: params.fullRamp && params.theme.lut ? lutBytes(params.theme.lut) : null,
   }, size.cssWidth, size.cssHeight);
   let lost = false;
   canvas.addEventListener("webglcontextlost", (e) => { e.preventDefault(); lost = true; onLost(); });

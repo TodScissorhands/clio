@@ -42,6 +42,8 @@ const SCALE_CSS = 640;
 const LEVEL_CREEP = 18;
 /** The creep wraps after this many levels (a multiple of LEVEL_CREEP), so line identities (spot colours) survive the wrap. */
 const CREEP_WRAP = LEVEL_CREEP * 4;
+/** Sheen band sweeps per loop (an integer keeps the loop seamless): one about every minute at the default drift. */
+const SHEEN_SWEEPS = 6;
 
 type Rgb = [number, number, number];
 export interface ContourColours {
@@ -51,6 +53,8 @@ export interface ContourColours {
   ramp: Rgb[];
   spots: { rgb: Rgb; weight: number }[];
   glow: boolean;
+  /** Full ramp (256 × 1 RGBA, light to dark) to use instead of the stops; null keeps the stops. */
+  lut: Uint8Array | null;
 }
 
 const vert = `attribute vec2 a_pos;
@@ -75,6 +79,10 @@ uniform vec3 u_ramp[5];   // ink ramp, low to high field (sampled in OKLCH)
 uniform vec3 u_spot[2];   // spot colours for a share of the lines
 uniform vec2 u_spotCut;   // cumulative shares of the spot colours
 uniform float u_glow;     // 1: a faint halo around each line (light-on-dark themes)
+uniform sampler2D u_lut;  // full metal ramp, light (0) to dark (1)
+uniform float u_full;     // 1: colours from the full ramp, with a slow sheen band
+uniform vec2 u_sheenDir;  // sheen band direction (noise units)
+uniform float u_sheenPhase;
 
 // hash11, "Hash without Sine", Copyright (c) 2014 David Hoskins, MIT
 float hash11(float p) {
@@ -152,9 +160,21 @@ void main() {
   ink = mix(ink, u_ramp[3], clamp(rt - 2.0, 0.0, 1.0));
   ink = mix(ink, u_ramp[4], clamp(rt - 3.0, 0.0, 1.0));
   float pick = hash11(mod(n, ${CREEP_WRAP}.0) + 0.5);
-  ink = pick < u_spotCut.x ? u_spot[0] : pick < u_spotCut.y ? u_spot[1] : ink;
-  float halo = u_glow * 0.14 * exp(-px * px / (6.0 * hw * hw + 3.0)) * mix(keepA, keepB, smoothstep(0.0, 1.0, lod - l0));
   vec3 bg = mix(u_bg, u_sheen, smoothstep(-0.7, 0.9, f));
+  if (u_full > 0.5) {
+    // Full ramp: lines climb the metal's shades with the field's height, and a broad soft band
+    // of light sweeps slowly across, as over brushed metal. The background stays at the dark end.
+    float h = clamp(0.5 + 0.45 * f, 0.0, 1.0);
+    vec2 sp = gl_FragCoord.xy / u_ppc / u_scale;
+    float band = 0.5 + 0.5 * sin(dot(sp, u_sheenDir) - u_sheenPhase);
+    band = band * band * band;
+    ink = texture2D(u_lut, vec2(0.84 - 0.28 * h - 0.26 * band, 0.5)).rgb;
+    bg = mix(u_bg, texture2D(u_lut, vec2(0.93, 0.5)).rgb, 0.25 * h + 0.5 * band);
+    if (pick < u_spotCut.y) ink = texture2D(u_lut, vec2(0.3 - 0.1 * band, 0.5)).rgb; // rare glint lines
+  } else {
+    ink = pick < u_spotCut.x ? u_spot[0] : pick < u_spotCut.y ? u_spot[1] : ink;
+  }
+  float halo = u_glow * 0.14 * exp(-px * px / (6.0 * hw * hw + 3.0)) * mix(keepA, keepB, smoothstep(0.0, 1.0, lod - l0));
   gl_FragColor = vec4(mix(bg, ink, max(cov, halo)), 1.0);
 }`;
 
@@ -215,7 +235,19 @@ export function createContours(gl: WebGLRenderingContext, rng: Rng, params: Cont
   gl.uniform3fv(u("u_spot[0]"), [...spots[0].rgb, ...spots[1].rgb]);
   gl.uniform2f(u("u_spotCut"), spots[0].weight, spots[0].weight + spots[1].weight);
   gl.uniform1f(u("u_glow"), colours.glow ? 1 : 0);
-  const loc = { a: u("u_loopA"), b: u("u_loopB"), c: u("u_loopC"), centre: u("u_centre"), twist: u("u_twist"), creep: u("u_creep") };
+  gl.uniform1f(u("u_full"), colours.lut ? 1 : 0);
+  const lutTexture = gl.createTexture();
+  gl.activeTexture(gl.TEXTURE0);
+  gl.bindTexture(gl.TEXTURE_2D, lutTexture);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, colours.lut ? 256 : 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, colours.lut ?? new Uint8Array([0, 0, 0, 255]));
+  gl.uniform1i(u("u_lut"), 0);
+  const sheenAngle = rng() * Math.PI * 2;
+  gl.uniform2f(u("u_sheenDir"), 0.9 * Math.cos(sheenAngle), 0.9 * Math.sin(sheenAngle));
+  const loc = { a: u("u_loopA"), b: u("u_loopB"), c: u("u_loopC"), centre: u("u_centre"), twist: u("u_twist"), creep: u("u_creep"), sheenPhase: u("u_sheenPhase") };
 
   return {
     draw(t) {
@@ -234,6 +266,9 @@ export function createContours(gl: WebGLRenderingContext, rng: Rng, params: Cont
       gl.uniform4fv(loc.centre, centreData);
       gl.uniform1fv(loc.twist, twistData);
       gl.uniform1f(loc.creep, ((LEVEL_CREEP * th) / (Math.PI * 2)) % CREEP_WRAP);
+      gl.uniform1f(loc.sheenPhase, (SHEEN_SWEEPS * th) % (Math.PI * 2)); // whole sweeps per loop: seamless
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, lutTexture);
       gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
       gl.enableVertexAttribArray(aPos);
       gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
