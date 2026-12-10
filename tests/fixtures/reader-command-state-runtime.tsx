@@ -126,14 +126,15 @@ async function closePalette() {
   const label = foliateView() ? "EPUB reading area" : "PDF reading area";
   check(document.activeElement?.getAttribute("aria-label") === label, `palette did not restore ${label} focus`);
 }
-async function execute(id: ReaderCommandId, pointer = false) {
-  if (id === "back_to_commands") { await indexBack(); return; }
+// The root query that opened the current subchooser; Back restores it by design.
+let parentQuery = "";
+/** Runs one command through its visible row, from the chooser that lists it. */
+async function executeRow(id: ReaderCommandId, pointer: boolean) {
   const currentChooser = filter()?.getAttribute("aria-label");
   const sameChooser = currentChooser === "Filter document themes" && id.startsWith("theme_") ||
     currentChooser === "Filter advanced PDF appearance" && (id === "toggle_recolor" || id.startsWith("recolor_")) ||
     currentChooser === "Filter reading preferences" && id.startsWith("epub_") && id !== "epub_reading_preferences";
-  // @ts-expect-error TS2367: unreachable since the early back_to_commands return above (2b20221); kept as the recursion guard if that return is removed.
-  if (currentChooser && currentChooser !== "Filter commands" && id !== "back_to_commands" && !sameChooser) {
+  if (currentChooser && currentChooser !== "Filter commands" && !sameChooser) {
     await execute("back_to_commands");
   }
   await openPalette(id);
@@ -156,16 +157,27 @@ async function execute(id: ReaderCommandId, pointer = false) {
     check(selectedVisible() === target, "filtered keyboard execution disagrees with the target option");
     await key("Enter");
   }
+  return { executionFilter, executionQuery };
+}
+async function execute(id: ReaderCommandId, pointer = false) {
+  // The Index lists no "Back to commands" row: its parent control is the UI path back.
+  const restoredQuery = parentQuery;
+  const { executionFilter, executionQuery } = id === "back_to_commands"
+    ? (await indexBack(), { executionFilter: filter(), executionQuery: filter().value })
+    : await executeRow(id, pointer);
+  if (id === "document_appearance" || id === "pdf_advanced_appearance" || id === "epub_reading_preferences") parentQuery = executionQuery;
   if (id === "go_to_chapter") {
     await until(() => filter()?.getAttribute("aria-label") === "Filter chapters", "chapter command did not enter destination mode");
     return;
   }
-  // @ts-expect-error TS2367: KNOWN TEST GAP — the back_to_commands case never reaches this chooser check because of the early return above (2b20221).
   if (id === "document_appearance" || id === "pdf_advanced_appearance" || id === "epub_reading_preferences" || id === "back_to_commands") {
     const label = id === "document_appearance" ? "Filter document themes" : id === "pdf_advanced_appearance"
       ? "Filter advanced PDF appearance" : id === "epub_reading_preferences" ? "Filter reading preferences" : "Filter commands";
     await until(() => filter()?.getAttribute("aria-label") === label, `${id} did not enter its command chooser`);
-    check(filter().value === "" && document.activeElement === filter(), `${id} failed to reset and focus its chooser filter`);
+    // Back keeps the parent chooser's query (Index history); entering a chooser starts it empty.
+    const expected = id === "back_to_commands" ? restoredQuery : "";
+    check(filter().value === expected && document.activeElement === filter(),
+      `${id} failed to restore and focus its chooser filter: expected ${JSON.stringify(expected)}, got ${JSON.stringify(filter().value)}`);
     return;
   }
   if (id.startsWith("theme_") || id === "toggle_recolor" || id.startsWith("recolor_toggle_") ||
