@@ -413,11 +413,15 @@ export function PdfReader({
   snapshotStateRef.current = { zoomState, viewMode, continuousScrolling, searchedQuery, activeMatch };
   const onSnapshotRef = useRef(onSnapshot);
   onSnapshotRef.current = onSnapshot;
-  /** The displayed document's state as a ReaderSnapshot; null when nothing is committed. */
+  /**
+   * The displayed document's state as a ReaderSnapshot; null when nothing is
+   * committed or its position cannot be measured (no guessed offset).
+   */
   const captureSnapshot = useCallback((): ReaderSnapshot | null => {
     if (!committedRef.current) return null;
     const state = snapshotStateRef.current;
-    const position = capturePosition()?.position ?? { page: pageNumberRef.current, offset: 0 };
+    const position = capturePosition()?.position;
+    if (!position) return null;
     return parseReaderSnapshot({
       version: 1, format: "pdf",
       position: { kind: "pdf", page: position.page, offset: position.offset },
@@ -754,7 +758,6 @@ export function PdfReader({
       const retiring = committedRef.current;
       committedRef.current = { session, pdf, source };
       if (retiring) void closeWithin(retiring.session, () => {});
-      if (retiring) emitSnapshot(retiringSnapshot, retiringSource);
       committedAcquisitionRef.current = request.generation;
       committedPdf = pdf;
       queueRestoration(source.path || restoring ? { page: restoredPage, offset: restoredOffset } : null);
@@ -773,6 +776,8 @@ export function PdfReader({
       // Rerun without navigating: the restored position wins.
       if (restoring?.search) search.restore(pdf, restoring.search.query, restoring.search.active);
       if (previousBookmarkSession) await retireBookmarkSession(previousBookmarkSession);
+      // The replaced document is fully retired: hand over its snapshot.
+      if (retiring) emitSnapshot(retiringSnapshot, retiringSource);
     } catch (cause) {
       if (committedPdf) {
         // Ownership has transferred. A cleanup rejection cannot roll back or
@@ -829,8 +834,6 @@ export function PdfReader({
     try {
       await flushPositionSave();
       if (!isCurrent()) return;
-      // The final save succeeded: hand over the closing document's snapshot.
-      emitSnapshot(closingSnapshot, closingSource);
       const retiredBookmarkSession = bookmarkSessionRef.current;
       bookmarkSessionRef.current = null; setBookmarkSession(null);
       // The final save succeeded, so the session can close now; a failed or
@@ -871,6 +874,8 @@ export function PdfReader({
       zoomAnchorRef.current = null;
       queueRestoration(null);
       if (retiredBookmarkSession) await retireBookmarkSession(retiredBookmarkSession);
+      // The close fully succeeded (final save, session close, bookmark retire).
+      emitSnapshot(closingSnapshot, closingSource);
     } catch (cause) {
       if (isCurrent()) setError(`Could not close document: ${pdfErrorMessage(cause)}`);
     } finally {

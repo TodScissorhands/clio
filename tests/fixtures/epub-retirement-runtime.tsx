@@ -6,6 +6,8 @@ import { createRoot, type Root } from "react-dom/client";
 import type { ReaderFileSource } from "../../src/platform/tauriReaderFiles";
 import App from "../../src/App";
 import { FoliateReader } from "../../src/epub/FoliateReader";
+import type { ReaderSnapshot } from "../../src/reader/snapshot";
+import { foliateView } from "./foliate-test-reader";
 import "../../src/index.css";
 
 declare global {
@@ -94,12 +96,12 @@ runtime.__TAURI_INTERNALS__ = {
         const reader = readers.get(String(args.sessionId));
         if (args.drain) {
           // The committed reader drains its saves, then closes its own window.
-          if (!reader?.committed) return false;
+          if (!reader?.committed) return { draining: false, snapshot: null };
           void (reader.save?.promise ?? Promise.resolve()).then(() => { reader.saved = true; destroyReader(reader); });
-          return true;
+          return { draining: true, snapshot: null };
         }
         if (reader) destroyReader(reader);
-        return null;
+        return { draining: false, snapshot: null };
       }
       default: return null;
     }
@@ -119,6 +121,53 @@ async function openEpub(name: string) {
   await until(() => document.title === `${name} — Clio`, `${name} did not commit`);
 }
 const sessionFor = (name: string) => sessionsByPath.get(`/books/${name}`);
+
+let capturedEpub: ReaderSnapshot | null = null;
+async function key(name: string) {
+  const target = document.activeElement ?? document.body;
+  target.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true }));
+  target.dispatchEvent(new KeyboardEvent("keyup", { key: name, bubbles: true }));
+  await sleep(40);
+}
+async function search(query: string) {
+  await key("/");
+  const input = document.querySelector<HTMLInputElement>('[aria-label="Search query"]');
+  check(input, "search input missing");
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, query);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  await sleep(40); await key("Enter");
+  await until(() => !document.querySelector('[aria-busy="true"]') && foliateView(), "search did not settle");
+  await sleep(600); await key("Escape"); await sleep(100);
+}
+/** Mounts a native-mode reader whose load reply is `opening`; saves resolve at once unless `saves` holds them. */
+async function mountReader(id: string, opening: { position: unknown; snapshot: unknown }, saves?: Held<void>[]) {
+  root?.unmount(); root = null;
+  const bytes = await (await fetch("/status.epub")).arrayBuffer();
+  let channel: { id: number } | undefined;
+  readerBackend = async (command, args) => {
+    switch (command) {
+      case "read_epub_session": return bytes.slice(0);
+      case "load_epub_session_position": return opening;
+      case "ready_epub_session": channel = args.lifecycle as { id: number } | undefined; return null;
+      case "save_epub_session_position": {
+        if (!saves) return null;
+        const save = Promise.withResolvers<void>(); saves.push(save); return save.promise;
+      }
+      case "epub_bookmarks": return { records: [], changed: false };
+      case "epub_highlights": return args.action === "authorize" ? { authorized: true } : { records: [], changed: false };
+      default: return null;
+    }
+  };
+  root = createRoot(document.getElementById("root")!);
+  root.render(<StrictMode><FoliateReader sessionId={id} /></StrictMode>);
+  await until(() => channel && document.querySelector(".epub-status") && foliateView(), `reader ${id} did not become ready`);
+  // Channel messages are delivered in index order.
+  let index = 0;
+  const send = (message: string) => callbacks.get(channel!.id)?.({ message, index: index++ });
+  send("committed");
+  await sleep(300);
+  return { send };
+}
 
 const cases: Record<string, () => Promise<unknown>> = {
   // R1: the EPUB window closing while the shell's picker is open must not
@@ -204,6 +253,76 @@ const cases: Record<string, () => Promise<unknown>> = {
     for (const save of saves) save.resolve();
     check(saves.length === queued, `page turn after retirement started ${saves.length - queued} new save(s)`);
     return { saves: saves.length };
+  },
+  // 8C: on "retire" the reader snapshots its CFI, flow and search, drains, and
+  // hands the snapshot to Rust with close_epub_session.
+  async "8C reader hands its snapshot over with its close"() {
+    const reader = await mountReader("20", { position: null, snapshot: null });
+    await search("Reliable reading");
+    // Leave the first section, so a restored position differs from opening at the start.
+    await foliateView()!.goTo(2); await sleep(600);
+    await until(() => foliateView()?.lastLocation?.cfi && !foliateView()!.lastLocation!.cfi.startsWith("epubcfi(/6/2!"), "did not leave the first section");
+    const cfi = foliateView()!.lastLocation!.cfi;
+    reader.send("retire");
+    await until(() => named("close_epub_session", "20").length === 1, "reader did not close itself");
+    const snapshot = named("close_epub_session", "20")[0]!.args.snapshot as ReaderSnapshot | null;
+    check(snapshot && snapshot.format === "epub" && snapshot.position.kind === "epub" && snapshot.position.cfi === cfi,
+      `close carried no snapshot of the current CFI: ${JSON.stringify(snapshot)}`);
+    check(snapshot.view.kind === "epub" && snapshot.view.flow === "paged", `flow not captured: ${JSON.stringify(snapshot.view)}`);
+    check(snapshot.search?.query === "Reliable reading" && snapshot.search.active === 0, `search not captured: ${JSON.stringify(snapshot.search)}`);
+    check(!JSON.stringify(snapshot).includes("/books/") && !("path" in snapshot), "snapshot carries a path");
+    capturedEpub = snapshot;
+    return { snapshot };
+  },
+  // A drain that times out closes without a snapshot: only a completed drain hands one over.
+  async "8C timed-out drain closes without a snapshot"() {
+    const saves: Held<void>[] = [];
+    const reader = await mountReader("21", { position: null, snapshot: null }, saves);
+    await key("PageDown");
+    await until(() => saves.length >= 1, "page turn did not queue a save");
+    reader.send("retire");
+    await until(() => named("close_epub_session", "21").length === 1, "reader did not close after its drain timeout", 8000);
+    for (const save of saves) save.resolve();
+    check(named("close_epub_session", "21")[0]!.args.snapshot === null, "a timed-out drain handed over a snapshot");
+    return { closed: true };
+  },
+  // The session's snapshot (from load_epub_session_position) replaces the saved
+  // position and restores flow and search without navigating.
+  async "8C reader restores flow, position and search from its session's snapshot"() {
+    check(capturedEpub && capturedEpub.position.kind === "epub", "needs the captured snapshot");
+    const handed: ReaderSnapshot = { ...capturedEpub, view: { kind: "epub", flow: "continuous" }, search: { query: "Reliable reading", active: 99 } };
+    const reader = await mountReader("22", { position: null, snapshot: handed });
+    await until(() => foliateView()?.renderer.getAttribute("flow") === "scrolled", "continuous flow not restored");
+    await sleep(800);
+    reader.send("retire");
+    await until(() => named("close_epub_session", "22").length === 1, "restored reader did not close");
+    const recaptured = named("close_epub_session", "22")[0]!.args.snapshot as ReaderSnapshot | null;
+    check(recaptured?.view.kind === "epub" && recaptured.view.flow === "continuous", `flow not restored: ${JSON.stringify(recaptured)}`);
+    check(recaptured.position.kind === "epub" && capturedEpub.position.kind === "epub"
+      && recaptured.position.cfi.split("!")[0] === capturedEpub.position.cfi.split("!")[0], `position not restored to the captured section: ${JSON.stringify(recaptured.position)}`);
+    check(recaptured.search?.query === "Reliable reading" && recaptured.search.active > 0, `search not restored with a clamped active match: ${JSON.stringify(recaptured.search)}`);
+    return { recaptured };
+  },
+  async "8C invalid snapshot is ignored"() {
+    check(capturedEpub, "needs the captured snapshot");
+    const reader = await mountReader("23", { position: null, snapshot: { ...capturedEpub, view: { kind: "epub", flow: "continuous" }, path: "/etc/passwd" } });
+    await sleep(800);
+    check(foliateView()?.renderer.getAttribute("flow") !== "scrolled", "invalid snapshot changed the flow");
+    reader.send("retire");
+    await until(() => named("close_epub_session", "23").length === 1, "reader did not close");
+    const after = named("close_epub_session", "23")[0]!.args.snapshot as ReaderSnapshot | null;
+    check(!after?.search, "invalid snapshot restored a search");
+    return { ignored: true };
+  },
+  // The shell passes a source's snapshot to create_epub_session unchanged.
+  async "8C shell hands a source snapshot to create_epub_session"() {
+    readerBackend = null;
+    await mountApp();
+    await window.__retirementApp.open({ kind: "epub", name: "snap.epub", path: "/books/snap.epub", bytes: null, snapshot: capturedEpub });
+    await until(() => document.title === "snap.epub — Clio", "snap.epub did not commit");
+    const created = calls.filter(call => call.command === "create_epub_session" && call.args.canonicalPath === "/books/snap.epub");
+    check(created.length === 1 && JSON.stringify(created[0]!.args.snapshot) === JSON.stringify(capturedEpub), "create_epub_session did not receive the snapshot");
+    return { handed: true };
   },
   // R3: the reader is ready before the shell commits its session. Highlights
   // and a bookmark made before commit wait for the commit signal on the

@@ -71,12 +71,14 @@ function App() {
     const id = epub.nativeId;
     const drain = id ? () => new Promise<void>(resolve => {
       closedEpubWaitersRef.current.set(id, resolve);
-      invoke<boolean>("retire_epub_session", { sessionId: id, drain: true })
-        .then(draining => { if (!draining) resolve(); }, () => resolve());
+      invoke<{ draining: boolean }>("retire_epub_session", { sessionId: id, drain: true })
+        .then(({ draining }) => { if (!draining) resolve(); }, () => resolve());
     }) : () => {};
     void closeWithin(epub.lifecycle, drain).then(() => {
       if (!id) return;
       closedEpubWaitersRef.current.delete(id);
+      // The reply's `snapshot` (the reader's, if it drained and closed itself)
+      // is for Workspace's recently-closed list; the shell keeps none yet.
       void invoke("retire_epub_session", { sessionId: id });
     });
   }, []);
@@ -126,7 +128,7 @@ function App() {
         if (!source.path) throw new Error("Open EPUB files with Clio's native file picker; pathless content cannot enter the privileged shell.");
         const nativeGeneration = await nativeAcquisitionRef.current;
         if (generation !== openGenerationRef.current) return;
-        const id = await invoke<string>("create_epub_session", { canonicalPath: source.path, generation: nativeGeneration });
+        const id = await invoke<string>("create_epub_session", { canonicalPath: source.path, generation: nativeGeneration, snapshot: source.snapshot ?? null });
         epub = { session: null, nativeId: id, path: source.path, generation, lifecycle };
       } else {
         if (!source.bytes) throw new Error("Missing EPUB bytes");

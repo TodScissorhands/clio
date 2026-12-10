@@ -285,7 +285,20 @@ async function run() {
   await reopen({ ...captured.snapshot, position: { kind: "pdf", page: 999, offset: 0.5 }, search: { query: "Status PDF", active: 40 } });
   await until(() => status().includes("Page 3 / 3"), `stale page not clamped: ${status()}`);
   await sleep(900);
+  // Until the reader moves, its position is where restoration left it and is
+  // not measured; a close then hands over no snapshot rather than a guess.
+  const unmeasured = window.__positionSnapshots.length;
+  await command("Close document"); await until(() => title() === "Clio", "unmeasured close did not finish");
+  check(window.__positionSnapshots.length === unmeasured, "a close with an unmeasured position handed over a snapshot");
+  await reopen({ ...captured.snapshot, position: { kind: "pdf", page: 999, offset: 0.5 }, search: { query: "Status PDF", active: 40 } });
+  await until(() => status().includes("Page 3 / 3"), `stale page not clamped: ${status()}`);
+  await sleep(900);
+  const viewport = document.querySelector<HTMLElement>(".document-viewport")!;
+  viewport.scrollTop = Math.max(0, viewport.scrollTop - 8); viewport.dispatchEvent(new Event("scroll"));
+  await sleep(900);
+  const measured = window.__positionSnapshots.length;
   await command("Close document"); await until(() => title() === "Clio", "clamped close did not finish");
+  check(window.__positionSnapshots.length === measured + 1, "a measured close handed over no snapshot");
   check(window.__positionSnapshots.at(-1)!.snapshot.search?.active === 2, `active match not clamped: ${JSON.stringify(window.__positionSnapshots.at(-1)!.snapshot.search)}`);
 
   // An invalid snapshot is ignored: the saved position and default view apply.

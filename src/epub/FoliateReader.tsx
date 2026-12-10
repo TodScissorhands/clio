@@ -15,6 +15,8 @@ import type { View, Book, SearchMatch, SearchIterator, TOCItem } from "foliate-j
 import { applyFoliatePreferences, foliatePreferenceRetention, prepareFoliateSession, restoreFoliateTypography } from "./foliateSession";
 import type { FoliateSession } from "./foliateSession";
 import { createFoliateStatusLabeler } from "./foliateStatus";
+import { clampSearchActive, parseReaderSnapshot } from "../reader/snapshot";
+import type { ReaderSnapshot } from "../reader/snapshot";
 import { Overlayer } from "foliate-js/overlayer.js";
 import { DEFAULT_EPUB_PREFERENCES, loadEpubPreferences, saveEpubPreferences } from "./preferences";
 import { DOCUMENT_THEMES } from "../reader/appearance";
@@ -90,6 +92,8 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   const writeQueue = useRef(Promise.resolve());
   const registerRef = useRef<(doc: Document) => () => void>(() => () => {});
   const activeCfi = useRef<string | null>(null);
+  // The query of the last search run (results belong to it), for snapshots.
+  const searchedRef = useRef("");
   const restoreHostFocus = useRef(false);
   const scrollStart = useRef<string | null>(null);
   const queuePosition = (view: View) => {
@@ -152,10 +156,30 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     setActiveMatch(index);
     void navigate(matches[index].cfi);
   };
-  const runSearch = async () => {
+  /**
+   * Runs the search box's query; a restored search (`restore`) reruns a
+   * snapshot's query and selects its clamped active match without navigating.
+   */
+  const runSearchRef = useRef<(restore?: { query: string; active: number }) => Promise<void>>(async () => {});
+  // Snapshot inputs read outside render (the retire message).
+  const snapshotStateRef = useRef({ mode: "paged" as "paged" | "continuous", activeMatch: -1, matchCount: 0 });
+  /** This reader's ReaderSnapshot; null when its position cannot be read (no guess). */
+  const captureSnapshot = (view: View): ReaderSnapshot | null => {
+    const cfi = view.lastLocation?.cfi;
+    if (!cfi) return null;
+    const state = snapshotStateRef.current;
+    return parseReaderSnapshot({
+      version: 1, format: "epub",
+      position: { kind: "epub", cfi, cfiModel: "foliate-html-v1" },
+      view: { kind: "epub", flow: state.mode },
+      ...(searchedRef.current && state.matchCount ? { search: { query: searchedRef.current, active: Math.max(0, state.activeMatch) } } : {}),
+    });
+  };
+  const runSearch = async (restore?: { query: string; active: number }) => {
     const view = viewRef.current;
     const session = sessionRef.current;
     if (!view || !session) return;
+    const query = restore?.query ?? searchQuery;
     // The latest search (or query edit) wins; a superseded search unwinds at
     // its next await instead of resetting or restarting the newer one (R4).
     const signal = session.operation("search");
@@ -166,9 +190,10 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       if (activeCfi.current) await guard(signal, view.deleteAnnotation({ value: activeCfi.current }));
       activeCfi.current = null;
       setMatches([]); setActiveMatch(-1);
-      if (!searchQuery.trim()) { setSearching(false); return; }
+      searchedRef.current = query.trim() ? query : "";
+      if (!query.trim()) { setSearching(false); return; }
       setSearching(true);
-      const iterator = view.search({ query: searchQuery });
+      const iterator = view.search({ query });
       searchIterator.current = iterator;
       onAbort(signal, () => iterator.return("done"));
       const found: SearchMatch[] = [];
@@ -180,10 +205,13 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
           setMatches([...found]);
         }
       }
-      if (found.length) { setActiveMatch(0); await navigate(found[0].cfi); }
+      if (restore) { if (found.length) setActiveMatch(clampSearchActive(restore.active, found.length)); }
+      else if (found.length) { setActiveMatch(0); await navigate(found[0].cfi); }
     } catch (error) { if (!signal.aborted) setMessage(String(error)); }
     finally { if (!signal.aborted) setSearching(false); }
   };
+  runSearchRef.current = runSearch;
+  snapshotStateRef.current = { mode, activeMatch, matchCount: matches.length };
   const closeOverlay = () => {
     highlights.discard();
     setBookmarkFeedback(""); setSelectedMarks(new Set()); index.reset(); setOverlay(null); setQuery(""); setMenu("root");
@@ -453,14 +481,28 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       };
       view.renderer.addEventListener("relocate", updateLocation, { signal: alive });
       let saved: unknown = null;
+      let snapshot: ReaderSnapshot | null = null;
       let positionWarning = "";
       try {
-        saved = sessionId ? await invoke<unknown>("load_epub_session_position", { sessionId })
-          : canonicalPath ? await loadEpubReadingPosition(canonicalPath) : null;
+        if (sessionId) {
+          // The saved position, plus any snapshot the shell handed over (untrusted).
+          const opening = await invoke<{ position?: unknown; snapshot?: unknown } | null>("load_epub_session_position", { sessionId });
+          saved = opening?.position ?? null;
+          const parsed = opening?.snapshot == null ? null : parseReaderSnapshot(opening.snapshot);
+          snapshot = parsed?.format === "epub" ? parsed : null;
+        } else saved = canonicalPath ? await loadEpubReadingPosition(canonicalPath) : null;
       } catch (error) {
         positionWarning = `Position storage unavailable: ${error}. Opening at start; existing position retained.`;
       }
       if (alive.aborted) return;
+      // A snapshot replaces the saved position; its flow applies before restore
+      // so the position resolves in the layout it was captured in.
+      if (snapshot?.position.kind === "epub") saved = { cfi: snapshot.position.cfi, cfiModel: snapshot.position.cfiModel };
+      const restoredFlow = snapshot?.view.kind === "epub" ? snapshot.view.flow : null;
+      if (restoredFlow) {
+        const flow = restoredFlow === "continuous" ? "scrolled" : "paginated";
+        if (view.renderer.getAttribute("flow") !== flow) view.renderer.setAttribute("flow", flow);
+      }
       permitSave.current = false;
       if (saved !== null) {
         try {
@@ -488,8 +530,12 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       if (!alive.aborted) {
         restoring = false;
         session.transition("commit");
+        // Same render as setBook, so the layout effect applies the restored flow.
+        if (restoredFlow) setMode(restoredFlow);
         setBook(owned.book);
         updateLocation();
+        // Rerun a restored search without navigating: the restored position wins.
+        if (snapshot?.search) { setSearchQuery(snapshot.search.query); void runSearchRef.current(snapshot.search); }
         if (sessionId) {
           // The shell's lifecycle messages for this reader only:
           // "committed" (R3) releases waiting highlight and bookmark transactions;
@@ -498,9 +544,12 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
           const lifecycle = new Channel<string>(message => {
             if (message === "committed") { markCommitted(); return; }
             if (message !== "retire") return;
-            // Drain only saves already queued; start no new ones.
+            // Snapshot first, then drain only saves already queued; start no new
+            // ones. The snapshot goes to the shell only if the drain completed.
+            const retiring = view ? captureSnapshot(view) : null;
             permitSave.current = false;
-            void closeWithin(session, () => writeQueue.current).then(() => invoke("close_epub_session", { sessionId }))
+            void closeWithin(session, () => writeQueue.current)
+              .then(({ outcome }) => invoke("close_epub_session", { sessionId, snapshot: outcome === "drained" ? retiring : null }))
               .catch(() => { /* The shell already retired this session after its timeout. */ });
           });
           await guard(alive, invoke("ready_epub_session", { sessionId, error: null, lifecycle }));
