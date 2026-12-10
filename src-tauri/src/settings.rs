@@ -51,7 +51,8 @@ fn boolean(value: Option<&Value>, fallback: &Value) -> Value {
 pub(crate) fn normalize_epub(input: &Value) -> Value {
     let defaults = default_epub();
     let Some(value) = input.as_object() else { return defaults };
-    if value.get("version").and_then(Value::as_u64) != Some(1) || !value.get("version").is_some_and(Value::is_u64) { return defaults; }
+    // JavaScript's `version !== 1` accepts 1.0 too.
+    if value.get("version").and_then(Value::as_f64) != Some(1.0) { return defaults; }
     let font_scale = value.get("fontScale").and_then(Value::as_f64)
         .filter(|s| s.is_finite() && (80.0..=200.0).contains(s) && s.fract() == 0.0 && *s as u64 % 10 == 0)
         .map(|s| json!(s as u64)).unwrap_or(Value::Null);
@@ -111,9 +112,10 @@ enum Stored {
     Missing,
     /// A supported store, as stored.
     Valid(Map<String, Value>),
-    /// Not JSON, or not an object: quarantined before the next write.
+    /// Not JSON, not an object, or a version that is not a whole number:
+    /// quarantined before the next write.
     Malformed(Vec<u8>),
-    /// A version this build does not understand: never rewritten.
+    /// A whole-number version above this build's: never rewritten.
     Unsupported,
 }
 
@@ -124,10 +126,12 @@ fn read_stored(path: &Path) -> Result<Stored, String> {
         Err(e) => return Err(format!("Settings unavailable: {e}")),
     };
     let Ok(Value::Object(root)) = serde_json::from_slice::<Value>(&bytes) else { return Ok(Stored::Malformed(bytes)) };
-    if root.get("version").and_then(Value::as_u64) != Some(VERSION) || !root.get("version").is_some_and(Value::is_u64) {
-        return Ok(Stored::Unsupported);
+    match root.get("version").and_then(Value::as_f64) {
+        Some(version) if version == VERSION as f64 => Ok(Stored::Valid(root)),
+        // Only a later format is protected; anything else is damage.
+        Some(version) if version.fract() == 0.0 && version > VERSION as f64 => Ok(Stored::Unsupported),
+        _ => Ok(Stored::Malformed(bytes)),
     }
-    Ok(Stored::Valid(root))
 }
 
 fn revision(root: &Map<String, Value>) -> u64 { root.get("revision").and_then(Value::as_u64).unwrap_or(0) }
@@ -283,7 +287,7 @@ mod tests {
             assert_eq!(normalize_epub(&json!({"version":1,"fontScale":scale}))["fontScale"], Value::Null, "{scale}");
         }
         assert_eq!(normalize_epub(&json!({"version":1,"fontScale":120.0}))["fontScale"], json!(120));
-        for input in [json!({"version":2,"theme":"dark"}), json!({"theme":"dark"}), json!({"version":"1","theme":"dark"}), json!([1]), json!(null)] {
+        for input in [json!({"version":2,"theme":"dark"}), json!({"theme":"dark"}), json!({"version":"1","theme":"dark"}), json!({"version":1.5,"theme":"dark"}), json!([1]), json!(null)] {
             assert_eq!(normalize_epub(&input), default_epub(), "{input}");
         }
     }
@@ -333,6 +337,25 @@ mod tests {
         assert!(save(&path, "epub", &default_epub()).is_err());
         assert_eq!(fs::read(&path).unwrap(), original);
         assert!(siblings(&path, ".tmp.").is_empty());
+    }
+
+    #[test]
+    fn a_missing_or_invalid_version_is_damage_not_a_newer_store() {
+        for original in [&b"{}"[..], br#"{"version":0,"epub":{"theme":"dark"}}"#, br#"{"version":"1"}"#, br#"{"version":-2}"#, br#"{"version":2.5}"#] {
+            let path = temp_store();
+            fs::write(&path, original).unwrap();
+            let loaded = load(&path).unwrap();
+            assert!(loaded["warning"].as_str().unwrap().contains("malformed"), "{}", String::from_utf8_lossy(original));
+            assert_eq!(save(&path, "epub", &default_epub()).unwrap()["revision"], 1);
+            let copies = siblings(&path, ".corrupt.");
+            assert_eq!(copies.len(), 1);
+            assert_eq!(fs::read(&copies[0]).unwrap(), original);
+        }
+        let path = temp_store();
+        fs::write(&path, br#"{"version":1.0,"revision":3}"#).unwrap();
+        assert!(load(&path).unwrap().get("warning").is_none(), "1.0 is version 1");
+        assert_eq!(save(&path, "epub", &default_epub()).unwrap()["revision"], 4);
+        assert_eq!(normalize_epub(&json!({"version":1.0,"theme":"dark"}))["theme"], "dark");
     }
 
     #[test]
