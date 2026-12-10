@@ -1,3 +1,4 @@
+mod caller;
 mod highlights;
 mod epub_session;
 mod bookmarks;
@@ -405,7 +406,8 @@ pub fn run() {
         .manage(pdf_bookmarks::PdfBookmarkSessions::default())
         .manage(settings::SettingsLock::default())
         .on_window_event(|window, event| {
-            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
+            // The shell window itself closing ends the app, whatever webviews it hosts.
+            if window.label() == caller::SHELL && matches!(event, tauri::WindowEvent::Destroyed) {
                 pdf_bookmarks::shutdown(&window.app_handle().state::<pdf_bookmarks::PdfBookmarkSessions>());
                 epub_session::shutdown_sessions(window.app_handle());
             }

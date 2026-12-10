@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Capability for the main window",
-  "windows": ["main"],
+  "description": "The application shell webview only; never a webview it hosts",
+  "webviews": ["main"],
   "permissions": [
     "allow-canonicalize-pdf-path",
     "allow-activate-pdf-bookmarks",

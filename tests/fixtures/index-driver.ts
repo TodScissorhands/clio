@@ -7,6 +7,12 @@ export async function indexFilter() {
     await settleIndex();
   }
 }
+// Opening the root Index awaits the highlight capture first, so the palette can
+// mount several frames after the click. Wait for it instead of assuming it is there.
+export async function indexOpened(limit = 1500) {
+  for (let i = 0; i < limit && !document.querySelector(".command-palette"); i++) await settleIndex();
+  if (!document.querySelector(".command-palette")) throw new Error("Index never opened");
+}
 export async function indexBack() {
   const back = document.querySelector<HTMLButtonElement>('[aria-label="Return to parent chooser"]');
   if (!back) throw new Error("Index parent control missing");
