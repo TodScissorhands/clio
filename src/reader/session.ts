@@ -8,8 +8,10 @@
  * PDF.js loading, Foliate navigation) is wrapped with `guard` so it unwinds
  * through one AbortError instead of a check after every await.
  *
- * UI invocations (the Clio Index, search box, menus) are not document-owned and
- * do not belong here; see highlightInvocation.ts.
+ * UI invocations (the Clio Index, the search *input*, menus) are not
+ * document-owned and do not belong here; see highlightInvocation.ts. The book
+ * search the input starts does belong here: it is the committed session's
+ * latest-wins "search" operation.
  *
  *   idle --open--> opening --commit--> ready --close--> closing --finish--> closed
  *                  opening --fail--> failed

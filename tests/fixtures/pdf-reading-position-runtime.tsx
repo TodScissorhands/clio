@@ -220,7 +220,10 @@ async function run() {
   check(title() === "B.pdf — Clio" && window.__positionCommits === commits,
     `Ctrl+W while loading did not cancel the load: "${title()}", ${window.__positionCommits - commits} document change(s)`);
   check(status().includes("Page 3 /") && !document.querySelector(".loading-indicator"), `Ctrl+W while loading lost the current document: ${status()}`);
-  evidence.closeWhileLoading = "load cancelled; B kept at page 3";
+  // The cancelled load leaves the reader able to open another PDF.
+  await open("/canonical/after-cancel.pdf");
+  check(title() === "after-cancel.pdf — Clio" && !document.querySelector(".loading-indicator"), `open after the cancelled load did not commit: "${title()}"`);
+  evidence.closeWhileLoading = "load cancelled; B kept at page 3; next PDF committed";
 }
 let root = createRoot(document.getElementById("root")!);
 root.render(<StrictMode><App /></StrictMode>);

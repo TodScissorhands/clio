@@ -133,7 +133,7 @@ pub fn ready_epub_session(window: WebviewWindow, sessions: State<'_, Sessions>, 
     let mut state = authorized_sessions(&sessions, window.label(), &session_id)?;
     if let Some(message) = &error { eprintln!("EPUB session {session_id} failed: {message}"); }
     if let (Some(lifecycle), Some(session)) = (lifecycle, state.get_mut(&session_id)) {
-        session.lifecycle = Some(lifecycle.channel_on(window.as_ref().clone()));
+        register_lifecycle(session, lifecycle.channel_on(window.as_ref().clone()));
     }
     if let Some(sender) = state.get_mut(&session_id).and_then(|s| s.ready.take()) {
         sender.send(error.map_or(Ok(()), Err)).map_err(|e| e.to_string())?;
@@ -156,6 +156,14 @@ pub fn commit_epub_session(app: AppHandle, window: WebviewWindow, sessions: Stat
     // Activating the native window alone leaves GTK without a keyboard target.
     reader.as_ref().set_focus().map_err(|e| e.to_string())?;
     reader.set_focus().map_err(|e| e.to_string())
+}
+
+/// Registers a reader's lifecycle channel. A session the shell already
+/// committed (the reader registered late, or again) is told so at once, since
+/// commit_epub_session will not send "committed" a second time (R3).
+fn register_lifecycle(session: &mut Session, channel: Channel<&'static str>) {
+    if session.committed { let _ = channel.send("committed"); }
+    session.lifecycle = Some(channel);
 }
 
 /// Marks a session committed. On the first commit only, tells its reader, which
@@ -258,6 +266,22 @@ mod tests {
         save_session_position(&sessions, "epub-new", "new", "epubcfi(/6/4!/4/2/1:20)".into(), &destination, &lock).unwrap();
         assert!(std::fs::read_to_string(&destination).unwrap().contains("epubcfi(/6/4!/4/2/1:20)"));
         std::fs::remove_file(destination).unwrap();
+    }
+
+    #[test]
+    fn a_channel_registered_after_commit_is_told_at_once() {
+        let messages = Arc::new(Mutex::new(Vec::new()));
+        let channel = |sink: Arc<Mutex<Vec<String>>>| Channel::new(move |body| {
+            if let tauri::ipc::InvokeResponseBody::Json(json) = body { sink.lock().unwrap().push(json); }
+            Ok(())
+        });
+        let mut pending = Session { path: "/selected/book.epub".into(), bytes: Arc::from([]), ready: None, generation: 1, committed: false, lifecycle: None };
+        register_lifecycle(&mut pending, channel(Arc::clone(&messages)));
+        assert!(messages.lock().unwrap().is_empty());
+        let mut committed = Session { path: "/selected/book.epub".into(), bytes: Arc::from([]), ready: None, generation: 1, committed: true, lifecycle: None };
+        register_lifecycle(&mut committed, channel(Arc::clone(&messages)));
+        assert_eq!(*messages.lock().unwrap(), vec!["\"committed\"".to_string()]);
+        assert!(committed.lifecycle.is_some());
     }
 
     #[test]
