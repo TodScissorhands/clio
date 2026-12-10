@@ -91,6 +91,7 @@ mod tests {
         assert_eq!(strings(&shell["permissions"]), [
             "allow-canonicalize-pdf-path", "allow-activate-pdf-bookmarks", "allow-retire-pdf-bookmarks",
             "allow-pdf-bookmarks", "allow-pdf-highlights", "allow-read-pdf-file",
+            "allow-load-settings", "allow-save-settings",
             "allow-canonicalize-epub-path", "allow-read-epub-file",
             "allow-load-reading-position", "allow-save-reading-position",
             "allow-load-epub-reading-position", "allow-save-epub-reading-position",

@@ -3,6 +3,7 @@ mod highlights;
 mod epub_session;
 mod bookmarks;
 mod pdf_bookmarks;
+mod settings;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
@@ -403,6 +404,7 @@ pub fn run() {
         .manage(bookmarks::Bookmarks::default())
         .manage(highlights::Highlights::default())
         .manage(pdf_bookmarks::PdfBookmarkSessions::default())
+        .manage(settings::SettingsLock::default())
         .on_window_event(|window, event| {
             // The shell window itself closing ends the app, whatever webviews it hosts.
             if window.label() == caller::SHELL && matches!(event, tauri::WindowEvent::Destroyed) {
@@ -411,6 +413,8 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            settings::load_settings,
+            settings::save_settings,
             pdf_bookmarks::activate_pdf_bookmarks,
             pdf_bookmarks::retire_pdf_bookmarks,
             pdf_bookmarks::pdf_bookmarks,
