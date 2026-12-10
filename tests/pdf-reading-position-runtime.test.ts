@@ -17,6 +17,9 @@ const plugin = {
     };
     if (id.endsWith("/src/App.tsx")) {
       replace("  return (\n    <main", "  window.__positionApp = { open: openReaderSource };\n  return (\n    <main");
+      // The shell keeps no snapshots yet (Workspace owns the recently-closed list); observe them here.
+      replace("            onRegisterPositionFlush={registerPdfPositionFlush}",
+        "            onRegisterPositionFlush={registerPdfPositionFlush}\n            onSnapshot={(snapshot, document) => window.__positionSnapshots.push({ snapshot, document })}");
       replace("  const handlePdfDocumentChange = useCallback((name: string | null) => {",
         "  const handlePdfDocumentChange = useCallback((name: string | null) => {\n    window.__positionCommits += 1;");
     }

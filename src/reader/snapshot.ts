@@ -25,6 +25,8 @@ export const READER_SNAPSHOT_VERSION = 1;
 export const MAX_SNAPSHOT_BYTES = 16 * 1024;
 const MAX_TEXT = 1024;
 const MAX_HISTORY = 16;
+/** Pages are u32 in Rust's reading-position store. */
+export const MAX_SNAPSHOT_PAGE = 2 ** 32 - 1;
 /** The saved-location CFI pattern FoliateReader accepts on restore. */
 const EPUB_CFI = /^epubcfi\(.+\)$/;
 /** Keys that would carry document identity or authority; never accepted. */
@@ -76,7 +78,7 @@ function position(format: "pdf" | "epub", value: unknown): ReaderSnapshotPositio
   if (!object(value) || value.kind !== format) return null;
   if (format === "pdf") {
     if (!finite(value.page) || !finite(value.offset)) return null;
-    return { kind: "pdf", page: Math.max(1, Math.trunc(value.page)), offset: clamp(value.offset, 0, 1) };
+    return { kind: "pdf", page: clamp(Math.trunc(value.page), 1, MAX_SNAPSHOT_PAGE), offset: clamp(value.offset, 0, 1) };
   }
   if (typeof value.cfi !== "string" || value.cfi.length > MAX_TEXT || !EPUB_CFI.test(value.cfi)) return null;
   if (value.cfiModel !== "foliate-html-v1") return null;
@@ -153,4 +155,38 @@ export function serializeReaderSnapshot(snapshot: ReaderSnapshot): string | null
   if (!parsed) return null;
   const json = JSON.stringify(parsed);
   return new TextEncoder().encode(json).length > MAX_SNAPSHOT_BYTES ? null : json;
+}
+
+/*
+ * Restore-side clamps. The parser cannot know the document or the reader's
+ * screens; these apply what only the restoring reader knows.
+ */
+
+/** Clamps a PDF position to the opened document's page count. */
+export function clampPdfPosition(position: { page: number; offset: number }, numPages: number) {
+  return { page: clamp(Math.trunc(position.page), 1, Math.max(1, numPages)), offset: clamp(position.offset, 0, 1) };
+}
+
+/** Clamps a restored active match to the rerun's result count (0 when there are none). */
+export function clampSearchActive(active: number, matchCount: number): number {
+  return clamp(Math.trunc(active), 0, Math.max(0, matchCount - 1));
+}
+
+/**
+ * Checks Index state against the reader's real screens and row counts: an
+ * unknown screen falls back to `root` (with no history), history entries for
+ * unknown screens are dropped, and every row index is clamped to its screen.
+ */
+export function clampIndexState(
+  index: NonNullable<ReaderSnapshot["index"]>,
+  reader: { root: string; screens: readonly string[]; rows: (screen: string) => number },
+): NonNullable<ReaderSnapshot["index"]> {
+  const known = (screen: string) => screen === reader.root || reader.screens.includes(screen);
+  const row = (screen: string, value: number) => clamp(Math.trunc(value), 0, Math.max(0, reader.rows(screen) - 1));
+  if (!known(index.screen)) return { screen: reader.root, query: "", selected: 0, mode: index.mode, history: [] };
+  return {
+    ...index,
+    selected: row(index.screen, index.selected),
+    history: index.history.filter(entry => known(entry.screen)).map(entry => ({ ...entry, index: row(entry.screen, entry.index) })),
+  };
 }

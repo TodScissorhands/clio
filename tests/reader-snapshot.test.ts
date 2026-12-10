@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { MAX_SNAPSHOT_BYTES, parseReaderSnapshot, serializeReaderSnapshot } from "../src/reader/snapshot";
+import { MAX_SNAPSHOT_BYTES, MAX_SNAPSHOT_PAGE, clampIndexState, clampPdfPosition, clampSearchActive, parseReaderSnapshot, serializeReaderSnapshot } from "../src/reader/snapshot";
 import type { ReaderSnapshot } from "../src/reader/snapshot";
 
 const pdf = (): ReaderSnapshot => ({
@@ -93,4 +93,37 @@ test("EPUB positions need a saved-location CFI and the Foliate CFI model", () =>
   expect(parseReaderSnapshot(mutate(epub(), v => { delete v.position.cfiModel; }))).toBeNull();
   expect(parseReaderSnapshot(mutate(epub(), v => { v.position.cfiModel = "epubjs-v0"; }))).toBeNull();
   expect(parseReaderSnapshot(mutate(epub(), v => { v.position.cfi = `epubcfi(/6/${"4".repeat(2000)})`; }))).toBeNull();
+});
+
+test("page is capped at the Rust store's u32 range", () => {
+  expect(MAX_SNAPSHOT_PAGE).toBe(4294967295);
+  expect(parseReaderSnapshot(mutate(pdf(), v => { v.position.page = 2 ** 40; }))?.position).toEqual({ kind: "pdf", page: MAX_SNAPSHOT_PAGE, offset: 0.25 });
+  expect(parseReaderSnapshot(mutate(pdf(), v => { v.position.page = MAX_SNAPSHOT_PAGE; }))?.position).toMatchObject({ page: MAX_SNAPSHOT_PAGE });
+});
+
+test("search: null and index: null are dropped, not fatal", () => {
+  const parsed = parseReaderSnapshot(mutate(pdf(), v => { v.search = null; v.index = null; }));
+  expect(parsed).toEqual({ version: 1, format: "pdf", position: pdf().position, view: pdf().view });
+  expect(parsed).not.toHaveProperty("search");
+  expect(parsed).not.toHaveProperty("index");
+});
+
+test("restore-side clamps: page to the document, active match to the rerun", () => {
+  expect(clampPdfPosition({ page: 999, offset: 0.4 }, 12)).toEqual({ page: 12, offset: 0.4 });
+  expect(clampPdfPosition({ page: 0, offset: -1 }, 12)).toEqual({ page: 1, offset: 0 });
+  expect(clampPdfPosition({ page: 5, offset: 0.5 }, 0)).toEqual({ page: 1, offset: 0.5 });
+  expect(clampSearchActive(3, 10)).toBe(3);
+  expect(clampSearchActive(30, 10)).toBe(9);
+  expect(clampSearchActive(4, 0)).toBe(0);
+});
+
+test("restore-side clamps: Index screens and rows", () => {
+  const reader = { root: "commands", screens: ["themes", "marks"], rows: (screen: string) => ({ commands: 20, themes: 3, marks: 0 } as Record<string, number>)[screen] ?? 0 };
+  const index = pdf().index!;
+  expect(clampIndexState({ ...index, selected: 9 }, reader)).toEqual({ ...index, selected: 2 });
+  expect(clampIndexState({ ...index, screen: "marks", selected: 4 }, reader).selected).toBe(0);
+  expect(clampIndexState({ ...index, history: [{ ...index.history[0]!, index: 50 }, { screen: "gone", query: "", index: 1, mode: "filter" }] }, reader).history)
+    .toEqual([{ ...index.history[0]!, index: 19 }]);
+  expect(clampIndexState({ ...index, screen: "removed-screen" }, reader))
+    .toEqual({ screen: "commands", query: "", selected: 0, mode: "filter", history: [] });
 });
