@@ -34,6 +34,8 @@ export interface AmbientEngine {
   prepareStill?(): boolean;
   /** Optional: whether `still()` can show the finished image without preparation. */
   stillReady?(): boolean;
+  /** Optional: whether the image is final (a finished still), so the host can stop updating. */
+  finished?(): boolean;
   /** Optional lab diagnostics (phase, progress); never used for behaviour. */
   describe?(): Record<string, unknown>;
 }

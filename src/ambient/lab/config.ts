@@ -5,7 +5,7 @@
 import type { Appearance } from "../core/palette";
 import type { ReducedMotionMode } from "../core/scheduler";
 
-export type EngineId = "flow" | "topo" | "dense";
+export type EngineId = "flow" | "topo" | "dense" | "curves";
 export type SourceId = "generator" | "image" | "video";
 export type Viewport = "window" | "1000x700" | "1440x800";
 export type Fit = "cover" | "contain";
@@ -38,6 +38,9 @@ export interface LabConfig {
   attractors: number;
   quiet: number;
   render: "lines" | "ascii" | "ascii-contour";
+  /** Flow curves engine: start points and angle distortion. */
+  cstart: "pack" | "grid" | "random";
+  cdistort: "quantize" | "warp" | "none";
   /** Crossfade between sources, seconds (0 under reduced motion regardless). */
   fade: number;
   /** Image source: URL, or "local:<name>" for a file kept in the lab's IndexedDB. */
@@ -76,6 +79,8 @@ export const DEFAULTS: LabConfig = {
   attractors: 0,
   quiet: 0,
   render: "lines",
+  cstart: "pack",
+  cdistort: "quantize",
   fade: 3,
   image: "",
   idim: 0.35,
@@ -114,7 +119,7 @@ export function parseLabConfig(get: (key: string) => string | null): LabConfig {
   const dirs = num("dirs", DEFAULTS.dirs);
   return {
     source: pick("source", ["generator", "image", "video"] as const, DEFAULTS.source),
-    engine: pick("engine", ["flow", "topo", "dense"] as const, DEFAULTS.engine),
+    engine: pick("engine", ["flow", "topo", "dense", "curves"] as const, DEFAULTS.engine),
     appearance: pick("appearance", ["light", "dark"] as const, DEFAULTS.appearance),
     seed: Math.trunc(num("seed", DEFAULTS.seed)) >>> 0,
     viewport: pick("viewport", ["window", "1000x700", "1440x800"] as const, DEFAULTS.viewport),
@@ -135,6 +140,8 @@ export function parseLabConfig(get: (key: string) => string | null): LabConfig {
     attractors: Math.trunc(clamp("attractors", DEFAULTS.attractors, 0, 3)),
     quiet: Math.trunc(clamp("quiet", DEFAULTS.quiet, 0, 2)),
     render: pick("render", ["lines", "ascii", "ascii-contour"] as const, DEFAULTS.render),
+    cstart: pick("cstart", ["pack", "grid", "random"] as const, DEFAULTS.cstart),
+    cdistort: pick("cdistort", ["quantize", "warp", "none"] as const, DEFAULTS.cdistort),
     fade: clamp("fade", DEFAULTS.fade, 0, 10),
     image: url("image"),
     idim: clamp("idim", DEFAULTS.idim, 0, 1),

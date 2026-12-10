@@ -161,6 +161,35 @@ describe("scheduler", () => {
   });
 });
 
+describe("scheduler: finished stills", () => {
+  test("a finished frame stops ticking at no cost; wake() resumes until finished again", () => {
+    let done = false;
+    const { f, s, log } = make({ isFinished: () => done });
+    s.start(); f.advance(1000);
+    const before = log.frames;
+    expect(before).toBeGreaterThan(5);
+    done = true; f.advance(200);
+    const atFinish = log.frames;
+    expect(s.getState().reasons).toEqual(["finished"]);
+    expect(s.getState().running).toBe(false);
+    const scheduled = s.getState().scheduledCallbacks;
+    f.advance(10000);
+    expect([log.frames, s.getState().scheduledCallbacks]).toEqual([atFinish, scheduled]); // nothing scheduled while finished
+    s.wake(); f.advance(1000);
+    expect(log.frames).toBe(atFinish + 1); // one frame, still finished
+    done = false; s.wake(); f.advance(1000);
+    expect(log.frames).toBeGreaterThan(atFinish + 5); // a new build ticks again
+    expect(s.getState().running).toBe(true);
+  });
+  test("finished does not block reduced-motion still preparation", () => {
+    let ready = false;
+    const { f, s, log } = make({ isFinished: () => true, reducedMotion: "reduce", prepareStill: { ready: () => ready, step: () => (ready = true) } });
+    s.start(); f.advance(1000);
+    expect(ready).toBe(true);
+    expect(log.stills).toBeGreaterThanOrEqual(1);
+  });
+});
+
 describe("palette", () => {
   test("ambient strokes stay at or below 1.5:1 in both appearances", () => {
     for (const a of ["light", "dark"] as const) for (const target of [1.1, 1.3, 1.5, 3]) {

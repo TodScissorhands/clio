@@ -9,6 +9,7 @@
 import { createPalette, createRichPalette, parseHex, type AmbientPalette } from "../core/palette";
 import { createScheduler, type Scheduler, type SchedulerState } from "../core/scheduler";
 import { createDenseFlowEngine } from "../engines/denseFlow";
+import { createFlowCurvesEngine } from "../engines/flowCurves";
 import { createFlowFieldEngine } from "../engines/flowField";
 import { createPageTextureField } from "../engines/pageTextureField";
 import { createTopographyEngine } from "../engines/topography";
@@ -21,7 +22,7 @@ import { configQuery, crossfadeMs, loadLabConfig, persistableConfig, STORAGE_KEY
 import { FrameCostRecorder, measureInk } from "./metrics";
 
 /** Settings that require a new generator engine; anything else is applied in place. */
-const GENERATOR_KEYS: readonly (keyof LabConfig)[] = ["engine", "appearance", "seed", "viewport", "res", "dirs", "interp", "shift", "accent", "contrast", "ink", "attractors", "quiet", "render"];
+const GENERATOR_KEYS: readonly (keyof LabConfig)[] = ["engine", "appearance", "seed", "viewport", "res", "dirs", "interp", "shift", "accent", "contrast", "ink", "attractors", "quiet", "render", "cstart", "cdistort"];
 /** Update rate while a media source is showing: the scheduler only tracks pause state then. */
 const MEDIA_SCHEDULER_HZ = 1;
 /** Visible pauses dissolve into the still; hidden or reduced-motion pauses are instant. */
@@ -32,6 +33,7 @@ const VIDEO_COST_NOTE = "Video is opt-in. 1080p decodes in software: ~39% of a c
 const ANIMATION_COST_NOTE = `animated images decode every frame in software: ~44% of a core for 1080p at 12 fps; capped at ${ANIMATION_CAP.maxLongSide}×${ANIMATION_CAP.maxShortSide}, ${ANIMATION_CAP.maxFps} fps`;
 
 function createEngine(config: LabConfig): AmbientEngine {
+  if (config.engine === "curves") return createFlowCurvesEngine({ starts: config.cstart, distortion: config.cdistort });
   if (config.engine === "dense") return createDenseFlowEngine({ attractors: config.attractors, quietAreas: config.quiet, render: config.render });
   return config.engine === "flow"
     ? createFlowFieldEngine({ directions: config.dirs })
@@ -39,7 +41,7 @@ function createEngine(config: LabConfig): AmbientEngine {
 }
 
 function paletteFor(config: LabConfig): AmbientPalette {
-  return config.engine === "dense" ? createRichPalette(config.appearance, config.ink) : createPalette(config.appearance, config.contrast);
+  return config.engine === "dense" || config.engine === "curves" ? createRichPalette(config.appearance, config.ink) : createPalette(config.appearance, config.contrast);
 }
 
 // ---- Storage (lab only) -----------------------------------------------------
@@ -191,11 +193,14 @@ const scheduler: Scheduler = createScheduler({
     const ended = performance.now();
     const after = String(engine.describe?.().phase ?? "");
     recorder.record(ended - started, ended, after === phase ? phase : `${phase}→${after}`);
+    checkCurvesBudget(ended - started, `${after}${engine.describe?.().lastAction ? `:${engine.describe?.().lastAction}` : ""}`);
     if (ended - lastReadout > 250) renderReadout();
   },
   onStill(t) {
     if (config.source === "generator") engine?.still(ctx, t);
   },
+  // A finished still (flow curves) stops the ticks; a new build or another source wakes them.
+  isFinished: () => config.source === "generator" && (engine?.finished?.() ?? false),
   prepareStill: {
     ready: () => config.source !== "generator" || !engine?.prepareStill || (engine.stillReady?.() ?? true),
     step: () => {
@@ -233,15 +238,43 @@ function layout() {
   stage.style.width = `${width}px`;
   stage.style.height = `${height}px`;
   panel.hidden = !config.panel;
-  canvas.style.imageRendering = config.pixelated ? "pixelated" : "auto";
+  // Flow curves: smooth scaling, whatever the lab's pixelated setting.
+  canvas.style.imageRendering = config.pixelated && config.engine !== "curves" ? "pixelated" : "auto";
   const dpr = window.devicePixelRatio || 1;
   imageSource.setSize(width * dpr, height * dpr);
+}
+
+/**
+ * Flow curves resolution: 1× device pixels, falling back to 0.5× for the rest of the session's
+ * builds of this configuration if a drawing update goes over budget (p95 > 2 ms or any update
+ * over ~4 ms). Only updates that draw count: resolution changes nothing else, and computing
+ * slices are bounded by the engine's work budget. Script timing only, at the 1 ms resolution
+ * WebKitGTK gives here.
+ */
+const curvesRes = { res: 1, fellBack: false, reason: "", samples: [] as number[], slow: [] as string[] };
+const CURVES_FALLBACK_MIN_SAMPLES = 20;
+
+function checkCurvesBudget(cost: number, label: string) {
+  if (config.engine !== "curves" || curvesRes.res !== 1) return;
+  if (cost > 2 && curvesRes.slow.length < 50) curvesRes.slow.push(`${cost.toFixed(1)} ms at ${label}`);
+  if (!/:(stroke|clear)$/.test(label)) return;
+  curvesRes.samples.push(cost);
+  const sorted = curvesRes.samples.slice().sort((a, b) => a - b);
+  const p95 = sorted[Math.min(sorted.length - 1, Math.floor(0.95 * sorted.length))];
+  const over = cost > 4.5 ? `an update took ${cost.toFixed(1)} ms (${label})` : sorted.length >= CURVES_FALLBACK_MIN_SAMPLES && p95 > 2 ? `p95 ${p95.toFixed(1)} ms` : "";
+  if (!over) return;
+  curvesRes.res = 0.5;
+  curvesRes.fellBack = true;
+  curvesRes.reason = over;
+  queueMicrotask(rebuildGenerator);
 }
 
 function rebuildGenerator() {
   const { width, height } = stageSize();
   palette = paletteFor(config);
-  const pixelsPerCss = (window.devicePixelRatio || 1) * config.res;
+  curvesRes.samples = [];
+  const res = config.engine === "curves" ? curvesRes.res : config.res;
+  const pixelsPerCss = (window.devicePixelRatio || 1) * res;
   canvas.width = Math.max(1, Math.round(width * pixelsPerCss));
   canvas.height = Math.max(1, Math.round(height * pixelsPerCss));
   engine?.dispose();
@@ -250,6 +283,7 @@ function rebuildGenerator() {
   imageSource.setBackground(palette.background);
   recorder.reset();
   ink = null;
+  scheduler.wake(); // a new build resumes ticking after a finished still
   scheduler.renderNow();
 }
 
@@ -313,7 +347,11 @@ async function applyMedia(slot: Slot) {
 function applyConfig(previous: LabConfig | null) {
   const changed = (k: keyof LabConfig) => !previous || previous[k] !== config[k];
   layout();
-  if (GENERATOR_KEYS.some(changed)) rebuildGenerator();
+  if (GENERATOR_KEYS.some(changed)) {
+    // A new curves configuration starts again at 1×.
+    if (config.engine === "curves") Object.assign(curvesRes, { res: 1, fellBack: false, reason: "", slow: [] });
+    rebuildGenerator();
+  }
   imageSource.setOptions({ dim: config.idim, blurPx: config.iblur, fit: config.ifit });
   videoSource?.setOptions({ dim: config.dim, speed: config.speed, blurPx: config.vblur, fit: config.fit });
   scheduler.setOptions({
@@ -322,6 +360,7 @@ function applyConfig(previous: LabConfig | null) {
     reducedMotion: config.rm,
     pauseOnBlur: config.blur,
   });
+  if (changed("source")) scheduler.wake(); // media sources tick; a finished generator still must not hold them
   showSource(config.source, previous !== null);
   void applyMedia("image");
   void applyMedia("video");
@@ -352,6 +391,7 @@ function renderReadout() {
   const img = imageSource.getState();
   readout.textContent = [
     `source        ${config.source}${stageNote ? `  (${stageNote})` : ""}`,
+    ...(config.engine === "curves" ? [`curves res    ${curvesRes.res}×${curvesRes.fellBack ? ` (fell back: ${curvesRes.reason})` : ""}`] : []),
     `state         ${s.running ? "running" : "paused"}  [${s.reasons.join(", ") || "—"}]`,
     `reduced       ${s.reducedMotion ? "yes" : "no"}  (mode: ${config.rm}${config.rm === "system" ? "" : ", lab override"})`,
     `field t       ${fmt(s.fieldTime, 1)} s   since wake ${fmt(s.activeSinceWakeMs / 1000, 1)} s`,
@@ -470,6 +510,7 @@ window.addEventListener("resize", () => {
   getVideo: () => (videoSource ? { ...videoSource.getState(), ...videoStats() } : null),
   canPlay: (types: string[]) => Object.fromEntries(types.map((t) => [t, videoElement.canPlayType(t)])),
   mediaElements: () => mediaElements,
+  getCurvesRes: () => ({ res: curvesRes.res, fellBack: curvesRes.fellBack, reason: curvesRes.reason, slow: curvesRes.slow.slice() }),
   getImage: () => ({ ...imageSource.getState(), imgDisplay: imageElement.style.display, frozenDisplay: frozenCanvas.style.display, info: imageInfo, note: imageNote }),
   getStage: () => ({
     source: config.source, shown: shownSource, note: stageNote, videoPlatform, fadeMs: crossfadeMs(config, scheduler.getState().reducedMotion),

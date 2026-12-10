@@ -13,7 +13,7 @@
 
 export const MAX_UPDATE_HZ = 30;
 
-export type PauseReason = "inactive" | "hidden" | "blurred" | "settled" | "reduced-motion" | "disposed";
+export type PauseReason = "inactive" | "hidden" | "blurred" | "settled" | "finished" | "reduced-motion" | "disposed";
 export type ReducedMotionMode = "system" | "reduce" | "no-preference";
 
 export interface SchedulerEnv {
@@ -58,6 +58,11 @@ export interface SchedulerOptions {
    * slice per animation frame, then the still is drawn once. Stops like frames do.
    */
   prepareStill?: { ready(): boolean; step(): boolean };
+  /**
+   * Optional: true once the last frame drawn is final (a finished still). Ticking then stops
+   * (pause reason `finished`) until wake(), so a finished still costs nothing.
+   */
+  isFinished?(): boolean;
   onStateChange?(state: SchedulerState): void;
 }
 
@@ -78,7 +83,7 @@ export interface SchedulerState {
 export interface Scheduler {
   start(): void;
   stop(): void;
-  /** Host signal: clear `settled` and restart the settle period. */
+  /** Host signal: clear `settled` and `finished`, and restart the settle period. */
   wake(): void;
   /** Synchronously redraw the current state (e.g. after resize); never schedules. */
   renderNow(): void;
@@ -189,6 +194,11 @@ export function createScheduler(initial: SchedulerOptions, env: SchedulerEnv = b
     lastFrameAt = started;
     frames++;
     options.onFrame(fieldTime());
+    if (options.isFinished?.()) {
+      reasons.add("finished");
+      reconcile();
+      return;
+    }
     if (activeMs() - settleBaseMs >= options.settleMs) {
       reasons.add("settled");
       reconcile();
@@ -237,7 +247,7 @@ export function createScheduler(initial: SchedulerOptions, env: SchedulerEnv = b
       cancelPending();
     }
     const reducedStill = !running && reasons.has("reduced-motion") && !reasons.has("inactive") && !reasons.has("disposed");
-    const canPrepare = reducedStill && [...reasons].every((r) => r === "reduced-motion" || r === "settled");
+    const canPrepare = reducedStill && [...reasons].every((r) => r === "reduced-motion" || r === "settled" || r === "finished");
     if (preparing && !(canPrepare && !stillDrawn)) stopPreparing();
     if (reducedStill && !stillDrawn) {
       const prep = options.prepareStill;
@@ -313,6 +323,7 @@ export function createScheduler(initial: SchedulerOptions, env: SchedulerEnv = b
     wake() {
       if (reasons.has("disposed") || reasons.has("inactive")) return;
       reasons.delete("settled");
+      reasons.delete("finished");
       settleBaseMs = activeMs();
       reconcile();
     },
