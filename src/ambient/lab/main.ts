@@ -23,7 +23,7 @@ import { configQuery, crossfadeMs, loadLabConfig, persistableConfig, STORAGE_KEY
 import { FrameCostRecorder, measureInk } from "./metrics";
 
 /** Settings that require a new generator engine; anything else is applied in place. */
-const GENERATOR_KEYS: readonly (keyof LabConfig)[] = ["engine", "appearance", "seed", "viewport", "res", "dirs", "interp", "shift", "accent", "contrast", "ink", "attractors", "quiet", "render", "cstart", "cdistort", "srender", "particles", "sspeed", "trail", "lwidth", "drift"];
+const GENERATOR_KEYS: readonly (keyof LabConfig)[] = ["engine", "appearance", "seed", "viewport", "res", "dirs", "interp", "shift", "accent", "contrast", "ink", "attractors", "quiet", "render", "cstart", "cdistort", "srender", "particles", "sspeed", "trail", "lwidth", "drift", "smode", "isolines", "isowidth"];
 /** Update rate while a media source is showing: the scheduler only tracks pause state then. */
 const MEDIA_SCHEDULER_HZ = 1;
 /** Visible pauses dissolve into the still; hidden or reduced-motion pauses are instant. */
@@ -37,7 +37,7 @@ function createEngine(config: LabConfig): AmbientEngine {
   if (config.engine === "curves") return createFlowCurvesEngine({ starts: config.cstart, distortion: config.cdistort });
   if (config.engine === "stream") {
     return createStreamEngine(
-      { renderer: config.srender, particles: config.particles, speed: config.sspeed, trail: config.trail, width: config.lwidth, drift: config.drift },
+      { renderer: config.srender, particles: config.particles, speed: config.sspeed, trail: config.trail, width: config.lwidth, drift: config.drift, mode: config.smode, contourDensity: config.isolines, contourWidth: config.isowidth },
       document.getElementById("layer-generator") as HTMLElement,
     );
   }

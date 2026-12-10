@@ -38,6 +38,12 @@
  * - The sin-based rand() is replaced by hash12 from "Hash without Sine" by Dave Hoskins
  *   (https://www.shadertoy.com/view/4djSRW, MIT License, Copyright (c) 2014 David Hoskins):
  *   the original clustered respawn positions along straight lines (visible seams).
+ * - The full-screen passes run at highp: at mediump (16-bit on Mesa radeonsi) the texture
+ *   coordinates of some columns round to the neighbouring pixel, so every fade shifted those
+ *   columns sideways and trails smeared into short horizontal bars.
+ * - The particle update pass uses an unmirrored quad, so a particle keeps its slot (upstream's
+ *   shared, mirrored quad swaps particles between slots each update, which is invisible when
+ *   all particles look alike but would scramble any per-particle look).
  * - Higher default drop rate (particles live ~100 frames, as in earth), so they do not collect
  *   along the convergence lines of a noise field.
  */
@@ -171,7 +177,7 @@ void main() {
     gl_FragColor = vec4(a);
 }`;
 
-const quadVert = `precision mediump float;
+const quadVert = `precision highp float;
 
 attribute vec2 a_pos;
 
@@ -182,7 +188,23 @@ void main() {
     gl_Position = vec4(1.0 - 2.0 * a_pos, 0, 1);
 }`;
 
-const screenFrag = `precision mediump float;
+// Particle state update: an unmirrored quad, so slot i is written from slot i.
+const updateVert = `precision highp float;
+
+attribute vec2 a_pos;
+
+varying vec2 v_tex_pos;
+
+void main() {
+    v_tex_pos = a_pos;
+    gl_Position = vec4(2.0 * a_pos - 1.0, 0, 1);
+}`;
+
+const screenFrag = `#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
 
 uniform sampler2D u_screen;
 uniform float u_opacity;
@@ -196,7 +218,11 @@ void main() {
 }`;
 
 // Final pass (lab): coverage to theme colours.
-const presentFrag = `precision mediump float;
+const presentFrag = `#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
 
 uniform sampler2D u_screen;
 uniform vec3 u_bg;
@@ -324,7 +350,7 @@ export class WindGL {
     this.drawProgram = createProgram(gl, drawVert, drawFrag);
     this.screenProgram = createProgram(gl, quadVert, screenFrag);
     this.presentProgram = createProgram(gl, quadVert, presentFrag);
-    this.updateProgram = createProgram(gl, quadVert, updateFrag);
+    this.updateProgram = createProgram(gl, updateVert, updateFrag);
 
     this.quadBuffer = createBuffer(gl, new Float32Array([0, 0, 1, 0, 0, 1, 0, 1, 1, 0, 1, 1]));
     this.framebuffer = gl.createFramebuffer()!;

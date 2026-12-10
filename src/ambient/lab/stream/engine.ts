@@ -11,6 +11,7 @@ import { parseHex, type AmbientPalette } from "../../core/palette";
 import { createRng, deriveSeed } from "../../core/rng";
 import type { AmbientEngine, EngineSize, EngineStyle } from "../../engines/types";
 import { createEarthAnimation, inkIntensityColorScale, INTENSITY_SCALE_STEP, type ParticleField } from "./earthParticles";
+import { createContours } from "./contours";
 import { CELL_CSS, createDriftField, type DriftField } from "./field";
 import { WindGL } from "./windGl";
 
@@ -28,13 +29,18 @@ export interface StreamParams {
   width: number;
   /** Field drift: loops per six minutes (0 holds the field still). */
   drift: number;
+  /** "lines": particles with trails; "contours": living contour lines (WebGL only). */
+  mode: "lines" | "contours";
+  /** Contours: levels per unit of field value, and line width in CSS px. */
+  contourDensity: number;
+  contourWidth: number;
 }
 
 export const DEFAULT_PARTICLES: Record<StreamRenderer, number> = { canvas: 2500, webgl: 10000 };
 
 interface Renderer {
   readonly kind: StreamRenderer;
-  frame(dt: number): void;
+  frame(dt: number, t: number): void;
   dispose(): void;
   info(): Record<string, unknown>;
 }
@@ -115,6 +121,36 @@ function glRenderer(host: HTMLElement, W: number, H: number, size: EngineSize, f
   };
 }
 
+const rgb01 = (hex: string): [number, number, number] => {
+  const [r, g, b] = parseHex(hex);
+  return [r / 255, g / 255, b / 255];
+};
+
+/** Living contours: a full-screen shader on its own canvas at full device resolution (thin lines need it). */
+function contourRenderer(host: HTMLElement, size: EngineSize, params: StreamParams, palette: AmbientPalette, rng: () => number, onLost: () => void): Renderer | null {
+  const dpr = window.devicePixelRatio || 1;
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(size.cssWidth * dpr));
+  canvas.height = Math.max(1, Math.round(size.cssHeight * dpr));
+  canvas.className = "stream-gl";
+  canvas.style.cssText = "position:absolute;inset:0;width:100%;height:100%";
+  const gl = canvas.getContext("webgl", { alpha: false, antialias: false, depth: false, stencil: false, premultipliedAlpha: true, preserveDrawingBuffer: false });
+  if (!gl) return null;
+  const contours = createContours(gl, rng, { density: params.contourDensity, width: params.contourWidth, drift: params.drift }, dpr, rgb01(palette.background), rgb01(palette.stroke), size.cssWidth, size.cssHeight);
+  let lost = false;
+  canvas.addEventListener("webglcontextlost", (e) => { e.preventDefault(); lost = true; onLost(); });
+  host.appendChild(canvas);
+  return {
+    kind: "webgl",
+    frame(_dt, t) { if (!lost) contours.draw(t); },
+    dispose() {
+      gl.getExtension("WEBGL_lose_context")?.loseContext();
+      canvas.remove();
+    },
+    info: () => ({ renderer: "webgl", lost, mode: "contours", buffer: `${canvas.width}x${canvas.height}` }),
+  };
+}
+
 /** Moving-lines engine for the lab. `glHost` receives the WebGL canvas when that engine is used. */
 export function createStreamEngine(params: StreamParams, glHost: HTMLElement): AmbientEngine {
   let field: DriftField | null = null;
@@ -136,7 +172,10 @@ export function createStreamEngine(params: StreamParams, glHost: HTMLElement): A
     const rng = createRng(deriveSeed(seed, 75));
     if (params.renderer === "webgl" && !glFailed) {
       try {
-        renderer = glRenderer(glHost, ctx.canvas.width, ctx.canvas.height, size, field, params, count(), palette, rng, () => {
+        const make = params.mode === "contours"
+          ? (lostCb: () => void) => contourRenderer(glHost, size!, params, palette!, rng, lostCb)
+          : (lostCb: () => void) => glRenderer(glHost, ctx.canvas.width, ctx.canvas.height, size!, field!, params, count(), palette!, rng, lostCb);
+        renderer = make(() => {
           // Context lost while running: drop to Canvas 2D at the next update.
           fallback = "webgl context lost";
           glFailed = true;
@@ -170,20 +209,22 @@ export function createStreamEngine(params: StreamParams, glHost: HTMLElement): A
       const started = performance.now();
       pendingDt = lastT === null ? 0 : Math.min(0.1, Math.max(0, t - lastT));
       lastT = t;
-      field.update(t);
+      if (params.mode !== "contours" || renderer?.kind !== "webgl") field.update(t);
       fieldMs += performance.now() - started;
     },
     draw(ctx: CanvasRenderingContext2D) {
       ensureRenderer(ctx);
       if (!renderer || pendingDt <= 0) return;
       const started = performance.now();
-      renderer.frame(pendingDt);
+      renderer.frame(pendingDt, lastT ?? 0);
       drawMs += performance.now() - started;
       frames++;
     },
     still(ctx: CanvasRenderingContext2D, _t: number) {
       // Paused (reduced motion, blur, hidden): the trails hold as they are; nothing new is drawn.
       ensureRenderer(ctx);
+      // Contours have no trails to hold: draw the field once at this moment.
+      if (params.mode === "contours" && renderer?.kind === "webgl") renderer.frame(0, _t);
       lastT = null;
     },
     dispose() {
@@ -197,6 +238,7 @@ export function createStreamEngine(params: StreamParams, glHost: HTMLElement): A
       requested: params.renderer,
       effective: renderer?.kind ?? "none",
       fallback,
+      mode: params.mode,
       particles: count(),
       frames,
       fieldMsPerFrame: frames ? Math.round((fieldMs / frames) * 1000) / 1000 : 0,

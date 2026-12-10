@@ -52,6 +52,11 @@ export interface LabConfig {
   bpause: boolean;
   /** Update rate for the moving lines (the lab's `hz` applies to the other engines). */
   shz: number;
+  /** Moving-lines mode: particle "lines", or living "contours" (WebGL isolines of an evolving field). */
+  smode: "lines" | "contours";
+  /** Contours: levels per unit of field value, and line width in CSS px. */
+  isolines: number;
+  isowidth: number;
   /** Crossfade between sources, seconds (0 under reduced motion regardless). */
   fade: number;
   /** Image source: URL, or "local:<name>" for a file kept in the lab's IndexedDB. */
@@ -100,6 +105,9 @@ export const DEFAULTS: LabConfig = {
   drift: 1,
   bpause: true,
   shz: 15,
+  smode: "lines",
+  isolines: 50,
+  isowidth: 0.9,
   fade: 3,
   image: "",
   idim: 0.35,
@@ -169,6 +177,9 @@ export function parseLabConfig(get: (key: string) => string | null): LabConfig {
     drift: clamp("drift", DEFAULTS.drift, 0, 8),
     bpause: bool("bpause", DEFAULTS.bpause),
     shz: clamp("shz", DEFAULTS.shz, 1, 30),
+    smode: pick("smode", ["lines", "contours"] as const, DEFAULTS.smode),
+    isolines: clamp("isolines", DEFAULTS.isolines, 4, 120),
+    isowidth: clamp("isowidth", DEFAULTS.isowidth, 0.3, 4),
     fade: clamp("fade", DEFAULTS.fade, 0, 10),
     image: url("image"),
     idim: clamp("idim", DEFAULTS.idim, 0, 1),

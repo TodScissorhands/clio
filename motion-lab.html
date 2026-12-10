@@ -91,6 +91,9 @@
       <label class="dense-only">attractors <input name="attractors" type="number" min="0" max="3" step="1" /></label>
       <label class="dense-only">quiet areas <input name="quiet" type="number" min="0" max="2" step="1" /></label>
       <label class="dense-only">render <select name="render"><option value="lines">lines</option><option value="ascii">ASCII glyphs</option><option value="ascii-contour">ASCII + flow contours</option></select></label>
+      <label class="stream-only">mode <select name="smode"><option value="lines">moving lines (particles)</option><option value="contours">living contours (WebGL)</option></select></label>
+      <label class="stream-only">contour lines (density) <input name="isolines" type="number" min="4" max="120" step="1" /></label>
+      <label class="stream-only">contour width (px) <input name="isowidth" type="number" min="0.3" max="4" step="0.1" /></label>
       <label class="stream-only">renderer <select name="srender"><option value="webgl">WebGL (after webgl-wind; Canvas 2D if unavailable)</option><option value="canvas">Canvas 2D (CPU, after earth)</option></select></label>
       <label class="stream-only">updates/s (moving lines) <input name="shz" type="number" min="1" max="30" step="1" /></label>
       <label class="stream-only">particles (0 = default) <input name="particles" type="number" min="0" max="200000" step="500" /></label>

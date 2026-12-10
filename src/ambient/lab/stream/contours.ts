@@ -1,0 +1,204 @@
+/**
+ * Lab only: "living contours", a mode of the moving-lines engine. One full-screen fragment
+ * shader draws the isolines of a slowly evolving scalar field:
+ * - domain-warped fBm, after Inigo Quilez, "Domain warping"
+ *   (https://iquilezles.org/articles/warp/) and The Book of Shaders, "Fractal Brownian Motion";
+ * - plus a few drifting vortex centres, each a Gaussian bump (concentric loops) with a twist
+ *   of the coordinates around it (the lines bend and spiral around the centre).
+ * Time moves the warp along circles in noise space and the centres along closed paths, so
+ * the motion loops exactly (period 360 s / drift); the contour levels also creep, so rings
+ * are slowly born at the peaks and widen outwards.
+ * Lines are antialiased with fwidth (OES_standard_derivatives); where they would crowd
+ * closer than a few pixels they fade to their average tone instead of aliasing.
+ *
+ * 2D simplex noise: "webgl-noise" by Ian McEwan and Ashima Arts
+ * (https://github.com/ashima/webgl-noise, src/noise2D.glsl), MIT License,
+ * Copyright (C) 2011 Ashima Arts, Copyright (C) 2011-2016 Stefan Gustavson.
+ * Permission is hereby granted, free of charge, to any person obtaining a copy of this
+ * software and associated documentation files (the "Software"), to deal in the Software
+ * without restriction, including without limitation the rights to use, copy, modify, merge,
+ * publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons
+ * to whom the Software is furnished to do so, subject to the following conditions: The above
+ * copyright notice and this permission notice shall be included in all copies or substantial
+ * portions of the Software. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND.
+ */
+import type { Rng } from "../../core/rng";
+
+export interface ContourParams {
+  /** Contour levels per unit of field value (higher: denser lines). */
+  density: number;
+  /** Line width, CSS px. */
+  width: number;
+  /** Loops per six minutes (0 holds the field still). */
+  drift: number;
+}
+
+const CENTRES = 4;
+/** CSS px per noise unit: the size of the large swirls. */
+const SCALE_CSS = 640;
+/** Contour levels that creep outwards per loop (an integer keeps the loop seamless). */
+const LEVEL_CREEP = 18;
+
+const vert = `attribute vec2 a_pos;
+void main() { gl_Position = vec4(a_pos, 0.0, 1.0); }`;
+
+const frag = `#extension GL_OES_standard_derivatives : enable
+precision highp float;
+uniform float u_ppc;
+uniform float u_scale;
+uniform vec2 u_offset;
+uniform vec2 u_loopA;
+uniform vec2 u_loopB;
+uniform vec2 u_loopC;
+uniform vec4 u_centre[${CENTRES}]; // xy position, z bump height, w radius (noise units)
+uniform float u_twist[${CENTRES}];
+uniform float u_density;
+uniform float u_creep;
+uniform float u_width; // device px
+uniform vec3 u_bg;
+uniform vec3 u_ink;
+
+vec3 mod289(vec3 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
+vec2 mod289(vec2 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
+vec3 permute(vec3 x) { return mod289(((x * 34.0) + 1.0) * x); }
+float snoise(vec2 v) {
+  const vec4 C = vec4(0.211324865405187, 0.366025403784439, -0.577350269189626, 0.024390243902439);
+  vec2 i = floor(v + dot(v, C.yy));
+  vec2 x0 = v - i + dot(i, C.xx);
+  vec2 i1 = (x0.x > x0.y) ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
+  vec4 x12 = x0.xyxy + C.xxzz;
+  x12.xy -= i1;
+  i = mod289(i);
+  vec3 p = permute(permute(i.y + vec3(0.0, i1.y, 1.0)) + i.x + vec3(0.0, i1.x, 1.0));
+  vec3 m = max(0.5 - vec3(dot(x0, x0), dot(x12.xy, x12.xy), dot(x12.zw, x12.zw)), 0.0);
+  m = m * m;
+  m = m * m;
+  vec3 x = 2.0 * fract(p * C.www) - 1.0;
+  vec3 h = abs(x) - 0.5;
+  vec3 ox = floor(x + 0.5);
+  vec3 a0 = x - ox;
+  m *= 1.79284291400159 - 0.85373472095314 * (a0 * a0 + h * h);
+  vec3 g;
+  g.x = a0.x * x0.x + h.x * x0.y;
+  g.yz = a0.yz * x12.xz + h.yz * x12.yw;
+  return 130.0 * dot(m, g);
+}
+
+const mat2 ROT = mat2(0.8, 0.6, -0.6, 0.8);
+float fbm(vec2 p) {
+  float s = 0.0, a = 0.7;
+  for (int i = 0; i < 3; i++) { s += a * snoise(p); p = ROT * p * 2.03 + 17.1; a *= 0.2; }
+  return s;
+}
+
+void main() {
+  vec2 p = gl_FragCoord.xy / u_ppc / u_scale + u_offset;
+  float bumps = 0.0;
+  for (int i = 0; i < ${CENTRES}; i++) {
+    vec4 c = u_centre[i];
+    vec2 d = p - c.xy;
+    float g = exp(-dot(d, d) / (c.w * c.w));
+    float a = u_twist[i] * g;
+    float ca = cos(a), sa = sin(a);
+    p = c.xy + vec2(ca * d.x - sa * d.y, sa * d.x + ca * d.y);
+    bumps += c.z * g;
+  }
+  vec2 q = vec2(fbm(p + u_loopA), fbm(p + vec2(5.2, 1.3) + u_loopB));
+  float f = fbm(p + 0.6 * q + u_loopC) + bumps;
+  float v = f * u_density + u_creep;
+  float dv = max(fwidth(v), 1e-5);
+  float px = abs(fract(v + 0.5) - 0.5) / dv; // device px from the nearest line's centre
+  float hw = 0.5 * u_width;
+  float cov = clamp(hw + 0.5 - px, 0.0, 1.0) * min(1.0, u_width);
+  // Where lines would crowd closer than ~4 px, keep every 2nd, 4th, ... line (as index contours
+  // on a map), blending between steps, so steep areas stay lines instead of a solid tone.
+  float lod = log2(max(dv * 4.0, 1.0));
+  float l0 = floor(lod);
+  float keep = exp2(l0);
+  float n = floor(v + 0.5);
+  float keepA = 1.0 - step(0.5, mod(n, keep));
+  float keepB = 1.0 - step(0.5, mod(n, keep * 2.0));
+  cov *= mix(keepA, keepB, smoothstep(0.0, 1.0, lod - l0));
+  gl_FragColor = vec4(mix(u_bg, u_ink, cov), 1.0);
+}`;
+
+function compile(gl: WebGLRenderingContext, type: number, source: string): WebGLShader {
+  const shader = gl.createShader(type)!;
+  gl.shaderSource(shader, source);
+  gl.compileShader(shader);
+  if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(shader) ?? "shader compile failed");
+  return shader;
+}
+
+export interface ContourRenderer {
+  /** Draws the field at stage time `t` (seconds). */
+  draw(t: number): void;
+}
+
+/** Sets up the contour program on `gl` (throws if the shader cannot run there). */
+export function createContours(gl: WebGLRenderingContext, rng: Rng, params: ContourParams, ppc: number, bg: [number, number, number], ink: [number, number, number], cssWidth: number, cssHeight: number): ContourRenderer {
+  if (!gl.getExtension("OES_standard_derivatives")) throw new Error("OES_standard_derivatives unavailable");
+  const program = gl.createProgram()!;
+  gl.attachShader(program, compile(gl, gl.VERTEX_SHADER, vert));
+  gl.attachShader(program, compile(gl, gl.FRAGMENT_SHADER, frag));
+  gl.linkProgram(program);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program) ?? "link failed");
+  const u = (name: string) => gl.getUniformLocation(program, name);
+  const buffer = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1]), gl.STATIC_DRAW);
+  const aPos = gl.getAttribLocation(program, "a_pos");
+
+  // Seeded layout: centres spread over the screen (noise units), each on its own closed path.
+  const wU = cssWidth / SCALE_CSS, hU = cssHeight / SCALE_CSS;
+  const offset: [number, number] = [rng() * 100, rng() * 100];
+  const centres = Array.from({ length: CENTRES }, (_, i) => ({
+    x: offset[0] + wU * ((i + 0.25 + rng() * 0.5) / CENTRES),
+    y: offset[1] + hU * (0.2 + rng() * 0.6),
+    ax: 0.25 + rng() * 0.35, ay: 0.2 + rng() * 0.3,
+    kx: 1 + Math.floor(rng() * 2), ky: 1 + Math.floor(rng() * 2),
+    px: rng() * Math.PI * 2, py: rng() * Math.PI * 2,
+    height: (rng() < 0.5 ? -1 : 1) * (0.3 + rng() * 0.25),
+    radius: 0.22 + rng() * 0.18,
+    twist: (rng() < 0.5 ? -1 : 1) * (0.5 + rng() * 0.9),
+    phase: rng() * Math.PI * 2,
+  }));
+  const centreData = new Float32Array(CENTRES * 4);
+  const twistData = new Float32Array(CENTRES);
+
+  gl.useProgram(program);
+  gl.uniform1f(u("u_ppc"), ppc);
+  gl.uniform1f(u("u_scale"), SCALE_CSS);
+  gl.uniform2f(u("u_offset"), offset[0], offset[1]);
+  gl.uniform1f(u("u_density"), params.density);
+  gl.uniform1f(u("u_width"), Math.max(0.3, params.width * ppc));
+  gl.uniform3fv(u("u_bg"), bg);
+  gl.uniform3fv(u("u_ink"), ink);
+  const loc = { a: u("u_loopA"), b: u("u_loopB"), c: u("u_loopC"), centre: u("u_centre"), twist: u("u_twist"), creep: u("u_creep") };
+
+  return {
+    draw(t) {
+      const th = (Math.PI * 2 * t * params.drift) / 360; // loop angle
+      gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
+      gl.useProgram(program);
+      gl.uniform2f(loc.a, 0.5 * Math.cos(th), 0.5 * Math.sin(th));
+      gl.uniform2f(loc.b, 0.4 * Math.cos(2 * th + 1), -0.4 * Math.sin(2 * th + 1));
+      gl.uniform2f(loc.c, 0.3 * Math.sin(th + 2), 0.3 * Math.cos(th + 2));
+      centres.forEach((c, i) => {
+        // Bumps breathe (height) and the twists slowly tighten and relax.
+        const breathe = 0.75 + 0.25 * Math.sin(3 * th + c.phase);
+        centreData.set([c.x + c.ax * Math.sin(c.kx * th + c.px), c.y + c.ay * Math.cos(c.ky * th + c.py), c.height * breathe, c.radius * (0.9 + 0.1 * Math.cos(2 * th + c.phase))], i * 4);
+        twistData[i] = c.twist * (0.7 + 0.3 * Math.sin(2 * th + c.phase + 1));
+      });
+      gl.uniform4fv(loc.centre, centreData);
+      gl.uniform1fv(loc.twist, twistData);
+      gl.uniform1f(loc.creep, ((LEVEL_CREEP * th) / (Math.PI * 2)) % 1);
+      gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+      gl.enableVertexAttribArray(aPos);
+      gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
+      gl.disable(gl.BLEND);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.drawArrays(gl.TRIANGLES, 0, 6);
+    },
+  };
+}
