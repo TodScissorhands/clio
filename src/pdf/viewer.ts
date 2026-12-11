@@ -1,11 +1,11 @@
 import * as pdfjs from "pdfjs-dist";
-import type { EventBus, PDFViewer, ScrollMode, SimpleLinkService } from "pdfjs-dist/web/pdf_viewer.mjs";
+import type { EventBus, PDFLinkService, PDFViewer, ScrollMode } from "pdfjs-dist/web/pdf_viewer.mjs";
 
 export type PdfJsViewerModule = {
   EventBus: typeof EventBus;
   PDFViewer: typeof PDFViewer;
   ScrollMode: typeof ScrollMode;
-  SimpleLinkService: typeof SimpleLinkService;
+  PDFLinkService: typeof PDFLinkService;
 };
 
 let viewerModule: Promise<PdfJsViewerModule> | null = null;

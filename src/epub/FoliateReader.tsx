@@ -28,6 +28,7 @@ import { getEpubCommandStates } from "../reader/commandState";
 import { EPUB_READER_COMMANDS, filterReaderCommands, useReaderKeyboard } from "../reader/interactions";
 import type { ReaderCommand, ReaderCommandId, ReaderOverlay } from "../reader/interactions";
 import { ReaderCommandPalette } from "../reader/ReaderCommandPalette";
+import { useNavigationHistory } from "../reader/navigationHistory";
 import { closeWithin, createReaderSession, guard, onAbort } from "../reader/session";
 import type { ReaderSession } from "../reader/session";
 import "../reader/Reader.css";
@@ -147,15 +148,32 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     }
   };
 
-  const navigate = async (target: string | number) => {
+  // Back/forward (Alt+Left/Right) over the places this reader jumped from:
+  // first-visible CFIs, for this Book only. Foliate's own view.history is unused.
+  const navigationHistory = useNavigationHistory<string>((a, b) => a === b);
+  /**
+   * Goes to a target. A jump (`record`) remembers where reading was: true
+   * records the place just left, a CFI records that place instead.
+   */
+  const navigate = async (target: string | number, record: boolean | string = false) => {
     const view = viewRef.current;
     if (!view) return;
     const before = view.lastLocation?.cfi;
     const resolved = await view.goTo(target);
     if (resolved && viewRef.current === view && view.lastLocation?.cfi !== before) {
+      const origin = typeof record === "string" ? record : record ? before : undefined;
+      if (origin) navigationHistory.record(origin);
       permitSave.current = true;
       queuePosition(view);
     }
+  };
+  // Jumps belong to one Book: opening another forgets them.
+  useEffect(() => { navigationHistory.clear(); }, [book, navigationHistory.clear]);
+  const moveThroughHistory = (direction: "back" | "forward") => {
+    const here = viewRef.current?.lastLocation?.cfi;
+    if (!here) return;
+    const target = direction === "back" ? navigationHistory.back(here) : navigationHistory.forward(here);
+    if (target) void navigate(target);
   };
   const moveMatch = (direction: number) => {
     if (!matches.length) return;
@@ -187,6 +205,8 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     const session = sessionRef.current;
     if (!view || !session) return;
     const query = restore?.query ?? searchQuery;
+    // One history entry per search: where reading was when it ran.
+    const origin = restore ? undefined : view.lastLocation?.cfi;
     // The latest search (or query edit) wins; a superseded search unwinds at
     // its next await instead of resetting or restarting the newer one (R4).
     const signal = session.operation("search");
@@ -213,7 +233,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
         }
       }
       if (restore) { if (found.length) setActiveMatch(clampSearchActive(restore.active, found.length)); }
-      else if (found.length) { setActiveMatch(0); await navigate(found[0].cfi); }
+      else if (found.length) { setActiveMatch(0); await navigate(found[0].cfi, origin ?? false); }
     } catch (error) { if (!signal.aborted) setMessage(String(error)); }
     finally { if (!signal.aborted) setSearching(false); }
   };
@@ -224,14 +244,14 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     setBookmarkFeedback(""); setSelectedMarks(new Set()); index.reset(); setOverlay(null); setQuery(""); setMenu("root");
     restoreHostFocus.current = true;
   };
-  const openMenu = async (next: typeof menu, selectedIndex = commandIndex) => {
+  const openMenu = async (next: typeof menu, selectedIndex = commandIndex, focusIndex = 0) => {
     if(next === "root" && overlay !== "commands" && !await highlights.prepare()) return;
     setSelectedMarks(new Set());
     if (next !== "root") setBookmarkFeedback("");
     index.clearSequence();
     if (overlay === "commands" && next !== "root") index.history.current.push({ screen: menu === "preference-field" ? `field:${preferenceField}` : menu, query, index: selectedIndex, mode: index.mode });
     else if (next === "root") index.reset();
-    setMenu(next); setQuery(""); setCommandIndex(0); setOverlay("commands");
+    setMenu(next); setQuery(""); setCommandIndex(focusIndex); setOverlay("commands");
   };
   const runCommand = (id: ReaderCommandId) => {
     if (id !== "highlight_selection") highlights.invalidateInvocation();
@@ -256,7 +276,9 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       }
       case "mark_location": void bookmarkAction("add"); break;
       case "show_bookmarks": openMenu("marks"); void bookmarkAction("list"); break;
-      case "go_to_chapter": openMenu("toc"); break;
+      case "go_to_chapter": openMenu("toc", commandIndex, Math.max(0, currentToc)); break;
+      case "history_back": moveThroughHistory("back"); break;
+      case "history_forward": moveThroughHistory("forward"); break;
       case "document_appearance": openMenu("appearance"); break;
       case "epub_reading_preferences": openMenu("preferences"); break;
       case "paged_layout": setMode("paged"); break;
@@ -276,19 +298,29 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     }
   };
   const tocCommands: ReaderCommand[] = [];
+  const tocItems: TOCItem[] = [];
   const flatten = (items: TOCItem[], depth = 0) => {
     for (const item of items) {
+      tocItems.push(item);
       tocCommands.push({ id: "select_chapter", key: `chapter:${tocCommands.length}`, scope: "epub", shortcut: "", label: item.label, targetHref: item.href, disabled: !item.href, depth });
       flatten(item.subitems ?? [], depth + 1);
     }
   };
   flatten(book?.toc ?? []);
+  // The chapter being read, from Foliate's first-visible TOC item; the status
+  // label (location) re-renders on every relocation.
+  const readingTocItem = location ? viewRef.current?.lastLocation?.tocItem : undefined;
+  let currentToc = readingTocItem ? tocItems.indexOf(readingTocItem) : -1;
+  if (currentToc < 0 && readingTocItem?.href) currentToc = tocItems.findIndex(item => item.href === readingTocItem.href);
+  if (currentToc >= 0) tocCommands[currentToc] = { ...tocCommands[currentToc]!, current: true, state: { active: true, text: "Current section" } };
   const retained = viewRef.current ? foliatePreferenceRetention(viewRef.current) : "";
   const applied = retained ? DEFAULT_EPUB_PREFERENCES : preferences;
   const themes = themeCommands("epub", applied.theme, preferences.theme, retained ? `Saved — ${retained.toLowerCase()} retained` : undefined);
   const preferenceChoices = epubPreferenceCommands(preferences, applied, retained);
   const root: ReaderCommand[] = EPUB_READER_COMMANDS.map(command => mode === "continuous" && (command.id === "next_page" || command.id === "previous_page")
-    ? { ...command, label: command.id === "next_page" ? "Next screen" : "Previous screen" } : command);
+    ? { ...command, label: command.id === "next_page" ? "Next screen" : "Previous screen" }
+    : command.id === "history_back" ? { ...command, disabled: !navigationHistory.canGoBack }
+    : command.id === "history_forward" ? { ...command, disabled: !navigationHistory.canGoForward } : command);
   root.splice(2, 0, { id: "search", scope: "epub", label: "Search document", shortcut: "/ · Ctrl+F" });
   if (matches.length) root.splice(3, 0,
     { id: "next_item", scope: "epub", label: "Next search match", shortcut: "Enter in search" },
@@ -317,12 +349,14 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     if (command.id === "select_bookmark") {
       const view = viewRef.current;
       if (!view || !command.value) { setBookmarkFeedback("Bookmark location unavailable; record retained"); return; }
+      const before = view.lastLocation?.cfi;
       void view.goTo(command.value).then(resolved => {
         if (view !== viewRef.current) return;
         if (!resolved) throw Error("Bookmark location could not be resolved");
         const doc = view.renderer.getContents().find(c => c.index === resolved.index)?.doc;
         const anchor = doc && resolved.anchor?.(doc);
         if (!doc || !anchor || !(doc.body ?? doc.documentElement).contains("startContainer" in anchor ? anchor.startContainer : anchor)) throw Error("Bookmark passage unavailable");
+        if (before && view.lastLocation?.cfi !== before) navigationHistory.record(before);
         permitSave.current = true; queuePosition(view); closeOverlay();
       }).catch(error => { if (view === viewRef.current) setBookmarkFeedback(String(error)); });
       return;
@@ -339,11 +373,12 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     if (theme) { setPreferences({ ...preferences, theme }); return; }
     if (updated) { setPreferences(updated); return; }
     if (["go_to_chapter", "document_appearance", "epub_reading_preferences"].includes(command.id)) {
-      openMenu(command.id === "go_to_chapter" ? "toc" : command.id === "document_appearance" ? "appearance" : "preferences", Math.max(0, commands.indexOf(command))); return;
+      openMenu(command.id === "go_to_chapter" ? "toc" : command.id === "document_appearance" ? "appearance" : "preferences", Math.max(0, commands.indexOf(command)),
+        command.id === "go_to_chapter" ? Math.max(0, currentToc) : 0); return;
     }
     if (command.id === "close_document") { setOverlay(null); runCommand(command.id); return; }
     closeOverlay();
-    if (command.id === "select_chapter" && command.targetHref) void navigate(command.targetHref);
+    if (command.id === "select_chapter" && command.targetHref) void navigate(command.targetHref, true);
     else runCommand(command.id);
   };
   const backIndex = (closeRoot = true) => {
@@ -470,7 +505,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       for (const { doc } of view.renderer.getContents()) registerDocument(doc);
       view.addEventListener("link", event => {
         event.preventDefault();
-        void navigate((event as CustomEvent<{ href: string }>).detail.href);
+        void navigate((event as CustomEvent<{ href: string }>).detail.href, true);
       }, { signal: alive });
       const statusLabel = createFoliateStatusLabeler(view);
       statusLabelRef.current = statusLabel;

@@ -34,6 +34,10 @@ export type ReaderCommandId =
   | "show_bookmarks"
   | "select_bookmark"
   | "select_chapter"
+  | "go_to_contents"
+  | "select_contents_entry"
+  | "history_back"
+  | "history_forward"
   | "document_appearance"
   | "epub_reading_preferences"
   | "back_to_commands"
@@ -74,6 +78,8 @@ export type ReaderCommand = {
   value?: string;
   state?: { active: boolean; text: string };
   disabled?: boolean;
+  /** A contents row for the section being read: marked like an applied setting, announced as the current section. */
+  current?: boolean;
 };
 
 export const READER_COMMANDS: ReaderCommand[] = [
@@ -89,6 +95,9 @@ export const READER_COMMANDS: ReaderCommand[] = [
   { id: "previous_page", shortcut: "Ctrl+PageUp · Shift+K", label: "Previous page" },
   { id: "goto_beginning", shortcut: "Home", label: "Go to beginning" },
   { id: "goto_end", shortcut: "End", label: "Go to end" },
+  { id: "go_to_contents", shortcut: "", label: "Contents…" },
+  { id: "history_back", shortcut: "Alt+Left", label: "Back to previous location" },
+  { id: "history_forward", shortcut: "Alt+Right", label: "Forward to next location" },
   { id: "zoom_in", shortcut: "+", label: "Zoom in" },
   { id: "zoom_out", shortcut: "-", label: "Zoom out" },
   { id: "fit_to_page_width", shortcut: "=", label: "Fit to page width" },
@@ -109,6 +118,8 @@ export const EPUB_READER_COMMANDS: ReaderCommand[] = [
   { id: "go_to_chapter", shortcut: "", scope: "epub", label: "Go to chapter…" },
   { id: "previous_chapter", shortcut: "Shift+N", scope: "epub", label: "Previous chapter" },
   { id: "next_chapter", shortcut: "n", scope: "epub", label: "Next chapter" },
+  { id: "history_back", shortcut: "Alt+Left", scope: "epub", label: "Back to previous location" },
+  { id: "history_forward", shortcut: "Alt+Right", scope: "epub", label: "Forward to next location" },
   { id: "next_page", shortcut: "PageDown", scope: "epub", label: "Next page" },
   { id: "previous_page", shortcut: "PageUp", scope: "epub", label: "Previous page" },
   { id: "paged_layout", shortcut: "", scope: "epub", label: "Paged" },
@@ -137,6 +148,7 @@ export function filterReaderCommands(
       command.id !== "document_appearance" && command.id !== "pdf_advanced_appearance" && command.id !== "back_to_commands") return false;
     const terms = command.id === "select_chapter"
       ? `${command.label ?? ""} ${command.targetHref ?? ""}`
+      : command.id === "select_contents_entry" ? command.label ?? ""
       : `${command.label ?? ""} ${command.id} ${command.id.replace(/_/g, " ")} ${command.shortcut}`;
     return normalize(terms).includes(normalizedQuery);
   });
@@ -281,6 +293,17 @@ export function resolvePdfControlCommand(
     case "End": return "goto_end";
     default: return null;
   }
+}
+
+/**
+ * Alt+Left / Alt+Right: back and forward through the places a reader jumped
+ * from. Other modifiers leave the key alone.
+ */
+export function resolveHistoryKey(
+  event: Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey">,
+): "history_back" | "history_forward" | null {
+  if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return null;
+  return event.key === "ArrowLeft" ? "history_back" : event.key === "ArrowRight" ? "history_forward" : null;
 }
 
 export type TabKeyCommand =
@@ -496,6 +519,12 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
         return;
       }
       if (typing || overlay) return;
+      const historyCommand = resolveHistoryKey(event);
+      if (historyCommand) {
+        event.preventDefault();
+        if (!event.repeat) runCommand(historyCommand);
+        return;
+      }
       const sharedKey = event.key.toLowerCase();
       if (modifier && !event.altKey && !event.shiftKey && (sharedKey === "o" || sharedKey === "w")) {
         event.preventDefault();

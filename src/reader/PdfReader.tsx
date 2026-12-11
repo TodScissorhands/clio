@@ -13,7 +13,11 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { preparePdfDocument, pdfErrorMessage } from "../pdf/engine";
 import type { PdfDocument, PdfLoadingTask, PdfPageGeometry, PdfReaderOpenRequest } from "../pdf/engine";
 import { PdfViewerSurface } from "../pdf/PdfViewerSurface";
-import type { PdfViewerHandle } from "../pdf/PdfViewerSurface";
+import type { PdfLinkHandlers, PdfViewerHandle } from "../pdf/PdfViewerSurface";
+import { currentContentsIndex, loadPdfContents, resolvePdfDestination } from "../pdf/outline";
+import type { PdfContents, PdfDestinationTarget } from "../pdf/outline";
+import { openExternalLink } from "../platform/externalLinks";
+import { useNavigationHistory } from "./navigationHistory";
 import { normalizeSearchQuery, usePdfSearch } from "../pdf/search";
 import type { SearchMatch } from "../pdf/search";
 import { getSearchRevealScroll } from "../pdf/searchReveal";
@@ -148,7 +152,7 @@ export function PdfReader({
   const commandButtonPointerDownRef = useRef(false);
   const [commandQuery, setCommandQuery] = useState("");
   const [commandIndex, setCommandIndex] = useState(0);
-  const [paletteMode, setPaletteMode] = useState<"commands" | "themes" | "advanced-appearance" | "page-layout" | "marks">("commands");
+  const [paletteMode, setPaletteMode] = useState<"commands" | "themes" | "advanced-appearance" | "page-layout" | "marks" | "contents">("commands");
   const [recolorSettings, setRecolorSettings] = useState<PdfRecolorSettings>(() => currentRecolorSettings());
   const committedRecolorSettingsRef = useRef(recolorSettings);
   useEffect(() => {
@@ -219,7 +223,24 @@ export function PdfReader({
   const totalPages = document?.numPages ?? 0;
   pageNumberRef.current = pageNumber;
 
+  // Back/forward (Alt+Left/Right) over the places this reader jumped from.
+  // It lives as long as the reader and its document: a sleeping tab drops it.
+  const navigationHistory = useNavigationHistory<PdfDestinationTarget>((a, b) => a.page === b.page && Math.abs(a.offset - b.offset) < 0.002);
+  const captureLocation = useCallback((): PdfDestinationTarget | null => {
+    if (!documentRef.current) return null;
+    return (viewerRef.current && capturePdfBookmark(viewerRef.current, pageElementsRef.current))
+      ?? { page: pageNumberRef.current, offset: 0 };
+  }, []);
+  const recordJump = useCallback(() => {
+    const here = captureLocation();
+    if (here) navigationHistory.record(here);
+  }, [captureLocation, navigationHistory.record]);
+  // One history entry per search: where reading was when the search ran.
+  const searchOriginRef = useRef<{ pdf: PdfDocument; location: PdfDestinationTarget } | null>(null);
   const selectSearchMatch = useCallback((match: SearchMatch) => {
+    const origin = searchOriginRef.current;
+    searchOriginRef.current = null;
+    if (origin && origin.pdf === documentRef.current) navigationHistory.record(origin.location);
     const navigation = beginNavigation();
     const requestedPdf = documentRef.current;
     void (async () => {
@@ -238,7 +259,7 @@ export function PdfReader({
       }
       scheduleSearchRevealRef.current();
     })();
-  }, []);
+  }, [navigationHistory.record]);
   const reportSearchError = useCallback((message: string) => setError(message), []);
   const currentSession = useCallback(() => committedRef.current, []);
   const search = usePdfSearch(document, selectSearchMatch, reportSearchError, currentSession);
@@ -280,10 +301,46 @@ export function PdfReader({
     { ...READER_COMMANDS.find(c => c.id === "open_document")!, label: "open" },
     { ...READER_COMMANDS.find(c => c.id === "search")!, label: "search" },
     { ...READER_COMMANDS.find(c => c.id === "goto_page_with_page_number")!, label: "page" },
+    { ...READER_COMMANDS.find(c => c.id === "go_to_contents")!, label: "contents" },
     { id: "single_page_view" as const, key: "index-page-layout", label: "page layout", shortcut: "", state: { active: false, text: `${effectiveViewMode === "spread" ? "Spread" : "Single"}${continuousScrolling ? " · Continuous" : ""}` } },
     { ...READER_COMMANDS.find(c => c.id === "document_appearance")!, label: "theme", state: { active: false, text: themeLabel } },
     { ...READER_COMMANDS.find(c => c.id === "fit_to_page_width")!, label: "fit width" },
   ];
+  const pageLayoutEntry = defaultCommands.find(c => c.key === "index-page-layout")!;
+  const historyCommand = (command: ReaderCommand): ReaderCommand => command.id === "history_back" ? { ...command, disabled: !navigationHistory.canGoBack }
+    : command.id === "history_forward" ? { ...command, disabled: !navigationHistory.canGoForward } : command;
+  // The contents, read once per document; the current section follows the page.
+  const [contents, setContents] = useState<{ pdf: PdfDocument; value: PdfContents } | null>(null);
+  const loadedContents = contents && contents.pdf === document ? contents.value : null;
+  const currentContents = loadedContents ? currentContentsIndex(loadedContents.targets, pageNumber) : -1;
+  const contentsCommands: ReaderCommand[] = (loadedContents?.entries ?? []).map((entry, i) => {
+    const target = loadedContents!.targets[i];
+    return { id: "select_contents_entry", key: `contents:${i}`, label: entry.title, depth: entry.depth, value: String(i),
+      shortcut: target ? String(target.page) : entry.url ? "Link" : "", disabled: !target && !entry.url,
+      ...(i === currentContents ? { current: true, state: { active: true, text: "Current section" } } : {}) };
+  });
+  const contentsFocusPendingRef = useRef(false);
+  useEffect(() => {
+    if (!document) return;
+    const pdf = document;
+    let cancelled = false;
+    void loadPdfContents(pdf).then(value => {
+      if (cancelled || pdf !== documentRef.current) return;
+      setContents({ pdf, value });
+    });
+    return () => { cancelled = true; };
+  }, [document]);
+  useEffect(() => {
+    // Focus starts on the current section once the contents are read.
+    if (!contentsFocusPendingRef.current || paletteMode !== "contents" || !loadedContents) return;
+    contentsFocusPendingRef.current = false;
+    if (currentContents >= 0) setCommandIndex(currentContents);
+  }, [paletteMode, loadedContents, currentContents]);
+  // Jumps belong to one document: opening, replacing or closing forgets them.
+  useEffect(() => {
+    navigationHistory.clear();
+    searchOriginRef.current = null;
+  }, [document, navigationHistory.clear]);
   const pendingBookmarkRef = useRef<{pdf: PdfDocument; navigation: AbortSignal; position: ReadingPosition} | null>(null);
   const [bookmarkNotice, setBookmarkNotice] = useState("");
   const [bookmarkSession, setBookmarkSession] = useState<string | null>(null);
@@ -368,10 +425,11 @@ export function PdfReader({
       label: typeof r.label === "string" ? r.label : `Bookmark ${i + 1}`, shortcut: usable ? "" : "Unavailable",
       value: usable ? JSON.stringify({ page: r.page, offset: r.offset }) : undefined };
   });
-  const catalog = (index.mode === "command" ? searchableReaderCommands([...READER_COMMANDS.map(c=>c.id==="highlight_selection"?{...c,disabled:!highlights.ready||highlights.pending}:c), defaultCommands[3]!], [themes, advancedAppearance], "*") : paletteMode === "marks" ? bookmarkCommands : paletteMode === "themes" ? themes : paletteMode === "advanced-appearance" ? advancedAppearance
+  const searchableCommands = READER_COMMANDS.map(c => c.id === "highlight_selection" ? { ...c, disabled: !highlights.ready || highlights.pending } : historyCommand(c));
+  const catalog = (index.mode === "command" ? searchableReaderCommands([...searchableCommands, pageLayoutEntry], [themes, advancedAppearance], "*") : paletteMode === "marks" ? bookmarkCommands : paletteMode === "contents" ? contentsCommands : paletteMode === "themes" ? themes : paletteMode === "advanced-appearance" ? advancedAppearance
     : paletteMode === "page-layout" ? pageLayout
     : index.mode === "normal" ? defaultCommands
-    : searchableReaderCommands([...READER_COMMANDS.map(c=>c.id==="highlight_selection"?{...c,disabled:!highlights.ready||highlights.pending}:c), defaultCommands[3]!], [themes, advancedAppearance], "*"));
+    : searchableReaderCommands([...searchableCommands, pageLayoutEntry], [themes, advancedAppearance], "*"));
   const availableCommands = filterReaderCommands("", document !== null && !loading, "pdf", catalog)
     .filter(c => c.id !== "back_to_commands" && (index.mode !== "filter" || c.key !== "index-page-layout"));
   const visibleCommands = index.mode === "command" ? commandLineMatches(commandQuery, availableCommands)
@@ -928,6 +986,37 @@ export function PdfReader({
     })();
   }, [totalPages, cancelSearchReveal, ensurePageGeometry]);
 
+  /** Goes to a page and vertical offset, keeping zoom and layout, as bookmarks do. */
+  const goToLocation = useCallback((position: PdfDestinationTarget) => {
+    const pdf = documentRef.current;
+    if (!pdf || !Number.isInteger(position.page) || position.page < 1 || position.page > pdf.numPages) return;
+    const navigation = beginNavigation();
+    cancelSearchReveal(); scrollAnchorRef.current = null; zoomAnchorRef.current = null;
+    void (async () => {
+      if (!await ensurePageGeometry(position.page) || navigation.aborted || pdf !== documentRef.current) return;
+      pageNumberRef.current = position.page; setPageNumber(position.page);
+      if (pdfViewerRef.current) pdfViewerRef.current.currentPageNumber = position.page;
+      pendingBookmarkRef.current = { pdf, navigation, position };
+      requestAnimationFrame(applyBookmark);
+    })();
+  }, [cancelSearchReveal, ensurePageGeometry, applyBookmark]);
+  /** A jump: remembers where reading was, then goes. */
+  const jumpToLocation = useCallback((position: PdfDestinationTarget) => {
+    recordJump();
+    goToLocation(position);
+  }, [recordJump, goToLocation]);
+  /** Go to page and Home/End jump only when they change the page. */
+  const jumpToPage = useCallback((page: number) => {
+    if (page !== pageNumberRef.current) recordJump();
+    goToPage(page);
+  }, [recordJump, goToPage]);
+  const moveThroughHistory = useCallback((direction: "back" | "forward") => {
+    const here = captureLocation();
+    if (!here) return;
+    const target = direction === "back" ? navigationHistory.back(here) : navigationHistory.forward(here);
+    if (target) goToLocation(target);
+  }, [captureLocation, navigationHistory.back, navigationHistory.forward, goToLocation]);
+
   const getPdfReadingViewport = useCallback(() => {
     const container = viewerRef.current;
     if (!container) return null;
@@ -1353,10 +1442,16 @@ export function PdfReader({
         goToPage(getAdjacentPageNumber(pageNumberRef.current, -1, totalPages, effectiveViewMode));
         break;
       case "goto_beginning":
-        goToPage(1);
+        jumpToPage(1);
         break;
       case "goto_end":
-        goToPage(totalPages);
+        jumpToPage(totalPages);
+        break;
+      case "history_back":
+        moveThroughHistory("back");
+        break;
+      case "history_forward":
+        moveThroughHistory("forward");
         break;
       case "zoom_in":
         handleZoomChange(1);
@@ -1408,7 +1503,7 @@ export function PdfReader({
         requestAnimationFrame(() => colorInputRef.current?.focus());
         break;
     }
-  }, [search.moveMatch, totalPages, goToPage, effectiveViewMode, handleZoomChange, ensurePageGeometry, restoreFitWidth, changeViewMode, captureScrollAnchor, onToggleNightMode, onOpenDocument, closeDocument, document, recolorSettings]);
+  }, [search.moveMatch, totalPages, goToPage, jumpToPage, moveThroughHistory, effectiveViewMode, handleZoomChange, ensurePageGeometry, restoreFitWidth, changeViewMode, captureScrollAnchor, onToggleNightMode, onOpenDocument, closeDocument, document, recolorSettings]);
 
   const executePaletteCommand = useCallback((command: ReaderCommand) => {
     if (command.disabled) return;
@@ -1422,16 +1517,23 @@ export function PdfReader({
     if (command.id === "select_bookmark") {
       if (!command.value) { bookmarks.setFeedback("Bookmark location unavailable; record retained"); return; }
       const position = JSON.parse(command.value) as ReadingPosition;
-      const pdf = documentRef.current;
-      const navigation = beginNavigation();
-      cancelSearchReveal(); scrollAnchorRef.current = null; zoomAnchorRef.current = null;
-      void (async () => {
-        if (!await ensurePageGeometry(position.page) || navigation.aborted || pdf !== documentRef.current) return;
-        pageNumberRef.current = position.page; setPageNumber(position.page);
-        if (pdfViewerRef.current) pdfViewerRef.current.currentPageNumber = position.page;
-        pendingBookmarkRef.current = { pdf: pdf!, navigation, position };
-        requestAnimationFrame(applyBookmark);
-      })(); return;
+      jumpToLocation(position); return;
+    }
+    if (command.id === "go_to_contents") {
+      index.clearSequence();
+      index.history.current.push({ screen: paletteMode, query: commandQuery, index: Math.max(0, visibleCommands.indexOf(command)), mode: index.mode });
+      setPaletteMode("contents"); index.setMode("normal"); setCommandQuery("");
+      setCommandIndex(Math.max(0, currentContents));
+      contentsFocusPendingRef.current = !loadedContents;
+      return;
+    }
+    if (command.id === "select_contents_entry") {
+      const entry = loadedContents?.entries[Number(command.value)];
+      const target = loadedContents?.targets[Number(command.value)];
+      closeOverlay();
+      if (target) jumpToLocation(target);
+      else if (entry?.url) void openExternalLink(entry.url).catch(cause => setError(`Could not open link: ${String(cause)}`));
+      return;
     }
     if (command.key === "index-page-layout" || command.id === "document_appearance" || command.id === "pdf_advanced_appearance" || command.id === "back_to_commands") {
       index.clearSequence();
@@ -1451,7 +1553,7 @@ export function PdfReader({
     if (command.id !== "open_document" && command.id !== "search" && command.id !== "goto_page_with_page_number" && command.id !== "recolor_set_lightcolor" && command.id !== "recolor_set_darkcolor") {
       requestAnimationFrame(() => viewerRef.current?.focus());
     }
-  }, [runReaderCommand, paletteMode, commandQuery, visibleCommands, index, bookmarks, commandIndex, ensurePageGeometry, cancelSearchReveal]);
+  }, [runReaderCommand, paletteMode, commandQuery, visibleCommands, index, bookmarks, commandIndex, jumpToLocation, loadedContents, currentContents]);
 
   const closeOverlay = useCallback(() => {
     highlights.discard();
@@ -1519,8 +1621,12 @@ export function PdfReader({
       },
       closeOverlay,
       moveMatch: search.moveMatch,
-      runSearch: search.runSearch,
-      goToPage,
+      runSearch: () => {
+        const pdf = documentRef.current, location = captureLocation();
+        searchOriginRef.current = pdf && location ? { pdf, location } : null;
+        void search.runSearch();
+      },
+      goToPage: jumpToPage,
       reportInvalidPage: setJumpError,
       executePaletteCommand,
       runCommand: id => { if (id === "mark_location") void bookmarks.action("add"); else runReaderCommand(id); },
@@ -1546,6 +1652,26 @@ export function PdfReader({
   const searchStatusText = searching ? "Searching…" : matches.length
     ? `${activeMatch + 1} / ${matches.length} matches`
     : searchedQuery ? "No matches" : "";
+  // Links in the page: internal ones are jumps, external ones go to the system browser.
+  const pdfLinks: PdfLinkHandlers = {
+    destination: dest => {
+      const pdf = documentRef.current;
+      if (!pdf) return;
+      void resolvePdfDestination(pdf, dest).then(target => {
+        if (target && pdf === documentRef.current) jumpToLocation(target);
+      });
+    },
+    page: page => jumpToLocation({ page, offset: 0 }),
+    namedAction: action => {
+      const command: ReaderCommandId | null = action === "NextPage" ? "next_page" : action === "PrevPage" ? "previous_page"
+        : action === "FirstPage" ? "goto_beginning" : action === "LastPage" ? "goto_end"
+        : action === "GoBack" ? "history_back" : action === "GoForward" ? "history_forward" : null;
+      if (command) runReaderCommand(command);
+    },
+    external: href => {
+      void openExternalLink(href).catch(cause => setError(`Could not open link: ${String(cause)}`));
+    },
+  };
   const openCommandIndex = () => {
     void highlights.prepare().then(valid => {
       if (!valid) return;
@@ -1603,6 +1729,7 @@ export function PdfReader({
             onRenderError={handlePageRenderError}
             onPageRendered={handlePageRendered}
             recolorSettings={recolorSettings}
+            links={pdfLinks}
             background={!active}
             releaseDocument={!active && !busy && !loading}
           />
@@ -1701,8 +1828,9 @@ export function PdfReader({
             commandStates={commandStates}
             commandIndex={commandIndex}
             query={commandQuery}
-            placeholder={paletteMode === "marks" ? "Filter bookmarks" : paletteMode === "themes" ? "Filter document themes" : paletteMode === "advanced-appearance" ? "Filter advanced PDF appearance" : "Filter commands"}
-            ariaLabel={paletteMode === "marks" ? "Bookmarks" : paletteMode === "themes" ? "Document themes" : paletteMode === "advanced-appearance" ? "Advanced PDF appearance" : "Reader commands"}
+            emptyMessage={paletteMode !== "contents" ? undefined : !loadedContents ? "Reading contents…" : loadedContents.entries.length ? "No matching sections" : "This PDF has no table of contents"}
+            placeholder={paletteMode === "contents" ? "Filter contents" : paletteMode === "marks" ? "Filter bookmarks" : paletteMode === "themes" ? "Filter document themes" : paletteMode === "advanced-appearance" ? "Filter advanced PDF appearance" : "Filter commands"}
+            ariaLabel={paletteMode === "contents" ? "Contents" : paletteMode === "marks" ? "Bookmarks" : paletteMode === "themes" ? "Document themes" : paletteMode === "advanced-appearance" ? "Advanced PDF appearance" : "Reader commands"}
             onQueryChange={query => { bookmarks.clearSelection(); index.selectedExplicitly.current = false; setCommandQuery(query); }}
             onCommandIndexChange={setCommandIndex}
             onExecute={executePaletteCommand}

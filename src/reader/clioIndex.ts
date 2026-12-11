@@ -7,7 +7,7 @@ export function commandAlias(command: ReaderCommand): string {
   const aliases: Record<string, string> = {
     highlight_selection: "highlight", show_bookmarks: "marks", open_document: "open", close_document: "close", search: "search", go_to_chapter: "chapter",
     goto_page_with_page_number: "page", document_appearance: "theme", epub_reading_preferences: "typography",
-    fit_to_page_width: "fit width",
+    fit_to_page_width: "fit width", go_to_contents: "contents", history_back: "back", history_forward: "forward",
   };
   if (command.key === "index-layout") return "layout";
   if (command.key === "index-page-layout") return "page layout";
@@ -16,8 +16,10 @@ export function commandAlias(command: ReaderCommand): string {
 }
 export function commandLineMatches(query: string, catalog: ReaderCommand[]): ReaderCommand[] {
   const raw = query.trim().toLowerCase().replace(/\s+/g, " ");
-  const text = raw === "bookmarks" ? "marks" : raw;
-  const exact = catalog.filter(command => commandAlias(command) === text);
+  const text = raw === "bookmarks" ? "marks" : raw === "toc" ? "contents" : raw;
+  let exact = catalog.filter(command => commandAlias(command) === text);
+  // EPUB contents are its chapter list.
+  if (!exact.length && text === "contents") exact = catalog.filter(command => commandAlias(command) === "chapter");
   return exact.length ? exact : catalog.filter(command => commandAlias(command).startsWith(text));
 }
 export function moveIndex(commands: ReaderCommand[], index: number, distance: number): number {
@@ -63,7 +65,7 @@ export function useClioIndex() {
       if (results) (event.target as HTMLElement).closest(".command-palette")?.querySelector<HTMLInputElement>(".command-filter")?.focus({ preventScroll: true }); }
     else if (plain && event.key === "Enter" || normal && plain && ["l", "ArrowRight"].includes(event.key)) {
       const command = commands[index];
-      const chooser = command && ["document_appearance", "pdf_advanced_appearance", "epub_reading_preferences", "epub_preference_field", "go_to_chapter", "show_bookmarks"].includes(command.id) || command?.key === "index-page-layout";
+      const chooser = command && ["document_appearance", "pdf_advanced_appearance", "epub_reading_preferences", "epub_preference_field", "go_to_chapter", "go_to_contents", "show_bookmarks"].includes(command.id) || command?.key === "index-page-layout";
       if (command && !command.disabled && (event.key === "Enter" || chooser) && (mode !== "command" || commands.length === 1 || selectedExplicitly.current || results)) execute(command);
     } else handled = false;
     if (handled) event.preventDefault();

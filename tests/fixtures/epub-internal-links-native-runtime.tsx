@@ -106,6 +106,12 @@ async function nativeClick(element: Element) {
   await until(() => w.__snapshotDone, `native click on ${element.id} timed out`, 15_000);
 }
 
+async function nativeKeys(...keys: string[]) {
+  w.__snapshotDone = false;
+  bridge({ nativeClickKeys: keys, click: false });
+  await until(() => w.__snapshotDone, `native keys ${keys.join(" ")} timed out`, 15_000);
+}
+
 async function ready() {
   await until(() => {
     const view = foliateView();
@@ -180,6 +186,17 @@ async function linkCase(mode: string, test: Case) {
   check(visibleText() > 0, `${mode} ${test.id}: reader is blank after the click ${detail()}`);
   if (test.kind === "internal") {
     check(arrived(), `${mode} ${test.id}: the reader did not move to #${test.target} ${detail()}`);
+    if (test.id === "link-cross") {
+      // A followed link is a jump: real Alt+Left returns to the link, Alt+Right to its target.
+      const backAtLink = () => view.renderer.primaryIndex === 0 && visibleInReader(findElement(test.id) ?? document.body);
+      await nativeKeys("alt+Left");
+      await until(backAtLink, `${mode} ${test.id}: Alt+Left did not return to the link ${detail()}`);
+      await ready();
+      await nativeKeys("alt+Right");
+      await until(arrived, `${mode} ${test.id}: Alt+Right did not return to #${test.target} ${detail()}`);
+      await ready();
+      cases.push(`${mode}: ${test.id} back/forward`);
+    }
   } else {
     check(position(view) === before && routed.length === 0, `${mode} ${test.id}: an unrouted link moved the reader ${detail()}`);
   }

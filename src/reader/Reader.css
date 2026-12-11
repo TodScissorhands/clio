@@ -42,6 +42,16 @@
   --page-border: 0;
 }
 
+/* Annotation appearances are drawn on the page; comment popups stay hidden. */
+.pdfViewer .annotationLayer .popupAnnotation {
+  display: none !important;
+}
+
+/* PDF.js draws sticky-note icons from images Clio does not ship. */
+.pdfViewer .annotationLayer .textAnnotation img {
+  display: none;
+}
+
 .pdfViewer.paged-presentation {
   box-sizing: border-box;
   display: flex;

@@ -205,7 +205,7 @@ export function ReaderCommandPalette({
         >
           <span className="command-content">
             <span id={`${rowId}-label`} className="command-label">{selectedKeys?.has(command.key ?? command.id) && <span aria-hidden="true">✓ </span>}{command.label ?? command.id}</span>
-            {state && <span id={`${rowId}-state`} className="command-state">{state.active ? "Applied. " : ""}<span className="command-state-text">{state.text}</span></span>}
+            {state && <span id={`${rowId}-state`} className="command-state">{state.active && !command.current ? "Applied. " : ""}<span className="command-state-text">{state.text}</span></span>}
           </span>
           <span id={`${rowId}-shortcut`} className="command-shortcut">{state && !/^(Current|Not current)/.test(state.text) ? state.text.split(" — ")[0] : command.shortcut}</span>
         </div>;

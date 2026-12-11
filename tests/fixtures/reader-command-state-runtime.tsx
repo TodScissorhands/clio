@@ -345,7 +345,7 @@ async function indexRoot(format: "pdf" | "epub", width: number, height: number) 
   const labels = rows().map(row => row.querySelector(".command-label")!.textContent);
   check(JSON.stringify(labels) === JSON.stringify(format === "epub"
     ? ["open", "search", "chapter", "layout", "theme", "typography"]
-    : ["open", "search", "page", "page layout", "theme", "fit width"]), "Index contextual six-command root changed");
+    : ["open", "search", "page", "contents", "page layout", "theme", "fit width"]), "Index contextual root changed");
   const capture = async (name: string) => {
     (window as any).__snapshotDone = false; bridge({ snapshot: name });
     await until(() => (window as any).__snapshotDone, "Index snapshot timed out");
@@ -768,7 +768,10 @@ async function epubCase(width: number, height: number) {
   await closePalette();
   await execute("go_to_chapter");
   await until(() => filter()?.getAttribute("aria-label") === "Filter chapters" && rows().length > 0, "chapter destination palette did not open");
-  check(!document.querySelector(".command-state") && rows().every((option) => !option.hasAttribute("aria-describedby")),
+  // The only description a chapter row carries is the current-section mark.
+  const chapterStates = [...document.querySelectorAll(".command-state")].map(state => state.textContent);
+  check(chapterStates.every(text => text === "Current section") && chapterStates.length <= 1
+    && rows().filter((option) => option.hasAttribute("aria-describedby")).length === chapterStates.length,
     "EPUB layout descriptions leaked into chapter destinations");
   check(document.activeElement === filter(), "chapter destination mode lost inherited filter focus");
   check(!!document.querySelector('[aria-label="Return to parent chooser"]') && selectedVisible() === rows()[0],
