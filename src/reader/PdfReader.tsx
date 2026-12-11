@@ -1597,6 +1597,8 @@ export function PdfReader({
             onRenderError={handlePageRenderError}
             onPageRendered={handlePageRendered}
             recolorSettings={recolorSettings}
+            background={!active}
+            releaseDocument={!active && !busy && !loading}
           />
           <footer className="status-bar" data-overlay={overlay ?? undefined} aria-live="polite">
             <span className="status-document">
