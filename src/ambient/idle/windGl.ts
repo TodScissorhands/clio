@@ -52,7 +52,7 @@
  * - Higher default drop rate (particles live ~100 frames, as in earth), so they do not collect
  *   along the convergence lines of a noise field.
  */
-import type { Rng } from "../../core/rng";
+import type { Rng } from "../core/rng";
 
 // ---- util.js --------------------------------------------------------------------------------
 
@@ -344,6 +344,22 @@ void main() {
         floor(pos * 255.0) / 255.0);
 }`;
 
+// Particle state rescale (Clio): positions are fractions of the scene, so a larger scene
+// multiplies them by old/new size; the particles keep their place on screen.
+const rescaleFrag = `precision highp float;
+
+uniform highp sampler2D u_particles;
+uniform vec2 u_ratio;
+
+varying vec2 v_tex_pos;
+
+void main() {
+    vec4 color = texture2D(u_particles, v_tex_pos);
+    vec2 pos = vec2(color.r / 255.0 + color.b, color.g / 255.0 + color.a) * u_ratio;
+    pos = clamp(pos, 0.0, 0.9999);
+    gl_FragColor = vec4(fract(pos * 255.0), floor(pos * 255.0) / 255.0);
+}`;
+
 // ---- index.js (WindGL) ------------------------------------------------------------------------
 
 export interface WindField {
@@ -380,6 +396,7 @@ export class WindGL {
   private screenProgram: ProgramWrapper;
   private presentProgram: ProgramWrapper;
   private updateProgram: ProgramWrapper;
+  private rescaleProgram: ProgramWrapper | null = null;
   private quadBuffer: WebGLBuffer;
   private framebuffer: WebGLFramebuffer;
   private backgroundTexture!: WebGLTexture;
@@ -438,12 +455,71 @@ export class WindGL {
     return this._numParticles;
   }
 
+  /**
+   * Clio: the canvas has grown from (oldWidth, oldHeight) to its current size, keeping its
+   * top-left corner. The trails are copied into the top-left of new, larger textures and the
+   * particle positions are rescaled, so nothing on screen moves. Presents at once, so the
+   * resized canvas never shows an empty frame.
+   */
+  grow(oldWidth: number, oldHeight: number) {
+    const gl = this.gl;
+    const W = gl.canvas.width, H = gl.canvas.height;
+    const old = this.backgroundTexture; // the latest frame (textures swap after each draw)
+    const spare = this.screenTexture;
+    const empty = new Uint8Array(W * H * 4);
+    this.backgroundTexture = createTexture(gl, gl.NEAREST, empty, W, H);
+    this.screenTexture = createTexture(gl, gl.NEAREST, empty, W, H);
+    // Scene y runs down from the top, which is the top rows of the texture (high row indices).
+    bindFramebuffer(gl, this.framebuffer, this.backgroundTexture);
+    gl.viewport(0, H - oldHeight, oldWidth, oldHeight);
+    gl.disable(gl.BLEND);
+    this.drawTexture(old, 1);
+    bindFramebuffer(gl, null);
+    gl.deleteTexture(old);
+    gl.deleteTexture(spare);
+
+    if (this._numParticles > 0) {
+      this.rescaleProgram ??= createProgram(gl, updateVert, rescaleFrag);
+      const program = this.rescaleProgram;
+      bindFramebuffer(gl, this.framebuffer, this.particleStateTexture1);
+      gl.viewport(0, 0, this.particleStateResolution, this.particleStateResolution);
+      gl.useProgram(program.program);
+      bindAttribute(gl, this.quadBuffer, program.a_pos as number, 2);
+      bindTexture(gl, this.particleStateTexture0, 1);
+      gl.uniform1i(program.u_particles as WebGLUniformLocation, 1);
+      gl.uniform2f(program.u_ratio as WebGLUniformLocation, oldWidth / W, oldHeight / H);
+      gl.drawArrays(gl.TRIANGLES, 0, 6);
+      bindFramebuffer(gl, null);
+      const temp = this.particleStateTexture0;
+      this.particleStateTexture0 = this.particleStateTexture1;
+      this.particleStateTexture1 = temp;
+    }
+    this.presentLatest();
+  }
+
+  /** Clio: present the latest trails again without advancing (after a canvas resize or a colour change). */
+  presentLatest() {
+    const gl = this.gl;
+    bindFramebuffer(gl, null);
+    gl.viewport(0, 0, gl.canvas.width, gl.canvas.height);
+    gl.disable(gl.BLEND);
+    this.present(this.backgroundTexture);
+  }
+
+  /** Clio: release the GPU objects (the context may be reused by nobody, but be tidy). */
+  dispose() {
+    const gl = this.gl;
+    for (const t of [this.backgroundTexture, this.screenTexture, this.particleStateTexture0, this.particleStateTexture1, this.windTexture]) if (t) gl.deleteTexture(t);
+    gl.deleteFramebuffer(this.framebuffer);
+  }
+
   /** Upload the current field (replaces setWind's image). */
   setWind(windData: WindField) {
     const gl = this.gl;
     this.windData = windData;
     const n = windData.cols * windData.rows;
     if (this.windBytes.length !== n * 4) {
+      if (this.windTexture) gl.deleteTexture(this.windTexture);
       this.windBytes = new Uint8Array(n * 4);
       this.windTexture = createTexture(gl, gl.NEAREST, this.windBytes, windData.cols, windData.rows);
     }

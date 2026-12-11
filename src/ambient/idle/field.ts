@@ -1,11 +1,13 @@
 /**
- * Lab only: the drifting noise flow field behind the moving-lines engines (replaces the wind
- * data of the upstream particle code). The field drifts along a circle in noise space, so its
- * motion loops exactly (default period six minutes) and hours-long runs do not drift away from
- * the tuned look.
+ * Motion v1: the drifting noise flow field behind the streaks, on the idle screen and in the lab
+ * (replaces the wind data of the upstream particle code). The field drifts along a circle in
+ * noise space, so its motion loops exactly (default period six minutes) and hours-long runs do
+ * not drift away from the tuned look. Node values depend only on the scene position
+ * ((col - 1) × CELL_CSS from the top-left corner), so a larger field repeats a smaller one
+ * exactly where they overlap.
  */
-import { createNoise3 } from "../../core/noise";
-import { createRng, deriveSeed } from "../../core/rng";
+import { createNoise3 } from "../core/noise";
+import { createRng, deriveSeed } from "../core/rng";
 
 export const LOOP_S = 360;
 export const CELL_CSS = 16;

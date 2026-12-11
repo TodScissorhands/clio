@@ -1,6 +1,6 @@
 /**
- * Lab only: "living contours", a mode of the moving-lines engine. One full-screen fragment
- * shader draws the isolines of a slowly evolving scalar field:
+ * Motion v1 "living contours" (idle screen; also a mode of the lab's moving-lines engine). One
+ * full-screen fragment shader draws the isolines of a slowly evolving scalar field:
  * - domain-warped fBm, after Inigo Quilez, "Domain warping"
  *   (https://iquilezles.org/articles/warp/) and The Book of Shaders, "Fractal Brownian Motion";
  * - plus a few drifting vortex centres, each a Gaussian bump (concentric loops) with a twist
@@ -10,6 +10,10 @@
  * are slowly born at the peaks and widen outwards.
  * Colours come from the shared theme (core/themes.ts): the ink ramp follows the field's height
  * and a share of the lines, chosen by level, take the theme's spot colours.
+ * The field lives in scene coordinates (CSS px from the canvas's top-left corner), not in
+ * screen fractions: a larger or smaller canvas shows more or less of the same picture, so the
+ * idle screen can resize without a rebuild. The vortex centres are placed over a fixed scene
+ * area given at creation.
  * Lines are antialiased with fwidth (OES_standard_derivatives); where they would crowd
  * closer than a few pixels they fade to their average tone instead of aliasing.
  *
@@ -24,7 +28,7 @@
  * copyright notice and this permission notice shall be included in all copies or substantial
  * portions of the Software. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND.
  */
-import type { Rng } from "../../core/rng";
+import type { Rng } from "../core/rng";
 
 export interface ContourParams {
   /** Contour levels per unit of field value (higher: denser lines). */
@@ -63,6 +67,7 @@ void main() { gl_Position = vec4(a_pos, 0.0, 1.0); }`;
 const frag = `#extension GL_OES_standard_derivatives : enable
 precision highp float;
 uniform float u_ppc;
+uniform float u_bufH;     // drawing-buffer height (device px): scene y runs down from the top edge
 uniform float u_scale;
 uniform vec2 u_offset;
 uniform vec2 u_loopA;
@@ -126,7 +131,10 @@ float fbm(vec2 p) {
 }
 
 void main() {
-  vec2 p = gl_FragCoord.xy / u_ppc / u_scale + u_offset;
+  // Scene position (CSS px, origin top-left, y down) to noise space (y up, as before).
+  vec2 w = vec2(gl_FragCoord.x, u_bufH - gl_FragCoord.y) / u_ppc;
+  vec2 sp = vec2(w.x, -w.y) / u_scale;
+  vec2 p = sp + u_offset;
   float bumps = 0.0;
   for (int i = 0; i < ${CENTRES}; i++) {
     vec4 c = u_centre[i];
@@ -165,7 +173,6 @@ void main() {
     // Full ramp: lines climb the metal's shades with the field's height, and a broad soft band
     // of light sweeps slowly across, as over brushed metal. The background stays at the dark end.
     float h = clamp(0.5 + 0.45 * f, 0.0, 1.0);
-    vec2 sp = gl_FragCoord.xy / u_ppc / u_scale;
     float band = 0.5 + 0.5 * sin(dot(sp, u_sheenDir) - u_sheenPhase);
     band = band * band * band;
     ink = texture2D(u_lut, vec2(0.84 - 0.28 * h - 0.26 * band, 0.5)).rgb;
@@ -187,12 +194,17 @@ function compile(gl: WebGLRenderingContext, type: number, source: string): WebGL
 }
 
 export interface ContourRenderer {
-  /** Draws the field at stage time `t` (seconds). */
+  /** Draws the field at stage time `t` (seconds) over the whole drawing buffer. */
   draw(t: number): void;
+  /** Replaces the colours (theme, full ramp) in place; the field and its motion are unchanged. */
+  setColours(colours: ContourColours): void;
 }
 
-/** Sets up the contour program on `gl` (throws if the shader cannot run there). */
-export function createContours(gl: WebGLRenderingContext, rng: Rng, params: ContourParams, ppc: number, colours: ContourColours, cssWidth: number, cssHeight: number): ContourRenderer {
+/**
+ * Sets up the contour program on `gl` (throws if the shader cannot run there). `sceneWidth` and
+ * `sceneHeight` (CSS px) set where the vortex centres are placed; they do not limit the picture.
+ */
+export function createContours(gl: WebGLRenderingContext, rng: Rng, params: ContourParams, ppc: number, colours: ContourColours, sceneWidth: number, sceneHeight: number): ContourRenderer {
   if (!gl.getExtension("OES_standard_derivatives")) throw new Error("OES_standard_derivatives unavailable");
   const program = gl.createProgram()!;
   gl.attachShader(program, compile(gl, gl.VERTEX_SHADER, vert));
@@ -205,12 +217,13 @@ export function createContours(gl: WebGLRenderingContext, rng: Rng, params: Cont
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1]), gl.STATIC_DRAW);
   const aPos = gl.getAttribLocation(program, "a_pos");
 
-  // Seeded layout: centres spread over the screen (noise units), each on its own closed path.
-  const wU = cssWidth / SCALE_CSS, hU = cssHeight / SCALE_CSS;
+  // Seeded layout: centres spread over the scene area (noise units, y up from the top edge, so
+  // y decreases downwards), each on its own closed path.
+  const wU = sceneWidth / SCALE_CSS, hU = sceneHeight / SCALE_CSS;
   const offset: [number, number] = [rng() * 100, rng() * 100];
   const centres = Array.from({ length: CENTRES }, (_, i) => ({
     x: offset[0] + wU * ((i + 0.25 + rng() * 0.5) / CENTRES),
-    y: offset[1] + hU * (0.2 + rng() * 0.6),
+    y: offset[1] - hU * (0.2 + rng() * 0.6),
     ax: 0.25 + rng() * 0.35, ay: 0.2 + rng() * 0.3,
     kx: 1 + Math.floor(rng() * 2), ky: 1 + Math.floor(rng() * 2),
     px: rng() * Math.PI * 2, py: rng() * Math.PI * 2,
@@ -228,14 +241,6 @@ export function createContours(gl: WebGLRenderingContext, rng: Rng, params: Cont
   gl.uniform2f(u("u_offset"), offset[0], offset[1]);
   gl.uniform1f(u("u_density"), params.density);
   gl.uniform1f(u("u_width"), Math.max(0.3, params.width * ppc));
-  gl.uniform3fv(u("u_bg"), colours.background);
-  gl.uniform3fv(u("u_sheen"), colours.sheen);
-  gl.uniform3fv(u("u_ramp[0]"), colours.ramp.flat());
-  const spots = [0, 1].map((i) => colours.spots[i] ?? { rgb: [0, 0, 0] as Rgb, weight: 0 });
-  gl.uniform3fv(u("u_spot[0]"), [...spots[0].rgb, ...spots[1].rgb]);
-  gl.uniform2f(u("u_spotCut"), spots[0].weight, spots[0].weight + spots[1].weight);
-  gl.uniform1f(u("u_glow"), colours.glow ? 1 : 0);
-  gl.uniform1f(u("u_full"), colours.lut ? 1 : 0);
   const lutTexture = gl.createTexture();
   gl.activeTexture(gl.TEXTURE0);
   gl.bindTexture(gl.TEXTURE_2D, lutTexture);
@@ -243,17 +248,33 @@ export function createContours(gl: WebGLRenderingContext, rng: Rng, params: Cont
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, colours.lut ? 256 : 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, colours.lut ?? new Uint8Array([0, 0, 0, 255]));
   gl.uniform1i(u("u_lut"), 0);
+  const applyColours = (c: ContourColours) => {
+    gl.useProgram(program);
+    gl.uniform3fv(u("u_bg"), c.background);
+    gl.uniform3fv(u("u_sheen"), c.sheen);
+    gl.uniform3fv(u("u_ramp[0]"), c.ramp.flat());
+    const spots = [0, 1].map((i) => c.spots[i] ?? { rgb: [0, 0, 0] as Rgb, weight: 0 });
+    gl.uniform3fv(u("u_spot[0]"), [...spots[0].rgb, ...spots[1].rgb]);
+    gl.uniform2f(u("u_spotCut"), spots[0].weight, spots[0].weight + spots[1].weight);
+    gl.uniform1f(u("u_glow"), c.glow ? 1 : 0);
+    gl.uniform1f(u("u_full"), c.lut ? 1 : 0);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, lutTexture);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, c.lut ? 256 : 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, c.lut ?? new Uint8Array([0, 0, 0, 255]));
+  };
+  applyColours(colours);
   const sheenAngle = rng() * Math.PI * 2;
   gl.uniform2f(u("u_sheenDir"), 0.9 * Math.cos(sheenAngle), 0.9 * Math.sin(sheenAngle));
-  const loc = { a: u("u_loopA"), b: u("u_loopB"), c: u("u_loopC"), centre: u("u_centre"), twist: u("u_twist"), creep: u("u_creep"), sheenPhase: u("u_sheenPhase") };
+  const loc = { bufH: u("u_bufH"), a: u("u_loopA"), b: u("u_loopB"), c: u("u_loopC"), centre: u("u_centre"), twist: u("u_twist"), creep: u("u_creep"), sheenPhase: u("u_sheenPhase") };
 
   return {
+    setColours: applyColours,
     draw(t) {
       const th = (Math.PI * 2 * t * params.drift) / 360; // loop angle
       gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
       gl.useProgram(program);
+      gl.uniform1f(loc.bufH, gl.drawingBufferHeight);
       gl.uniform2f(loc.a, 0.5 * Math.cos(th), 0.5 * Math.sin(th));
       gl.uniform2f(loc.b, 0.4 * Math.cos(2 * th + 1), -0.4 * Math.sin(2 * th + 1));
       gl.uniform2f(loc.c, 0.3 * Math.sin(th + 2), 0.3 * Math.cos(th + 2));

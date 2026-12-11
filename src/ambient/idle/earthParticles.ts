@@ -36,7 +36,7 @@
  * - Field vectors are written into a reused buffer instead of a new array per particle.
  * - Seeded random numbers for reproducible lab runs.
  */
-import type { Rng } from "../../core/rng";
+import type { Rng } from "../core/rng";
 
 export const INTENSITY_SCALE_STEP = 10; // step size of particle intensity color scale
 export const MAX_PARTICLE_AGE = 100; // max number of frames a particle is drawn before regeneration

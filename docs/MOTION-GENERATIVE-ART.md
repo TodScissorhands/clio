@@ -65,6 +65,82 @@ The idle screen (no book open) is a stage that plays one source: calm, personal,
 - Measurement of CPU per codec, the loop seam and native pause behaviour, once playback works.
 - For real user files: a narrow asset-protocol scope, `media-src` on the main window only, and file-picker capabilities. None of this is applied, and it needs separate approval.
 
+## Motion v1 idle-screen module (2026-12-11): ready to move into Core
+
+`src/ambient/idle/` is one self-contained module for Core to mount behind a setting later. It imports only `src/ambient/core/` and the flow-curves engine (`src/ambient/engines/flowCurves.ts`, `types.ts`): no packages, no lab code and no reader code, which a test enforces. The WebGL pieces (`contours`, `field`, `windGl`, `earthParticles`) moved here from `lab/stream/`, and the lab imports them from the module.
+
+```ts
+const idle = mountIdleScreen(element, { style: "contours", theme: "steel" });
+idle.setStyle("streaks"); idle.setTheme("gold"); idle.setSheen(true);
+idle.wake();    // host activity: resume after settling
+idle.unmount(); // stops every frame, timer and observer, and removes the stage
+```
+
+- **Styles:**
+  - Living contours: the main style, WebGL.
+  - Streaks: WebGL particles, with a Canvas 2D fallback.
+  - Hobbs flow-curve stills: Canvas 2D.
+  - Without WebGL, contours fall back to the still. A CPU contour renderer is deferred.
+- **Themes:** the 10 metal themes, Steel by default. The sheen (full metal ramp) is off by default.
+- **Options:** read as unknown. Any invalid value takes its default.
+- **Theme changes in place:** contours change colour at once. Streaks change background at once, and their existing trails fade out in the old colours. A still, and the Canvas 2D streaks, are rebuilt and crossfaded in.
+- **Switching styles:** a crossfade of 3 s, instant under reduced motion. The outgoing layer stays until the incoming one has something to show.
+- **Pausing:** one scheduler. Zero frames while hidden, unfocused, settled (60 s; `wake()` resumes) or under reduced motion, which shows one still. The stage also stops while the host is off screen (IntersectionObserver). Animated styles stop on battery where `navigator.getBattery` exists.
+- **Boundaries:** the stage is `aria-hidden` and has `pointer-events: none`. It registers no input listeners. The host element must be positioned.
+
+### The window is a frame onto a fixed scene
+
+The scene is anchored at the host's **top-left** corner. Resizing shows more or less of the same scene and never restarts it. Moving the window carries the art with it, with no position tracking.
+
+- **Contours:** the shader works in scene coordinates (CSS px from the top-left), and the vortex centres are placed over a screen-sized scene. The canvas grows at once in 256 px steps and is redrawn in the same task, so no empty frame is shown. It shrinks back after 1 s without resizing.
+- **Streaks and stills:** they hold state over a fixed scene area: the larger of the screen and the host, rounded up to 64 px. The stage clips it, so resizing within the screen does no work at all.
+- **A host larger than the screen:**
+  - Streaks: once resizing has paused for 300 ms, the trail texture is copied into a larger one, the particle positions are rescaled, and the flow field is extended. A larger field repeats a smaller one exactly where they overlap. Nothing on screen moves.
+  - Stills: once resizing has paused for 500 ms, a larger still is built and crossfaded in.
+  - Until then, the newly uncovered strip shows the theme background.
+- **Buffers:**
+  - Contours draw at full device resolution.
+  - Streaks draw at 0.5× device resolution. Their particle count scales with the scene area, at the lab's density of 10,000 particles per 1440×900.
+  - Stills draw at 1× device resolution.
+  - No buffer side exceeds 8192 device px.
+- **Known limits:**
+  - Streaks and stills cost in proportion to the screen, not the window.
+  - A still is built at screen size: 29 s on the reference setup, then shown.
+  - A change of device pixel ratio (moving to another monitor) keeps the existing buffers.
+
+### Resize measurements (2026-12-11)
+
+**Method:**
+- Setup: WebKitGTK 2.54.2 under the Python GObject harness, on an isolated Xvfb with a 1920×1080 screen at scale 1. Mesa renders WebGL in software (no DRI3). There is no window manager, so the harness re-focuses the window after each resize.
+- Lab page: `idle-lab.html`, dev only.
+- CPU: `/proc` utime + stime, as % of one core, for the harness's process tree (UI, web and network processes) and for Xvfb.
+- Hitches: an in-page rAF gap monitor runs during the drag and past-the-screen phases only (it adds a little cost of its own), together with the module's own update-cost and resize counters.
+- Drag: 6.2 s of continuous window resizing at about 30 Hz, from 1000×700 to 1700×1000, down to 700×500, and back to 1000×700.
+- Pixel check: with the art frozen (settled, or a finished still), root-window captures before and after a grow to 1500×950, a shrink to 800×550, a return to 1000×700 and a window move, compared over the overlapping top-left region.
+
+CPU, as % of one core, for WebKit with the UI process / Xvfb:
+
+| | Contours | Streaks | Stills | Control: page, nothing mounted |
+|---|---|---|---|---|
+| Animating steadily, 1000×700 | 9.6–11.1 / 1.9 | 11.7–11.9 / 2.1 | 5.3–6.0 while building / 0 | 2.8 / 0 |
+| During the drag | 47.9–48.1 / 12.7–13.3 | 47.3–49.0 / 14.5–15.5 | 39.8–44.4 / 14 | 41.0 / 17.2 |
+| Settled or finished | 2.0–3.6 / 0 | 1.9–3.2 / 0 | 2.7 / 0; 7.4 / 2.9 if the 3 s fade-in is in the window | — |
+| Unmounted | 2.2–4.5 / 0 | 2.0–2.5 / 0 | 2.5–4.3 / 0 | — |
+
+Most of the drag cost is GTK and WebKit relayout, which the control run (41%) shows on its own. The art adds about 7 points while it animates.
+
+Resize behaviour:
+
+| | Contours | Streaks | Stills |
+|---|---|---|---|
+| Rebuilds during the drag | 0 (4 grows, 1 shrink; ≤ 2 ms each) | 0 (no work at all) | 0 (no work at all) |
+| Longest frame gap, drag | 18–21 ms, none over 50 ms | 20–21 ms, none over 50 ms | 17–18 ms, none over 50 ms |
+| Update cost, max / p95 | 1 / 1 ms | 3 / 2 ms | 3 / 1 ms |
+| Window larger than the screen (2400×1300) | 1 grow, 2 ms; longest gap 17 ms | 1 extension in one 21–31 ms task after the 300 ms pause; longest gap 35 ms | Crossfades in a new, larger still (one layer built) |
+| Pixels changed after grow / shrink / back / move | 0 / 0 / 0 / 0 | 0 / 0 / 0 / 0 | 0 / 0 / 0 / 0 |
+
+The captures contain the art: 630, 1633 and 17 distinct colours for contours, streaks and stills. With WebGL disabled in WebKit, contours fall back to the still, and streaks fall back to Canvas 2D (4030 particles), whose updates cost up to 7 ms (p95 3 ms). This is over the 4 ms limit and acceptable only as a fallback.
+
 ## Confirmed direction (superseded for idle screens, 2026-12-09)
 
 - Ambient idle animation first.
