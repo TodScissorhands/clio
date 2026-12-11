@@ -31,9 +31,17 @@ export type WorkspaceTab = {
 export type ClosedTab = { id: TabId; path: string | null; name: string; snapshot: ReaderSnapshot | null };
 
 export type TabsState = {
-  /** Display order. */
+  /** Number order: the order the books were opened (Ctrl+1..9, Alt+1..9). */
   tabs: readonly WorkspaceTab[];
   activeId: TabId | null;
+  /** Every open tab, most recently read first (Ctrl+Tab order). */
+  recent: readonly TabId[];
+  /**
+   * A Ctrl+Tab walk in progress (Ctrl still held): the recent order frozen at
+   * its first step and the position reached. `recent` is reordered only when
+   * the walk ends, so stepping through tabs does not shuffle the order.
+   */
+  walk: { order: readonly TabId[]; index: number } | null;
   /** Awake tabs, most recently used first; the active tab is first. */
   awake: readonly TabId[];
   /**
@@ -57,7 +65,7 @@ export const MAX_CLOSED_TABS = 10;
 export function createTabs(options: { awakeLimit?: number } = {}): TabsState {
   const requested = options.awakeLimit ?? DEFAULT_AWAKE_LIMIT;
   const awakeLimit = Number.isFinite(requested) ? Math.min(MAX_AWAKE_LIMIT, Math.max(1, Math.trunc(requested))) : DEFAULT_AWAKE_LIMIT;
-  return { tabs: [], activeId: null, awake: [], busy: [], closed: [], awakeLimit, nextId: 1 };
+  return { tabs: [], activeId: null, recent: [], walk: null, awake: [], busy: [], closed: [], awakeLimit, nextId: 1 };
 }
 
 export const activeTab = (state: TabsState): WorkspaceTab | null =>
@@ -75,11 +83,20 @@ function trimAwake(state: TabsState, order: readonly TabId[]): readonly TabId[] 
   return awake.length === state.awake.length && awake.every((id, index) => id === state.awake[index]) ? state.awake : awake;
 }
 
-/** Moves `id` to the front of the awake list and puts the oldest idle tab to sleep. */
-function touch(state: TabsState, id: TabId): TabsState {
-  if (state.activeId === id && state.awake[0] === id) return state;
-  const awake = trimAwake(state, [id, ...state.awake.filter(other => other !== id)]);
-  return { ...state, activeId: id, awake };
+const toFront = (order: readonly TabId[], id: TabId): readonly TabId[] =>
+  order[0] === id ? order : [id, ...order.filter(other => other !== id)];
+
+/**
+ * Activates `id`: it moves to the front of the awake list (the oldest idle
+ * tab goes to sleep) and, unless a Ctrl+Tab walk is stepping, to the front
+ * of the recent order. Any activation other than a walk step ends the walk.
+ */
+function touch(state: TabsState, id: TabId, walkStep = false): TabsState {
+  const walk = walkStep ? state.walk : null;
+  const recent = walkStep ? state.recent : toFront(state.recent, id);
+  if (state.activeId === id && state.awake[0] === id && state.recent === recent && state.walk === walk) return state;
+  const awake = trimAwake(state, toFront(state.awake, id));
+  return { ...state, activeId: id, awake, recent, walk };
 }
 
 /**
@@ -102,9 +119,8 @@ export function openTab(state: TabsState, request: OpenTabRequest): TabsState {
   if (existing) return touch(state, existing.id);
   if (state.tabs.length >= MAX_TABS) return state;
   const tab: WorkspaceTab = { id: state.nextId, path: request.path, name: request.name, snapshot: request.snapshot ?? null };
-  const index = state.tabs.findIndex(other => other.id === state.activeId);
-  // A new tab opens right after the active one.
-  const tabs = index < 0 ? [...state.tabs, tab] : [...state.tabs.slice(0, index + 1), tab, ...state.tabs.slice(index + 1)];
+  // Number order is opening order: a new tab always goes last.
+  const tabs = [...state.tabs, tab];
   return touch({ ...state, tabs, nextId: state.nextId + 1, closed: state.closed.filter(entry => entry.path === null || entry.path !== tab.path) }, tab.id);
 }
 
@@ -124,20 +140,34 @@ export function replaceTab(state: TabsState, id: TabId, request: OpenTabRequest)
   const tabs = state.tabs.map(other => other.id === id ? tab : other);
   const awake = state.awake.filter(other => other !== id);
   const busy = state.busy.filter(other => other !== id);
-  return touch({ ...state, tabs, awake, busy, nextId: state.nextId + 1, closed: rememberClosed(state.closed, replaced, tab.path) }, tab.id);
+  const recent = state.recent.filter(other => other !== id);
+  return touch({ ...state, tabs, awake, busy, recent, nextId: state.nextId + 1, closed: rememberClosed(state.closed, replaced, tab.path) }, tab.id);
 }
 
 export function activateTab(state: TabsState, id: TabId): TabsState {
   return state.tabs.some(tab => tab.id === id) ? touch(state, id) : state;
 }
 
-/** Ctrl+Tab (+1) and Ctrl+Shift+Tab (-1), wrapping. */
-export function activateRelative(state: TabsState, delta: number): TabsState {
-  if (state.tabs.length < 2 || !Number.isInteger(delta) || delta === 0) return state;
-  const index = state.tabs.findIndex(tab => tab.id === state.activeId);
-  const length = state.tabs.length;
-  const next = (((index < 0 ? 0 : index) + delta) % length + length) % length;
-  return touch(state, state.tabs[next].id);
+/**
+ * One Ctrl+Tab (+1) or Ctrl+Shift+Tab (-1) step through the recent order,
+ * wrapping. The first step starts a walk from the active tab, so a single
+ * Ctrl+Tab goes to the most recently read other tab; further steps while Ctrl
+ * is held go further back (or forward with Shift). `endWalk` on Ctrl release
+ * makes the chosen tab the most recent.
+ */
+export function walkRecent(state: TabsState, direction: 1 | -1): TabsState {
+  if (state.recent.length < 2 || (direction !== 1 && direction !== -1)) return state;
+  const order = state.walk?.order ?? state.recent;
+  const length = order.length;
+  const index = ((state.walk?.index ?? 0) + direction + length) % length;
+  return touch({ ...state, walk: { order, index } }, order[index], true);
+}
+
+/** Ctrl released: the walk ends and its tab becomes the most recently read. */
+export function endWalk(state: TabsState): TabsState {
+  if (!state.walk) return state;
+  const ended = { ...state, walk: null };
+  return state.activeId === null ? ended : { ...ended, recent: toFront(state.recent, state.activeId) };
 }
 
 /** Ctrl+1..Ctrl+8 pick that tab; Ctrl+9 picks the last tab. */
@@ -155,8 +185,8 @@ function rememberClosed(closed: readonly ClosedTab[], tab: WorkspaceTab, openPat
 }
 
 /**
- * Closes tab `id`. Closing the active tab activates its right neighbour, or
- * its left one when it was last; closing the last tab leaves no active tab.
+ * Closes tab `id`. Closing the active tab activates the most recently read
+ * remaining tab; closing the last tab leaves no active tab.
  */
 export function closeTab(state: TabsState, id: TabId): TabsState {
   const index = state.tabs.findIndex(tab => tab.id === id);
@@ -164,11 +194,11 @@ export function closeTab(state: TabsState, id: TabId): TabsState {
   const tabs = state.tabs.filter(tab => tab.id !== id);
   const awake = state.awake.filter(other => other !== id);
   const busy = state.busy.filter(other => other !== id);
+  const recent = state.recent.filter(other => other !== id);
   const closed = rememberClosed(state.closed, state.tabs[index]);
-  const next = { ...state, tabs, awake, busy, closed };
+  const next = { ...state, tabs, awake, busy, recent, closed, walk: null };
   if (state.activeId !== id) return next;
-  const neighbour = tabs[Math.min(index, tabs.length - 1)];
-  return neighbour ? touch(next, neighbour.id) : { ...next, activeId: null };
+  return recent.length ? touch(next, recent[0]) : { ...next, activeId: null };
 }
 
 /** Ctrl+Shift+T: reopens the most recently closed tab with its snapshot. */

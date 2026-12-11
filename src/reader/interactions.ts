@@ -148,6 +148,11 @@ export function clampCommandIndex(index: number, count: number): number {
 
 type ReaderKeyboardState = {
   readerKind: ReaderKind;
+  /**
+   * False for a live background tab's reader: it ignores every key, so only
+   * the active tab's reader routes input. Defaults to true.
+   */
+  active?: boolean;
   documentIdentity?: unknown;
   overlay: ReaderOverlay;
   commands: ReaderCommand[];
@@ -161,6 +166,10 @@ type ReaderKeyboardState = {
 };
 
 type ReaderKeyboardActions = {
+  /** Workspace tab keys; a reader without tabs (EPUB) leaves them unhandled. */
+  tabKey?: (command: TabKeyCommand) => void;
+  /** Ctrl released or the window lost focus: a Ctrl+Tab walk ends. */
+  tabWalkEnd?: () => void;
   paletteKey?: (event: KeyboardEvent) => void;
   closeOverlay: () => void;
   moveMatch: (direction: number) => void;
@@ -273,6 +282,31 @@ export function resolvePdfControlCommand(
   }
 }
 
+export type TabKeyCommand =
+  | { kind: "new_tab" }
+  | { kind: "reopen_closed_tab" }
+  | { kind: "walk"; direction: 1 | -1 }
+  | { kind: "number"; digit: number };
+
+/**
+ * Workspace tab keys: Ctrl+T, Ctrl+Shift+T, Ctrl+Tab, Ctrl+Shift+Tab and
+ * Ctrl or Alt with 1..9. Ctrl+PageUp/PageDown are page turns, not tab keys.
+ * Digits are read from `code` too, so Shift layouts and Caps Lock do not matter.
+ */
+export function resolveTabKey(
+  event: Pick<KeyboardEvent, "key" | "code" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey">,
+): TabKeyCommand | null {
+  if (event.metaKey) return null;
+  if (event.ctrlKey && !event.altKey) {
+    if (event.key === "Tab" || event.code === "Tab") return { kind: "walk", direction: event.shiftKey ? -1 : 1 };
+    if (event.key.toLowerCase() === "t" || event.code === "KeyT") {
+      return event.shiftKey ? { kind: "reopen_closed_tab" } : { kind: "new_tab" };
+    }
+  }
+  if (event.shiftKey || event.ctrlKey === event.altKey) return null;
+  const digit = /^Digit([1-9])$/.exec(event.code)?.[1] ?? (/^[1-9]$/.test(event.key) ? event.key : null);
+  return digit ? { kind: "number", digit: Number(digit) } : null;
+}
 
 type RepeatNavigationAction =
   | { kind: "command"; command: ReaderCommandId }
@@ -393,6 +427,15 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
     function onKeyDown(event: KeyboardEvent) {
       if (event.isComposing || event.keyCode === 229) return;
       const current = latestRef.current;
+      if (current.state.active === false) return;
+      const tabCommand = current.actions.tabKey ? resolveTabKey(event) : null;
+      if (tabCommand) {
+        // Tab keys work over the Index and text fields; switching closes them.
+        event.preventDefault();
+        cancelNavigation();
+        if (!event.repeat) current.actions.tabKey!(tabCommand);
+        return;
+      }
       const { readerKind, overlay, commands, searchReady, matchCount, jumpInput, pageCount, commandIndex } = current.state;
       const { closeOverlay, moveMatch, runSearch, goToPage, executePaletteCommand, runCommand, scrollContinuous, setCommandQuery, setCommandIndex, setOverlay } = current.actions;
       const typing = isInteractiveTarget(event.target);
@@ -631,6 +674,7 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
     }
 
     function onKeyUp(event: KeyboardEvent) {
+      if (event.key === "Control" && latestRef.current.state.active !== false) latestRef.current.actions.tabWalkEnd?.();
       const code = event.code || event.key;
       heldNavigationKeysRef.current.delete(code);
       if (pendingNavigationRef.current?.code === code) cancelPendingFrame();
@@ -652,7 +696,10 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
     document.addEventListener("focusout", onFocusOut);
     document.addEventListener("visibilitychange", onVisibilityChange);
     window.addEventListener("blur", cancelNavigation);
+    const endTabWalk = () => { if (latestRef.current.state.active !== false) latestRef.current.actions.tabWalkEnd?.(); };
+    window.addEventListener("blur", endTabWalk);
     return () => {
+      window.removeEventListener("blur", endTabWalk);
       unregisterDocument();
       document.removeEventListener("focusin", onFocusIn);
       document.removeEventListener("visibilitychange", onVisibilityChange);
@@ -664,6 +711,6 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
   useLayoutEffect(() => {
     if (state.readerKind === "pdf" && state.overlay !== null) cancelNavigationRef.current();
   }, [state.readerKind, state.overlay]);
-  useLayoutEffect(() => { cancelNavigationRef.current(); }, [state.documentIdentity]);
+  useLayoutEffect(() => { cancelNavigationRef.current(); }, [state.documentIdentity, state.active]);
   return registerKeyboardTarget;
 }
