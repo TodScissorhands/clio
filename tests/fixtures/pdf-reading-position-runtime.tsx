@@ -121,8 +121,11 @@ async function run() {
   evidence.replacement = Object.fromEntries(records);
 
   await open("/canonical/A.pdf"); await page(3);
-  await open("/canonical/A.pdf");
-  check(status().includes("Page 3 /"), "same-path reopen loaded before final save");
+  // One tab per path: opening the open document again shows its tab as it is.
+  const commitsBefore = window.__positionCommits;
+  await window.__positionApp.open({ kind: "pdf", bytes: pdf.slice(), name: "A.pdf", path: "/canonical/A.pdf" });
+  await sleep(200);
+  check(window.__positionCommits === commitsBefore && status().includes("Page 3 /"), "same-path open reloaded the open tab");
   evidence.samePathReopen = status();
 
   records.set("/canonical/restored.pdf", { page: 2, offset: 0.35 });

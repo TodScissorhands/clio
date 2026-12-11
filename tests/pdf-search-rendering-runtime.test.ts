@@ -63,9 +63,10 @@ test("real WebKit PDF search markers, reveal, transitions and document ownership
       plugins: [{ name: "search-render-observation", enforce: "pre", transform(code, id) {
         if (!id.split("?")[0]!.endsWith("/src/pdf/PdfViewerSurface.tsx")) return;
         const anchor = "  const cancelRecolorRef = useRef<() => void>(() => {});";
-        if (code.split(anchor).length !== 2) throw new Error("Search viewer observation anchor changed");
+        const cap = "maxCanvasPixels: MAX_CANVAS_PIXELS,";
+        if (code.split(anchor).length !== 2 || code.split(cap).length !== 2) throw new Error("Search viewer observation anchor changed");
         return { code: code.replace(anchor, `  window.__searchViewer = viewerHandle;\n${anchor}`)
-          .replace("viewer = new PDFViewer({", "viewer = new PDFViewer({\n        maxCanvasPixels: 500_000,"), map: null };
+          .replace(cap, "maxCanvasPixels: 500_000,"), map: null };
       } }, react()],
       build: { write: false, rollupOptions: { input: join(import.meta.dir, "fixtures/pdf-search-rendering-runtime.html") } },
     });

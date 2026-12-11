@@ -148,6 +148,16 @@ export function clampCommandIndex(index: number, count: number): number {
 
 type ReaderKeyboardState = {
   readerKind: ReaderKind;
+  /**
+   * False for a live background tab's reader: it ignores every key, so only
+   * the active tab's reader routes input. Defaults to true.
+   */
+  active?: boolean;
+  /**
+   * The shell owns the tab keys (Ctrl+T, Ctrl+Tab, Ctrl/Alt+digits ...) with
+   * one listener of its own; this reader leaves them alone.
+   */
+  shellTabKeys?: boolean;
   documentIdentity?: unknown;
   overlay: ReaderOverlay;
   commands: ReaderCommand[];
@@ -273,6 +283,34 @@ export function resolvePdfControlCommand(
   }
 }
 
+export type TabKeyCommand =
+  | { kind: "new_tab" }
+  | { kind: "reopen_closed_tab" }
+  | { kind: "relative"; direction: 1 | -1 }
+  | { kind: "number"; digit: number };
+
+/**
+ * Workspace tab keys: Ctrl+T, Ctrl+Shift+T, Ctrl+Tab, Ctrl+Shift+Tab and
+ * Ctrl or Alt with 1..9. Ctrl+PageUp/PageDown are page turns, not tab keys.
+ * Digits are read from `code` too, so Shift layouts and Caps Lock do not matter.
+ */
+export function resolveTabKey(
+  event: Pick<KeyboardEvent, "key" | "code" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey">,
+): TabKeyCommand | null {
+  if (event.metaKey) return null;
+  if (event.ctrlKey && !event.altKey) {
+    if (event.key === "Tab" || event.code === "Tab") return { kind: "relative", direction: event.shiftKey ? -1 : 1 };
+    if (event.key.toLowerCase() === "t" || event.code === "KeyT") {
+      return event.shiftKey ? { kind: "reopen_closed_tab" } : { kind: "new_tab" };
+    }
+  }
+  if (event.shiftKey || event.ctrlKey === event.altKey) return null;
+  const digit = /^Digit([1-9])$/.exec(event.code)?.[1] ?? (/^[1-9]$/.test(event.key) ? event.key : null);
+  return digit ? { kind: "number", digit: Number(digit) } : null;
+}
+
+/** Key events already routed by one reader; see onKeyDown. */
+const routedKeyEvents = new WeakSet<Event>();
 
 type RepeatNavigationAction =
   | { kind: "command"; command: ReaderCommandId }
@@ -393,6 +431,13 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
     function onKeyDown(event: KeyboardEvent) {
       if (event.isComposing || event.keyCode === 229) return;
       const current = latestRef.current;
+      if (current.state.active === false) return;
+      if (current.state.shellTabKeys && resolveTabKey(event)) return;
+      // Each reader listens on the window. With native input the browser runs
+      // React between listeners, so a key that changes the active reader (a
+      // close, an open) would reach the newly active one too: route it once.
+      if (routedKeyEvents.has(event)) return;
+      routedKeyEvents.add(event);
       const { readerKind, overlay, commands, searchReady, matchCount, jumpInput, pageCount, commandIndex } = current.state;
       const { closeOverlay, moveMatch, runSearch, goToPage, executePaletteCommand, runCommand, scrollContinuous, setCommandQuery, setCommandIndex, setOverlay } = current.actions;
       const typing = isInteractiveTarget(event.target);
@@ -664,6 +709,6 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
   useLayoutEffect(() => {
     if (state.readerKind === "pdf" && state.overlay !== null) cancelNavigationRef.current();
   }, [state.readerKind, state.overlay]);
-  useLayoutEffect(() => { cancelNavigationRef.current(); }, [state.documentIdentity]);
+  useLayoutEffect(() => { cancelNavigationRef.current(); }, [state.documentIdentity, state.active]);
   return registerKeyboardTarget;
 }

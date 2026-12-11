@@ -569,8 +569,9 @@ function rendererSnapshot() {
   return JSON.stringify({
     mode: document.querySelector<HTMLElement>(".reader-layout")!.dataset.recolorMode,
     enabled: document.querySelector<HTMLElement>(".reader-layout")!.dataset.recolor,
-    filter: getComputedStyle(canvas).filter,
-    matrix: document.querySelector("#clio-recolor-matrix feColorMatrix")!.getAttribute("values"),
+    // Each reader names its own filter; compare the filter, not its per-mount id.
+    filter: getComputedStyle(canvas).filter.replace(/clio-recolor-matrix-[\w-]+/g, "clio-recolor-matrix"),
+    matrix: document.querySelector("[id^=\"clio-recolor-matrix\"] feColorMatrix")!.getAttribute("values"),
     pixels: [...canvas.getContext("2d")!.getImageData(0, 0, 8, 8).data],
   });
 }

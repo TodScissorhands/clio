@@ -31,7 +31,10 @@ export type WorkspaceTab = {
 export type ClosedTab = { id: TabId; path: string | null; name: string; snapshot: ReaderSnapshot | null };
 
 export type TabsState = {
-  /** Display order. */
+  /**
+   * Tab order: the order the books were opened, since a new tab always goes
+   * last. Ctrl+Tab, Ctrl+1..9 and Alt+1..9 follow it.
+   */
   tabs: readonly WorkspaceTab[];
   activeId: TabId | null;
   /** Awake tabs, most recently used first; the active tab is first. */
@@ -102,9 +105,8 @@ export function openTab(state: TabsState, request: OpenTabRequest): TabsState {
   if (existing) return touch(state, existing.id);
   if (state.tabs.length >= MAX_TABS) return state;
   const tab: WorkspaceTab = { id: state.nextId, path: request.path, name: request.name, snapshot: request.snapshot ?? null };
-  const index = state.tabs.findIndex(other => other.id === state.activeId);
-  // A new tab opens right after the active one.
-  const tabs = index < 0 ? [...state.tabs, tab] : [...state.tabs.slice(0, index + 1), tab, ...state.tabs.slice(index + 1)];
+  // Number order is opening order: a new tab always goes last.
+  const tabs = [...state.tabs, tab];
   return touch({ ...state, tabs, nextId: state.nextId + 1, closed: state.closed.filter(entry => entry.path === null || entry.path !== tab.path) }, tab.id);
 }
 
@@ -131,7 +133,7 @@ export function activateTab(state: TabsState, id: TabId): TabsState {
   return state.tabs.some(tab => tab.id === id) ? touch(state, id) : state;
 }
 
-/** Ctrl+Tab (+1) and Ctrl+Shift+Tab (-1), wrapping. */
+/** Ctrl+Tab (+1) and Ctrl+Shift+Tab (-1) in tab order, wrapping around. */
 export function activateRelative(state: TabsState, delta: number): TabsState {
   if (state.tabs.length < 2 || !Number.isInteger(delta) || delta === 0) return state;
   const index = state.tabs.findIndex(tab => tab.id === state.activeId);
@@ -156,7 +158,8 @@ function rememberClosed(closed: readonly ClosedTab[], tab: WorkspaceTab, openPat
 
 /**
  * Closes tab `id`. Closing the active tab activates its right neighbour, or
- * its left one when it was last; closing the last tab leaves no active tab.
+ * its left one when it was last (as browsers do); closing the last tab leaves
+ * no active tab.
  */
 export function closeTab(state: TabsState, id: TabId): TabsState {
   const index = state.tabs.findIndex(tab => tab.id === id);

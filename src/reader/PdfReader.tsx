@@ -96,20 +96,31 @@ export function PdfReader({
   openGeneration,
   onRegisterPositionFlush,
   onSnapshot,
+  active = true,
+  onBusyChange,
 }: {
   nightMode: boolean;
   onToggleNightMode: () => void;
   onOpenDocument: (restoreFocus?: () => void) => void;
   initialSource: PdfReaderOpenRequest | null;
   onInitialSourceConsumed: (request: PdfReaderOpenRequest) => void;
-  onDocumentChange: (name: string | null) => void;
+  /** A document committed (its name and the source it opened from) or closed (null). */
+  onDocumentChange: (name: string | null, source?: PdfReaderOpenRequest["source"]) => void;
   openGeneration: number;
   onRegisterPositionFlush: (flush: () => Promise<void>) => () => void;
   /**
    * Receives the displayed document's snapshot when it closes or is replaced,
    * after its final position save. The shell supplies the document identity.
    */
-  onSnapshot?: (snapshot: ReaderSnapshot, document: { name: string; path: string | null }) => void;
+  onSnapshot?: (snapshot: ReaderSnapshot, document: { name: string; path: string | null }, source: PdfReaderOpenRequest["source"]) => void;
+  /**
+   * False while this reader is a live background tab: it ignores keys, keeps
+   * no Index open, holds only its visible page's canvas and hands over a
+   * snapshot when it stops being active.
+   */
+  active?: boolean;
+  /** True while a highlight is being drafted or saved, or a search runs: the tab must not sleep. */
+  onBusyChange?: (busy: boolean) => void;
 }) {
 
   const [documentPath, setDocumentPath] = useState<string | null>(null);
@@ -128,6 +139,8 @@ export function PdfReader({
   const [jumpError, setJumpError] = useState("");
   const jumpFeedbackId = useId();
   const jumpRangeId = useId();
+  // Several readers can be mounted (live tabs): each needs its own filter.
+  const recolorFilterId = `clio-recolor-matrix-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
   const index = useClioIndex();
   const commandButtonPointerDownRef = useRef(false);
   const [commandQuery, setCommandQuery] = useState("");
@@ -429,7 +442,7 @@ export function PdfReader({
     });
   }, [capturePosition]);
   const emitSnapshot = useCallback((snapshot: ReaderSnapshot | null, source: PdfReaderOpenRequest["source"] | undefined) => {
-    if (snapshot && source) onSnapshotRef.current?.(snapshot, { name: source.name, path: source.path });
+    if (snapshot && source) onSnapshotRef.current?.(snapshot, { name: source.name, path: source.path }, source);
   }, []);
   const focusReader = useCallback(() => {
     requestAnimationFrame(() => viewerRef.current?.focus());
@@ -618,6 +631,7 @@ export function PdfReader({
   }, [overlay, document]);
 
   useEffect(() => {
+    if (!active) return;
     const restoreReaderFocus = () => {
       const activeElement = window.document.activeElement;
       if (overlay === null && activeElement === window.document.body) {
@@ -626,7 +640,7 @@ export function PdfReader({
     };
     window.addEventListener("focus", restoreReaderFocus);
     return () => window.removeEventListener("focus", restoreReaderFocus);
-  }, [overlay, focusReader]);
+  }, [active, overlay, focusReader]);
 
   const releaseTask = useCallback(async (task: PdfLoadingTask | null) => {
     if (!task || !ownedTasksRef.current.delete(task)) return;
@@ -766,7 +780,7 @@ export function PdfReader({
       scrollAnchorRef.current = null;
       zoomAnchorRef.current = null;
       setDocument(pdf);
-      onDocumentChange(source.name);
+      onDocumentChange(source.name, source);
       setPageSizes([...geometry.sizes]);
       setZoomState(restoring ? restoring.view.zoom : { mode: "fit-page" });
       setContinuousScrolling(restoring ? restoring.view.continuous : false);
@@ -822,7 +836,14 @@ export function PdfReader({
   const closeDocument = useCallback(async () => {
     // R2: closing while a replacement loads cancels only that load; the
     // committed document stays open.
-    if (inFlight() && candidateRef.current?.session.state === "opening") { cancelPendingOpen("close"); return; }
+    if (inFlight() && candidateRef.current?.session.state === "opening") {
+      const replacing = committedRef.current !== null;
+      cancelPendingOpen("close");
+      // With nothing committed behind the load (a waking tab), the close is the
+      // document's: report it so its tab closes instead of staying empty.
+      if (!replacing) onDocumentChange(null);
+      return;
+    }
     if (loading || closingRef.current) return;
     closingRef.current = true;
     const lifecycle = lifecycleIsCurrent();
@@ -1431,6 +1452,33 @@ export function PdfReader({
     requestAnimationFrame(() => viewerRef.current?.focus());
   }, []);
 
+  // Tab switches: leaving closes the Index and hands over a snapshot (the
+  // tab may sleep later); returning picks up appearance changed in another
+  // tab and moves focus to this reader.
+  const wasActiveRef = useRef(active);
+  useEffect(() => {
+    if (wasActiveRef.current === active) return;
+    wasActiveRef.current = active;
+    if (!active) {
+      if (overlay) {
+        highlights.discard(); bookmarks.clearSelection(); index.reset();
+        setCommandQuery(""); setOverlay(null); setPaletteMode("commands");
+      }
+      emitSnapshot(captureSnapshot(), committedRef.current?.source);
+      return;
+    }
+    const latest = currentRecolorSettings();
+    if (JSON.stringify(latest) !== JSON.stringify(committedRecolorSettingsRef.current)) {
+      committedRecolorSettingsRef.current = latest;
+      setRecolorSettings(latest);
+    }
+    focusReader();
+  }, [active]);
+  const busy = searching || highlights.ready || highlights.pending;
+  const onBusyChangeRef = useRef(onBusyChange);
+  onBusyChangeRef.current = onBusyChange;
+  useEffect(() => { onBusyChangeRef.current?.(busy); }, [busy]);
+
   const backIndex = (closeRoot = true) => {
     bookmarks.clearSelection();
     const parent = index.history.current.pop();
@@ -1441,6 +1489,8 @@ export function PdfReader({
   useReaderKeyboard(
     {
       readerKind: "pdf",
+      active,
+      shellTabKeys: true,
       documentIdentity: document,
       overlay,
       commands: visibleCommands,
@@ -1496,7 +1546,7 @@ export function PdfReader({
       {error && <div className="error-banner" role="alert"><span>{error}</span><button className="text-button" onClick={dismissError}>Dismiss</button></div>}
       <svg className="visually-hidden" aria-hidden="true" style={{ position: "absolute", width: 0, height: 0 }}>
         <defs>
-          <filter id="clio-recolor-matrix" colorInterpolationFilters="sRGB">
+          <filter id={recolorFilterId} colorInterpolationFilters="sRGB">
             <feColorMatrix type="matrix" values={recolorMatrix} />
           </filter>
         </defs>
@@ -1507,6 +1557,7 @@ export function PdfReader({
         data-recolor-mode={recolorSettings.recolorKeephue || recolorSettings.recolorReverseVideo ? "pixel" : "svg"}
         style={{
           "--recolor-light-color": recolorSettings.recolor ? recolorSettings.recolorLightcolor : undefined,
+          "--recolor-filter": `url(#${recolorFilterId})`,
           "--pdf-search-boundary": searchAppearance.boundary,
           "--pdf-search-blend": searchAppearance.blend,
         } as React.CSSProperties}
@@ -1541,6 +1592,8 @@ export function PdfReader({
             onRenderError={handlePageRenderError}
             onPageRendered={handlePageRendered}
             recolorSettings={recolorSettings}
+            background={!active}
+            releaseDocument={!active && !busy && !loading}
           />
           <footer className="status-bar" data-overlay={overlay ?? undefined} aria-live="polite">
             <span className="status-document">

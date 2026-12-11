@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import {
-  MAX_CLOSED_TABS, MAX_TABS, activateByNumber, activateRelative, activateTab, activeTab, awakeChanges,
-  closeTab, createTabs, isAwake, openTab, reopenClosedTab, replaceTab, setTabBusy, storeSnapshot, tabForPath,
+  MAX_CLOSED_TABS, MAX_TABS, activateByNumber, activateTab, activeTab, awakeChanges, closeTab, createTabs,
+  activateRelative, isAwake, openTab, reopenClosedTab, replaceTab, setTabBusy, storeSnapshot, tabForPath,
 } from "../src/workspace/tabs";
 import type { TabsState } from "../src/workspace/tabs";
 import type { ReaderSnapshot } from "../src/reader/snapshot";
@@ -36,12 +36,12 @@ test("the awake limit is clamped to 1..8 and defaults to 3", () => {
   expect(createTabs({ awakeLimit: Number.NaN }).awakeLimit).toBe(3);
 });
 
-test("a new tab opens after the active one and becomes active", () => {
+test("a new tab always goes last (opening order) and becomes active", () => {
   let state = openAll(3);
   expect(names(state)).toEqual(["1.pdf", "2.pdf", "3.pdf"]);
   state = activateByNumber(state, 1);
   state = openTab(state, doc(4));
-  expect(names(state)).toEqual(["1.pdf", "4.pdf", "2.pdf", "3.pdf"]);
+  expect(names(state)).toEqual(["1.pdf", "2.pdf", "3.pdf", "4.pdf"]);
   expect(activeName(state)).toBe("4.pdf");
 });
 
@@ -81,13 +81,34 @@ test("activating the active tab returns the same state", () => {
   expect(activateTab(state, 999)).toBe(state);
 });
 
-test("Ctrl+Tab and Ctrl+Shift+Tab wrap around", () => {
-  let state = openAll(3);
+test("Ctrl+Tab goes to the next tab in tab order and wraps from last to first", () => {
+  let state = activateByNumber(openAll(4), 2);
   state = activateRelative(state, 1);
+  expect(activeName(state)).toBe("3.pdf");
+  state = activateRelative(state, 1);
+  expect(activeName(state)).toBe("4.pdf");
+  state = activateRelative(state, 1);
+  expect(activeName(state)).toBe("1.pdf");
+  expect(names(state)).toEqual(["1.pdf", "2.pdf", "3.pdf", "4.pdf"]); // switching never reorders
+});
+
+test("Ctrl+Shift+Tab goes to the previous tab and wraps from first to last", () => {
+  let state = activateByNumber(openAll(3), 2);
+  state = activateRelative(state, -1);
   expect(activeName(state)).toBe("1.pdf");
   state = activateRelative(state, -1);
   expect(activeName(state)).toBe("3.pdf");
-  expect(activateRelative(openAll(1), 1)).toEqual(openAll(1));
+});
+
+test("with two tabs, Ctrl+Tab flips between them from either side", () => {
+  let state = activateByNumber(openAll(2), 1);
+  for (const expected of ["2.pdf", "1.pdf", "2.pdf", "1.pdf"]) {
+    state = activateRelative(state, 1);
+    expect(activeName(state)).toBe(expected);
+  }
+  const one = openAll(1);
+  expect(activateRelative(one, 1)).toBe(one);
+  expect(activateRelative(one, -1)).toBe(one);
 });
 
 test("Ctrl+1..8 pick a tab, Ctrl+9 picks the last, missing numbers do nothing", () => {
@@ -101,11 +122,14 @@ test("Ctrl+1..8 pick a tab, Ctrl+9 picks the last, missing numbers do nothing", 
   expect(activateByNumber(two, 0)).toBe(two);
 });
 
-test("closing the active tab activates its right neighbour, or its left one when last", () => {
-  let state = activateByNumber(openAll(3), 2);
+test("closing the active tab goes to the tab on its right, or its left when it was last", () => {
+  let state = activateByNumber(activateByNumber(openAll(4), 3), 2); // 2 was read last, 3 before
   state = closeTab(state, state.activeId!);
-  expect(names(state)).toEqual(["1.pdf", "3.pdf"]);
-  expect(activeName(state)).toBe("3.pdf");
+  expect(names(state)).toEqual(["1.pdf", "3.pdf", "4.pdf"]);
+  expect(activeName(state)).toBe("3.pdf"); // right neighbour
+  state = activateByNumber(state, 9);
+  state = closeTab(state, state.activeId!);
+  expect(activeName(state)).toBe("3.pdf"); // was last: left neighbour
   state = closeTab(state, state.activeId!);
   expect(activeName(state)).toBe("1.pdf");
   state = closeTab(state, state.activeId!);
@@ -170,6 +194,7 @@ test("replacing a tab keeps its place, gives it a new id and remembers the old d
   state = replaceTab(state, oldId, doc(9));
   expect(names(state)).toEqual(["1.pdf", "9.pdf", "3.pdf"]);
   expect(state.activeId).not.toBe(oldId);
+  expect(activeName(state)).toBe("9.pdf");
   expect(state.closed[0].name).toBe("2.pdf");
   expect(awakeChanges(previous, state).sleep).toContain(oldId);
   // A late snapshot from the replaced reader lands on the closed entry, not the new document.

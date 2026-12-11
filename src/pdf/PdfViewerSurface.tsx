@@ -22,6 +22,15 @@ type PageViewLayers = RenderViewLayers & {
   pdfPage?: { imageCoordinates?: unknown };
 };
 type DetailPristine = { canvas: HTMLCanvasElement; pristine: HTMLCanvasElement };
+type ResettablePageView = PageViewLayers & { reset?: () => void };
+
+/**
+ * The largest canvas PDF.js draws for one page, about 16 MP. Deeper zoom is
+ * drawn by PDF.js's detail canvas for the visible area only.
+ */
+export const MAX_CANVAS_PIXELS = 16 * 1024 * 1024;
+/** Lets PDF.js finish its scheduling (it pre-renders a neighbour) before a background trim. */
+const BACKGROUND_TRIM_DELAY_MS = 50;
 
 type PageRecolorRequest = {
   pageNumber: number;
@@ -121,6 +130,8 @@ export function PdfViewerSurface({
   onPageRendered,
   onRenderError,
   recolorSettings,
+  background = false,
+  releaseDocument = false,
 }: {
   containerRef: RefObject<HTMLDivElement | null>;
   viewerRef: RefObject<HTMLDivElement | null>;
@@ -138,6 +149,13 @@ export function PdfViewerSurface({
   onPageRendered?: (pageNumber: number) => void;
   onRenderError: (message: string) => void;
   recolorSettings?: PdfRecolorSettings;
+  /**
+   * A live background tab: every page canvas except the visible pages is
+   * released (width and height 0), with its recolor copies.
+   */
+  background?: boolean;
+  /** Also release the document's cached page data with pdfDocument.cleanup(). */
+  releaseDocument?: boolean;
 }) {
   const pageChangeRef = useRef(onPageChange);
   const activeMatchRef = useRef(onActiveMatchElement);
@@ -169,6 +187,11 @@ export function PdfViewerSurface({
   const pristineCanvasesRef = useRef<Map<number, HTMLCanvasElement>>(new Map());
   const detailPristineCanvasesRef = useRef<Map<number, DetailPristine>>(new Map());
   const cancelRecolorRef = useRef<() => void>(() => {});
+  const backgroundRef = useRef(background);
+  backgroundRef.current = background;
+  const releaseDocumentRef = useRef(releaseDocument);
+  releaseDocumentRef.current = releaseDocument;
+  const scheduleTrimRef = useRef<() => void>(() => {});
   const refreshRecolorRef = useRef<(appearanceChanged?: boolean) => void>(() => {});
 
   useEffect(() => {
@@ -184,6 +207,45 @@ export function PdfViewerSurface({
     }>();
     let active: PageRecolorRequest | null = null;
     let queuedTimer: number | undefined;
+    let trimTimer: number | undefined;
+    /**
+     * Background tab: keep only the pages inside the viewport. PDF.js redraws
+     * the others when the tab is shown again. Document cleanup waits until no
+     * visible page is rendering (PDF.js refuses it mid-render).
+     */
+    const trimBackground = () => {
+      trimTimer = undefined;
+      const pdf = pdfRef.current;
+      const container = containerRef.current;
+      if (disposed || !viewer || !backgroundRef.current || !pdf || viewer.pdfDocument !== pdf || !container) return;
+      const bounds = container.getBoundingClientRect();
+      let rendering = false;
+      for (let index = 0; index < viewer.pagesCount; index += 1) {
+        const pageView = viewer.getPageView(index) as ResettablePageView | undefined;
+        if (!pageView?.div) continue;
+        const rect = pageView.div.getBoundingClientRect();
+        if (rect.bottom > bounds.top && rect.top < bounds.bottom && rect.right > bounds.left && rect.left < bounds.right) {
+          if (pageView.renderingState === 1 || pageView.renderingState === 2) rendering = true;
+          continue;
+        }
+        if (pageView.renderingState === 0 && !pageView.canvas) continue;
+        for (const canvas of [pageView.canvas, pageView.detailView?.canvas]) {
+          if (!canvas) continue;
+          cancelCanvas(canvas);
+          canvas.width = 0;
+          canvas.height = 0;
+        }
+        pageView.reset?.();
+        const pristine = pristineCanvasesRef.current.get(index + 1);
+        if (pristine) { pristine.width = 0; pristine.height = 0; pristineCanvasesRef.current.delete(index + 1); }
+        const detail = detailPristineCanvasesRef.current.get(index + 1);
+        if (detail) { detail.pristine.width = 0; detail.pristine.height = 0; detailPristineCanvasesRef.current.delete(index + 1); }
+      }
+      if (!rendering && releaseDocumentRef.current) void pdf.cleanup().catch(() => undefined);
+    };
+    scheduleTrimRef.current = () => {
+      if (trimTimer === undefined && !disposed) trimTimer = window.setTimeout(trimBackground, BACKGROUND_TRIM_DELAY_MS);
+    };
     const hiddenVisibility = new WeakMap<HTMLCanvasElement, string>();
     const hideCanvas = (canvas: HTMLCanvasElement) => {
       if (!hiddenVisibility.has(canvas)) hiddenVisibility.set(canvas, canvas.style.visibility);
@@ -488,6 +550,7 @@ export function PdfViewerSurface({
         annotationMode: 0,
         removePageBorders: true,
         minDurationToUpdateCanvas: 500,
+        maxCanvasPixels: MAX_CANVAS_PIXELS,
         imagesRightClickMinSize: 0,
       });
       scrollModeRef.current = ScrollMode;
@@ -563,6 +626,7 @@ export function PdfViewerSurface({
           prunePristineCanvases(pristineCanvasesRef.current, viewer, pageNum);
           refreshRecolor();
           pageRenderedRef.current?.(pageNum);
+          if (backgroundRef.current) scheduleTrimRef.current();
         }
       };
       const pagesInitialized = () => {
@@ -605,6 +669,8 @@ export function PdfViewerSurface({
 
     return () => {
       disposed = true;
+      if (trimTimer !== undefined) window.clearTimeout(trimTimer);
+      scheduleTrimRef.current = () => {};
       highlightObserver?.disconnect();
       if (highlightFrame !== undefined) cancelAnimationFrame(highlightFrame);
       cancelRecolor();
@@ -675,6 +741,21 @@ export function PdfViewerSurface({
     cancelRecolorRef.current();
     refreshRecolorRef.current(true);
   }, [recolorSettings, viewerHandle]);
+
+  const wasBackgroundRef = useRef(background);
+  useEffect(() => {
+    if (background) {
+      wasBackgroundRef.current = true;
+      cancelRecolorRef.current();
+      scheduleTrimRef.current();
+      return;
+    }
+    if (!wasBackgroundRef.current) return;
+    wasBackgroundRef.current = false;
+    // Shown again: redraw what the trim released.
+    viewerHandle.current?.update();
+    refreshRecolorRef.current();
+  }, [background, releaseDocument, viewerHandle]);
 
   return null;
 }

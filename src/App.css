@@ -33,3 +33,18 @@
   --danger-bg: #432e30;
   --danger-text: #ffc1bd;
 }
+
+/*
+ * Workspace tabs: one layer per live PDF tab. Hidden tabs keep their layout
+ * (no resize, so switching back does not relayout) but paint nothing and
+ * take no input.
+ */
+.workspace-slot {
+  position: absolute;
+  inset: 0;
+}
+
+.workspace-slot[data-shown="false"] {
+  visibility: hidden;
+  pointer-events: none;
+}

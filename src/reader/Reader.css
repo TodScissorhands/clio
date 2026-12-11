@@ -122,7 +122,7 @@
 
 .reader-layout[data-recolor="true"][data-recolor-mode="svg"] .pdfViewer .canvasWrapper canvas,
 .clio-app[data-recolor="true"][data-recolor-mode="svg"] .pdfViewer .canvasWrapper canvas {
-  filter: url(#clio-recolor-matrix);
+  filter: var(--recolor-filter, url(#clio-recolor-matrix));
 }
 
 .pdfjs-search-highlights {
