@@ -79,7 +79,7 @@ test.skipIf(!probe || probe.exitCode !== 0)(`real WebKit main/detail pixels, con
               "if (eventBus) for (const [name, listener] of listeners) { eventBus.off(name, listener); registered.delete(listener); }");
             // Test only: normal scale .6 stays below the cap; scale 2 crosses
             // it. Actual DPR and crop dimensions are reported, not assumed.
-            code = replaceOnce(code, "viewer = new PDFViewer({", "viewer = new PDFViewer({\n        maxCanvasPixels: 1_500_000,");
+            code = replaceOnce(code, "maxCanvasPixels: MAX_CANVAS_PIXELS,", "maxCanvasPixels: 1_500_000,");
             return { code, map: null };
           }
           if (!path.endsWith("/src/pdf/recolor.ts")) return;

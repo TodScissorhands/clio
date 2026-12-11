@@ -42,6 +42,16 @@ async function until(predicate: () => unknown, label: string) {
     await sleep(20);
   }
 }
+/**
+ * Opening a path that is already open only shows its tab, so a step that
+ * reopens the open document closes its tab first (Ctrl+W) to load it again.
+ */
+async function closeActiveTab(label: string) {
+  (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", { key: "w", code: "KeyW", ctrlKey: true, bubbles: true, cancelable: true }));
+  await until(() => document.title === "Clio" && !document.querySelector(".page[data-page-number]"), label);
+  // Let the close's position save land before the step sets its own record.
+  await sleep(300);
+}
 void (async () => {
   await until(() => window.__benchOpen, "App benchmark API");
   const results = [];
@@ -64,6 +74,7 @@ void (async () => {
     await until(() => window.__benchGeometryCounts.get(window.__benchCurrentPdf!) === count, `background geometry ${count}`);
     results.push({ count, readableMs, backgroundMs: performance.now() - readableAt, commit, text: document.querySelector(`.page[data-page-number="1"] .textLayer`)?.textContent });
   }
+  await closeActiveTab("close before late reopen");
   const lateStart = performance.now();
   window.__benchRecords.set("/bench/progressive-1000.pdf", { page: 995, offset: 0.25 });
   const lateCommit = window.__benchCommit;
@@ -79,6 +90,7 @@ void (async () => {
     throw new Error(`Late restoration geometry was ${JSON.stringify(lateSize)} after ${restoredCommit.geometryReads} reads`);
   }
   results.push({ count: 1000, restoredPage: 995, readableMs: performance.now() - lateStart, commit: restoredCommit, text: document.querySelector(`.page[data-page-number="995"] .textLayer`)?.textContent });
+  await closeActiveTab("close before pending-scan reopen");
   window.__benchRecords.delete("/bench/progressive-1000.pdf");
   let releaseGeometry!: () => void;
   window.__benchGeometryGate = new Promise<void>(resolve => { releaseGeometry = resolve; });
