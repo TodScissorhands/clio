@@ -4,7 +4,7 @@ Shortcuts apply when the reader receives keyboard input and no editor owns it. C
 
 ## Clio Index
 
-Press `:` or click **Commands :** to open the floating Index in **Normal** mode. The contextual root has six entries: PDF open/search/page/page layout/theme/fit width; EPUB open/search/chapter/layout/theme/typography. Advanced actions remain searchable. EPUB layout toggles Paged/Continuous in place; PDF page layout opens a chooser.
+Press `:` or click **Commands :** to open the floating Index in **Normal** mode. The contextual root has seven PDF entries, open/search/page/contents/page layout/theme/fit width, and six EPUB entries, open/search/chapter/layout/theme/typography. Advanced actions remain searchable. EPUB layout toggles Paged/Continuous in place; PDF page layout opens a chooser.
 
 | Mode | Entry and behavior |
 | --- | --- |
@@ -37,6 +37,20 @@ In Command/Filter inputs, letters edit the query. Up/Down and Ctrl+P/N select re
 | `i` | Toggle Light/Dark application chrome independently of document theme |
 | `:` | Open Index |
 | `m` | Save a bookmark at the current location (native PDF/EPUB) |
+| Alt+Left / Alt+Right | Back to where you were before a jump / forward again ([back/forward](#contents-links-and-backforward)) |
+
+## Contents, links and back/forward
+
+Open the contents from the Index: `contents` in the PDF root, `chapter` in the EPUB root, or `:contents` / `:toc` in either. Rows are nested; the section being read is marked **Current section** and has focus when the list opens. Use the ordinary Index keys: `j`/`k` to move, `/` to filter by title, Enter to jump, Escape or `h` to go back. A PDF without an outline shows "This PDF has no table of contents".
+
+Click a link in a PDF to follow it. Links inside the document jump there and keep the current zoom and layout. Web and mail links (`http`, `https`, `mailto`) open in the system browser, never inside Clio; other kinds of link do nothing. EPUB in-book links jump inside the book; EPUB external links stay inert.
+
+| Keys | Action |
+| --- | --- |
+| Alt+Left | Back to where you were before the last jump |
+| Alt+Right | Forward again |
+
+Jumps are: following a link, a contents entry, a bookmark, a search (one entry for the whole search, the place you searched from), go to page (`g`), and Home/End, Ctrl+Home/End and Go to beginning/end. Page turns, scrolling, zoom and EPUB chapter turns (`n`/Shift+N) are not jumps. A new jump clears Forward. Each tab remembers up to 50 places each way while it is awake; a sleeping tab forgets them, and opening, replacing or closing a document clears them. In the Index, `:back` and `:forward` do the same and are disabled when there is nowhere to go. Real Alt+Left/Alt+Right delivery is tested on X11 under Xvfb (PDF, and EPUB with focus in the publication); other platforms, compositors and physical keyboards are not.
 
 ## PDF tabs
 

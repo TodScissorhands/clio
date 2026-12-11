@@ -1,4 +1,4 @@
-import { PixelsPerInch } from "pdfjs-dist";
+import { AnnotationMode, PixelsPerInch } from "pdfjs-dist";
 import { useEffect, useLayoutEffect, useRef } from "react";
 import type { RefObject } from "react";
 import type { EventBus, PDFViewer as PDFViewerInstance } from "pdfjs-dist/web/pdf_viewer.mjs";
@@ -23,6 +23,17 @@ type PageViewLayers = RenderViewLayers & {
 };
 type DetailPristine = { canvas: HTMLCanvasElement; pristine: HTMLCanvasElement };
 type ResettablePageView = PageViewLayers & { reset?: () => void };
+/** What a click on a link in the PDF asks the reader to do. */
+export type PdfLinkHandlers = {
+  /** A named or explicit destination inside the document. */
+  destination: (dest: unknown) => void;
+  /** A one-based page number. */
+  page: (page: number) => void;
+  /** A PDF named action such as NextPage or GoBack. */
+  namedAction: (action: string) => void;
+  /** An absolute link out of the document; the reader decides whether it may leave Clio. */
+  external: (href: string) => void;
+};
 
 /**
  * The largest canvas PDF.js draws for one page, about 16 MP. Deeper zoom is
@@ -132,6 +143,7 @@ export function PdfViewerSurface({
   recolorSettings,
   background = false,
   releaseDocument = false,
+  links,
 }: {
   containerRef: RefObject<HTMLDivElement | null>;
   viewerRef: RefObject<HTMLDivElement | null>;
@@ -156,7 +168,11 @@ export function PdfViewerSurface({
   background?: boolean;
   /** Also release the document's cached page data with pdfDocument.cleanup(). */
   releaseDocument?: boolean;
+  /** Link clicks; without handlers, links do nothing. */
+  links?: PdfLinkHandlers;
 }) {
+  const linksRef = useRef(links);
+  linksRef.current = links;
   const pageChangeRef = useRef(onPageChange);
   const activeMatchRef = useRef(onActiveMatchElement);
   const pageElementsRef = useRef(onPageElements);
@@ -535,19 +551,53 @@ export function PdfViewerSurface({
     };
     syncHighlightsRef.current = syncHighlights;
 
-    void loadPdfJsViewer().then(({ EventBus, PDFViewer, ScrollMode, SimpleLinkService }: PdfJsViewerModule) => {
+    // Links never navigate the window. Internal links are PDF.js anchors whose
+    // own click handler calls the link service below; any other anchor is a
+    // link out of the document, handed to the reader. Middle clicks never open
+    // a window.
+    const onLinkClick = (event: MouseEvent) => {
+      const link = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>(".annotationLayer a") : null;
+      if (!link) return;
+      const href = link.getAttribute("href") ?? "";
+      if (!href || href.startsWith("#")) {
+        if (event.type === "auxclick") event.preventDefault();
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.type === "click" ? event.button === 0 : event.button === 1) linksRef.current?.external(href);
+    };
+    const linkContainer = containerRef.current;
+    linkContainer?.addEventListener("click", onLinkClick, true);
+    linkContainer?.addEventListener("auxclick", onLinkClick, true);
+
+    void loadPdfJsViewer().then(({ EventBus, PDFViewer, ScrollMode, PDFLinkService }: PdfJsViewerModule) => {
       const container = containerRef.current;
       const viewerElement = viewerRef.current;
       if (disposed || !container || !viewerElement) return;
       eventBus = new EventBus();
-      const linkService = new SimpleLinkService({ eventBus });
+      // PDF.js draws link anchors through this service; every jump goes to
+      // the reader, which keeps its own zoom, layout and history.
+      class ClioLinkService extends PDFLinkService {
+        override async goToDestination(dest: string | unknown[]) { linksRef.current?.destination(dest); }
+        override goToPage(value: number | string) {
+          const page = typeof value === "number" ? value : Number(value);
+          if (Number.isInteger(page)) linksRef.current?.page(page);
+        }
+        override goToXY() {}
+        override setHash() {}
+        override executeNamedAction(action: string) { linksRef.current?.namedAction(action); }
+        override async executeSetOCGState() {}
+      }
+      const linkService = new ClioLinkService({ eventBus });
       viewer = new PDFViewer({
         container,
         viewer: viewerElement,
         eventBus,
         linkService,
         textLayerMode: 1,
-        annotationMode: 0,
+        // Shows annotation appearances and the link layer; forms stay non-interactive.
+        annotationMode: AnnotationMode.ENABLE,
         removePageBorders: true,
         minDurationToUpdateCanvas: 500,
         maxCanvasPixels: MAX_CANVAS_PIXELS,
@@ -669,6 +719,8 @@ export function PdfViewerSurface({
 
     return () => {
       disposed = true;
+      linkContainer?.removeEventListener("click", onLinkClick, true);
+      linkContainer?.removeEventListener("auxclick", onLinkClick, true);
       if (trimTimer !== undefined) window.clearTimeout(trimTimer);
       scheduleTrimRef.current = () => {};
       highlightObserver?.disconnect();

@@ -1,0 +1,242 @@
+import { StrictMode } from "react";
+import { createRoot } from "react-dom/client";
+import App from "../../src/App";
+import type { ReaderFileSource } from "../../src/platform/tauriReaderFiles";
+import { indexClose, indexFilter } from "./index-driver";
+import "../../src/index.css";
+
+declare global {
+  interface Window {
+    __navApp: { open: (source: ReaderFileSource, generation?: number, mode?: "replace" | "new") => Promise<void> };
+    __navRead: (path: string) => Promise<Uint8Array>;
+    __snapshotDone: boolean;
+  }
+}
+const files = new Map<string, Uint8Array>();
+window.__navRead = async path => files.get(path.split("/").pop()!)!.slice();
+// The opener plugin's IPC call, answered here instead of by the system browser.
+const opened: string[] = [];
+const ipc: string[] = [];
+(window as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = {
+  invoke: async (command: string, args: { url?: string }) => {
+    ipc.push(command);
+    if (command === "plugin:opener|open_url") opened.push(String(args.url));
+  },
+};
+
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+function check(value: unknown, message: string): asserts value { if (!value) throw new Error(message); }
+const slot = () => document.querySelector<HTMLElement>('.workspace-slot[data-shown="true"]')!;
+const viewport = () => slot().querySelector<HTMLElement>(".document-viewport")!;
+const page = () => Number(slot().querySelector(".status-page")?.textContent?.match(/Page (\d+) \//)?.[1] ?? 0);
+const pageElement = (number: number) => slot().querySelector<HTMLElement>(`.page[data-page-number="${number}"]`)!;
+const offsetOn = (number: number) => {
+  const rect = pageElement(number).getBoundingClientRect();
+  return (viewport().getBoundingClientRect().top - rect.top) / rect.height;
+};
+// Never throws: it also builds failure messages while tabs change.
+const describe = () => {
+  let where = "-";
+  try { where = `page=${page()} offset=${page() ? offsetOn(page()).toFixed(3) : "-"}`; } catch (error) { where = `unmeasured (${String(error)})`; }
+  return `title=${document.title} ${where} opened=${opened.join(",")}`;
+};
+async function until(predicate: () => unknown, message: () => string) {
+  const end = performance.now() + 10_000;
+  while (!predicate()) { check(performance.now() < end, message()); await sleep(25); }
+  await sleep(60);
+}
+async function press(init: KeyboardEventInit) {
+  const target = document.activeElement ?? document.body;
+  target.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }));
+  target.dispatchEvent(new KeyboardEvent("keyup", { bubbles: true, ...init }));
+  await sleep(40);
+}
+const altLeft = () => press({ key: "ArrowLeft", code: "ArrowLeft", altKey: true });
+const altRight = () => press({ key: "ArrowRight", code: "ArrowRight", altKey: true });
+async function at(number: number, offset: number, what: string) {
+  await until(() => page() === number && pageElement(number)?.querySelector(".textLayer")?.textContent?.includes(`Navigation PDF page ${number}`)
+    && Math.abs(offsetOn(number) - offset) < 0.01, () => `${what}: expected page ${number} at ${offset}, ${describe()}`);
+}
+async function stays(number: number, what: string) {
+  await sleep(400);
+  check(page() === number, `${what}: left page ${number}, ${describe()}`);
+}
+async function shown(name: string) {
+  await until(() => document.title === `${name} — Clio` && slot()?.querySelector(".textLayer"), () => `${name} not shown: ${describe()}`);
+}
+const anchors = () => [...pageElement(1).querySelectorAll<HTMLAnchorElement>(".annotationLayer a")];
+const rows = () => [...document.querySelectorAll<HTMLElement>(".command-row")];
+const labels = () => rows().map(row => row.querySelector(".command-label")?.textContent);
+async function setInput(input: HTMLInputElement, value: string) {
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  await sleep(40);
+}
+async function indexQuery(query: string) {
+  if (!document.querySelector(".command-palette")) { viewport().focus(); await press({ key: ":" }); }
+  await indexFilter();
+  await setInput(document.querySelector<HTMLInputElement>(".command-filter")!, query);
+}
+async function indexCommand(query: string) {
+  await indexQuery(query);
+  await press({ key: "Enter" });
+  await sleep(120);
+}
+async function contents() {
+  if (document.querySelector(".command-palette")) await indexClose();
+  await indexCommand("contents");
+  await until(() => document.querySelector('[role="listbox"][aria-label="Contents"]'), () => `contents chooser missing: ${labels().join("|")}`);
+}
+const host = window as unknown as { webkit: { messageHandlers: { test: { postMessage: (message: string) => void } } } };
+const bridge = (value: object) => host.webkit.messageHandlers.test.postMessage(JSON.stringify(value));
+async function nativeKeys(...keys: string[]) {
+  window.__snapshotDone = false;
+  bridge({ nativeClickKeys: keys, click: false });
+  await until(() => window.__snapshotDone, () => `native keys ${keys.join(" ")} not delivered`);
+  await sleep(150);
+}
+
+const evidence: Record<string, unknown> = {};
+async function run() {
+  for (const name of ["navigation.pdf", "plain.pdf"]) files.set(name, new Uint8Array(await (await fetch(`/${name}`)).arrayBuffer()));
+  await window.__navApp.open({ kind: "pdf", bytes: files.get("navigation.pdf")!.slice(), name: "A.pdf", path: "/n/navigation.pdf" }, undefined, "replace");
+  await shown("A.pdf");
+
+  // The Index root has contents as its fourth of seven entries.
+  viewport().focus(); await press({ key: ":" });
+  await until(() => rows().length, () => "Index root missing");
+  check(JSON.stringify(labels()) === JSON.stringify(["open", "search", "page", "contents", "page layout", "theme", "fit width"]), `root: ${labels().join("|")}`);
+  await indexClose();
+  await indexCommand("fit to page width");
+  if (document.querySelector(".command-palette")) await indexClose();
+  await at(1, 0, "fit width");
+
+  // The link layer: internal anchors, the https link with no target, tel kept
+  // inert below, the file: link dropped by PDF.js.
+  await until(() => anchors().length === 5, () => `link anchors: ${anchors().map(a => a.getAttribute("href")).join(",")}`);
+  const hrefs = anchors().map(a => a.getAttribute("href") ?? "");
+  check(hrefs[0]!.startsWith("#") && hrefs[1]!.startsWith("#") && hrefs[2] === "" && hrefs[3] === "https://example.com/clio" && hrefs[4] === "tel:123", `hrefs: ${hrefs.join(",")}`);
+  check(anchors()[3]!.target === "", "external link has a target");
+  evidence.anchors = hrefs.map(href => href.startsWith("#") ? "#dest" : href || "(action)");
+
+  // Page turns are not recorded; Back is disabled with nothing to go back to.
+  viewport().focus();
+  await press({ key: "PageDown", code: "PageDown", ctrlKey: true }); await press({ key: "PageDown", code: "PageDown", ctrlKey: true });
+  await until(() => page() === 3, () => `page turns: ${describe()}`);
+  await altLeft(); await stays(3, "Alt+Left after page turns");
+  await indexQuery("back");
+  const backRow = rows().find(row => row.querySelector(".command-label")?.textContent === "Back to previous location");
+  check(backRow?.getAttribute("aria-disabled") === "true", `Back not disabled: ${labels().join("|")}`);
+  await indexClose();
+  viewport().focus();
+  await press({ key: "Home", code: "Home" }); await at(1, 0, "Home");
+  await altLeft(); await at(3, 0, "Home was a jump");
+  await altRight(); await at(1, 0, "forward after Home");
+
+  // An explicit destination keeps the reader's zoom and lands on its line.
+  const width = pageElement(1).getBoundingClientRect().width;
+  anchors()[0]!.click();
+  await at(4, 0.5, "explicit link");
+  check(Math.abs(pageElement(4).getBoundingClientRect().width - width) < 1, "link destination zoom was applied");
+  viewport().focus();
+  await altLeft(); await at(1, 0, "Alt+Left after link");
+  await altRight(); await at(4, 0.5, "Alt+Right after link");
+  await altLeft(); await at(1, 0, "Alt+Left again");
+
+  // A named destination; a NextPage action is a page turn, not a jump.
+  anchors()[1]!.click(); await at(5, 0, "named link");
+  viewport().focus(); await altLeft(); await at(1, 0, "Alt+Left after named link");
+  anchors()[2]!.click(); await until(() => page() === 2, () => `NextPage action: ${describe()}`);
+  // Back skips page 1: the turn to page 2 was not recorded, so the next place
+  // back is page 3, left by the Home jump earlier.
+  viewport().focus(); await altLeft(); await at(3, 0, "NextPage was recorded");
+  await press({ key: "Home", code: "Home" }); await at(1, 0, "back to page 1");
+
+  // External links go to the opener, never navigate the window; middle
+  // clicks too. tel: and internal middle clicks do nothing.
+  const href = location.href;
+  const click = (anchor: HTMLAnchorElement, type: "click" | "auxclick", button: number) =>
+    anchor.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button }));
+  check(!click(anchors()[3]!, "click", 0), "external click not prevented");
+  await until(() => opened.length === 1, () => `opener not called: ${ipc.join(",")}`);
+  check(!click(anchors()[3]!, "auxclick", 1), "external middle click not prevented");
+  await until(() => opened.length === 2, () => "middle click not opened");
+  check(!click(anchors()[4]!, "click", 0), "tel click not prevented");
+  check(!click(anchors()[0]!, "auxclick", 1), "internal middle click not prevented");
+  await stays(1, "external links moved the reader");
+  check(location.href === href && opened.every(url => url.endsWith("/clio")), `window navigated or wrong URL: ${location.href} ${opened.join(",")}`);
+  evidence.opened = [...opened];
+
+  // Contents: nested rows, current section marked and focused, Enter jumps.
+  await contents();
+  check(JSON.stringify(labels()) === JSON.stringify(["Part One", "Chapter A", "Chapter B", "Part Two", "Web entry"]), `contents: ${labels().join("|")}`);
+  check(rows()[1]!.style.paddingLeft === "32px" && !rows()[0]!.style.paddingLeft, "contents nesting missing");
+  check(JSON.stringify(rows().map(row => row.querySelector(".command-shortcut")?.textContent)) === JSON.stringify(["1", "2", "4", "5", "Link"]), "contents pages missing");
+  check(rows()[0]!.dataset.applied && rows()[0]!.dataset.focused && rows()[0]!.textContent?.includes("Current section") && !rows()[0]!.textContent?.includes("Applied"), "current section not marked");
+  await press({ key: "j" }); await press({ key: "Enter" });
+  await at(2, 0.5, "contents entry");
+  await contents();
+  check(rows()[1]!.dataset.applied && rows()[1]!.dataset.focused && !rows()[0]!.dataset.applied, "current section did not follow the page");
+  await press({ key: "G" }); await press({ key: "Enter" });
+  await until(() => opened.length === 3 && opened[2] === "https://example.com/outline", () => `outline link not opened: ${opened.join(",")}`);
+  await stays(2, "web entry moved the reader");
+  viewport().focus(); await altLeft(); await at(1, 0, "Alt+Left after contents");
+
+  // One history entry per search: back returns to where the search ran.
+  viewport().focus(); await press({ key: "/" });
+  const search = document.querySelector<HTMLInputElement>('[aria-label="Search document"]')!;
+  check(search, "search input missing");
+  await setInput(search, "deep marker"); await press({ key: "Enter" });
+  await until(() => page() === 3, () => `first match: ${describe()}`);
+  await press({ key: "Escape" }); viewport().focus();
+  await press({ key: "n" }); await until(() => page() === 6, () => `next match: ${describe()}`);
+  await altLeft(); await at(1, 0, "Alt+Left after search");
+  await altRight(); await until(() => page() === 6, () => `forward after search: ${describe()}`);
+  await press({ key: "Home", code: "Home" }); await at(1, 0, "Home after search");
+
+  // Go to page is a jump.
+  await press({ key: "g" });
+  await setInput(slot().querySelector<HTMLInputElement>('[aria-label="Page number"]')!, "5"); await press({ key: "Enter" });
+  await at(5, 0, "go to page");
+  viewport().focus(); await altLeft(); await at(1, 0, "Alt+Left after go to page");
+
+  viewport().focus(); await press({ key: "End", code: "End" }); await at(6, 0, "End");
+
+  // Tabs keep their own history; a PDF without an outline says so.
+  await window.__navApp.open({ kind: "pdf", bytes: files.get("plain.pdf")!.slice(), name: "B.pdf", path: "/n/plain.pdf" }, undefined, "new");
+  await shown("B.pdf");
+  viewport().focus(); await altLeft(); await stays(1, "new tab used another tab's history");
+  await contents();
+  check(rows().length === 0 && document.querySelector(".command-empty")?.textContent === "This PDF has no table of contents", "no-outline message missing");
+  await indexClose();
+  await press({ key: "Tab", code: "Tab", ctrlKey: true });
+  await shown("A.pdf"); await at(6, 0, "tab switch kept the place");
+  viewport().focus(); await altLeft(); await at(1, 0, "history kept across a tab switch");
+
+  // Replacing a tab's document forgets its history.
+  await window.__navApp.open({ kind: "pdf", bytes: files.get("navigation.pdf")!.slice(), name: "C.pdf", path: "/n/navigation-copy.pdf" }, undefined, "replace");
+  await shown("C.pdf");
+  // C opens fitted to the page: check pages only.
+  const on = (number: number, what: string) => until(() => page() === number, () => `${what}: ${describe()}`);
+  await on(1, "C opens at the start");
+  viewport().focus(); await altLeft(); await stays(1, "replacement kept the previous document's history");
+  await press({ key: "End", code: "End" }); await on(6, "End in C");
+  await altLeft(); await on(1, "C has its own history");
+  check(!document.querySelector(".error-banner"), `error: ${document.querySelector(".error-banner")?.textContent}`);
+
+  // Last: real X11 Alt+Left / Alt+Right reach the reader. (Page timers can
+  // stall once the view moves into the native window, so nothing follows.)
+  window.__snapshotDone = false;
+  bridge({ nativeHost: true });
+  await until(() => window.__snapshotDone, () => "native host window missing");
+  await sleep(300);
+  viewport().focus();
+  await press({ key: "End", code: "End" }); await on(6, "End before native keys");
+  await nativeKeys("alt+Left"); await on(1, "native Alt+Left");
+  await nativeKeys("alt+Right"); await on(6, "native Alt+Right");
+  evidence.nativeKeys = "alt+Left, alt+Right";
+}
+createRoot(document.getElementById("root")!).render(<StrictMode><App /></StrictMode>);
+const until0 = async () => { for (let i = 0; i < 400 && !window.__navApp; i++) await sleep(25); };
+void until0().then(run)
+  .then(() => bridge({ passed: true, evidence }), error => bridge({ passed: false, error: String(error), evidence, state: describe() }));

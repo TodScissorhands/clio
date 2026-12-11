@@ -12,6 +12,7 @@ Stable orientation: [PROJECT.md](PROJECT.md). Planning detail: [docs/ROADMAP.md]
 - Reading positions per canonical path; PDF and EPUB bookmarks.
 - Persistent highlights: explicit creation with `:highlight`, repainted on reopen (`7e779d4`).
 - In-book EPUB links (TOC, footnotes, cross-references, SVG links) navigate inside the reader (PR #14, #15).
+- Navigation (this PR): PDF contents from the outline (`contents` in the PDF Index root, nested, current section marked; a PDF without an outline says so); the EPUB chapter list marks its current chapter too. PDF links work: internal links and named destinations jump and keep the zoom, page actions map to Clio's commands, `http`/`https`/`mailto` links open in the system browser through the opener plugin. Annotation appearances now show on PDF pages; comment popups stay hidden. Alt+Left/Alt+Right go back and forward over jumps (links, contents, bookmarks, one entry per search, go to page, Home/End) in both readers, 50 places each way, per awake tab. The shell webview refuses navigation to anything but the app's own pages and refuses new windows (`src-tauri/src/navigation.rs`). Real Alt+Left/Right delivery is tested on X11 under Xvfb.
 - Content-focused EPUB keys reach the router after clicking publication text, with a native X11 regression test (PR #13).
 - Main-window Content Security Policy (PR #12); publication sanitizer, CSP and isolated EPUB sessions.
 - CI: TypeScript, build, the complete WebKitGTK suite under Xvfb, and Rust tests on every PR.
@@ -21,9 +22,10 @@ Stable orientation: [PROJECT.md](PROJECT.md). Planning detail: [docs/ROADMAP.md]
 
 - **09C not fully accepted.** EPUB keyboard delivery has native X11 and headless-sway evidence only; niri, physical keyboards, IME and dev mode are untested.
 - **[Issue #5](https://github.com/TodScissorhands/clio/issues/5) stays open.** Link clicks are fixed and tested on X11; native Wayland/niri, keyboard activation of links, middle-click and close/replacement during navigation are untested.
-- External links in publications are inert by design; opening them is a separate, undecided feature.
+- External links in EPUB publications stay inert by design; opening them is a separate, undecided feature. PDF external links open in the system browser.
 - An EPUB viewport-sizing oscillation seen once at 1000×700 is unresolved ([record](docs/ROADMAP.md#foliate-migration-history-condensed)).
-- No notes, highlight management or highlight colours; no link-navigation history (Back after a link).
+- No notes, highlight management or highlight colours.
+- Navigation history is in memory only: a sleeping tab forgets it, and it is not restored after a restart. Opening a PDF link in the real app (opener plugin, navigation guard) has not been tried by hand on a desktop; the tests answer the opener's call instead.
 - No OCR: image-only PDF pages are not searchable.
 - Physical input, screen-reader and cross-platform acceptance have not been done.
 - Idle screen: no picker yet (style, theme and on/off are set through the settings path only); an EPUB shown in the shell window (browser path only) has no first-paint signal, so the art crossfades at its commit; the 3 s cap, the instant reduced-motion hand-off and the reduced-motion and no-WebGL stills are not covered by a Clio test; the window-colour calls are tested through a seam, the real Tauri call only by hand (the module's own measurements are on `experimental/motion`); not yet run in the real app on a desktop.

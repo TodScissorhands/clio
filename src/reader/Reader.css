@@ -42,6 +42,11 @@
   --page-border: 0;
 }
 
+/* Annotation appearances are drawn on the page; comment popups stay hidden. */
+.pdfViewer .annotationLayer .popupAnnotation {
+  display: none !important;
+}
+
 .pdfViewer.paged-presentation {
   box-sizing: border-box;
   display: flex;

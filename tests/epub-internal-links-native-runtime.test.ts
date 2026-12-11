@@ -64,7 +64,7 @@ test.skipIf(!probe || probe.exitCode !== 0)("native clicks on EPUB links navigat
     const result = JSON.parse(stdout);
     expect(result.passed).toBe(true);
     expect(result.cases).toEqual(["paged", "continuous"].flatMap(mode =>
-      ["link-cross", "link-footnote", "link-svg", "link-external", "link-badfragment", "link-area"].map(id => `${mode}: ${id}`)));
+      ["link-cross back/forward", "link-cross", "link-footnote", "link-svg", "link-external", "link-badfragment", "link-area"].map(id => `${mode}: ${id}`)));
     console.info("WebKit EPUB in-book links results:", JSON.stringify(result));
   } finally {
     child?.kill(); server?.stop(true);

@@ -394,8 +394,19 @@ async function destinationProbe() {
       for (const number of [48, 49, 48, 47, 1, 50]) {
         const href = `EPUB/chapter-${number}.xhtml${route === "fragment" ? "#opening" : ""}`;
         const resolved = view.resolveNavigation(href)!;
-        if (route === "toc") await chapter(`Chapter ${String(number).padStart(2, "0")}`, paged);
-        else {
+        if (route === "toc") {
+          const title = `Chapter ${String(number).padStart(2, "0")}`;
+          await chapter(title, paged);
+          if (paged) {
+            // The chapter list marks and focuses the chapter being read.
+            await command("Go to chapter");
+            await until(() => document.querySelector('[role="listbox"][aria-label="Choose a chapter"]'), "chapter list did not open");
+            const current = [...document.querySelectorAll<HTMLElement>(".command-row[data-applied]")];
+            check(current.length === 1 && current[0]!.querySelector(".command-label")?.textContent === title
+              && current[0]!.dataset.focused && current[0]!.textContent?.includes("Current section"), `${title} not marked current`);
+            await indexClose(); await readyEpub(paged);
+          }
+        } else {
           const original = view.goTo;
           let navigation: Promise<{ index: number } | undefined> | undefined;
           view.goTo = target => navigation = original.call(view, target);
