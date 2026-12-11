@@ -14,9 +14,9 @@ test("Ctrl+T opens a new tab and Ctrl+Shift+T reopens the last closed one", () =
   expect(resolveTabKey(key("t", { ctrl: true, alt: true }, "KeyT"))).toBeNull();
 });
 
-test("Ctrl+Tab walks forward and Ctrl+Shift+Tab backward in recent order", () => {
-  expect(resolveTabKey(key("Tab", { ctrl: true }, "Tab"))).toEqual({ kind: "walk", direction: 1 });
-  expect(resolveTabKey(key("Tab", { ctrl: true, shift: true }, "Tab"))).toEqual({ kind: "walk", direction: -1 });
+test("Ctrl+Tab goes to the next tab and Ctrl+Shift+Tab to the previous", () => {
+  expect(resolveTabKey(key("Tab", { ctrl: true }, "Tab"))).toEqual({ kind: "relative", direction: 1 });
+  expect(resolveTabKey(key("Tab", { ctrl: true, shift: true }, "Tab"))).toEqual({ kind: "relative", direction: -1 });
   expect(resolveTabKey(key("Tab", {}, "Tab"))).toBeNull();
   expect(resolveTabKey(key("Tab", { alt: true }, "Tab"))).toBeNull();
 });

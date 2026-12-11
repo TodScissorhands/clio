@@ -286,7 +286,7 @@ export function resolvePdfControlCommand(
 export type TabKeyCommand =
   | { kind: "new_tab" }
   | { kind: "reopen_closed_tab" }
-  | { kind: "walk"; direction: 1 | -1 }
+  | { kind: "relative"; direction: 1 | -1 }
   | { kind: "number"; digit: number };
 
 /**
@@ -299,7 +299,7 @@ export function resolveTabKey(
 ): TabKeyCommand | null {
   if (event.metaKey) return null;
   if (event.ctrlKey && !event.altKey) {
-    if (event.key === "Tab" || event.code === "Tab") return { kind: "walk", direction: event.shiftKey ? -1 : 1 };
+    if (event.key === "Tab" || event.code === "Tab") return { kind: "relative", direction: event.shiftKey ? -1 : 1 };
     if (event.key.toLowerCase() === "t" || event.code === "KeyT") {
       return event.shiftKey ? { kind: "reopen_closed_tab" } : { kind: "new_tab" };
     }

@@ -46,11 +46,11 @@ PDFs open as tabs in the main window; there is no tab bar ([design](DESIGN.md#do
 | --- | --- |
 | Ctrl+O | Open a document in the active tab, replacing it |
 | Ctrl+T | Open a document in a new tab (it goes last) |
-| Ctrl+W | Close the tab and go to the most recently read one; the last tab leaves the empty reader |
+| Ctrl+W | Close the tab and go to the tab on its right (on its left if it was last); the last tab leaves the empty reader |
 | Ctrl+1–8 / Alt+1–8 | Go to that tab, in the order the books were opened |
 | Ctrl+9 / Alt+9 | Go to the last tab |
-| Ctrl+Tab | Go to the most recently read tab; hold Ctrl and press Tab again to go further back |
-| Ctrl+Shift+Tab | Step the other way through recent order |
+| Ctrl+Tab | Next tab in tab order, wrapping from the last to the first |
+| Ctrl+Shift+Tab | Previous tab, wrapping from the first to the last |
 | Ctrl+Shift+T | Reopen the last closed tab at its place (up to 10, until the app quits) |
 
 Ctrl+PageUp/PageDown stay page turns. Tabs are not restored after a restart.

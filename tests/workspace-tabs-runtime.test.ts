@@ -32,7 +32,7 @@ const plugin = {
   },
 };
 
-test("PDF tabs: keys, recent order, sleep and wake, background canvases and close to idle in WebKitGTK", async () => {
+test("PDF tabs: keys, tab order, sleep and wake, background canvases and close to idle in WebKitGTK", async () => {
   const python = Bun.which("python3");
   expect(process.env.DISPLAY, "Native WebKitGTK DISPLAY is required").toBeTruthy();
   expect(python).toBeTruthy();

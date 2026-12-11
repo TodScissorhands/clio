@@ -20,8 +20,8 @@ import { resolveTabKey } from "../reader/interactions";
 import type { PdfReaderOpenRequest } from "../pdf/engine";
 import type { ReaderSnapshot } from "../reader/snapshot";
 import {
-  activateByNumber, activateTab, activeTab, closeTab, createTabs, endWalk, openTab, reopenClosedTab, replaceTab, setTabBusy,
-  storeSnapshot, tabForPath, walkRecent,
+  activateByNumber, activateRelative, activateTab, activeTab, closeTab, createTabs, openTab, reopenClosedTab, replaceTab, setTabBusy,
+  storeSnapshot, tabForPath,
 } from "./tabs";
 import type { TabId, TabsState } from "./tabs";
 
@@ -306,11 +306,7 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
   }, []);
 
   const activateNumber = useCallback((digit: number) => apply(activateByNumber(modelRef.current.tabs, digit)), []);
-  const walk = useCallback((direction: 1 | -1) => apply(walkRecent(modelRef.current.tabs, direction)), []);
-  const finishWalk = useCallback(() => {
-    const tabs = endWalk(modelRef.current.tabs);
-    if (tabs !== modelRef.current.tabs) commit({ ...modelRef.current, tabs });
-  }, []);
+  const activateNext = useCallback((direction: 1 | -1) => apply(activateRelative(modelRef.current.tabs, direction)), []);
   const reopenClosed = useCallback(() => {
     const before = modelRef.current.tabs;
     const entry = before.closed[0];
@@ -327,16 +323,10 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
    * The tab keys have exactly one listener, here. Per-reader listeners would
    * each see the same keydown, and with native input the browser re-renders
    * between them: the reader that just became active would switch again.
-   *
-   * A Ctrl+Tab walk ends on Ctrl's keyup, on any key pressed without Ctrl, on
-   * a fresh Ctrl press (so a missed keyup cannot leave a walk open), and when
-   * the window loses focus. WebKitGTK reports Ctrl's own keyup with ctrlKey
-   * still set, so the key name is checked too.
    */
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.isComposing || event.keyCode === 229) return;
-      if (!event.ctrlKey || (event.key === "Control" && !event.repeat)) finishWalk();
       if (!optionsRef.current.tabKeysEnabled()) return;
       const command = resolveTabKey(event);
       if (!command) return;
@@ -345,20 +335,14 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
       switch (command.kind) {
         case "new_tab": optionsRef.current.onNewTab(); return;
         case "reopen_closed_tab": reopenClosed(); return;
-        case "walk": walk(command.direction); return;
+        case "relative": activateNext(command.direction); return;
         case "number": activateNumber(command.digit); return;
       }
     };
-    const onKeyUp = (event: KeyboardEvent) => { if (event.key === "Control" || !event.ctrlKey) finishWalk(); };
     window.addEventListener("keydown", onKeyDown, true);
-    window.addEventListener("keyup", onKeyUp, true);
-    window.addEventListener("blur", finishWalk);
-    return () => {
-      window.removeEventListener("keydown", onKeyDown, true);
-      window.removeEventListener("keyup", onKeyUp, true);
-      window.removeEventListener("blur", finishWalk);
-    };
-  }, [finishWalk, reopenClosed, walk, activateNumber]);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [reopenClosed, activateNext, activateNumber]);
+
   /** Saves every reader's position now (another document is about to take the window). */
   const flushAll = useCallback(async () => {
     await Promise.all([...flushes.current.values()].map(flush => flush()));
@@ -370,7 +354,7 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
    */
   const closeAll = useCallback(() => {
     const current = modelRef.current;
-    let tabs = endWalk(current.tabs);
+    let tabs = current.tabs;
     for (const tab of current.tabs.tabs) tabs = closeTab(tabs, tab.id);
     for (const id of pathlessBytes.current.keys()) {
       if (!tabs.closed.some(entry => entry.id === id)) pathlessBytes.current.delete(id);
@@ -396,6 +380,6 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
     activeName: activeTab(model.tabs)?.name ?? null,
     open, keepPathless, showPath, hasTabs, discardCandidates, callbacks,
     /** Retries the active tab's wake if a newer acquisition superseded it and opened nothing. */
-    retryActive, flushAll, closeAll, activateNumber, walk, finishWalk, reopenClosed,
+    retryActive, flushAll, closeAll, activateNumber, activateNext, reopenClosed,
   };
 }

@@ -40,8 +40,6 @@ async function press(init: KeyboardEventInit, release = true) {
   if (release) target.dispatchEvent(new KeyboardEvent("keyup", { bubbles: true, ...init }));
   await sleep(30);
 }
-const releaseCtrl = () => press({ key: "Control", code: "ControlLeft" }, false).then(() =>
-  (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keyup", { key: "Control", code: "ControlLeft", bubbles: true })));
 const ctrlTab = async (shift = false) => { await press({ key: "Tab", code: "Tab", ctrlKey: true, shiftKey: shift }); };
 const digit = (n: number, modifier: "ctrl" | "alt") => press({ key: String(n), code: `Digit${n}`, ctrlKey: modifier === "ctrl", altKey: modifier === "alt" });
 
@@ -115,31 +113,29 @@ async function run() {
   check(document.querySelectorAll('[aria-label="Page number"]').length === 1, "a background reader reacted to a key");
   await press({ key: "Escape" });
 
-  // Alt+1 wakes A at its place; B, the least recent, sleeps.
+  // Alt+1 wakes A at its place; B, the least recently used, sleeps.
   await digit(1, "alt");
   await shown("A.pdf", 3);
   check(reads.includes("/t/A.pdf"), "A woke without reading its file again");
   await until(() => slots().length === 3, () => `waking did not put the oldest tab to sleep: ${describe()}`);
 
-  // Ctrl+Tab: the most recently read tab (recent: A D C B).
-  await ctrlTab(); await releaseCtrl();
-  await shown("D.pdf");
-  // Held Ctrl walks further back (recent: D A C B), and the release picks C.
-  await ctrlTab(); await ctrlTab(); await releaseCtrl();
-  await shown("C.pdf");
-  // Ctrl+Shift+Tab on its own: the least recently read tab (recent: C D A B).
-  await ctrlTab(true); await releaseCtrl();
-  await shown("B.pdf");
-  evidence.recentOrder = "D, then C after a held walk, then B backward";
+  // Ctrl+Tab and Ctrl+Shift+Tab follow tab order (A B C D) and wrap.
+  await ctrlTab(); await shown("B.pdf");
+  await ctrlTab(); await shown("C.pdf");
+  await ctrlTab(true); await shown("B.pdf");
+  await ctrlTab(true); await shown("A.pdf");
+  await ctrlTab(true); await shown("D.pdf");
+  await ctrlTab(); await shown("A.pdf");
+  evidence.tabOrder = "A→B→C, C→B→A→D (wrap), D→A (wrap)";
 
   // Ctrl+9 is the last tab in opening order.
   await digit(9, "ctrl");
   await shown("D.pdf");
   await goToPage(3);
 
-  // Ctrl+W goes to the most recently read tab; Ctrl+Shift+T reopens D at its place.
+  // Ctrl+W on the last tab goes to its left neighbour; Ctrl+Shift+T reopens D at its place.
   await press({ key: "w", code: "KeyW", ctrlKey: true });
-  await shown("B.pdf");
+  await shown("C.pdf");
   await press({ key: "T", code: "KeyT", ctrlKey: true, shiftKey: true });
   await shown("D.pdf", 3);
 
@@ -164,17 +160,21 @@ async function run() {
   await digit(3, "ctrl"); await shown("C.pdf");
   await digit(9, "ctrl"); await shown("F.pdf");
 
-  // Native X11 key delivery (recent: F C B A E).
+  // Native X11 key delivery (tab order: A B C E F).
   window.__snapshotDone = false;
   bridge({ nativeHost: true });
   await until(() => window.__snapshotDone, () => "native host window missing");
   await sleep(300);
   await nativeKeys("alt+1"); await shown("A.pdf");
-  await nativeKeys("ctrl+Tab"); await shown("F.pdf");
+  await nativeKeys("ctrl+Tab"); await shown("B.pdf");
+  await nativeKeys("ctrl+shift+Tab"); await shown("A.pdf");
+  await nativeKeys("ctrl+shift+Tab"); await shown("F.pdf");
+  await nativeKeys("ctrl+Tab"); await shown("A.pdf");
+  // Ctrl+W goes to the tab on the right.
   await nativeKeys("ctrl+2"); await shown("B.pdf");
-  await nativeKeys("ctrl+w"); await shown("F.pdf");
+  await nativeKeys("ctrl+w"); await shown("C.pdf");
   await nativeKeys("ctrl+shift+t"); await shown("B.pdf");
-  evidence.nativeKeys = "alt+1, ctrl+Tab, ctrl+2, ctrl+w, ctrl+shift+t";
+  evidence.nativeKeys = "alt+1, ctrl+Tab, ctrl+shift+Tab (wrap), ctrl+Tab (wrap), ctrl+2, ctrl+w (right), ctrl+shift+t";
 
   // Closing every tab leaves the idle reader; the app stays.
   for (let left = 10; left > 0 && title() !== "Clio"; left--) {
@@ -191,8 +191,8 @@ async function run() {
   await until(() => title() !== "Clio" && shownSlot()?.querySelector(".textLayer"), () => `idle Ctrl+Shift+T did not reopen: ${describe()}`);
   evidence.reopenedFromIdle = title();
 
-  // Two tabs: tap Ctrl+Tab, release, tap again flips back each time, starting
-  // from the second tab and then from the first-opened one. Real keys matter
+  // Two tabs: tap Ctrl+Tab, release, tap again flips each time, from the
+  // second tab and from the first-opened one. Real keys matter
   // here: the browser re-renders between window listeners, so a per-reader
   // listener would let the newly active reader switch straight back.
   while (title() !== "Clio") {
@@ -210,17 +210,13 @@ async function run() {
   check(flips.every(flip => flip.endsWith(":focused")), `focus did not follow the shown tab: ${flips.join(" ")}`);
   evidence.nativeTapReleaseTap = flips.join(" ");
 
-  // A missed Ctrl keyup cannot leave a walk open: a fresh Ctrl press starts a
-  // new one (recent: Z Y X, so Ctrl+Tab goes to Y, then back to Z, not to X).
+  // Three tabs (X Y Z): native Ctrl+Tab wraps from last to first and on.
   await openTab("/t/Z.pdf", "new");
-  await ctrlTab(); await shown("Y.pdf");
-  (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", { key: "Control", code: "ControlLeft", ctrlKey: true, bubbles: true, cancelable: true }));
-  await ctrlTab(); await releaseCtrl(); await shown("Z.pdf");
-  // Any key pressed without Ctrl also ends it.
-  await ctrlTab(); await shown("Y.pdf");
-  await press({ key: "j", code: "KeyJ" });
-  await ctrlTab(); await releaseCtrl(); await shown("Z.pdf");
-  evidence.walkEndsWithoutKeyup = "fresh Ctrl press; key without Ctrl";
+  await nativeKeys("ctrl+Tab"); await shown("X.pdf");
+  await nativeKeys("ctrl+Tab"); await shown("Y.pdf");
+  await nativeKeys("ctrl+Tab"); await shown("Z.pdf");
+  await nativeKeys("ctrl+shift+Tab"); await shown("Y.pdf");
+  evidence.nativeThreeTabs = "Z→X (wrap)→Y→Z, Z→Y backward";
 }
 createRoot(document.getElementById("root")!).render(<StrictMode><App /></StrictMode>);
 void until(() => window.__tabsApp, () => "App not mounted").then(run)
