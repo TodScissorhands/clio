@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { DEFAULT_RECOLOR_SETTINGS } from "../src/pdf/recolor";
 import type { PdfRecolorSettings } from "../src/pdf/recolor";
 import {
-  currentRecolorSettings, initGlobalSettings, persistRecolorSettings, resetGlobalSettingsForTests, settledSettingsSavesForTests,
+  currentIdleSettings, currentRecolorSettings, DEFAULT_IDLE_SETTINGS, initGlobalSettings, normalizeIdleSettings, persistIdleSettings,
+  persistRecolorSettings, resetGlobalSettingsForTests, settledSettingsSavesForTests, subscribeIdleSettings,
 } from "../src/settings/globalSettings";
 
 const EPUB_KEY = "clio:epub-reading-preferences";
@@ -141,5 +142,77 @@ describe("global settings outside the app", () => {
     persistRecolorSettings(stored);
     expect(JSON.parse(local.data.get(PDF_KEY)!)).toEqual(stored);
     expect(currentRecolorSettings()).toEqual(stored);
+  });
+});
+
+describe("idle screen settings", () => {
+  test("default on, living contours, Steel; read as unknown, each field on its own", () => {
+    expect(DEFAULT_IDLE_SETTINGS).toEqual({ enabled: true, style: "contours", theme: "steel" });
+    for (const junk of [undefined, null, 3, "contours", [], { enabled: "no", style: "video", theme: "mono" }]) {
+      expect(normalizeIdleSettings(junk)).toEqual(DEFAULT_IDLE_SETTINGS);
+    }
+    expect(normalizeIdleSettings({ enabled: false, style: "hair", theme: "copper", extra: 1 })).toEqual({ enabled: false, style: "hair", theme: "copper" });
+    expect(normalizeIdleSettings({ theme: "gold" })).toEqual({ enabled: true, style: "contours", theme: "gold" });
+  });
+
+  test("load from the Rust store; a store without the section, or none at all, gives the defaults", async () => {
+    const { backend } = fakeBackend({
+      migrate_local_settings: () => ({ imported: [] }),
+      load_settings: () => ({ revision: 2, pdfRecolor: stored, idle: { enabled: false, style: "streaks", theme: "bronze" } }),
+    });
+    await initGlobalSettings(backend);
+    expect(currentIdleSettings()).toEqual({ enabled: false, style: "streaks", theme: "bronze" });
+    resetGlobalSettingsForTests();
+    await initGlobalSettings(fakeBackend({ migrate_local_settings: () => ({}), load_settings: () => ({ revision: 0, pdfRecolor: stored }) }).backend);
+    expect(currentIdleSettings()).toEqual(DEFAULT_IDLE_SETTINGS);
+    resetGlobalSettingsForTests();
+    await initGlobalSettings(fakeBackend({ migrate_local_settings: () => ({}), load_settings: () => { throw new Error("gone"); } }).backend);
+    expect(currentIdleSettings()).toEqual(DEFAULT_IDLE_SETTINGS);
+  });
+
+  test("saves go to the idle section, one at a time, newest last; listeners hear each change; a failed save is kept", async () => {
+    const sent: unknown[] = [];
+    const releases: (() => void)[] = [];
+    let fail = false;
+    const backend = async (command: string, args?: Record<string, unknown>) => {
+      if (command === "migrate_local_settings") return { imported: [] };
+      if (command === "load_settings") return { revision: 0, pdfRecolor: DEFAULT_RECOLOR_SETTINGS };
+      expect(args!.section).toBe("idle");
+      sent.push(args!.value);
+      await new Promise<void>(resolve => releases.push(resolve));
+      if (fail) throw new Error("read-only");
+      return { revision: sent.length, value: args!.value };
+    };
+    await initGlobalSettings(backend);
+    const heard: unknown[] = [];
+    const stop = subscribeIdleSettings(settings => heard.push(settings));
+    persistIdleSettings({ style: "hair" });
+    persistIdleSettings({ style: "hair", theme: "gold" });
+    persistIdleSettings({ enabled: false, style: "hair", theme: "nope" });
+    const last = { enabled: false, style: "hair", theme: "steel" } as const;
+    expect(currentIdleSettings()).toEqual(last);
+    expect(heard).toHaveLength(3);
+    const settled = settledSettingsSavesForTests();
+    while (releases.length || sent.length < 2) { await Promise.resolve(); releases.pop()?.(); }
+    await settled;
+    expect(sent).toEqual([{ enabled: true, style: "hair", theme: "steel" }, last]);
+    expect(currentRecolorSettings()).toEqual(DEFAULT_RECOLOR_SETTINGS);
+    stop();
+    fail = true;
+    persistIdleSettings({ enabled: true, style: "dense" });
+    const failing = settledSettingsSavesForTests();
+    while (releases.length || sent.length < 3) { await Promise.resolve(); releases.pop()?.(); }
+    await failing;
+    expect(currentIdleSettings()).toEqual({ enabled: true, style: "dense", theme: "steel" });
+    expect(heard).toHaveLength(3);
+  });
+
+  test("outside the app they last for the session and never touch localStorage", async () => {
+    await initGlobalSettings(null);
+    expect(currentIdleSettings()).toEqual(DEFAULT_IDLE_SETTINGS);
+    const before = new Map(local.data);
+    persistIdleSettings({ enabled: false });
+    expect(currentIdleSettings()).toEqual({ ...DEFAULT_IDLE_SETTINGS, enabled: false });
+    expect(local.data).toEqual(before);
   });
 });

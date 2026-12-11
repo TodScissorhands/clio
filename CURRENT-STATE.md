@@ -15,6 +15,7 @@ Stable orientation: [PROJECT.md](PROJECT.md). Planning detail: [docs/ROADMAP.md]
 - Content-focused EPUB keys reach the router after clicking publication text, with a native X11 regression test (PR #13).
 - Main-window Content Security Policy (PR #12); publication sanitizer, CSP and isolated EPUB sessions.
 - CI: TypeScript, build, the complete WebKitGTK suite under Xvfb, and Rust tests on every PR.
+- Motion v1 idle screen: the generative art from `experimental/motion` (`src/ambient/idle`, copied as its `INTEGRATION.md` lists) shows in the shell window while no book is open there, at startup and after the last tab closes; an EPUB in its own window leaves it showing. It wakes on pointer, key and wheel input (passive listeners that never consume keys), and, only after a new document commits, keeps covering the reader until its first page has painted, then crossfades out over it (250 ms, instant under reduced motion; at the latest 3 s after the commit) and unmounts. Settling after 3 minutes, reduced motion (still only) and missing WebGL (still) are the module's own. Every style, contours included, draws over a screen-sized canvas from the start (the larger of screen and window, × device pixel ratio), anchored top-left and clipped by the window, so growing the window reveals art already drawn; while it is mounted, the window, webview, html, body and layer take the theme's darkest stop (`backgroundColor` in `tauri.conf.json`, updated on theme change), and otherwise the window and webview take the reader's viewport colour (following night mode, the shown tab and PDF recoloring), so the frame before WebKit paints new area is never white. `src/ambient/idle/layers.ts`, `frame.ts` and their test now differ from `experimental/motion` for this. The `idle` section of `settings.json` (`enabled`, default on; `style`, default `contours`; `theme`, default `steel`) is validated per field in Rust and TypeScript. WebKitGTK test: `tests/idle-screen-runtime.test.ts`.
 
 ## Known gaps
 
@@ -25,6 +26,7 @@ Stable orientation: [PROJECT.md](PROJECT.md). Planning detail: [docs/ROADMAP.md]
 - No notes, highlight management or highlight colours; no link-navigation history (Back after a link).
 - No OCR: image-only PDF pages are not searchable.
 - Physical input, screen-reader and cross-platform acceptance have not been done.
+- Idle screen: no picker yet (style, theme and on/off are set through the settings path only); an EPUB shown in the shell window (browser path only) has no first-paint signal, so the art crossfades at its commit; the 3 s cap, the instant reduced-motion hand-off and the reduced-motion and no-WebGL stills are not covered by a Clio test; the window-colour calls are tested through a seam, the real Tauri call only by hand (the module's own measurements are on `experimental/motion`); not yet run in the real app on a desktop.
 - Global settings are in the Rust settings store in the app; outside the app (browser, test runner) they stay in `localStorage`. Two open EPUB windows do not update each other live when a preference changes.
 
 ## Roadmap phases

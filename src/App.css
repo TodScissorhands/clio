@@ -48,3 +48,15 @@
   visibility: hidden;
   pointer-events: none;
 }
+
+/*
+ * Motion v1 idle screen (shown while no book is open): above the empty
+ * reading area, below the status bar (2), spinner (4), errors (5) and
+ * palette (10). It never takes pointer input or focus.
+ */
+.idle-screen-host {
+  position: absolute;
+  inset: 0 0 24px;
+  z-index: 1;
+  pointer-events: none;
+}

@@ -25,6 +25,8 @@
     "allow-begin-epub-acquisition",
     "core:default",
     "core:window:allow-set-title",
+    "core:window:allow-set-background-color",
+    "core:webview:allow-set-webview-background-color",
     "opener:default",
     "dialog:allow-open"
   ]

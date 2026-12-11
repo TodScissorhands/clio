@@ -98,6 +98,7 @@ export function PdfReader({
   onSnapshot,
   active = true,
   onBusyChange,
+  onFirstPagePainted,
 }: {
   nightMode: boolean;
   onToggleNightMode: () => void;
@@ -121,6 +122,8 @@ export function PdfReader({
   active?: boolean;
   /** True while a highlight is being drafted or saved, or a search runs: the tab must not sleep. */
   onBusyChange?: (busy: boolean) => void;
+  /** Once per committed document, when PDF.js has first rendered one of its pages. */
+  onFirstPagePainted?: () => void;
 }) {
 
   const [documentPath, setDocumentPath] = useState<string | null>(null);
@@ -163,6 +166,9 @@ export function PdfReader({
   const searchRevealFrameRef = useRef<number | null>(null);
   const scheduleSearchRevealRef = useRef<() => void>(() => {});
   const documentRef = useRef(document);
+  const firstPaintedDocumentRef = useRef<PdfDocument | null>(null);
+  const onFirstPagePaintedRef = useRef(onFirstPagePainted);
+  onFirstPagePaintedRef.current = onFirstPagePainted;
   documentRef.current = document;
   const jumpInputRef = useRef<HTMLInputElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -1233,6 +1239,11 @@ export function PdfReader({
   }, [pageNumber, confirmAndAlignPageEdge]);
 
   const handlePageRendered = useCallback((renderedPage: number) => {
+    const painted = documentRef.current;
+    if (painted && firstPaintedDocumentRef.current !== painted) {
+      firstPaintedDocumentRef.current = painted;
+      onFirstPagePaintedRef.current?.();
+    }
     if (renderedPage === pageNumberRef.current && pendingPageEdgeRef.current) {
       confirmAndAlignPageEdge();
     }

@@ -97,7 +97,10 @@ mod tests {
             "allow-load-epub-reading-position", "allow-save-epub-reading-position",
             "allow-create-epub-session", "allow-commit-epub-session", "allow-retire-epub-session",
             "allow-begin-epub-acquisition",
-            "core:default", "core:window:allow-set-title", "opener:default", "dialog:allow-open",
+            "core:default", "core:window:allow-set-title",
+            // The idle screen colours the shell window and webview behind its art.
+            "core:window:allow-set-background-color", "core:webview:allow-set-webview-background-color",
+            "opener:default", "dialog:allow-open",
         ]);
         assert_eq!(strings(&reader["permissions"]), [
             "allow-read-epub-session", "allow-epub-bookmarks", "allow-epub-highlights",

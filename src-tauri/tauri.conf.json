@@ -16,7 +16,8 @@
         "create": false,
         "title": "Clio",
         "width": 800,
-        "height": 600
+        "height": 600,
+        "backgroundColor": "#18202A"
       }
     ],
     "security": {
