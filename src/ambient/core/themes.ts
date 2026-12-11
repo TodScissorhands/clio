@@ -8,7 +8,6 @@
  * OKLab conversion after Björn Ottosson, "A perceptual color space for image processing"
  * (https://bottosson.github.io/posts/oklab/), whose matrices are public domain.
  */
-import { METAL_LUTS } from "./metalRamps";
 import { parseHex, type AmbientPalette, type Appearance } from "./palette";
 
 /** Metal ramps (stops at 0, 33, 67 and 100%, light to dark), from the user's palette references; the four suggested first. */
@@ -41,8 +40,6 @@ export interface AmbientTheme {
   spots: { color: string; weight: number }[];
   /** Light-on-dark themes may glow; calm themes stay flat. */
   glow: boolean;
-  /** Full 256-step ramp sampled from the metal's reference strip (light to dark), if any. */
-  lut?: string;
 }
 
 /**
@@ -60,7 +57,6 @@ export function metalTheme(id: MetalId): AmbientTheme {
     ramp: [mixOklch(s100, s67, 0.75), mixOklch(s67, s33, 0.55)],
     spots: [{ color: mixOklch(s33, s0, 0.5), weight: 0.02 }],
     glow: false,
-    lut: METAL_LUTS[id],
   };
 }
 

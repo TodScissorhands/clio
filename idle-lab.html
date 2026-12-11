@@ -8,7 +8,7 @@
       Dev-only page for the Motion v1 idle-screen module (src/ambient/idle), see
       docs/MOTION-GENERATIVE-ART.md. Served by `bun run dev` at /idle-lab.html. Deliberately
       absent from build.rollupOptions.input in vite.config.ts; not part of the application.
-      URL: ?style=contours|streaks|stills&theme=steel&sheen=0&settle=60&panel=1
+      URL: ?style=contours|streaks|hair|dense&theme=steel&settle=180&motion=reduce&panel=1
     -->
     <style>
       html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #000; }
@@ -18,14 +18,16 @@
       #panel[hidden] { display: none; }
       #panel label { display: flex; justify-content: space-between; gap: 8px; margin: 2px 0; }
       #readout { margin: 6px 0 0; white-space: pre; }
+      .note { max-width: 260px; margin: 0 0 6px; color: #999; white-space: normal; }
     </style>
   </head>
   <body>
     <div id="host"></div>
     <form id="panel" hidden>
       <label>style <select name="style"></select></label>
+      <div id="description" class="note"></div>
       <label>theme <select name="theme"></select></label>
-      <label>sheen (contours) <input name="sheen" type="checkbox" /></label>
+      <button type="button" id="fade-out">fade out (hand-off)</button>
       <div id="readout"></div>
     </form>
     <script type="module" src="/src/ambient/lab/idle.ts"></script>

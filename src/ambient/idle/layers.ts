@@ -1,25 +1,24 @@
 /**
  * Motion v1 idle screen layers: one per style. Each layer owns its canvas and renderer, draws
- * only when the stage scheduler asks, and handles host resizes without restarting:
- * - contours: a stateless shader in scene coordinates; the canvas grows in steps at once (and
- *   is redrawn in the same task, so no empty frame), and shrinks after a quiet second;
- * - streaks and stills: state over a fixed scene extent (screen-sized), clipped by the stage;
- *   only a host larger than the extent needs more scene (debounced, see `outgrows`).
+ * only when the stage asks (on display frames, at art time `t`), and handles host resizes
+ * without restarting:
+ * - contours: a field in scene coordinates; the canvas grows in steps at once (redrawn in the
+ *   same task, so no empty frame) and shrinks after a quiet second;
+ * - particles and the dense still: state over a fixed, screen-sized scene clipped by the stage;
+ *   only a host larger than the scene needs more (see `outgrows`).
+ * Moving layers are WebGL only; the stage shows the dense still when WebGL is unavailable.
  */
 import { createRichPalette, parseHex } from "../core/palette";
-import { lutBytes } from "../core/metalRamps";
 import { createRng, deriveSeed } from "../core/rng";
-import { rampSamples, themeInks, themePalette, type AmbientTheme } from "../core/themes";
-import { createFlowCurvesEngine } from "../engines/flowCurves";
-import { createContours, type ContourColours, type ContourRenderer } from "./contours";
-import { createEarthAnimation, inkIntensityColorScale, INTENSITY_SCALE_STEP, type ParticleField } from "./earthParticles";
-import { CELL_CSS, createDriftField, type DriftField } from "./field";
+import { rampSamples, themePalette, type AmbientTheme } from "../core/themes";
+import { createDenseFlowEngine } from "../engines/denseFlow";
+import { createContourField, type ContourColours, type ContourField } from "./contourField";
+import { CELL_CSS, createDriftField } from "./field";
 import { capToBuffer, contourCanvas, outgrows, sameSize, sceneExtent, type Size } from "./frame";
 import type { IdleStyle } from "./options";
-import { STREAK_DEFAULTS, themeLook, type StreamLook } from "./streaks";
+import { decodeStill, loadStill, saveStill, stillKey } from "./stillCache";
+import { hairLook, PARTICLE_DENSITY, STREAK_DEFAULTS, themeLook, type StreamLook } from "./streaks";
 import { WindGL } from "./windGl";
-
-export type Renderer = "webgl" | "canvas";
 
 export interface LayerContext {
   host: Size;
@@ -27,30 +26,38 @@ export interface LayerContext {
   devicePixelRatio: number;
   seed: number;
   theme: AmbientTheme;
-  sheen: boolean;
   /** The WebGL context was lost: the stage replaces the layer with its fallback. */
   onLost(): void;
   /** The layer needs rebuilding (a still for a host larger than its scene): crossfade in a new one. */
   requestReplace(): void;
+  /** The layer became ready outside a frame (a cached still decoded): the stage may fade it in. */
+  onReady(): void;
   /** Lab and test counters. */
   stats: LayerStats;
 }
 
 export interface LayerStats {
-  /** Contours: canvas grown / shrunk; streaks: scene extended. Restarts stay at zero. */
+  /** Contours: canvas grown / shrunk; particles: scene extended. Restarts stay at zero. */
   grows: number;
   shrinks: number;
   extends: number;
   /** Longest synchronous resize handling, ms. */
   resizeMaxMs: number;
+  /** Dense still: where the last picture came from, and the ms from layer creation to ready. */
+  stillSource: "" | "memory" | "disk" | "built";
+  stillReadyMs: number;
+  /** Longest single build slice and PNG encode, ms. */
+  stillSliceMaxMs: number;
+  stillEncodeMs: number;
 }
 
 export interface Layer {
   readonly style: IdleStyle;
-  readonly renderer: Renderer;
   /** Positioned at the stage's top-left; its opacity carries the crossfade. */
   readonly el: HTMLElement;
+  /** A display frame at art time `t` (seconds). */
   frame(t: number): void;
+  /** Paused: hold what is shown; may finish a still. */
   still(t: number): void;
   /** Something worth showing has been drawn. */
   ready(): boolean;
@@ -61,7 +68,9 @@ export interface Layer {
   /** Called synchronously on host resize. */
   resize(host: Size): void;
   /** Applies a theme in place; false when the layer must be rebuilt. */
-  setTheme(theme: AmbientTheme, sheen: boolean): boolean;
+  setTheme(theme: AmbientTheme): boolean;
+  /** Called once the layer is fully shown (after its fade): deferred work such as caching. */
+  shown?(): void;
   dispose(): void;
   info(): Record<string, unknown>;
 }
@@ -103,30 +112,29 @@ export const CONTOUR_DEFAULTS = { density: 50, width: 0.9, drift: 1 };
 /** Shrinking the contour canvas waits until resizing has been quiet this long. */
 const CONTOUR_SHRINK_MS = 1000;
 
-function contourColours(theme: AmbientTheme, sheen: boolean): ContourColours {
+function contourColours(theme: AmbientTheme): ContourColours {
   const ramp = rampSamples(theme, 5);
   return {
     background: rgb01(theme.background),
-    sheen: rgb01(theme.sheen),
+    shade: rgb01(theme.sheen),
     ramp: [0, 1, 2, 3, 4].map((i) => rgb01(ramp[Math.min(i, ramp.length - 1)])),
     spots: theme.spots.map((s) => ({ rgb: rgb01(s.color), weight: s.weight })),
     glow: theme.glow,
-    lut: sheen && theme.lut ? lutBytes(theme.lut) : null,
   };
 }
 
-/** Living contours (WebGL only); null when WebGL or the shader is unavailable. */
+/** Living contours (WebGL only); null when WebGL or the shaders are unavailable. */
 export function createContoursLayer(ctx: LayerContext): Layer | null {
   const ppc = ctx.devicePixelRatio;
   let css = capToBuffer(contourCanvas(ctx.host, null, false), ppc);
   const canvas = sizedCanvas(css, ppc);
   const gl = canvas.getContext("webgl", GL_ATTRIBUTES);
   if (!gl) return null;
-  let contours: ContourRenderer;
+  let contours: ContourField;
   try {
     // Vortex centres spread over a screen-sized scene, whatever the window size at mount.
     const scene = sceneExtent(ctx.host, ctx.screen);
-    contours = createContours(gl, createRng(deriveSeed(ctx.seed, 75)), CONTOUR_DEFAULTS, ppc, contourColours(ctx.theme, ctx.sheen), scene.width, scene.height);
+    contours = createContourField(gl, createRng(deriveSeed(ctx.seed, 75)), CONTOUR_DEFAULTS, ppc, contourColours(ctx.theme), scene.width, scene.height);
   } catch {
     loseContext(gl);
     return null;
@@ -135,8 +143,7 @@ export function createContoursLayer(ctx: LayerContext): Layer | null {
   el.appendChild(canvas);
   let lost = false;
   let disposed = false;
-  let drawn = false;
-  let lastT = 0;
+  let drawnAt: number | null = null; // art time of the frame on screen
   let host = ctx.host;
   let shrinkTimer: ReturnType<typeof setTimeout> | null = null;
   // Releasing the context on dispose fires this too: only a loss while in use is a failure.
@@ -144,16 +151,16 @@ export function createContoursLayer(ctx: LayerContext): Layer | null {
 
   const draw = (t: number) => {
     if (lost) return;
-    lastT = t;
     contours.draw(t);
-    drawn = true;
+    drawnAt = t;
   };
   const apply = (next: Size) => {
     const started = performance.now();
     const grew = next.width > css.width || next.height > css.height;
     css = next;
     setCanvasSize(canvas, css, ppc); // clears the buffer: redraw before returning
-    if (drawn) draw(lastT);
+    contours.resized();
+    if (drawnAt !== null) draw(drawnAt);
     if (grew) ctx.stats.grows++;
     else ctx.stats.shrinks++;
     ctx.stats.resizeMaxMs = Math.max(ctx.stats.resizeMaxMs, performance.now() - started);
@@ -161,11 +168,11 @@ export function createContoursLayer(ctx: LayerContext): Layer | null {
 
   return {
     style: "contours",
-    renderer: "webgl",
     el,
-    frame: draw,
-    still: draw,
-    ready: () => drawn,
+    // A frame at the same art time (settled, easing has stopped) would redraw the same picture.
+    frame: (t) => { if (t !== drawnAt) draw(t); },
+    still: (t) => { if (drawnAt === null) draw(t); },
+    ready: () => drawnAt !== null,
     finished: () => false,
     resize(next) {
       host = next;
@@ -178,58 +185,56 @@ export function createContoursLayer(ctx: LayerContext): Layer | null {
         if (!sameSize(fitted, css)) apply(fitted);
       }, CONTOUR_SHRINK_MS);
     },
-    setTheme(theme, sheen) {
+    setTheme(theme) {
       if (lost) return false;
-      contours.setColours(contourColours(theme, sheen));
-      if (drawn) draw(lastT);
+      contours.setColours(contourColours(theme));
+      if (drawnAt !== null) draw(drawnAt);
       return true;
     },
     dispose() {
       disposed = true;
       if (shrinkTimer !== null) clearTimeout(shrinkTimer);
+      contours.dispose();
       loseContext(gl);
       el.remove();
     },
-    info: () => ({ style: "contours", renderer: "webgl", lost, canvasCss: `${css.width}x${css.height}`, buffer: `${canvas.width}x${canvas.height}` }),
+    info: () => ({ style: "contours", renderer: "webgl", lost, canvasCss: `${css.width}x${css.height}`, buffer: `${canvas.width}x${canvas.height}`, ...contours.info() }),
   };
 }
 
-// ---- Streaks --------------------------------------------------------------------------------
+// ---- Particles: Streaks and Hair ------------------------------------------------------------
 
-/** Streak buffers at half the device resolution (the lab default), scaled by CSS. */
-const STREAK_RES = 0.5;
-/** Particle density of the lab default: 10,000 particles on a 1440×900 stage. */
-const PARTICLES_PER_CSS_PX = STREAK_DEFAULTS.particles / (1440 * 900);
-const CANVAS_PARTICLES_PER_CSS_PX = 2500 / (1440 * 900);
+/** Particle buffers at half the device resolution (the lab default), scaled by CSS. */
+const PARTICLE_RES = 0.5;
+/** Particles advance at this rate (art time); display frames draw between steps. */
+export const SIM_HZ = 15;
+/** One stamp per this much art time: a constant trail density whatever the frame rate or speed. */
+const STAMP_SECONDS = 1 / 60;
 /** A host larger than the scene extent extends it once resizing has paused this long. */
 const EXTEND_DEBOUNCE_MS = 300;
 
-const particleCount = (extent: Size, perPx: number, min: number, max: number) => Math.round(Math.min(max, Math.max(min, extent.width * extent.height * perPx)));
+const particleCount = (extent: Size, perPx: number) => Math.round(Math.min(40000, Math.max(1500, extent.width * extent.height * perPx)));
 
-interface StreakRenderer {
-  readonly kind: Renderer;
-  frame(dt: number): void;
-  /** The scene extent grew (canvas already resized): keep the trails and the particles in place. */
-  grow(oldBuffer: Size): void;
-  setLook(look: StreamLook): boolean;
-  dispose(): void;
-  info(): Record<string, unknown>;
-}
-
-function glStreaks(canvas: HTMLCanvasElement, getField: () => DriftField, getExtent: () => Size, look: StreamLook, ppc: number, seed: number, onLost: () => void): StreakRenderer | null {
+/** Streaks or Hair (WebGL only); null when WebGL is unavailable. */
+export function createParticleLayer(ctx: LayerContext, style: "streaks" | "hair"): Layer | null {
+  const ppc = ctx.devicePixelRatio * PARTICLE_RES;
+  let extent = capToBuffer(sceneExtent(ctx.host, ctx.screen), ppc);
+  const count = particleCount(extent, PARTICLE_DENSITY[style]);
+  const lookOf = (theme: AmbientTheme): StreamLook => (style === "hair" ? hairLook(theme, count) : themeLook(theme, { ...STREAK_DEFAULTS, particles: count }));
+  let look = lookOf(ctx.theme);
+  const drift = STREAK_DEFAULTS.drift;
+  let field = createDriftField(ctx.seed, extent.width, extent.height, look.field);
+  field.reset(0, drift);
+  const canvas = sizedCanvas(extent, ppc);
   const gl = canvas.getContext("webgl", GL_ATTRIBUTES);
   if (!gl) return null;
   let wind: WindGL;
   try {
-    wind = new WindGL(gl, createRng(deriveSeed(seed, 75)));
+    wind = new WindGL(gl, createRng(deriveSeed(ctx.seed, 75)), { interpolate: true, trails: "half" });
   } catch {
     loseContext(gl);
     return null;
   }
-  let lost = false;
-  let disposed = false;
-  // Releasing the context on dispose fires this too: only a loss while in use is a failure.
-  canvas.addEventListener("webglcontextlost", (e) => { e.preventDefault(); lost = true; if (!disposed) onLost(); });
   const applyLook = (l: StreamLook) => {
     wind.background = rgb01(l.background);
     wind.colors = l.colors.map(rgb01);
@@ -239,168 +244,93 @@ function glStreaks(canvas: HTMLCanvasElement, getField: () => DriftField, getExt
     wind.particleAlpha = l.alpha;
     wind.dropRate = l.dropRate;
     wind.dropRateBump = l.dropRateBump;
+    wind.pulsePeriod = l.pulseCss ? l.pulseCss / (l.speed * 0.8) : 0;
+    wind.pulseMin = l.pulseMin ?? 1;
+    wind.dotPeriod = 0;
   };
   wind.numParticles = look.particles;
   wind.clear();
   applyLook(look);
-  let dtAvg = 0;
-  return {
-    kind: "webgl",
-    frame(dt) {
-      if (lost) return;
-      const field = getField();
-      const extent = getExtent();
-      // Substeps keep successive points ≤ 0.75 device px apart at full field strength.
-      wind.substeps = Math.max(1, Math.min(8, Math.ceil((look.speed * dt * ppc) / 0.75)));
-      const per = (look.speed * dt) / wind.substeps;
-      wind.speed = [per / extent.width, per / extent.height];
-      wind.fadeOpacity = Math.pow(0.02, dt / Math.max(0.1, look.trail));
-      if (look.pulseCss) {
-        dtAvg = dtAvg === 0 ? dt : dtAvg * 0.9 + dt * 0.1;
-        const perStep = (look.speed * 0.8 * dtAvg) / wind.substeps;
-        wind.pulse = Math.max(2, look.pulseCss / Math.max(0.01, perStep));
-        wind.pulseMin = look.pulseMin ?? 1;
-      }
-      wind.setWind({
-        cols: field.cols, rows: field.rows, vx: field.vx, vy: field.vy,
-        scale: [extent.width / CELL_CSS / field.cols, extent.height / CELL_CSS / field.rows],
-        offset: [1 / field.cols, 1 / field.rows],
-      });
-      wind.draw();
-    },
-    grow(oldBuffer) {
-      if (!lost) wind.grow(oldBuffer.width, oldBuffer.height);
-    },
-    setLook(next) {
-      if (lost) return false;
-      look = next;
-      applyLook(next);
-      wind.presentLatest(); // the background changes at once; existing trails fade out as they are
-      return true;
-    },
-    dispose() {
-      disposed = true;
-      wind.dispose();
-      loseContext(gl);
-    },
-    info: () => ({ lost, particles: wind.numParticles, substeps: wind.substeps }),
-  };
-}
-
-function canvasStreaks(canvas: HTMLCanvasElement, getField: () => DriftField, look: StreamLook, ppc: number, count: number, seed: number): StreakRenderer | null {
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return null;
-  const rng = createRng(deriveSeed(seed, 75));
-  const sample = new Float32Array(2);
-  let step = 0; // device px per unit field vector this frame
-  const pf = ((x: number, y: number, out: Float32Array) => {
-    if (!getField().sample(x / ppc, y / ppc, sample)) return false;
-    out[0] = sample[0] * step;
-    out[1] = sample[1] * step;
-    out[2] = Math.hypot(sample[0], sample[1]);
-    return true;
-  }) as ParticleField;
-  pf.isDefined = (x, y) => x >= 0 && y >= 0 && x < canvas.width && y < canvas.height;
-  pf.randomize = (o) => {
-    o.x = rng() * canvas.width;
-    o.y = rng() * canvas.height;
-    return o;
-  };
-  const anim = createEarthAnimation(pf, count, inkIntensityColorScale(parseHex(look.colors[0]), INTENSITY_SCALE_STEP, 1), rng);
-  const width = (look.widthCss[0] + look.widthCss[1]) / 2;
-  canvas.style.background = look.background;
-  return {
-    kind: "canvas",
-    frame(dt) {
-      step = look.speed * dt * ppc;
-      anim.evolve();
-      anim.draw(ctx, { x: 0, y: 0, width: canvas.width, height: canvas.height }, Math.pow(0.02, dt / Math.max(0.1, look.trail)), width * ppc);
-    },
-    grow(oldBuffer) {
-      // The canvas was resized (and cleared): its old pixels were copied first by the caller.
-      void oldBuffer;
-    },
-    setLook: () => false, // the ink scale is fixed per animation: rebuild
-    dispose() { ctx.clearRect(0, 0, canvas.width, canvas.height); },
-    info: () => ({ particles: count }),
-  };
-}
-
-/** Streaks: WebGL particles, or Canvas 2D when WebGL is unavailable or was lost. */
-export function createStreaksLayer(ctx: LayerContext, allowWebgl: boolean): Layer | null {
-  const ppc = ctx.devicePixelRatio * STREAK_RES;
-  let extent = capToBuffer(sceneExtent(ctx.host, ctx.screen), ppc);
-  const drift = STREAK_DEFAULTS.drift;
-  let field = createDriftField(ctx.seed, extent.width, extent.height);
-  field.reset(0, drift);
   const el = layerElement();
-  let canvas = sizedCanvas(extent, ppc);
   el.appendChild(canvas);
-  const lookOf = (theme: AmbientTheme, particles: number) => themeLook(theme, { ...STREAK_DEFAULTS, particles });
-  let renderer: StreakRenderer | null = null;
-  if (allowWebgl) {
-    const count = particleCount(extent, PARTICLES_PER_CSS_PX, 2000, 40000);
-    renderer = glStreaks(canvas, () => field, () => extent, lookOf(ctx.theme, count), ppc, ctx.seed, ctx.onLost);
-    if (!renderer) {
-      // A canvas that refused WebGL may still take 2D; use a fresh one to be safe.
-      canvas.remove();
-      canvas = sizedCanvas(extent, ppc);
-      el.appendChild(canvas);
-    }
-  }
-  if (!renderer) {
-    const count = particleCount(extent, CANVAS_PARTICLES_PER_CSS_PX, 800, 6000);
-    renderer = canvasStreaks(canvas, () => field, lookOf(ctx.theme, count), ppc, count, ctx.seed);
-  }
-  if (!renderer) {
-    el.remove();
-    return null;
-  }
-  const r = renderer;
+  let lost = false;
+  let disposed = false;
+  canvas.addEventListener("webglcontextlost", (e) => { e.preventDefault(); lost = true; if (!disposed) ctx.onLost(); });
+
+  const upload = () => wind.setWind({
+    cols: field.cols, rows: field.rows, vx: field.vx, vy: field.vy,
+    scale: [extent.width / CELL_CSS / field.cols, extent.height / CELL_CSS / field.rows],
+    offset: [1 / field.cols, 1 / field.rows],
+  });
+  const simDt = 1 / SIM_HZ;
   let lastT: number | null = null;
-  let fieldT = 0;
+  let simT = 0; // art time of the current particle state
+  let simAcc = 0; // art time since the current state (interpolation factor × simDt)
+  let stampAcc = 0;
+  let fadeAcc = 0; // 8-bit trails fade at the simulation rate
   let drawn = false;
   let host = ctx.host;
   let extendTimer: ReturnType<typeof setTimeout> | null = null;
+  field.update(0);
+  upload();
 
   const extend = () => {
     extendTimer = null;
-    if (!outgrows(host, extent)) return;
+    if (lost || !outgrows(host, extent)) return;
     const started = performance.now();
     const old = { width: canvas.width, height: canvas.height };
     const next = capToBuffer(sceneExtent(host, extent), ppc);
     if (sameSize(next, extent)) return;
     // Node values depend only on scene position: the larger field repeats the old one where they overlap.
-    const nextField = createDriftField(ctx.seed, next.width, next.height);
-    nextField.reset(fieldT, drift);
-    if (r.kind === "canvas") {
-      const copy = document.createElement("canvas");
-      copy.width = old.width;
-      copy.height = old.height;
-      copy.getContext("2d")?.drawImage(canvas, 0, 0);
-      setCanvasSize(canvas, next, ppc);
-      canvas.getContext("2d")?.drawImage(copy, 0, 0);
-    } else {
-      setCanvasSize(canvas, next, ppc);
-    }
+    const nextField = createDriftField(ctx.seed, next.width, next.height, look.field);
+    nextField.reset(simT, drift);
+    nextField.update(simT);
+    setCanvasSize(canvas, next, ppc);
     extent = next;
     field = nextField;
-    r.grow(old);
+    upload();
+    wind.grow(old.width, old.height);
     ctx.stats.extends++;
     ctx.stats.resizeMaxMs = Math.max(ctx.stats.resizeMaxMs, performance.now() - started);
   };
 
   return {
-    style: "streaks",
-    renderer: r.kind,
+    style,
     el,
     frame(t) {
-      const dt = lastT === null ? 0 : Math.min(0.1, Math.max(0, t - lastT));
+      if (lost) return;
+      const dt = lastT === null ? 0 : Math.min(0.25, Math.max(0, t - lastT));
       lastT = t;
-      fieldT = t;
-      field.update(t);
-      if (dt <= 0) return;
-      r.frame(dt);
+      if (dt <= 0 && drawn) return; // art time stood still (settled): nothing changes
+      // Heavy work at the simulation rate: field and particle steps.
+      simAcc += dt;
+      let stepped = false;
+      for (let i = 0; i < 4 && simAcc >= simDt; i++) {
+        simAcc -= simDt;
+        simT += simDt;
+        field.update(simT);
+        upload();
+        wind.speed = [(look.speed * simDt) / extent.width, (look.speed * simDt) / extent.height];
+        wind.simulate();
+        stepped = true;
+      }
+      if (simAcc >= simDt) simAcc = 0; // fell far behind: drop the backlog instead of catching up
+      // Every frame: fade by this frame's time and stamp at interpolated positions.
+      let fade = 1;
+      if (wind.byteTrails) {
+        fadeAcc += dt;
+        if (stepped) { fade = Math.pow(0.02, fadeAcc / Math.max(0.1, look.trail)); fadeAcc = 0; }
+      } else {
+        fade = Math.pow(0.02, dt / Math.max(0.1, look.trail));
+      }
+      stampAcc += dt;
+      const stamps = Math.min(8, Math.floor(stampAcc / STAMP_SECONDS));
+      stampAcc -= stamps * STAMP_SECONDS;
+      if (stamps === 0 && fade === 1 && drawn) return;
+      if (!drawn && stamps === 0) { wind.presentLatest(); drawn = true; return; } // first frame: the background
+      const alphaTo = simAcc / simDt;
+      const alphaFrom = stepped ? 0 : Math.max(0, alphaTo - dt / simDt);
+      wind.frame(fade, stamps, alphaFrom, alphaTo, t - dt, t);
       drawn = true;
     },
     still() {
@@ -415,61 +345,125 @@ export function createStreaksLayer(ctx: LayerContext, allowWebgl: boolean): Laye
       extendTimer = outgrows(host, extent) ? setTimeout(extend, EXTEND_DEBOUNCE_MS) : null;
     },
     setTheme(theme) {
-      const count = r.kind === "webgl" ? particleCount(extent, PARTICLES_PER_CSS_PX, 2000, 40000) : 0;
-      return r.setLook(lookOf(theme, count));
+      if (lost) return false;
+      look = lookOf(theme);
+      applyLook(look);
+      wind.presentLatest(); // the background changes at once; existing trails fade out as they are
+      return true;
     },
     dispose() {
+      disposed = true;
       if (extendTimer !== null) clearTimeout(extendTimer);
-      r.dispose();
+      wind.dispose();
+      loseContext(gl);
       el.remove();
     },
-    info: () => ({ style: "streaks", renderer: r.kind, extent: `${extent.width}x${extent.height}`, buffer: `${canvas.width}x${canvas.height}`, ...r.info() }),
+    info: () => ({ style, renderer: "webgl", lost, extent: `${extent.width}x${extent.height}`, buffer: `${canvas.width}x${canvas.height}`, particles: wind.numParticles, trails: wind.byteTrails ? "8-bit" : "half-float" }),
   };
 }
 
-// ---- Stills ---------------------------------------------------------------------------------
+// ---- Dense-flow still ------------------------------------------------------------------------
 
 /** A host larger than the still's scene asks for a larger still once resizing has paused this long. */
 const STILL_REPLACE_DEBOUNCE_MS = 500;
+/** Build time per frame while nothing else needs the frame (the still is not on screen yet). */
+const BUILD_SLICE_MS = 8;
+/** The M0 dense-flow (idle) picture: the lab's defaults. */
+const DENSE_OPTIONS = { attractors: 0, quietAreas: 0, render: "lines" as const };
+const DENSE_INK = 0.85;
 
-/** Flow-curve stills (after Tyler Hobbs), Canvas 2D, built in slices and shown once finished. */
-export function createStillsLayer(ctx: LayerContext): Layer | null {
+/**
+ * The dense-flow still at full device resolution: from the cache when there, otherwise built
+ * off-screen in slices. Never drawn in: the stage fades the finished picture in once.
+ */
+export function createDenseLayer(ctx: LayerContext): Layer | null {
+  const created = performance.now();
   const ppc = ctx.devicePixelRatio;
   const extent = capToBuffer(sceneExtent(ctx.host, ctx.screen), ppc);
   const el = layerElement();
   const canvas = sizedCanvas(extent, ppc);
-  const g = canvas.getContext("2d");
+  const g = canvas.getContext("2d", { alpha: false });
   if (!g) return null;
   el.appendChild(canvas);
   const theme = ctx.theme;
-  const engine = createFlowCurvesEngine({ starts: "pack", distortion: "quantize", inks: themeInks(theme, 4) });
-  engine.init({ cssWidth: extent.width, cssHeight: extent.height, pixelsPerCss: ppc }, ctx.seed, themePalette(theme, createRichPalette("dark")), { strokeWidth: 1, useAccent: false });
+  g.fillStyle = theme.background;
+  g.fillRect(0, 0, canvas.width, canvas.height);
+  const key = stillKey({ style: "dense", theme: theme.id, width: extent.width, height: extent.height, pixelsPerCss: ppc, seed: ctx.seed });
+  let state: "lookup" | "build" | "ready" = "lookup";
+  let disposed = false;
+  let saved = false;
+  let engine: ReturnType<typeof createDenseFlowEngine> | null = null;
   let replaceTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const finish = (source: LayerStats["stillSource"]) => {
+    state = "ready";
+    ctx.stats.stillSource = source;
+    ctx.stats.stillReadyMs = Math.round(performance.now() - created);
+    saved = source !== "built";
+  };
+
+  void loadStill(key).then(async (hit) => {
+    if (disposed || state !== "lookup") return;
+    const image = hit ? await decodeStill(hit.blob) : null;
+    if (disposed || state !== "lookup") return;
+    if (!hit || !image) { state = "build"; return; }
+    g.drawImage(image, 0, 0, canvas.width, canvas.height);
+    (image as { close?: () => void }).close?.();
+    finish(hit.from);
+    ctx.onReady();
+  });
+
+  /** One bounded slice of building; true once the picture is on the (hidden) canvas. */
+  const slice = (budgetMs: number): boolean => {
+    if (state === "ready") return true;
+    if (state === "lookup") return false;
+    if (!engine) {
+      engine = createDenseFlowEngine(DENSE_OPTIONS);
+      engine.init({ cssWidth: extent.width, cssHeight: extent.height, pixelsPerCss: ppc }, ctx.seed, themePalette(theme, createRichPalette("dark", DENSE_INK)), { strokeWidth: 1, useAccent: false });
+    }
+    const started = performance.now();
+    let done = false;
+    // Small steps until the budget is spent: each prepareStill() call is one bounded engine slice.
+    while (!done && performance.now() - started < budgetMs) done = engine.prepareStill!();
+    ctx.stats.stillSliceMaxMs = Math.max(ctx.stats.stillSliceMaxMs, performance.now() - started);
+    if (!done) return false;
+    engine.still(g, 0); // the finished picture, in one blit
+    engine.dispose();
+    engine = null;
+    finish("built");
+    return true;
+  };
+
   return {
-    style: "stills",
-    renderer: "canvas",
+    style: "dense",
     el,
-    frame(t) {
-      engine.update(t);
-      engine.draw(g);
-    },
-    still(t) {
-      engine.still(g, t);
-    },
-    ready: () => engine.finished?.() ?? false,
-    finished: () => engine.finished?.() ?? false,
-    prepareStill: () => engine.prepareStill?.() ?? true,
-    stillReady: () => engine.stillReady?.() ?? true,
+    frame: () => { slice(BUILD_SLICE_MS); },
+    still: () => { /* the picture is on the canvas once ready; nothing to redraw */ },
+    ready: () => state === "ready",
+    finished: () => state === "ready",
+    prepareStill: () => slice(BUILD_SLICE_MS),
+    stillReady: () => state === "ready",
     resize(host) {
       if (replaceTimer !== null) clearTimeout(replaceTimer);
       replaceTimer = outgrows(host, extent) ? setTimeout(() => { replaceTimer = null; ctx.requestReplace(); }, STILL_REPLACE_DEBOUNCE_MS) : null;
     },
-    setTheme: () => false, // the inks are baked into the image: build a new still and crossfade
+    setTheme: () => false, // the inks are baked into the picture: a new still, crossfaded in
+    shown() {
+      // Cache a built picture after it is fully shown, so encoding never delays its fade.
+      if (saved || state !== "ready" || disposed) return;
+      saved = true;
+      const started = performance.now();
+      canvas.toBlob((blob) => {
+        ctx.stats.stillEncodeMs = Math.round(performance.now() - started);
+        if (blob && !disposed) void saveStill(key, blob);
+      }, "image/png");
+    },
     dispose() {
+      disposed = true;
       if (replaceTimer !== null) clearTimeout(replaceTimer);
-      engine.dispose();
+      engine?.dispose();
       el.remove();
     },
-    info: () => ({ style: "stills", renderer: "canvas", extent: `${extent.width}x${extent.height}`, ...(engine.describe?.() ? { phase: engine.describe().phase } : {}) }),
+    info: () => ({ style: "dense", renderer: "canvas", extent: `${extent.width}x${extent.height}`, buffer: `${canvas.width}x${canvas.height}`, state, key }),
   };
 }

@@ -2,60 +2,97 @@
  * Motion v1 idle screen: one self-contained module for Core to mount behind a setting.
  *
  *   const idle = mountIdleScreen(element, { style: "contours", theme: "steel" });
- *   idle.setStyle("streaks"); idle.setTheme("gold"); idle.setSheen(true);
- *   idle.wake();     // host activity: resume after settling
- *   idle.unmount();  // stops every frame, timer and observer, removes the stage
+ *   idle.setStyle("hair"); idle.setTheme("gold");
+ *   idle.wake();                         // host input: resume (smoothly) after settling
+ *   await idle.fadeOut("#f7f7f7", 400);  // a book opens: fade to the page colour, then stop
+ *   idle.unmount();                      // stops every frame, timer and observer
  *
- * Styles: living contours (main; WebGL, falling back to the still when WebGL is unavailable),
- * streaks (WebGL particles, Canvas 2D fallback) and flow-curve stills (Canvas 2D).
+ * Library: Moving — living contours (default), streaks, hair (WebGL); Still — dense flow.
+ * Without WebGL, or when the system prefers reduced motion, the dense-flow still is shown in
+ * the chosen theme. The still is built off-screen and faded in once, and cached (memory and
+ * IndexedDB) so later starts show it within moments.
+ *
+ * Smoothness: drawing runs on display frames (frame-paced scheduler, `maxFps`, 30 by default, an integer
+ * divisor of the refresh rate); heavy work (contour keyframes, particle steps) runs on its own
+ * clock inside those frames. The art has its own clock: after `settleMs` without `wake()` it
+ * eases to a stop and holds (zero frames), and `wake()` eases it back.
  *
  * The window is a frame onto one fixed scene anchored at the host's top-left corner: resizing
  * shows more or less of the same scene and never restarts it (see frame.ts and layers.ts).
  *
  * Pausing has one owner, the core scheduler: zero frames while the document is hidden, the
- * window unfocused, the art settled, or reduced motion is on (one still instead). The stage
- * also stops while the host is not on screen, and animated styles stop on battery power where
- * the platform reports it. The stage is aria-hidden, takes no pointer events and registers no
+ * window unfocused, the art settled or finished, the host off screen, or on battery (animated
+ * styles, where reported). The stage is aria-hidden, takes no pointer events and registers no
  * input listeners; the host element must be positioned (the stage fills it absolutely).
  */
 import { createRichPalette } from "../core/palette";
 import { createScheduler, type Scheduler, type SchedulerState } from "../core/scheduler";
 import { themeFor, type AmbientTheme } from "../core/themes";
 import type { Size } from "./frame";
-import { createContoursLayer, createStillsLayer, createStreaksLayer, type Layer, type LayerContext, type LayerStats } from "./layers";
+import { createContoursLayer, createDenseLayer, createParticleLayer, type Layer, type LayerContext, type LayerStats } from "./layers";
 import { isIdleStyle, isIdleTheme, parseIdleOptions, type IdleSettings, type IdleStyle, type IdleTheme } from "./options";
 
-export { IDLE_DEFAULTS, IDLE_STYLES, IDLE_THEMES, parseIdleOptions, type IdleSettings, type IdleStyle, type IdleTheme } from "./options";
+export { IDLE_DEFAULTS, IDLE_LIBRARY, IDLE_STYLES, IDLE_THEMES, parseIdleOptions, type IdleSettings, type IdleStyle, type IdleTheme } from "./options";
 
-/** Updates per second while each style animates or builds. */
-const STYLE_HZ: Record<IdleStyle, number> = { contours: 15, streaks: 15, stills: 10 };
+/** Settling: the motion eases to a stop over this long, and back to full speed on wake. */
+export const EASE_OUT_MS = 4000;
+export const EASE_IN_MS = 1500;
+
+const smoothstep = (x: number) => {
+  const c = Math.min(1, Math.max(0, x));
+  return c * c * (3 - 2 * c);
+};
+
+/**
+ * Art speed (0–1) `sinceWake` seconds after the last wake: eases in from `from` over
+ * EASE_IN_MS, holds, then eases out to 0 over EASE_OUT_MS starting at `settle` seconds.
+ */
+export function artSpeed(sinceWake: number, from: number, settle: number): number {
+  const easeIn = from + (1 - from) * smoothstep(sinceWake / (EASE_IN_MS / 1000));
+  if (!Number.isFinite(settle)) return easeIn;
+  const easeOut = 1 - smoothstep((sinceWake - settle) / (EASE_OUT_MS / 1000));
+  return Math.min(easeIn, easeOut);
+}
 
 export interface IdleState {
   requested: IdleStyle;
-  /** The style actually shown (contours fall back to stills without WebGL). */
+  /** The style actually shown: the dense still under reduced motion or without WebGL. */
   effective: IdleStyle | null;
-  renderer: string | null;
   fallback: string;
   theme: IdleTheme;
-  sheen: boolean;
+  reducedMotion: boolean;
   offscreen: boolean;
   onBattery: boolean;
+  fadedOut: boolean;
+  artTime: number;
+  artSpeed: number;
   scheduler: SchedulerState;
-  stats: LayerStats & { layersBuilt: number; frameMaxMs: number; frameP95Ms: number; frames: number };
+  stats: LayerStats & { layersBuilt: number; frameMaxMs: number; frameP95Ms: number; frames: number; intervalP50Ms: number; intervalP95Ms: number; intervalMaxMs: number };
   layers: Record<string, unknown>[];
 }
 
 export interface IdleScreen {
   setStyle(style: IdleStyle): void;
   setTheme(theme: IdleTheme): void;
-  setSheen(sheen: boolean): void;
-  /** Host signal (activity): resume after settling. */
+  /** Host signal (input): restart the settle period; after settling, ease the motion back in. */
   wake(): void;
+  /**
+   * Soft hand-off: fades the art to `toColor` (any CSS colour) over `ms` (at once under reduced
+   * motion), then stops all frames. Resolves when the fade is complete. Unmount afterwards.
+   */
+  fadeOut(toColor: string, ms: number): Promise<void>;
   unmount(): void;
   getState(): IdleState;
 }
 
 type BatteryLike = EventTarget & { charging: boolean };
+
+/** Spacing of drawn frames: median, p95 and max in ms. */
+function intervalStats(values: number[]) {
+  const s = values.slice().sort((a, b) => a - b);
+  const at = (q: number) => (s.length ? Math.round(s[Math.min(s.length - 1, Math.floor(q * s.length))] * 10) / 10 : 0);
+  return { intervalP50Ms: at(0.5), intervalP95Ms: at(0.95), intervalMaxMs: s.length ? Math.round(s[s.length - 1] * 10) / 10 : 0 };
+}
 
 export function mountIdleScreen(host: HTMLElement, options?: unknown): IdleScreen {
   let settings: IdleSettings = parseIdleOptions(options);
@@ -69,8 +106,10 @@ export function mountIdleScreen(host: HTMLElement, options?: unknown): IdleScree
   stage.style.background = themeOf().background;
   host.appendChild(stage);
 
-  const stats: LayerStats = { grows: 0, shrinks: 0, extends: 0, resizeMaxMs: 0 };
+  const stats: LayerStats = { grows: 0, shrinks: 0, extends: 0, resizeMaxMs: 0, stillSource: "", stillReadyMs: 0, stillSliceMaxMs: 0, stillEncodeMs: 0 };
   const costs: number[] = [];
+  const intervals: number[] = [];
+  let lastFrameAt = 0;
   let frameCount = 0;
   let layersBuilt = 0;
   let webglFailed = false;
@@ -79,11 +118,22 @@ export function mountIdleScreen(host: HTMLElement, options?: unknown): IdleScree
   let current: Layer | null = null; // shown (opacity 1)
   let incoming: Layer | null = null; // building, waits for ready() before fading in
   const outgoing = new Map<Layer, ReturnType<typeof setTimeout>>();
+  const shownTimers = new Set<ReturnType<typeof setTimeout>>();
   let hostSize: Size = { width: host.clientWidth, height: host.clientHeight };
   let offscreen = false;
   let battery: BatteryLike | null = null;
+  let reduced = false;
+  let fade: { overlay: HTMLElement; promise: Promise<void>; timer: ReturnType<typeof setTimeout> | null } | null = null;
+
+  // Art clock: advances with field time × speed; speed eases in after wake and out at settle.
+  let artTime = 0;
+  let speed = 0;
+  let lastFieldT: number | null = null;
+  let wakeAt: number | null = null; // field time of the last wake (set on the next frame)
+  let speedFrom = 0; // speed when the last wake happened
 
   const live = (): Layer[] => [...outgoing.keys(), ...(current ? [current] : []), ...(incoming ? [incoming] : [])];
+  const effectiveStyle = (): IdleStyle => (reduced || webglFailed ? "dense" : settings.style);
 
   const context = (): LayerContext => ({
     host: hostSize,
@@ -91,52 +141,43 @@ export function mountIdleScreen(host: HTMLElement, options?: unknown): IdleScree
     devicePixelRatio: window.devicePixelRatio || 1,
     seed: settings.seed,
     theme: themeOf(),
-    sheen: settings.sheen,
     onLost: () => queueMicrotask(() => {
       if (disposed) return;
       webglFailed = true;
-      fallback = "webgl context lost";
+      fallback = "webgl context lost: dense-flow still";
       rebuild(true);
     }),
     requestReplace: () => { if (!disposed) rebuild(false); },
+    onReady: () => { if (!disposed) { promote(); scheduler.renderNow(); } },
     stats,
   });
 
   const build = (): Layer => {
     const ctx = context();
+    const style = effectiveStyle();
     let layer: Layer | null = null;
-    if (settings.style === "contours") {
-      layer = webglFailed ? null : createContoursLayer(ctx);
-      if (!layer) {
-        if (!webglFailed) { webglFailed = true; fallback = "webgl unavailable: contours shown as the still"; }
-        layer = createStillsLayer(ctx);
-      }
-    } else if (settings.style === "streaks") {
-      layer = createStreaksLayer(ctx, !webglFailed);
-      if (layer?.renderer === "canvas" && !webglFailed) { webglFailed = true; fallback = "webgl unavailable: streaks on Canvas 2D"; }
-    } else {
-      layer = createStillsLayer(ctx);
+    if (style === "contours") layer = createContoursLayer(ctx);
+    else if (style === "streaks" || style === "hair") layer = createParticleLayer(ctx, style);
+    if (!layer && style !== "dense") {
+      webglFailed = true;
+      fallback = "webgl unavailable: dense-flow still";
     }
+    layer ??= createDenseLayer(ctx);
     if (!layer) throw new Error("idle screen: no 2D canvas available");
     layersBuilt++;
-    stage.appendChild(layer.el);
+    stage.insertBefore(layer.el, fade?.overlay ?? null);
     return layer;
-  };
-
-  const syncRate = () => {
-    const hz = Math.max(...live().map((l) => STYLE_HZ[l.style]), 1);
-    scheduler.setOptions({ updateHz: hz });
   };
 
   const retire = (layer: Layer, ms: number) => {
     if (ms <= 0) { layer.dispose(); return; }
-    outgoing.set(layer, setTimeout(() => { outgoing.delete(layer); layer.dispose(); syncRate(); }, ms));
+    outgoing.set(layer, setTimeout(() => { outgoing.delete(layer); layer.dispose(); }, ms));
   };
 
   /** Fade the incoming layer in once it has something to show. */
   const promote = () => {
     if (!incoming || !incoming.ready()) return;
-    const ms = scheduler.getState().reducedMotion ? 0 : settings.crossfadeMs;
+    const ms = reduced ? 0 : settings.crossfadeMs;
     const next = incoming;
     incoming = null;
     next.el.style.transition = ms > 0 ? `opacity ${ms}ms linear` : "";
@@ -144,7 +185,8 @@ export function mountIdleScreen(host: HTMLElement, options?: unknown): IdleScree
     next.el.style.opacity = "1";
     if (current) retire(current, ms);
     current = next;
-    syncRate();
+    const timer = setTimeout(() => { shownTimers.delete(timer); if (current === next) next.shown?.(); }, ms + 250);
+    shownTimers.add(timer);
   };
 
   /** Build a new layer for the current settings and crossfade to it (`now`: replace at once). */
@@ -152,31 +194,45 @@ export function mountIdleScreen(host: HTMLElement, options?: unknown): IdleScree
     if (incoming) { incoming.dispose(); incoming = null; }
     if (now && current) { current.dispose(); current = null; }
     incoming = build();
-    syncRate();
     scheduler.wake();
     scheduler.renderNow();
     promote();
   }
 
-  const recordCost = (ms: number) => {
+  const recordFrame = (cost: number) => {
+    const now = performance.now();
+    if (lastFrameAt && now - lastFrameAt < 250) {
+      intervals.push(now - lastFrameAt);
+      if (intervals.length > 600) intervals.shift();
+    }
+    lastFrameAt = now;
     frameCount++;
-    costs.push(ms);
+    costs.push(cost);
     if (costs.length > 600) costs.shift();
   };
 
+  const settleSeconds = () => (settings.settleMs > 0 ? settings.settleMs / 1000 : Infinity);
+
   const scheduler: Scheduler = createScheduler({
-    updateHz: STYLE_HZ[settings.style],
-    settleMs: settings.settleMs > 0 ? settings.settleMs : Infinity,
-    reducedMotion: "system",
+    updateHz: settings.maxFps,
+    framePaced: { maxFps: settings.maxFps },
+    // The scheduler settles (zero frames) once the ease-out has finished.
+    settleMs: settings.settleMs > 0 ? settings.settleMs + EASE_OUT_MS : Infinity,
+    reducedMotion: settings.reducedMotion,
     pauseOnBlur: true,
     onFrame(t) {
       const started = performance.now();
-      for (const layer of live()) layer.frame(t);
-      recordCost(performance.now() - started);
+      if (wakeAt === null) wakeAt = t;
+      speed = artSpeed(t - wakeAt, speedFrom, settleSeconds());
+      if (lastFieldT !== null) artTime += Math.max(0, t - lastFieldT) * speed;
+      lastFieldT = t;
+      for (const layer of live()) layer.frame(artTime);
+      recordFrame(performance.now() - started);
       promote();
     },
-    onStill(t) {
-      for (const layer of live()) layer.still(t);
+    onStill() {
+      lastFieldT = null; // no catch-up after a pause
+      for (const layer of live()) layer.still(artTime);
       promote();
     },
     isFinished: () => incoming === null && outgoing.size === 0 && live().every((l) => l.finished()),
@@ -188,7 +244,16 @@ export function mountIdleScreen(host: HTMLElement, options?: unknown): IdleScree
         return done;
       },
     },
+    onStateChange(state) {
+      if (!state.running) lastFieldT = null;
+      if (state.reducedMotion !== reduced && !disposed) {
+        reduced = state.reducedMotion;
+        // Reduced motion shows the dense still only; leaving it brings the chosen style back.
+        if (current || incoming) queueMicrotask(() => { if (!disposed && (incoming ?? current)?.style !== effectiveStyle()) rebuild(false); });
+      }
+    },
   });
+  reduced = scheduler.getState().reducedMotion;
 
   // ---- Host signals: size, on-screen, battery ----
   const resizeObserver = new ResizeObserver((entries) => {
@@ -201,8 +266,8 @@ export function mountIdleScreen(host: HTMLElement, options?: unknown): IdleScree
   resizeObserver.observe(host);
 
   const syncRunning = () => {
-    if (disposed) return;
-    const onBattery = settings.pauseOnBattery && battery?.charging === false && settings.style !== "stills";
+    if (disposed || fade) return;
+    const onBattery = settings.pauseOnBattery && battery?.charging === false && effectiveStyle() !== "dense";
     if (offscreen || onBattery) scheduler.stop();
     else scheduler.start();
   };
@@ -233,26 +298,50 @@ export function mountIdleScreen(host: HTMLElement, options?: unknown): IdleScree
 
   return {
     setStyle(style) {
-      if (disposed || !isIdleStyle(style) || style === settings.style) return;
+      if (disposed || fade || !isIdleStyle(style) || style === settings.style) return;
       settings = { ...settings, style };
-      rebuild(false);
+      if ((incoming ?? current)?.style !== effectiveStyle()) rebuild(false);
       syncRunning();
     },
     setTheme(theme) {
-      if (disposed || !isIdleTheme(theme) || theme === settings.theme) return;
+      if (disposed || fade || !isIdleTheme(theme) || theme === settings.theme) return;
       settings = { ...settings, theme };
       stage.style.background = themeOf().background;
       const layer = incoming ?? current;
-      if (!layer || !layer.setTheme(themeOf(), settings.sheen)) rebuild(false);
-    },
-    setSheen(sheen) {
-      if (disposed || typeof sheen !== "boolean" || sheen === settings.sheen) return;
-      settings = { ...settings, sheen };
-      const layer = incoming ?? current;
-      if (layer && !layer.setTheme(themeOf(), sheen)) rebuild(false);
+      if (!layer || !layer.setTheme(themeOf())) rebuild(false);
     },
     wake() {
-      if (!disposed) scheduler.wake();
+      if (disposed || fade) return;
+      speedFrom = speed;
+      wakeAt = null;
+      scheduler.wake();
+    },
+    fadeOut(toColor, ms) {
+      if (disposed) return Promise.resolve();
+      if (fade) return fade.promise;
+      const color = typeof toColor === "string" && (typeof CSS === "undefined" || CSS.supports("color", toColor)) ? toColor : themeOf().background;
+      const duration = reduced ? 0 : Math.min(10_000, Math.max(0, Number.isFinite(ms) ? ms : 0));
+      const overlay = document.createElement("div");
+      overlay.style.cssText = `position:absolute;inset:0;pointer-events:none;opacity:0;background:${color}`;
+      stage.appendChild(overlay);
+      let resolve!: () => void;
+      const promise = new Promise<void>((r) => { resolve = r; });
+      fade = { overlay, promise, timer: null };
+      const done = () => {
+        if (fade) fade.timer = null;
+        scheduler.stop(); // zero frames from here; the overlay covers the art
+        resolve();
+      };
+      if (duration === 0) {
+        overlay.style.opacity = "1";
+        done();
+      } else {
+        overlay.style.transition = `opacity ${duration}ms ease-in-out`;
+        void overlay.offsetWidth;
+        overlay.style.opacity = "1";
+        fade.timer = setTimeout(done, duration);
+      }
+      return promise;
     },
     unmount() {
       if (disposed) return;
@@ -263,6 +352,9 @@ export function mountIdleScreen(host: HTMLElement, options?: unknown): IdleScree
       battery?.removeEventListener("chargingchange", onCharging);
       for (const [layer, timer] of outgoing) { clearTimeout(timer); layer.dispose(); }
       outgoing.clear();
+      for (const timer of shownTimers) clearTimeout(timer);
+      shownTimers.clear();
+      if (fade?.timer) { clearTimeout(fade.timer); fade.timer = null; }
       current?.dispose();
       incoming?.dispose();
       current = incoming = null;
@@ -274,19 +366,22 @@ export function mountIdleScreen(host: HTMLElement, options?: unknown): IdleScree
       return {
         requested: settings.style,
         effective: shown?.style ?? null,
-        renderer: shown?.renderer ?? null,
         fallback,
         theme: settings.theme,
-        sheen: settings.sheen,
+        reducedMotion: reduced,
         offscreen,
         onBattery: battery?.charging === false,
+        fadedOut: fade !== null && fade.timer === null,
+        artTime: Math.round(artTime * 1000) / 1000,
+        artSpeed: Math.round(speed * 1000) / 1000,
         scheduler: scheduler.getState(),
         stats: {
           ...stats,
           layersBuilt,
           frames: frameCount,
-          frameMaxMs: sorted.length ? sorted[sorted.length - 1] : 0,
-          frameP95Ms: sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(0.95 * sorted.length))] : 0,
+          frameMaxMs: sorted.length ? Math.round(sorted[sorted.length - 1] * 10) / 10 : 0,
+          frameP95Ms: sorted.length ? Math.round(sorted[Math.min(sorted.length - 1, Math.floor(0.95 * sorted.length))] * 10) / 10 : 0,
+          ...intervalStats(intervals),
         },
         layers: live().map((l) => l.info()),
       };

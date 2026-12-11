@@ -10,12 +10,12 @@
 import { parseHex, type AmbientPalette } from "../../core/palette";
 import { createRng, deriveSeed } from "../../core/rng";
 import type { AmbientEngine, EngineSize, EngineStyle } from "../../engines/types";
-import { createEarthAnimation, inkIntensityColorScale, INTENSITY_SCALE_STEP, type ParticleField } from "../../idle/earthParticles";
-import { createContours } from "../../idle/contours";
+import { createEarthAnimation, inkIntensityColorScale, INTENSITY_SCALE_STEP, type ParticleField } from "./earthParticles";
+import { createContours } from "./contours";
 import { CELL_CSS, createDriftField, type DriftField } from "../../idle/field";
 import { themeLook, type StreamLook } from "../../idle/streaks";
 import { rampSamples, type AmbientTheme } from "../../core/themes";
-import { lutBytes } from "../../core/metalRamps";
+import { lutBytes, METAL_LUTS } from "../../core/metalRamps";
 import { WindGL } from "../../idle/windGl";
 
 export type StreamRenderer = "canvas" | "webgl";
@@ -123,7 +123,6 @@ function glRenderer(host: HTMLElement, W: number, H: number, size: EngineSize, f
   wind.particleAlpha = look.alpha;
   wind.dropRate = look.dropRate;
   wind.dropRateBump = look.dropRateBump;
-  let dtAvg = 0; // smoothed frame time, so the dot spacing does not jitter
   let lost = false;
   canvas.addEventListener("webglcontextlost", (e) => { e.preventDefault(); lost = true; onLost(); });
   host.appendChild(canvas);
@@ -134,7 +133,7 @@ function glRenderer(host: HTMLElement, W: number, H: number, size: EngineSize, f
   };
   return {
     kind: "webgl",
-    frame(dt) {
+    frame(dt, t) {
       if (lost) return;
       // Substeps keep successive points ≤ 0.75 device px apart at full field strength.
       const move = look.speed * dt * ppc;
@@ -142,18 +141,13 @@ function glRenderer(host: HTMLElement, W: number, H: number, size: EngineSize, f
       const per = (look.speed * dt) / wind.substeps;
       wind.speed = [per / size.cssWidth, per / size.cssHeight];
       wind.fadeOpacity = Math.pow(0.02, dt / Math.max(0.1, look.trail));
-      if (look.dotSpacingCss > 0) {
-        // One stamp every N steps ≈ one dot per spacing along the path (typical field strength ~0.8).
-        dtAvg = dtAvg === 0 ? dt : dtAvg * 0.9 + dt * 0.1;
-        const perStep = (look.speed * 0.8 * dtAvg) / wind.substeps;
-        wind.dotEvery = Math.max(1, Math.round(look.dotSpacingCss / Math.max(0.01, perStep)));
-      }
-      if (look.pulseCss) {
-        dtAvg = dtAvg === 0 ? dt : dtAvg * 0.9 + dt * 0.1;
-        const perStep = (look.speed * 0.8 * dtAvg) / wind.substeps;
-        wind.pulse = Math.max(2, look.pulseCss / Math.max(0.01, perStep));
-        wind.pulseMin = look.pulseMin ?? 1;
-      }
+      // Dots and the pulse run on time: one dot / one pulse per this many seconds of travel at
+      // a typical field strength (~0.8), whatever the frame timing.
+      wind.dotPeriod = look.dotSpacingCss > 0 ? look.dotSpacingCss / (look.speed * 0.8) : 0;
+      wind.pulsePeriod = look.pulseCss ? look.pulseCss / (look.speed * 0.8) : 0;
+      wind.pulseMin = look.pulseMin ?? 1;
+      wind.time = t;
+      wind.frameDt = dt;
       wind.setWind(windField);
       wind.draw();
     },
@@ -161,7 +155,7 @@ function glRenderer(host: HTMLElement, W: number, H: number, size: EngineSize, f
       gl.getExtension("WEBGL_lose_context")?.loseContext();
       canvas.remove();
     },
-    info: () => ({ renderer: "webgl", lost, particles: wind.numParticles, substeps: wind.substeps, dotEvery: wind.dotEvery }),
+    info: () => ({ renderer: "webgl", lost, particles: wind.numParticles, substeps: wind.substeps, dotPeriod: wind.dotPeriod }),
   };
 }
 
@@ -181,7 +175,8 @@ function contourRenderer(host: HTMLElement, size: EngineSize, params: StreamPara
     ramp: [0, 1, 2, 3, 4].map((i) => { const r = rampSamples(params.theme, 5); return rgb01(r[Math.min(i, r.length - 1)]); }),
     spots: params.theme.spots.map((s) => ({ rgb: rgb01(s.color), weight: s.weight })),
     glow: params.theme.glow,
-    lut: params.fullRamp && params.theme.lut ? lutBytes(params.theme.lut) : null,
+    // The full ramp (sheen) is lab-only: the idle screen has no sheen.
+    lut: params.fullRamp && params.theme.id !== "mono" ? lutBytes(METAL_LUTS[params.theme.id]) : null,
   }, size.cssWidth, size.cssHeight);
   let lost = false;
   canvas.addEventListener("webglcontextlost", (e) => { e.preventDefault(); lost = true; onLost(); });

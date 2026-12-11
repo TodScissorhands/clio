@@ -18,7 +18,7 @@
  * TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
  * THIS SOFTWARE.
  *
- * Changes for the Clio motion lab (lab only, not shipped):
+ * Changes for Clio (Motion v1 idle screen and the motion lab):
  * - TypeScript, one module; shaders inlined as strings.
  * - The wind image is replaced by the lab's drifting noise flow field, uploaded each frame as a
  *   small RGBA8 texture (u, v in [-1, 1]); NEAREST filtering with texel-centre lookups so the
@@ -51,6 +51,17 @@
  *   all particles look alike but scrambles per-particle width, colour and dot phase).
  * - Higher default drop rate (particles live ~100 frames, as in earth), so they do not collect
  *   along the convergence lines of a noise field.
+ * - Pulse and dots run on time, not on a step count: each particle pulses with a period in
+ *   seconds and stamps a dot when its own phase crosses a whole period. A step count changed
+ *   with frame timing (the dot interval was recomputed from a smoothed frame time each frame),
+ *   which reshuffled which particles stamped: dots came in bursts and pauses.
+ * - Interpolated mode (idle screen): the particles advance at a fixed simulation rate, and every
+ *   display frame fades the trails by that frame's time and stamps the particles at positions
+ *   interpolated between their last two states (a third state texture). A particle that jumped
+ *   (dropped and respawned) is not drawn for that interval. Trails then use half-float
+ *   textures where available, so a per-frame fade keeps its length (8-bit rounding shortens
+ *   slow fades); otherwise they stay 8-bit and the caller fades at the simulation rate.
+ * - grow(): a larger canvas keeps the trails and particle positions in place (scene top-left).
  */
 import type { Rng } from "../core/rng";
 
@@ -139,18 +150,25 @@ function bindFramebuffer(gl: WebGLRenderingContext, framebuffer: WebGLFramebuffe
 
 // ---- shaders --------------------------------------------------------------------------------
 
+const decode = `vec2 decodePos(vec4 c) { return vec2(c.r / 255.0 + c.b, c.g / 255.0 + c.a); }`;
+
 const drawVert = `precision highp float;
 
 attribute float a_index;
 
 uniform highp sampler2D u_particles;
+uniform highp sampler2D u_particles_prev;
 uniform float u_particles_res;
 uniform vec2 u_point_size; // min, max diameter (device px)
 uniform float u_rim;       // 1: antialiased round points get a 1 px rim
-uniform float u_dot_every; // 0: every step; N: stamp on one step in N (per-particle phase)
-uniform float u_tick;
-uniform float u_pulse;     // 0: steady; N: brightness pulses with a period of N steps
-uniform float u_pulse_min; // lowest brightness of a pulse
+uniform float u_interp;    // 1: draw between the previous and current state at u_alpha
+uniform float u_alpha;
+uniform float u_jump;      // a move longer than this (scene fraction) is a respawn: not drawn
+uniform float u_time;      // seconds at this stamp, and at the previous stamp
+uniform float u_time_prev;
+uniform float u_dot_period;   // 0: every stamp; T: one dot per T seconds per particle
+uniform float u_pulse_period; // 0: steady; T: brightness cycles every T seconds
+uniform float u_pulse_min;    // lowest brightness of a pulse
 
 varying vec2 v_particle_pos;
 varying float v_size;
@@ -164,29 +182,35 @@ float hash11(float p) {
     p *= p + p;
     return fract(p);
 }
+${decode}
 
 void main() {
-    vec4 color = texture2D(u_particles, vec2(
-        fract(a_index / u_particles_res),
-        floor(a_index / u_particles_res) / u_particles_res));
-
-    // decode current particle position from the pixel's RGBA value
-    v_particle_pos = vec2(
-        color.r / 255.0 + color.b,
-        color.g / 255.0 + color.a);
+    vec2 uv = vec2(fract(a_index / u_particles_res), floor(a_index / u_particles_res) / u_particles_res);
+    vec2 pos = decodePos(texture2D(u_particles, uv));
+    float skip = 0.0;
+    if (u_interp > 0.5) {
+        vec2 prev = decodePos(texture2D(u_particles_prev, uv));
+        skip = step(u_jump, distance(prev, pos));
+        pos = mix(prev, pos, u_alpha);
+    }
+    v_particle_pos = pos;
 
     float h1 = hash11(a_index + 0.5);
     float h2 = hash11(a_index * 1.37 + 7.1);
     v_pick = h2;
     // Light-trail look: each particle brightens and dims as it travels, so its trail reads dotted.
-    v_pulse = u_pulse > 0.5 ? mix(u_pulse_min, 1.0, 0.5 + 0.5 * cos(6.2831853 * (u_tick / u_pulse + fract(h1 * 7.13 + h2 * 3.7)))) : 1.0;
+    v_pulse = u_pulse_period > 0.0 ? mix(u_pulse_min, 1.0, 0.5 + 0.5 * cos(6.2831853 * (u_time / u_pulse_period + fract(h1 * 7.13 + h2 * 3.7)))) : 1.0;
     v_size = mix(u_point_size.x, u_point_size.y, h1 * h1); // skewed towards the thin end
     gl_PointSize = v_size + u_rim;
 
-    float skip = 0.0;
-    if (u_dot_every > 0.5) skip = step(0.5, mod(u_tick + floor(h2 * 997.0), u_dot_every));
+    if (u_dot_period > 0.0) {
+        // One dot each time this particle's phase crosses a whole period (time-based: steady
+        // whatever the frame timing).
+        float ph = fract(h2 * 7.77 + h1);
+        skip = max(skip, 1.0 - step(0.5, floor(u_time / u_dot_period + ph) - floor(u_time_prev / u_dot_period + ph)));
+    }
     // Skipped particles are moved outside the clip volume (no discard in a vertex shader).
-    gl_Position = mix(vec4(2.0 * v_particle_pos.x - 1.0, 1.0 - 2.0 * v_particle_pos.y, 0, 1), vec4(4.0, 4.0, 0.0, 1.0), skip);
+    gl_Position = mix(vec4(2.0 * pos.x - 1.0, 1.0 - 2.0 * pos.y, 0, 1), vec4(4.0, 4.0, 0.0, 1.0), skip);
 }`;
 
 // Coverage by speed instead of a colour ramp.
@@ -197,7 +221,7 @@ uniform vec2 u_wind_min;
 uniform vec2 u_wind_max;
 uniform vec2 u_wind_scale;
 uniform vec2 u_wind_offset;
-uniform float u_alpha;
+uniform float u_alpha_ink;
 uniform float u_aa;
 uniform vec3 u_colors[4];
 uniform vec3 u_weights; // cumulative thresholds for colours 0..2 (colour 3 takes the rest)
@@ -216,7 +240,7 @@ void main() {
         cover = clamp(v_size * 0.5 + 0.5 - r, 0.0, 1.0);
     }
     vec3 c = v_pick < u_weights.x ? u_colors[0] : v_pick < u_weights.y ? u_colors[1] : v_pick < u_weights.z ? u_colors[2] : u_colors[3];
-    float a = u_alpha * (0.45 + 0.55 * clamp(speed_t * 1.4, 0.0, 1.0)) * cover * v_pulse;
+    float a = u_alpha_ink * (0.45 + 0.55 * clamp(speed_t * 1.4, 0.0, 1.0)) * cover * v_pulse;
     gl_FragColor = vec4(c * a, a); // premultiplied
 }`;
 
@@ -243,7 +267,7 @@ void main() {
     gl_Position = vec4(2.0 * a_pos - 1.0, 0, 1);
 }`;
 
-const screenFrag = `#ifdef GL_FRAGMENT_PRECISION_HIGH
+const screenFrag = (byteTrails: boolean) => `#ifdef GL_FRAGMENT_PRECISION_HIGH
 precision highp float;
 #else
 precision mediump float;
@@ -256,11 +280,12 @@ varying vec2 v_tex_pos;
 
 void main() {
     vec4 color = texture2D(u_screen, 1.0 - v_tex_pos);
-    // a hack to guarantee opacity fade out even with a value close to 1.0
-    gl_FragColor = vec4(floor(255.0 * color * u_opacity) / 255.0);
+    ${byteTrails
+      ? "// a hack to guarantee opacity fade out even with a value close to 1.0\n    gl_FragColor = vec4(floor(255.0 * color * u_opacity) / 255.0);"
+      : "// half-float trails: an exact fade, plus a tiny floor so faint values still reach zero\n    gl_FragColor = u_opacity >= 1.0 ? color : max(color * u_opacity - 1.0 / 32768.0, 0.0);"}
 }`;
 
-// Final pass (lab): coverage to theme colours.
+// Final pass: coverage to theme colours.
 const presentFrag = `#ifdef GL_FRAGMENT_PRECISION_HIGH
 precision highp float;
 #else
@@ -274,7 +299,7 @@ varying vec2 v_tex_pos;
 
 void main() {
     vec4 c = texture2D(u_screen, 1.0 - v_tex_pos); // premultiplied
-    gl_FragColor = vec4(u_bg * (1.0 - c.a) + c.rgb, 1.0);
+    gl_FragColor = vec4(u_bg * (1.0 - c.a) + min(c.rgb, vec3(1.0)), 1.0);
 }`;
 
 const updateFrag = `precision highp float;
@@ -373,24 +398,76 @@ export interface WindField {
   offset: [number, number];
 }
 
+export interface WindOptions {
+  /** Interpolated mode: `simulate()` at a fixed rate, `frame()` every display frame. */
+  interpolate?: boolean;
+  /** Trail precision: "half" (half-float, where renderable with blending) or "byte". */
+  trails?: "half" | "byte";
+}
+
+type TrailFormat = { type: number; byte: boolean };
+
+/** Half-float trails when the context can render and blend into them; 8-bit otherwise. */
+function trailFormat(gl: WebGLRenderingContext, want: "half" | "byte"): TrailFormat {
+  const byte = { type: gl.UNSIGNED_BYTE, byte: true };
+  if (want !== "half") return byte;
+  const half = gl.getExtension("OES_texture_half_float");
+  if (!half || !gl.getExtension("EXT_color_buffer_half_float")) return byte;
+  gl.getExtension("OES_texture_half_float_linear");
+  const texture = gl.createTexture()!;
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 4, 4, 0, gl.RGBA, half.HALF_FLOAT_OES, null);
+  const fb = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+  const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.deleteFramebuffer(fb);
+  gl.deleteTexture(texture);
+  gl.bindTexture(gl.TEXTURE_2D, null);
+  return ok ? { type: half.HALF_FLOAT_OES, byte: false } : byte;
+}
+
+function createTrailTexture(gl: WebGLRenderingContext, format: TrailFormat, width: number, height: number): WebGLTexture {
+  if (format.byte) return createTexture(gl, gl.NEAREST, new Uint8Array(width * height * 4), width, height);
+  const texture = gl.createTexture()!;
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, format.type, null);
+  gl.bindTexture(gl.TEXTURE_2D, null);
+  return texture;
+}
+
 export class WindGL {
   readonly gl: WebGLRenderingContext;
   fadeOpacity = 0.996; // how fast the particle trails fade on each frame
-  speed: [number, number] = [0, 0]; // screen fraction per unit velocity this frame
+  speed: [number, number] = [0, 0]; // screen fraction per unit velocity this step
   dropRate = 0.008; // how often the particles move to a random place
   dropRateBump = 0.01; // drop rate increase relative to individual particle speed
-  substeps = 1; // draw + update passes per frame (speed is per substep)
+  substeps = 1; // lab mode: draw + update passes per frame (speed is per substep)
   pointSize: [number, number] = [1, 1]; // min, max diameter in device px
   antialias = false;
-  dotEvery = 0; // 0: every step; N: stamp one step in N
-  pulse = 0; // 0: steady; N: brightness pulse period in steps
+  /** Seconds of travel between dots per particle (0: continuous strokes). */
+  dotPeriod = 0;
+  /** Seconds per brightness pulse (0: steady). */
+  pulsePeriod = 0;
   pulseMin = 1;
+  /** Lab mode: time (s) at the end of this frame, and the frame's length (dots and pulse run on it). */
+  time = 0;
+  frameDt = 0;
   particleAlpha = 0.85;
   background: [number, number, number] = [1, 1, 1];
   /** Up to four colours (0–1 RGB) with weights; unused slots repeat the last colour. */
   colors: [number, number, number][] = [[0, 0, 0]];
   weights: number[] = [1];
-  private tick = 0;
+  /** Interpolated mode: a move longer than this (scene fraction) in one step is a respawn. */
+  jump = 0.02;
+  readonly interpolate: boolean;
+  /** Whether the trails are 8-bit (the caller should then fade at the simulation rate). */
+  readonly byteTrails: boolean;
 
   private drawProgram: ProgramWrapper;
   private screenProgram: ProgramWrapper;
@@ -399,10 +476,12 @@ export class WindGL {
   private rescaleProgram: ProgramWrapper | null = null;
   private quadBuffer: WebGLBuffer;
   private framebuffer: WebGLFramebuffer;
+  private format: TrailFormat;
   private backgroundTexture!: WebGLTexture;
   private screenTexture!: WebGLTexture;
-  private particleStateTexture0!: WebGLTexture;
-  private particleStateTexture1!: WebGLTexture;
+  private particleStateTexture0!: WebGLTexture; // current
+  private particleStateTexture1!: WebGLTexture; // scratch (next)
+  private particleStatePrev: WebGLTexture | null = null; // interpolated mode: previous state
   private particleIndexBuffer!: WebGLBuffer;
   private particleStateResolution = 0;
   private _numParticles = 0;
@@ -410,11 +489,14 @@ export class WindGL {
   private windBytes = new Uint8Array(0);
   private windData: WindField | null = null;
 
-  constructor(gl: WebGLRenderingContext, private readonly rng: Rng) {
+  constructor(gl: WebGLRenderingContext, private readonly rng: Rng, options: WindOptions = {}) {
     this.gl = gl;
+    this.interpolate = options.interpolate ?? false;
+    this.format = trailFormat(gl, options.trails ?? "byte");
+    this.byteTrails = this.format.byte;
 
     this.drawProgram = createProgram(gl, drawVert, drawFrag);
-    this.screenProgram = createProgram(gl, quadVert, screenFrag);
+    this.screenProgram = createProgram(gl, quadVert, screenFrag(this.format.byte));
     this.presentProgram = createProgram(gl, quadVert, presentFrag);
     this.updateProgram = createProgram(gl, updateVert, updateFrag);
 
@@ -426,10 +508,9 @@ export class WindGL {
 
   resize() {
     const gl = this.gl;
-    const emptyPixels = new Uint8Array(gl.canvas.width * gl.canvas.height * 4);
     // screen textures to hold the drawn screen for the previous and the current frame
-    this.backgroundTexture = createTexture(gl, gl.NEAREST, emptyPixels, gl.canvas.width, gl.canvas.height);
-    this.screenTexture = createTexture(gl, gl.NEAREST, emptyPixels, gl.canvas.width, gl.canvas.height);
+    this.backgroundTexture = createTrailTexture(gl, this.format, gl.canvas.width, gl.canvas.height);
+    this.screenTexture = createTrailTexture(gl, this.format, gl.canvas.width, gl.canvas.height);
   }
 
   set numParticles(numParticles: number) {
@@ -446,6 +527,7 @@ export class WindGL {
     // textures to hold the particle state for the current and the next frame
     this.particleStateTexture0 = createTexture(gl, gl.NEAREST, particleState, particleRes, particleRes);
     this.particleStateTexture1 = createTexture(gl, gl.NEAREST, particleState, particleRes, particleRes);
+    if (this.interpolate) this.particleStatePrev = createTexture(gl, gl.NEAREST, particleState, particleRes, particleRes);
 
     const particleIndices = new Float32Array(this._numParticles);
     for (let i = 0; i < this._numParticles; i++) particleIndices[i] = i;
@@ -456,19 +538,18 @@ export class WindGL {
   }
 
   /**
-   * Clio: the canvas has grown from (oldWidth, oldHeight) to its current size, keeping its
-   * top-left corner. The trails are copied into the top-left of new, larger textures and the
-   * particle positions are rescaled, so nothing on screen moves. Presents at once, so the
-   * resized canvas never shows an empty frame.
+   * The canvas has grown from (oldWidth, oldHeight) to its current size, keeping its top-left
+   * corner. The trails are copied into the top-left of new, larger textures and the particle
+   * positions are rescaled, so nothing on screen moves. Presents at once, so the resized canvas
+   * never shows an empty frame.
    */
   grow(oldWidth: number, oldHeight: number) {
     const gl = this.gl;
     const W = gl.canvas.width, H = gl.canvas.height;
     const old = this.backgroundTexture; // the latest frame (textures swap after each draw)
     const spare = this.screenTexture;
-    const empty = new Uint8Array(W * H * 4);
-    this.backgroundTexture = createTexture(gl, gl.NEAREST, empty, W, H);
-    this.screenTexture = createTexture(gl, gl.NEAREST, empty, W, H);
+    this.backgroundTexture = createTrailTexture(gl, this.format, W, H);
+    this.screenTexture = createTrailTexture(gl, this.format, W, H);
     // Scene y runs down from the top, which is the top rows of the texture (high row indices).
     bindFramebuffer(gl, this.framebuffer, this.backgroundTexture);
     gl.viewport(0, H - oldHeight, oldWidth, oldHeight);
@@ -479,25 +560,33 @@ export class WindGL {
     gl.deleteTexture(spare);
 
     if (this._numParticles > 0) {
-      this.rescaleProgram ??= createProgram(gl, updateVert, rescaleFrag);
-      const program = this.rescaleProgram;
-      bindFramebuffer(gl, this.framebuffer, this.particleStateTexture1);
-      gl.viewport(0, 0, this.particleStateResolution, this.particleStateResolution);
-      gl.useProgram(program.program);
-      bindAttribute(gl, this.quadBuffer, program.a_pos as number, 2);
-      bindTexture(gl, this.particleStateTexture0, 1);
-      gl.uniform1i(program.u_particles as WebGLUniformLocation, 1);
-      gl.uniform2f(program.u_ratio as WebGLUniformLocation, oldWidth / W, oldHeight / H);
-      gl.drawArrays(gl.TRIANGLES, 0, 6);
-      bindFramebuffer(gl, null);
-      const temp = this.particleStateTexture0;
-      this.particleStateTexture0 = this.particleStateTexture1;
-      this.particleStateTexture1 = temp;
+      const ratio: [number, number] = [oldWidth / W, oldHeight / H];
+      this.rescaleState(this.particleStateTexture0, this.particleStateTexture1, ratio);
+      [this.particleStateTexture0, this.particleStateTexture1] = [this.particleStateTexture1, this.particleStateTexture0];
+      if (this.particleStatePrev) {
+        this.rescaleState(this.particleStatePrev, this.particleStateTexture1, ratio);
+        [this.particleStatePrev, this.particleStateTexture1] = [this.particleStateTexture1, this.particleStatePrev];
+      }
     }
     this.presentLatest();
   }
 
-  /** Clio: present the latest trails again without advancing (after a canvas resize or a colour change). */
+  private rescaleState(from: WebGLTexture, to: WebGLTexture, ratio: [number, number]) {
+    const gl = this.gl;
+    this.rescaleProgram ??= createProgram(gl, updateVert, rescaleFrag);
+    const program = this.rescaleProgram;
+    bindFramebuffer(gl, this.framebuffer, to);
+    gl.viewport(0, 0, this.particleStateResolution, this.particleStateResolution);
+    gl.useProgram(program.program);
+    bindAttribute(gl, this.quadBuffer, program.a_pos as number, 2);
+    bindTexture(gl, from, 1);
+    gl.uniform1i(program.u_particles as WebGLUniformLocation, 1);
+    gl.uniform2f(program.u_ratio as WebGLUniformLocation, ...ratio);
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+    bindFramebuffer(gl, null);
+  }
+
+  /** Present the latest trails again without advancing (after a canvas resize or a colour change). */
   presentLatest() {
     const gl = this.gl;
     bindFramebuffer(gl, null);
@@ -506,10 +595,10 @@ export class WindGL {
     this.present(this.backgroundTexture);
   }
 
-  /** Clio: release the GPU objects (the context may be reused by nobody, but be tidy). */
+  /** Release the GPU objects. */
   dispose() {
     const gl = this.gl;
-    for (const t of [this.backgroundTexture, this.screenTexture, this.particleStateTexture0, this.particleStateTexture1, this.windTexture]) if (t) gl.deleteTexture(t);
+    for (const t of [this.backgroundTexture, this.screenTexture, this.particleStateTexture0, this.particleStateTexture1, this.particleStatePrev, this.windTexture]) if (t) gl.deleteTexture(t);
     gl.deleteFramebuffer(this.framebuffer);
   }
 
@@ -534,6 +623,7 @@ export class WindGL {
     gl.bindTexture(gl.TEXTURE_2D, null);
   }
 
+  /** Lab mode: one fade, `substeps` × (stamp, advance), present. */
   draw() {
     const gl = this.gl;
     if (!this.windTexture || !this.windData) return;
@@ -543,8 +633,64 @@ export class WindGL {
     bindTexture(gl, this.windTexture, 0);
     bindTexture(gl, this.particleStateTexture0, 1);
 
-    this.drawScreen();
+    // draw the screen into a temporary framebuffer to retain it as the background on the next frame
+    bindFramebuffer(gl, this.framebuffer, this.screenTexture);
+    gl.viewport(0, 0, gl.canvas.width, gl.canvas.height);
+    this.drawTexture(this.backgroundTexture, this.fadeOpacity);
+    const stepDt = this.frameDt / this.substeps;
+    for (let k = 0; k < this.substeps; k++) {
+      if (k > 0) {
+        bindFramebuffer(gl, this.framebuffer, this.screenTexture);
+        gl.viewport(0, 0, gl.canvas.width, gl.canvas.height);
+      }
+      const t = this.time - this.frameDt + (k + 1) * stepDt;
+      this.drawParticles(0, 1, t - stepDt, t);
+      // All but the last update happen here; the last one runs after presenting, as upstream.
+      if (k < this.substeps - 1) {
+        this.updateParticles();
+        bindTexture(gl, this.particleStateTexture0, 1);
+      }
+    }
+    this.finishFrame();
     this.updateParticles();
+  }
+
+  /** Interpolated mode: advance the particles by one simulation step. */
+  simulate() {
+    const gl = this.gl;
+    if (!this.windTexture || !this.windData || !this.particleStatePrev) return;
+    bindTexture(gl, this.windTexture, 0);
+    bindTexture(gl, this.particleStateTexture0, 1);
+    // Reads the current state (unit 1) into the scratch texture; afterwards texture 0 is the new
+    // state and texture 1 the old current, which becomes the previous state (the old previous
+    // state is the next scratch target).
+    this.updateParticles();
+    [this.particleStatePrev, this.particleStateTexture1] = [this.particleStateTexture1, this.particleStatePrev];
+  }
+
+  /**
+   * Interpolated mode: one display frame. Fades the trails by `fade` (1: no fade this frame),
+   * then stamps the particles `stamps` times (0: fade only) at interpolation factors spread over
+   * (alphaFrom, alphaTo] between the previous and current state, at times over (timeFrom, timeTo].
+   */
+  frame(fade: number, stamps: number, alphaFrom: number, alphaTo: number, timeFrom: number, timeTo: number) {
+    const gl = this.gl;
+    if (!this.windTexture || !this.windData || !this.particleStatePrev) return;
+    gl.disable(gl.DEPTH_TEST);
+    gl.disable(gl.STENCIL_TEST);
+    bindTexture(gl, this.windTexture, 0);
+    bindTexture(gl, this.particleStateTexture0, 1);
+    bindTexture(gl, this.particleStatePrev, 3);
+    bindFramebuffer(gl, this.framebuffer, this.screenTexture);
+    gl.viewport(0, 0, gl.canvas.width, gl.canvas.height);
+    this.drawTexture(this.backgroundTexture, fade);
+    const n = Math.max(0, Math.floor(stamps));
+    for (let k = 1; k <= n; k++) {
+      const f = k / n;
+      const tPrev = timeFrom + ((k - 1) / n) * (timeTo - timeFrom);
+      this.drawParticles(1, alphaFrom + f * (alphaTo - alphaFrom), tPrev, timeFrom + f * (timeTo - timeFrom));
+    }
+    this.finishFrame();
   }
 
   /** Empty both screen textures (trails). */
@@ -558,33 +704,12 @@ export class WindGL {
     bindFramebuffer(gl, null);
   }
 
-  private drawScreen() {
+  private finishFrame() {
     const gl = this.gl;
-    // draw the screen into a temporary framebuffer to retain it as the background on the next frame
-    bindFramebuffer(gl, this.framebuffer, this.screenTexture);
-    gl.viewport(0, 0, gl.canvas.width, gl.canvas.height);
-
-    this.drawTexture(this.backgroundTexture, this.fadeOpacity);
-    for (let k = 0; k < this.substeps; k++) {
-      if (k > 0) {
-        bindFramebuffer(gl, this.framebuffer, this.screenTexture);
-        gl.viewport(0, 0, gl.canvas.width, gl.canvas.height);
-      }
-      gl.enable(gl.BLEND);
-      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-      this.drawParticles();
-      gl.disable(gl.BLEND);
-      // All but the last update happen here; the last one runs after presenting, as upstream.
-      if (k < this.substeps - 1) {
-        this.updateParticles();
-        bindTexture(gl, this.particleStateTexture0, 1);
-      }
-    }
-
     bindFramebuffer(gl, null);
     gl.viewport(0, 0, gl.canvas.width, gl.canvas.height);
+    gl.disable(gl.BLEND);
     this.present(this.screenTexture);
-
     // save the current screen as the background for the next frame
     const temp = this.backgroundTexture;
     this.backgroundTexture = this.screenTexture;
@@ -595,6 +720,7 @@ export class WindGL {
     const gl = this.gl;
     const program = this.screenProgram;
     gl.useProgram(program.program);
+    gl.disable(gl.BLEND);
 
     bindAttribute(gl, this.quadBuffer, program.a_pos as number, 2);
     bindTexture(gl, texture, 2);
@@ -615,27 +741,33 @@ export class WindGL {
     gl.drawArrays(gl.TRIANGLES, 0, 6);
   }
 
-  private drawParticles() {
+  private drawParticles(interp: number, alpha: number, timePrev: number, time: number) {
     const gl = this.gl;
     const program = this.drawProgram;
     const wind = this.windData!;
     gl.useProgram(program.program);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
 
     bindAttribute(gl, this.particleIndexBuffer, program.a_index as number, 1);
 
     gl.uniform1i(program.u_wind as WebGLUniformLocation, 0);
     gl.uniform1i(program.u_particles as WebGLUniformLocation, 1);
+    gl.uniform1i(program.u_particles_prev as WebGLUniformLocation, interp ? 3 : 1);
+    gl.uniform1f(program.u_interp as WebGLUniformLocation, interp);
+    gl.uniform1f(program.u_alpha as WebGLUniformLocation, alpha);
+    gl.uniform1f(program.u_jump as WebGLUniformLocation, this.jump);
 
     gl.uniform1f(program.u_particles_res as WebGLUniformLocation, this.particleStateResolution);
     gl.uniform2f(program.u_point_size as WebGLUniformLocation, ...this.pointSize);
     gl.uniform1f(program.u_rim as WebGLUniformLocation, this.antialias ? 1 : 0);
     gl.uniform1f(program.u_aa as WebGLUniformLocation, this.antialias ? 1 : 0);
-    gl.uniform1f(program.u_dot_every as WebGLUniformLocation, this.dotEvery);
-    gl.uniform1f(program.u_tick as WebGLUniformLocation, this.tick);
-    gl.uniform1f(program.u_pulse as WebGLUniformLocation, this.pulse);
+    gl.uniform1f(program.u_time as WebGLUniformLocation, time);
+    gl.uniform1f(program.u_time_prev as WebGLUniformLocation, timePrev);
+    gl.uniform1f(program.u_dot_period as WebGLUniformLocation, this.dotPeriod);
+    gl.uniform1f(program.u_pulse_period as WebGLUniformLocation, this.pulsePeriod);
     gl.uniform1f(program.u_pulse_min as WebGLUniformLocation, this.pulseMin);
-    this.tick = (this.tick + 1) % 1000000;
-    gl.uniform1f(program.u_alpha as WebGLUniformLocation, this.particleAlpha);
+    gl.uniform1f(program.u_alpha_ink as WebGLUniformLocation, this.particleAlpha);
     const cols = [0, 1, 2, 3].map((i) => this.colors[Math.min(i, this.colors.length - 1)]);
     gl.uniform3fv(program["u_colors[0]"] as WebGLUniformLocation, cols.flat());
     const total = this.weights.reduce((a, b) => a + b, 0) || 1;
@@ -649,6 +781,7 @@ export class WindGL {
     gl.uniform2f(program.u_wind_offset as WebGLUniformLocation, ...wind.offset);
 
     gl.drawArrays(gl.POINTS, 0, this._numParticles);
+    gl.disable(gl.BLEND);
   }
 
   private updateParticles() {

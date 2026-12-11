@@ -42,8 +42,14 @@ export interface SchedulerEnv {
 }
 
 export interface SchedulerOptions {
-  /** Field updates per second, clamped to [1, MAX_UPDATE_HZ]. */
+  /** Field updates per second, clamped to [1, MAX_UPDATE_HZ]. Ignored when `framePaced` is set. */
   updateHz: number;
+  /**
+   * Frame-paced mode (opt-in): `onFrame` runs on display frames, every frame or every n-th so
+   * the rate is the largest integer divisor of the measured refresh rate not above `maxFps`.
+   * Heavy work is then the caller's to spread over frames by time.
+   */
+  framePaced?: { maxFps: number };
   /** Running time after which drawing settles; `Infinity` disables settling. */
   settleMs: number;
   reducedMotion: ReducedMotionMode;
@@ -78,6 +84,9 @@ export interface SchedulerState {
   staleCallbacks: number;
   preparing: boolean;
   prepareCallbacks: number;
+  /** Frame-paced mode: measured display frame interval (ms) and the divisor in use (0 / 1 otherwise). */
+  refreshMs: number;
+  frameDivisor: number;
 }
 
 export interface Scheduler {
@@ -87,7 +96,7 @@ export interface Scheduler {
   wake(): void;
   /** Synchronously redraw the current state (e.g. after resize); never schedules. */
   renderNow(): void;
-  setOptions(patch: Partial<Pick<SchedulerOptions, "updateHz" | "settleMs" | "reducedMotion" | "pauseOnBlur">>): void;
+  setOptions(patch: Partial<Pick<SchedulerOptions, "updateHz" | "settleMs" | "reducedMotion" | "pauseOnBlur" | "framePaced">>): void;
   getState(): SchedulerState;
   dispose(): void;
 }
@@ -131,6 +140,32 @@ export function createScheduler(initial: SchedulerOptions, env: SchedulerEnv = b
   let prepareCallbacks = 0;
 
   const interval = () => 1000 / Math.min(MAX_UPDATE_HZ, Math.max(1, options.updateHz));
+  // Frame-paced mode: the display frame interval is measured over every rAF for a short warm-up
+  // after each resume (median of the deltas); then the scheduler sleeps on a timer until half a
+  // frame before the n-th display frame, so skipped frames cost no wakeups.
+  const WARMUP_FRAMES = 12;
+  const recentDeltas: number[] = [];
+  let refreshMs = 0;
+  let lastRafAt = 0;
+  let warmup = 0;
+  let skip = 0;
+  const divisor = () => {
+    if (!options.framePaced || refreshMs <= 0) return 1;
+    // Refresh intervals read slightly short or long (timer-driven rAF, rounding): allow 10%.
+    return Math.max(1, Math.ceil(1000 / options.framePaced.maxFps / refreshMs - 0.1));
+  };
+  const noteRaf = (now: number) => {
+    if (lastRafAt > 0) {
+      const d = now - lastRafAt;
+      if (d > 2 && d < 50) {
+        recentDeltas.push(d);
+        if (recentDeltas.length > 31) recentDeltas.shift();
+        const sorted = recentDeltas.slice().sort((a, b) => a - b);
+        refreshMs = sorted[sorted.length >> 1];
+      }
+    }
+    lastRafAt = now;
+  };
   const activeMs = () => accumulatedMs + (running ? env.now() - resumedAt : 0);
   const fieldTime = () => activeMs() / 1000;
 
@@ -150,6 +185,8 @@ export function createScheduler(initial: SchedulerOptions, env: SchedulerEnv = b
       staleCallbacks,
       preparing,
       prepareCallbacks,
+      refreshMs: Math.round(refreshMs * 100) / 100,
+      frameDivisor: options.framePaced ? divisor() : 0,
     };
   }
 
@@ -190,6 +227,16 @@ export function createScheduler(initial: SchedulerOptions, env: SchedulerEnv = b
       staleCallbacks++;
       return;
     }
+    const warming = options.framePaced && warmup < WARMUP_FRAMES;
+    if (warming) {
+      warmup++;
+      noteRaf(env.now());
+      if (++skip < divisor()) {
+        schedule(0);
+        return;
+      }
+      skip = 0;
+    }
     const started = env.now();
     lastFrameAt = started;
     frames++;
@@ -202,6 +249,13 @@ export function createScheduler(initial: SchedulerOptions, env: SchedulerEnv = b
     if (activeMs() - settleBaseMs >= options.settleMs) {
       reasons.add("settled");
       reconcile();
+      return;
+    }
+    if (options.framePaced) {
+      const d = divisor();
+      const warm = warmup >= WARMUP_FRAMES;
+      // Warm: sleep until half a frame before the d-th display frame, then wait for it.
+      schedule(warm && d > 1 ? Math.max(0, (d - 0.5) * refreshMs - (env.now() - started)) : 0);
       return;
     }
     schedule(Math.max(0, interval() - (env.now() - started)));
@@ -235,12 +289,15 @@ export function createScheduler(initial: SchedulerOptions, env: SchedulerEnv = b
     const shouldRun = reasons.size === 0;
     if (shouldRun && !running) {
       running = true;
+      lastRafAt = 0; // a pause is not a frame interval
+      skip = 0;
+      warmup = 0; // measure the refresh rate again (the window may be on another display now)
       resumedAt = env.now();
       stillDrawn = false;
       cancelPending();
       // First frame immediately on resume, then at the capped rate.
       const sinceLast = env.now() - lastFrameAt;
-      schedule(lastFrameAt === 0 ? 0 : Math.max(0, interval() - sinceLast));
+      schedule(lastFrameAt === 0 || options.framePaced ? 0 : Math.max(0, interval() - sinceLast));
     } else if (!shouldRun && running) {
       accumulatedMs += env.now() - resumedAt;
       running = false;

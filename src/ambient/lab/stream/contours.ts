@@ -1,6 +1,7 @@
 /**
- * Motion v1 "living contours" (idle screen; also a mode of the lab's moving-lines engine). One
- * full-screen fragment shader draws the isolines of a slowly evolving scalar field:
+ * Lab only: "living contours", a mode of the moving-lines engine (the idle screen has its own,
+ * frame-paced version in idle/contourField.ts). One full-screen fragment shader draws the
+ * isolines of a slowly evolving scalar field:
  * - domain-warped fBm, after Inigo Quilez, "Domain warping"
  *   (https://iquilezles.org/articles/warp/) and The Book of Shaders, "Fractal Brownian Motion";
  * - plus a few drifting vortex centres, each a Gaussian bump (concentric loops) with a twist
@@ -28,7 +29,7 @@
  * copyright notice and this permission notice shall be included in all copies or substantial
  * portions of the Software. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND.
  */
-import type { Rng } from "../core/rng";
+import type { Rng } from "../../core/rng";
 
 export interface ContourParams {
   /** Contour levels per unit of field value (higher: denser lines). */
