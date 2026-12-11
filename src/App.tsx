@@ -14,6 +14,9 @@ import { listen } from "@tauri-apps/api/event";
 import { closeWithin, createReaderSession } from "./reader/session";
 import type { ReaderSession } from "./reader/session";
 import { initGlobalSettings } from "./settings/globalSettings";
+import type { TabKeyCommand } from "./reader/interactions";
+import { useWorkspaceTabs } from "./workspace/useWorkspaceTabs";
+import type { OpenMode } from "./workspace/useWorkspaceTabs";
 
 type EpubSource = Extract<ReaderFileSource, { kind: "epub" }>;
 /**
@@ -39,7 +42,6 @@ function App() {
     void initGlobalSettings().then(() => { if (live) setSettingsReady(true); });
     return () => { live = false; };
   }, [settingsReady]);
-  const [pendingPdfSource, setPendingPdfSource] = useState<PdfReaderOpenRequest | null>(null);
   const [documentName, setDocumentName] = useState<string | null>(null);
   const [openError, setOpenError] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -51,13 +53,10 @@ function App() {
   const closedEpubWaitersRef = useRef(new Map<string, () => void>());
   const nativeAcquisitionRef = useRef<Promise<number> | null>(null);
   const activeEpubRef = useRef(activeEpub);
-  const pdfPositionFlushRef = useRef<(() => Promise<void>) | null>(null);
-  const registerPdfPositionFlush = useCallback((flush: () => Promise<void>) => {
-    pdfPositionFlushRef.current = flush;
-    return () => {
-      if (pdfPositionFlushRef.current === flush) pdfPositionFlushRef.current = null;
-    };
-  }, []);
+  // Where the next picked document goes: Ctrl+O replaces the active tab, Ctrl+T opens a new one.
+  const openModeRef = useRef<OpenMode>("replace");
+  const discardCandidatesRef = useRef<() => void>(() => {});
+  const workspaceRef = useRef<{ flushAll: () => Promise<void>; closeAll: () => void } | null>(null);
   useDocumentTitle(documentName);
   const toggleNightMode = useCallback(() => setNightMode((current) => !current), []);
   const cancelPendingPdf = useCallback(() => {
@@ -96,16 +95,17 @@ function App() {
    * R1: closing the committed document is its own event. It leaves any pending
    * open (and the native acquisition generation) alone.
    */
+  const activeTabNameRef = useRef<string | null>(null);
   const closeCommittedDocument = useCallback(() => {
     setOpenError("");
-    setDocumentName(null);
+    setDocumentName(activeTabNameRef.current);
   }, []);
   const beginOpenRequest = useCallback(() => {
     const generation = ++openGenerationRef.current;
     setOpenGeneration(generation);
     cancelPendingPdf();
     cancelPendingEpub();
-    setPendingPdfSource(null);
+    discardCandidatesRef.current();
     setOpenError("");
     if (isTauriRuntime()) {
       const acquisition = invoke<number>("begin_epub_acquisition");
@@ -150,12 +150,14 @@ function App() {
       }
       candidate = epub;
       if (generation !== openGenerationRef.current) { retire(epub); return; }
-      await pdfPositionFlushRef.current?.();
+      // A native EPUB has its own window and leaves the PDF tabs alone. One
+      // shown in this window (browser path) replaces them, after their saves.
+      if (epub.session) await workspaceRef.current?.flushAll();
       if (generation !== openGenerationRef.current) { retire(epub); return; }
       if (epub.nativeId) await invoke("commit_epub_session", { sessionId: epub.nativeId });
       if (generation !== openGenerationRef.current) { retire(epub); return; }
-      setPendingPdfSource(null);
       lifecycle.transition("commit");
+      if (epub.session) workspaceRef.current?.closeAll();
       const previous = activeEpubRef.current;
       activeEpubRef.current = epub;
       setActiveEpub(epub);
@@ -174,15 +176,30 @@ function App() {
       // PdfReader has synchronously claimed the task; App no longer owns it.
       pendingPdfOwnershipRef.current = null;
     }
-    setPendingPdfSource((current) => current === request ? null : current);
   }, []);
   const handlePdfDocumentChange = useCallback((name: string | null) => {
-    if (name === null) closeCommittedDocument();
-    else setDocumentName(name);
-  }, [closeCommittedDocument]);
+    if (name === null) setOpenError("");
+  }, []);
+  const workspace = useWorkspaceTabs({
+    acquire: () => beginOpenRequest(),
+    isCurrentGeneration: generation => generation === openGenerationRef.current,
+    nativeGeneration: async () => isTauriRuntime() ? (await nativeAcquisitionRef.current) ?? undefined : undefined,
+    readPdf: async path => new Uint8Array(await invoke<ArrayBuffer>("read_pdf_file", { path })),
+    onError: setOpenError,
+    onDocumentChange: handlePdfDocumentChange,
+    onConsumed: clearPendingPdfSource,
+  });
+  discardCandidatesRef.current = workspace.discardCandidates;
+  workspaceRef.current = workspace;
+  activeTabNameRef.current = workspace.activeName;
+  useEffect(() => {
+    // The title follows the active tab; an EPUB keeps it until a tab is shown.
+    if (workspace.activeName !== null || !activeEpubRef.current) setDocumentName(workspace.activeName);
+  }, [workspace.activeName]);
   const openReaderSource = useCallback(async (
     source: ReaderFileSource,
     generation = beginOpenRequest(),
+    mode: OpenMode = "replace",
   ) => {
     if (generation !== openGenerationRef.current) return;
     if (!source.name.trim()) {
@@ -192,12 +209,20 @@ function App() {
       await openEpub(source, generation);
       return;
     }
+    // One tab per path: a document already open is shown, not opened again.
+    if (workspace.showPath(source.path)) return;
     const nativeGeneration = isTauriRuntime() ? (await nativeAcquisitionRef.current) ?? undefined : undefined;
     if (generation !== openGenerationRef.current) return;
-    if (!activeEpubRef.current) {
-      setPendingPdfSource({ source, prepared: null, generation, nativeGeneration });
+    const epubInWindow = Boolean(activeEpubRef.current?.session);
+    if (!epubInWindow && (mode === "replace" || !workspace.hasTabs())) {
+      // The reader replaces in place and keeps its document if the new one fails.
+      workspace.open({ source, prepared: null, generation, nativeGeneration }, "replace");
       return;
     }
+    // A new tab opens only once its document has parsed, so a broken file
+    // never creates a tab; likewise an EPUB shown in this window stays until
+    // the PDF that replaces it has parsed.
+    workspace.keepPathless(source);
     let ownership: PendingPdfOwnership | null = null;
     try {
       const prepared = await preparePdfDocument(
@@ -217,22 +242,25 @@ function App() {
       const pending = pendingPdfOwnershipRef.current;
       if (pending?.generation !== generation || pending.task !== prepared.task) return;
       pending.request = request;
-      setPendingPdfSource(request);
-      retireEpub(activeEpubRef.current);
-      activeEpubRef.current = null;
-      setActiveEpub(null);
+      if (epubInWindow) {
+        workspace.open(request, "replace");
+        retireEpub(activeEpubRef.current);
+        activeEpubRef.current = null;
+        setActiveEpub(null);
+      } else workspace.open(request, "new");
     } catch (cause) {
       if (generation !== openGenerationRef.current) return;
       if (pendingPdfOwnershipRef.current === ownership) cancelPendingPdf();
       throw cause;
     }
-  }, [beginOpenRequest, cancelPendingPdf, openEpub, retireEpub]);
+  }, [beginOpenRequest, cancelPendingPdf, openEpub, retireEpub, workspace.showPath, workspace.hasTabs, workspace.open, workspace.keepPathless]);
   const restoreFocus = useCallback((generation: number) => {
     requestAnimationFrame(() => {
       if (generation === openGenerationRef.current) previousFocusRef.current?.();
     });
   }, []);
-  const openDocument = useCallback((restoreReaderFocus?: () => void) => {
+  const openDocument = useCallback((restoreReaderFocus?: () => void, mode: OpenMode = "replace") => {
+    openModeRef.current = mode;
     const active = document.activeElement;
     const previous = active instanceof HTMLElement ? active : null;
     previousFocusRef.current = restoreReaderFocus ?? (previous ? () => previous.focus() : null);
@@ -244,7 +272,7 @@ function App() {
     void (async () => {
       try {
         const source = await pickNativeReaderFile();
-        if (source && generation === openGenerationRef.current) await openReaderSource(source, generation);
+        if (source && generation === openGenerationRef.current) await openReaderSource(source, generation, mode);
       } catch (cause) {
         if (generation === openGenerationRef.current) {
           setOpenError(cause instanceof Error ? cause.message : String(cause));
@@ -257,9 +285,10 @@ function App() {
             if (activeEpubRef.current?.nativeId === id && generation === openGenerationRef.current) setOpenError(String(cause));
           }
         } else restoreFocus(generation);
+        if (generation === openGenerationRef.current) workspace.retryActive();
       }
     })();
-  }, [beginOpenRequest, openReaderSource, restoreFocus]);
+  }, [beginOpenRequest, openReaderSource, restoreFocus, workspace.retryActive]);
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
@@ -274,10 +303,21 @@ function App() {
         setActiveEpub(null);
         closeCommittedDocument();
       }),
-      listen("epub-request-open", () => openDocument()),
+      // From an EPUB window a PDF opens in a new tab, never over the active one.
+      listen("epub-request-open", () => openDocument(undefined, "new")),
     ];
     return () => { void Promise.all(subscriptions).then(unlisten => unlisten.forEach(stop => stop())); };
   }, [openDocument, closeCommittedDocument]);
+
+  const handleTabKey = useCallback((command: TabKeyCommand) => {
+    switch (command.kind) {
+      case "new_tab": openDocument(undefined, "new"); return;
+      case "reopen_closed_tab": workspace.reopenClosed(); return;
+      case "walk": workspace.walk(command.direction); return;
+      case "number": workspace.activateNumber(command.digit); return;
+    }
+  }, [openDocument, workspace.reopenClosed, workspace.walk, workspace.activateNumber]);
+  const epubInWindow = Boolean(activeEpub?.session);
 
   return (
     <main className="clio-app" data-night-mode={nightMode ? "true" : "false"}>
@@ -289,9 +329,12 @@ function App() {
         onChange={(event) => {
           const file = event.currentTarget.files?.[0];
           event.currentTarget.value = "";
+          const mode = openModeRef.current;
+          openModeRef.current = "replace";
           const generation = beginOpenRequest();
           if (!file) {
             restoreFocus(generation);
+            workspace.retryActive();
             return;
           }
           const extension = file.name.split(".").pop()?.toLowerCase();
@@ -306,7 +349,7 @@ function App() {
               name: file.name,
               path: null,
               bytes: new Uint8Array(buffer),
-            }, generation))
+            }, generation, mode))
             .catch((cause: unknown) => {
               if (generation === openGenerationRef.current) {
                 setOpenError(cause instanceof Error ? cause.message : String(cause));
@@ -319,25 +362,38 @@ function App() {
         <span>{openError}</span>
         <button className="text-button" onClick={() => setOpenError("")}>Dismiss</button>
       </div>}
-      {activeEpub?.session
-        ? <FoliateReader key={activeEpub.generation} prepared={activeEpub.session} canonicalPath={activeEpub.path} onClose={() => {
+      {activeEpub?.session && <FoliateReader key={activeEpub.generation} prepared={activeEpub.session} canonicalPath={activeEpub.path} onClose={() => {
             activeEpubRef.current?.lifecycle.transition("dispose");
             activeEpubRef.current?.session?.dispose();
             activeEpubRef.current = null;
             setActiveEpub(null);
             closeCommittedDocument();
-          }} onOpenDocument={openDocument} nightMode={nightMode} onToggleNightMode={toggleNightMode} />
-        : settingsReady && <PdfReader
-            key={activeEpub?.nativeId ?? "pdf"}
+          }} onOpenDocument={openDocument} nightMode={nightMode} onToggleNightMode={toggleNightMode} />}
+      {/* One reader per awake PDF tab; only the shown one is visible and takes input. */}
+      {settingsReady && !epubInWindow && workspace.slots.map((slot) => {
+        const shown = slot.key === workspace.shownKey;
+        const slotCallbacks = workspace.callbacks(slot.key);
+        const registerPdfPositionFlush = slotCallbacks.registerFlush;
+        return (
+          <div key={slot.key} className="workspace-slot" data-shown={shown ? "true" : "false"} inert={!shown} aria-hidden={shown ? undefined : true}>
+          <PdfReader
+            active={shown}
             nightMode={nightMode}
             onToggleNightMode={toggleNightMode}
             onOpenDocument={openDocument}
-            initialSource={pendingPdfSource}
-            onInitialSourceConsumed={clearPendingPdfSource}
-            onDocumentChange={handlePdfDocumentChange}
+            initialSource={slot.request}
+            onInitialSourceConsumed={slotCallbacks.consumed}
+            onDocumentChange={slotCallbacks.documentChange}
             openGeneration={openGeneration}
+            onSnapshot={slotCallbacks.snapshot}
+            onBusyChange={slotCallbacks.busyChange}
+            onTabKey={handleTabKey}
+            onTabWalkEnd={workspace.finishWalk}
             onRegisterPositionFlush={registerPdfPositionFlush}
-          />}
+          />
+          </div>
+        );
+      })}
     </main>
   );
 }
