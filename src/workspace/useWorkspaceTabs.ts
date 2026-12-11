@@ -15,7 +15,8 @@
  * Tab state changes only when a reader commits or closes, never when an open
  * is requested: an invalid replacement keeps the current document and tab.
  */
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { resolveTabKey } from "../reader/interactions";
 import type { PdfReaderOpenRequest } from "../pdf/engine";
 import type { ReaderSnapshot } from "../reader/snapshot";
 import {
@@ -67,6 +68,10 @@ export type WorkspaceTabsOptions = {
   onDocumentChange: (name: string | null) => void;
   /** A reader took ownership of its request's prepared task. */
   onConsumed: (request: PdfReaderOpenRequest) => void;
+  /** Ctrl+T: pick a document for a new tab. */
+  onNewTab: () => void;
+  /** False while something else owns the window's keys (an EPUB shown in it). */
+  tabKeysEnabled: () => boolean;
 };
 
 const idleSlot = (key: number): ReaderSlot =>
@@ -317,6 +322,43 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
   }, []);
 
   const retryActive = useCallback(() => ensureActiveReader(), []);
+
+  /**
+   * The tab keys have exactly one listener, here. Per-reader listeners would
+   * each see the same keydown, and with native input the browser re-renders
+   * between them: the reader that just became active would switch again.
+   *
+   * A Ctrl+Tab walk ends on Ctrl's keyup, on any key pressed without Ctrl, on
+   * a fresh Ctrl press (so a missed keyup cannot leave a walk open), and when
+   * the window loses focus. WebKitGTK reports Ctrl's own keyup with ctrlKey
+   * still set, so the key name is checked too.
+   */
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return;
+      if (!event.ctrlKey || (event.key === "Control" && !event.repeat)) finishWalk();
+      if (!optionsRef.current.tabKeysEnabled()) return;
+      const command = resolveTabKey(event);
+      if (!command) return;
+      event.preventDefault();
+      if (event.repeat) return;
+      switch (command.kind) {
+        case "new_tab": optionsRef.current.onNewTab(); return;
+        case "reopen_closed_tab": reopenClosed(); return;
+        case "walk": walk(command.direction); return;
+        case "number": activateNumber(command.digit); return;
+      }
+    };
+    const onKeyUp = (event: KeyboardEvent) => { if (event.key === "Control" || !event.ctrlKey) finishWalk(); };
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("keyup", onKeyUp, true);
+    window.addEventListener("blur", finishWalk);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("keyup", onKeyUp, true);
+      window.removeEventListener("blur", finishWalk);
+    };
+  }, [finishWalk, reopenClosed, walk, activateNumber]);
   /** Saves every reader's position now (another document is about to take the window). */
   const flushAll = useCallback(async () => {
     await Promise.all([...flushes.current.values()].map(flush => flush()));

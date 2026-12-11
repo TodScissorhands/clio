@@ -51,7 +51,7 @@ import {
   READER_COMMANDS,
   useReaderKeyboard,
 } from "./interactions";
-import type { PdfPanDirection, PdfZoomOverflow, ReaderCommandId, ReaderOverlay, TabKeyCommand } from "./interactions";
+import type { PdfPanDirection, PdfZoomOverflow, ReaderCommandId, ReaderOverlay } from "./interactions";
 import type { ReaderCommand } from "./interactions";
 import { ReaderCommandPalette } from "./ReaderCommandPalette";
 import { getPdfCommandStates } from "./commandState";
@@ -97,8 +97,6 @@ export function PdfReader({
   onRegisterPositionFlush,
   onSnapshot,
   active = true,
-  onTabKey,
-  onTabWalkEnd,
   onBusyChange,
 }: {
   nightMode: boolean;
@@ -121,8 +119,6 @@ export function PdfReader({
    * snapshot when it stops being active.
    */
   active?: boolean;
-  onTabKey?: (command: TabKeyCommand) => void;
-  onTabWalkEnd?: () => void;
   /** True while a highlight is being drafted or saved, or a search runs: the tab must not sleep. */
   onBusyChange?: (busy: boolean) => void;
 }) {
@@ -1494,6 +1490,7 @@ export function PdfReader({
     {
       readerKind: "pdf",
       active,
+      shellTabKeys: true,
       documentIdentity: document,
       overlay,
       commands: visibleCommands,
@@ -1509,8 +1506,6 @@ export function PdfReader({
         if (paletteMode === "marks" && bookmarkChooserKey(event, { mode: index.mode, query: commandQuery, commands: visibleCommands, index: commandIndex, selected: bookmarks.selected, setSelected: bookmarks.setSelected, setIndex: setCommandIndex, action: bookmarks.action, execute: executePaletteCommand })) return;
         index.key(event, visibleCommands, commandIndex, commandQuery, setCommandQuery, setCommandIndex, executePaletteCommand, backIndex);
       },
-      tabKey: onTabKey,
-      tabWalkEnd: onTabWalkEnd,
       closeOverlay,
       moveMatch: search.moveMatch,
       runSearch: search.runSearch,

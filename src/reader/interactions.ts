@@ -153,6 +153,11 @@ type ReaderKeyboardState = {
    * the active tab's reader routes input. Defaults to true.
    */
   active?: boolean;
+  /**
+   * The shell owns the tab keys (Ctrl+T, Ctrl+Tab, Ctrl/Alt+digits ...) with
+   * one listener of its own; this reader leaves them alone.
+   */
+  shellTabKeys?: boolean;
   documentIdentity?: unknown;
   overlay: ReaderOverlay;
   commands: ReaderCommand[];
@@ -166,10 +171,6 @@ type ReaderKeyboardState = {
 };
 
 type ReaderKeyboardActions = {
-  /** Workspace tab keys; a reader without tabs (EPUB) leaves them unhandled. */
-  tabKey?: (command: TabKeyCommand) => void;
-  /** Ctrl released or the window lost focus: a Ctrl+Tab walk ends. */
-  tabWalkEnd?: () => void;
   paletteKey?: (event: KeyboardEvent) => void;
   closeOverlay: () => void;
   moveMatch: (direction: number) => void;
@@ -308,6 +309,9 @@ export function resolveTabKey(
   return digit ? { kind: "number", digit: Number(digit) } : null;
 }
 
+/** Key events already routed by one reader; see onKeyDown. */
+const routedKeyEvents = new WeakSet<Event>();
+
 type RepeatNavigationAction =
   | { kind: "command"; command: ReaderCommandId }
   | { kind: "pdf-key"; key: string; shiftKey: boolean }
@@ -428,14 +432,12 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
       if (event.isComposing || event.keyCode === 229) return;
       const current = latestRef.current;
       if (current.state.active === false) return;
-      const tabCommand = current.actions.tabKey ? resolveTabKey(event) : null;
-      if (tabCommand) {
-        // Tab keys work over the Index and text fields; switching closes them.
-        event.preventDefault();
-        cancelNavigation();
-        if (!event.repeat) current.actions.tabKey!(tabCommand);
-        return;
-      }
+      if (current.state.shellTabKeys && resolveTabKey(event)) return;
+      // Each reader listens on the window. With native input the browser runs
+      // React between listeners, so a key that changes the active reader (a
+      // close, an open) would reach the newly active one too: route it once.
+      if (routedKeyEvents.has(event)) return;
+      routedKeyEvents.add(event);
       const { readerKind, overlay, commands, searchReady, matchCount, jumpInput, pageCount, commandIndex } = current.state;
       const { closeOverlay, moveMatch, runSearch, goToPage, executePaletteCommand, runCommand, scrollContinuous, setCommandQuery, setCommandIndex, setOverlay } = current.actions;
       const typing = isInteractiveTarget(event.target);
@@ -674,7 +676,6 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
     }
 
     function onKeyUp(event: KeyboardEvent) {
-      if (event.key === "Control" && latestRef.current.state.active !== false) latestRef.current.actions.tabWalkEnd?.();
       const code = event.code || event.key;
       heldNavigationKeysRef.current.delete(code);
       if (pendingNavigationRef.current?.code === code) cancelPendingFrame();
@@ -696,10 +697,7 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
     document.addEventListener("focusout", onFocusOut);
     document.addEventListener("visibilitychange", onVisibilityChange);
     window.addEventListener("blur", cancelNavigation);
-    const endTabWalk = () => { if (latestRef.current.state.active !== false) latestRef.current.actions.tabWalkEnd?.(); };
-    window.addEventListener("blur", endTabWalk);
     return () => {
-      window.removeEventListener("blur", endTabWalk);
       unregisterDocument();
       document.removeEventListener("focusin", onFocusIn);
       document.removeEventListener("visibilitychange", onVisibilityChange);

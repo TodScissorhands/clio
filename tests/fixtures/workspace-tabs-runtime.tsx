@@ -190,6 +190,37 @@ async function run() {
   await press({ key: "T", code: "KeyT", ctrlKey: true, shiftKey: true });
   await until(() => title() !== "Clio" && shownSlot()?.querySelector(".textLayer"), () => `idle Ctrl+Shift+T did not reopen: ${describe()}`);
   evidence.reopenedFromIdle = title();
+
+  // Two tabs: tap Ctrl+Tab, release, tap again flips back each time, starting
+  // from the second tab and then from the first-opened one. Real keys matter
+  // here: the browser re-renders between window listeners, so a per-reader
+  // listener would let the newly active reader switch straight back.
+  while (title() !== "Clio") {
+    const before = title();
+    await press({ key: "w", code: "KeyW", ctrlKey: true });
+    await until(() => title() !== before, () => `Ctrl+W did not close ${before}: ${describe()}`);
+  }
+  await openTab("/t/X.pdf", "replace");
+  await openTab("/t/Y.pdf", "new");
+  const flips: string[] = [];
+  for (const expected of ["X.pdf", "Y.pdf", "X.pdf", "Y.pdf"]) {
+    await nativeKeys("ctrl+Tab"); await shown(expected);
+    flips.push(`${expected}:${document.activeElement?.closest(".workspace-slot") === shownSlot() ? "focused" : "unfocused"}`);
+  }
+  check(flips.every(flip => flip.endsWith(":focused")), `focus did not follow the shown tab: ${flips.join(" ")}`);
+  evidence.nativeTapReleaseTap = flips.join(" ");
+
+  // A missed Ctrl keyup cannot leave a walk open: a fresh Ctrl press starts a
+  // new one (recent: Z Y X, so Ctrl+Tab goes to Y, then back to Z, not to X).
+  await openTab("/t/Z.pdf", "new");
+  await ctrlTab(); await shown("Y.pdf");
+  (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", { key: "Control", code: "ControlLeft", ctrlKey: true, bubbles: true, cancelable: true }));
+  await ctrlTab(); await releaseCtrl(); await shown("Z.pdf");
+  // Any key pressed without Ctrl also ends it.
+  await ctrlTab(); await shown("Y.pdf");
+  await press({ key: "j", code: "KeyJ" });
+  await ctrlTab(); await releaseCtrl(); await shown("Z.pdf");
+  evidence.walkEndsWithoutKeyup = "fresh Ctrl press; key without Ctrl";
 }
 createRoot(document.getElementById("root")!).render(<StrictMode><App /></StrictMode>);
 void until(() => window.__tabsApp, () => "App not mounted").then(run)

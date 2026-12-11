@@ -14,7 +14,6 @@ import { listen } from "@tauri-apps/api/event";
 import { closeWithin, createReaderSession } from "./reader/session";
 import type { ReaderSession } from "./reader/session";
 import { initGlobalSettings } from "./settings/globalSettings";
-import type { TabKeyCommand } from "./reader/interactions";
 import { useWorkspaceTabs } from "./workspace/useWorkspaceTabs";
 import type { OpenMode } from "./workspace/useWorkspaceTabs";
 
@@ -56,6 +55,7 @@ function App() {
   // Where the next picked document goes: Ctrl+O replaces the active tab, Ctrl+T opens a new one.
   const openModeRef = useRef<OpenMode>("replace");
   const discardCandidatesRef = useRef<() => void>(() => {});
+  const openDocumentRef = useRef<(restoreReaderFocus?: () => void, mode?: OpenMode) => void>(() => {});
   const workspaceRef = useRef<{ flushAll: () => Promise<void>; closeAll: () => void } | null>(null);
   useDocumentTitle(documentName);
   const toggleNightMode = useCallback(() => setNightMode((current) => !current), []);
@@ -188,6 +188,8 @@ function App() {
     onError: setOpenError,
     onDocumentChange: handlePdfDocumentChange,
     onConsumed: clearPendingPdfSource,
+    onNewTab: () => openDocumentRef.current(undefined, "new"),
+    tabKeysEnabled: () => !activeEpubRef.current?.session,
   });
   discardCandidatesRef.current = workspace.discardCandidates;
   workspaceRef.current = workspace;
@@ -289,6 +291,7 @@ function App() {
       }
     })();
   }, [beginOpenRequest, openReaderSource, restoreFocus, workspace.retryActive]);
+  openDocumentRef.current = openDocument;
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
@@ -309,14 +312,6 @@ function App() {
     return () => { void Promise.all(subscriptions).then(unlisten => unlisten.forEach(stop => stop())); };
   }, [openDocument, closeCommittedDocument]);
 
-  const handleTabKey = useCallback((command: TabKeyCommand) => {
-    switch (command.kind) {
-      case "new_tab": openDocument(undefined, "new"); return;
-      case "reopen_closed_tab": workspace.reopenClosed(); return;
-      case "walk": workspace.walk(command.direction); return;
-      case "number": workspace.activateNumber(command.digit); return;
-    }
-  }, [openDocument, workspace.reopenClosed, workspace.walk, workspace.activateNumber]);
   const epubInWindow = Boolean(activeEpub?.session);
 
   return (
@@ -387,8 +382,6 @@ function App() {
             openGeneration={openGeneration}
             onSnapshot={slotCallbacks.snapshot}
             onBusyChange={slotCallbacks.busyChange}
-            onTabKey={handleTabKey}
-            onTabWalkEnd={workspace.finishWalk}
             onRegisterPositionFlush={registerPdfPositionFlush}
           />
           </div>
