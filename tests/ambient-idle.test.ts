@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
-import { capToBuffer, CONTOUR_STEP_CSS, contourCanvas, outgrows, sceneExtent, SCENE_STEP_CSS } from "../src/ambient/idle/frame";
+import { capToBuffer, outgrows, sceneExtent, SCENE_STEP_CSS } from "../src/ambient/idle/frame";
 import { IDLE_DEFAULTS, IDLE_LIBRARY, IDLE_STYLES, IDLE_THEMES, parseIdleOptions } from "../src/ambient/idle/options";
 import { hairLook, themeLook } from "../src/ambient/idle/streaks";
 import { stillKey, STILL_VERSION, validStoredStill } from "../src/ambient/idle/stillCache";
@@ -56,7 +56,7 @@ describe("idle screen options", () => {
 describe("window as a frame onto a fixed scene", () => {
   const screen = { width: 1920, height: 1080 };
 
-  test("the scene for stateful styles covers the screen, whatever the window size", () => {
+  test("the scene for every style covers the screen, whatever the window size", () => {
     for (const host of [{ width: 300, height: 200 }, { width: 1000, height: 700 }, { width: 1920, height: 1080 }]) {
       const e = sceneExtent(host, screen);
       expect(e.width).toBeGreaterThanOrEqual(1920);
@@ -74,17 +74,16 @@ describe("window as a frame onto a fixed scene", () => {
     expect(grown.height).toBe(e.height); // never shrinks the other axis
   });
 
-  test("contour canvas grows at once in steps, shrinks only when allowed", () => {
-    const a = contourCanvas({ width: 1000, height: 700 }, null, false);
-    expect(a).toEqual({ width: 1024, height: 768 });
-    // Small changes inside the step: no resize at all.
-    expect(contourCanvas({ width: 1010, height: 760 }, a, false)).toEqual(a);
-    // Growth: next step at once.
-    expect(contourCanvas({ width: 1100, height: 700 }, a, false)).toEqual({ width: 1280, height: 768 });
-    // Shrinking waits for the debounced call.
-    expect(contourCanvas({ width: 500, height: 400 }, a, false)).toEqual(a);
-    expect(contourCanvas({ width: 500, height: 400 }, a, true)).toEqual({ width: 512, height: 512 });
-    expect(a.width % CONTOUR_STEP_CSS).toBe(0);
+  test("contours use the screen-sized scene too: growing or dragging within the screen needs no larger canvas", () => {
+    // Mounted half-width; then full screen, edge and corner drags, and back: one extent for all.
+    const extent = sceneExtent({ width: 960, height: 1080 }, screen);
+    expect(extent).toEqual({ width: 1920, height: 1088 });
+    for (let i = 0; i <= 30; i++) {
+      expect(outgrows({ width: 960 + 32 * i, height: 1080 }, extent)).toBe(false);
+      expect(outgrows({ width: 800 + 37 * i, height: 500 + 19 * i }, extent)).toBe(false);
+    }
+    // At 2× device pixels the buffer is 3840×2176, inside the 8192 limit: nothing is cut.
+    expect(capToBuffer(extent, 2)).toEqual(extent);
   });
 
   test("drawing buffers stay within the device limit", () => {

@@ -2,10 +2,10 @@
  * Motion v1 idle screen layers: one per style. Each layer owns its canvas and renderer, draws
  * only when the stage asks (on display frames, at art time `t`), and handles host resizes
  * without restarting:
- * - contours: a field in scene coordinates; the canvas grows in steps at once (redrawn in the
- *   same task, so no empty frame) and shrinks after a quiet second;
- * - particles and the dense still: state over a fixed, screen-sized scene clipped by the stage;
- *   only a host larger than the scene needs more (see `outgrows`).
+ * - every style draws over a fixed scene the size of the whole screen (or the window, if larger),
+ *   anchored top-left and clipped by the stage, so growing the window only reveals art that is
+ *   already drawn: no canvas growth and no redraw. Only a host larger than the scene needs more
+ *   (see `outgrows`): contours grow at once (redrawn in the same task), the others shortly after.
  * Moving layers are WebGL only; the stage shows the dense still when WebGL is unavailable.
  */
 import { createRichPalette, parseHex } from "../core/palette";
@@ -14,7 +14,7 @@ import { rampSamples, themePalette, type AmbientTheme } from "../core/themes";
 import { createDenseFlowEngine } from "../engines/denseFlow";
 import { createContourField, type ContourColours, type ContourField } from "./contourField";
 import { CELL_CSS, createDriftField } from "./field";
-import { capToBuffer, contourCanvas, outgrows, sameSize, sceneExtent, type Size } from "./frame";
+import { capToBuffer, outgrows, sameSize, sceneExtent, type Size } from "./frame";
 import type { IdleStyle } from "./options";
 import { decodeStill, loadStill, saveStill, stillKey } from "./stillCache";
 import { hairLook, PARTICLE_DENSITY, STREAK_DEFAULTS, themeLook, type StreamLook } from "./streaks";
@@ -37,7 +37,7 @@ export interface LayerContext {
 }
 
 export interface LayerStats {
-  /** Contours: canvas grown / shrunk; particles: scene extended. Restarts stay at zero. */
+  /** Contours: canvas grown past the scene (`shrinks` stays at zero: canvases never shrink); particles: scene extended. Restarts stay at zero. */
   grows: number;
   shrinks: number;
   extends: number;
@@ -109,8 +109,6 @@ function loseContext(gl: WebGLRenderingContext) {
 // ---- Contours -------------------------------------------------------------------------------
 
 export const CONTOUR_DEFAULTS = { density: 50, width: 0.9, drift: 1 };
-/** Shrinking the contour canvas waits until resizing has been quiet this long. */
-const CONTOUR_SHRINK_MS = 1000;
 
 function contourColours(theme: AmbientTheme): ContourColours {
   const ramp = rampSamples(theme, 5);
@@ -126,14 +124,14 @@ function contourColours(theme: AmbientTheme): ContourColours {
 /** Living contours (WebGL only); null when WebGL or the shaders are unavailable. */
 export function createContoursLayer(ctx: LayerContext): Layer | null {
   const ppc = ctx.devicePixelRatio;
-  let css = capToBuffer(contourCanvas(ctx.host, null, false), ppc);
+  // The whole screen-sized scene up front, whatever the window size at mount.
+  const scene = sceneExtent(ctx.host, ctx.screen);
+  let css = capToBuffer(scene, ppc);
   const canvas = sizedCanvas(css, ppc);
   const gl = canvas.getContext("webgl", GL_ATTRIBUTES);
   if (!gl) return null;
   let contours: ContourField;
   try {
-    // Vortex centres spread over a screen-sized scene, whatever the window size at mount.
-    const scene = sceneExtent(ctx.host, ctx.screen);
     contours = createContourField(gl, createRng(deriveSeed(ctx.seed, 75)), CONTOUR_DEFAULTS, ppc, contourColours(ctx.theme), scene.width, scene.height);
   } catch {
     loseContext(gl);
@@ -144,8 +142,6 @@ export function createContoursLayer(ctx: LayerContext): Layer | null {
   let lost = false;
   let disposed = false;
   let drawnAt: number | null = null; // art time of the frame on screen
-  let host = ctx.host;
-  let shrinkTimer: ReturnType<typeof setTimeout> | null = null;
   // Releasing the context on dispose fires this too: only a loss while in use is a failure.
   canvas.addEventListener("webglcontextlost", (e) => { e.preventDefault(); lost = true; if (!disposed) ctx.onLost(); });
 
@@ -154,15 +150,14 @@ export function createContoursLayer(ctx: LayerContext): Layer | null {
     contours.draw(t);
     drawnAt = t;
   };
-  const apply = (next: Size) => {
+  /** Only for a host larger than the scene (a window beyond the screen): grow at once. */
+  const grow = (next: Size) => {
     const started = performance.now();
-    const grew = next.width > css.width || next.height > css.height;
     css = next;
     setCanvasSize(canvas, css, ppc); // clears the buffer: redraw before returning
     contours.resized();
     if (drawnAt !== null) draw(drawnAt);
-    if (grew) ctx.stats.grows++;
-    else ctx.stats.shrinks++;
+    ctx.stats.grows++;
     ctx.stats.resizeMaxMs = Math.max(ctx.stats.resizeMaxMs, performance.now() - started);
   };
 
@@ -174,16 +169,11 @@ export function createContoursLayer(ctx: LayerContext): Layer | null {
     still: (t) => { if (drawnAt === null) draw(t); },
     ready: () => drawnAt !== null,
     finished: () => false,
-    resize(next) {
-      host = next;
-      const grown = capToBuffer(contourCanvas(host, css, false), ppc);
-      if (!sameSize(grown, css)) apply(grown);
-      if (shrinkTimer !== null) clearTimeout(shrinkTimer);
-      shrinkTimer = setTimeout(() => {
-        shrinkTimer = null;
-        const fitted = capToBuffer(contourCanvas(host, css, true), ppc);
-        if (!sameSize(fitted, css)) apply(fitted);
-      }, CONTOUR_SHRINK_MS);
+    resize(host) {
+      // Within the scene a resize only shows more or less of what is drawn; it never shrinks.
+      if (!outgrows(host, css)) return;
+      const grown = capToBuffer(sceneExtent(host, css), ppc);
+      if (!sameSize(grown, css)) grow(grown);
     },
     setTheme(theme) {
       if (lost) return false;
@@ -193,7 +183,6 @@ export function createContoursLayer(ctx: LayerContext): Layer | null {
     },
     dispose() {
       disposed = true;
-      if (shrinkTimer !== null) clearTimeout(shrinkTimer);
       contours.dispose();
       loseContext(gl);
       el.remove();

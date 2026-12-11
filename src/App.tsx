@@ -16,6 +16,7 @@ import type { ReaderSession } from "./reader/session";
 import { initGlobalSettings } from "./settings/globalSettings";
 import { useWorkspaceTabs } from "./workspace/useWorkspaceTabs";
 import type { OpenMode } from "./workspace/useWorkspaceTabs";
+import { IdleScreen } from "./workspace/IdleScreen";
 
 type EpubSource = Extract<ReaderFileSource, { kind: "epub" }>;
 /**
@@ -42,6 +43,16 @@ function App() {
     return () => { live = false; };
   }, [settingsReady]);
   const [documentName, setDocumentName] = useState<string | null>(null);
+  const mainRef = useRef<HTMLElement>(null);
+  // Bumped when the shown document first paints: the idle screen then crossfades to it.
+  const [firstPaint, setFirstPaint] = useState(0);
+  const markFirstPaint = useCallback(() => setFirstPaint(count => count + 1), []);
+  // The reader's colour behind its pages, for the window background while a book is open.
+  const readerColor = useCallback(() => {
+    const main = mainRef.current;
+    const surface = main?.querySelector<HTMLElement>('.workspace-slot[data-shown="true"] .document-viewport') ?? main;
+    return surface ? getComputedStyle(surface).backgroundColor : "transparent";
+  }, []);
   const [openError, setOpenError] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
   const previousFocusRef = useRef<(() => void) | null>(null);
@@ -162,6 +173,8 @@ function App() {
       activeEpubRef.current = epub;
       setActiveEpub(epub);
       setDocumentName(source.name);
+      // Foliate gives no first-paint signal: the idle screen crossfades at once.
+      if (epub.session) markFirstPaint();
       retire(previous);
     } catch (error) {
       if (candidate && activeEpubRef.current !== candidate) retire(candidate);
@@ -169,7 +182,7 @@ function App() {
     } finally {
       if (pendingEpubRef.current === lifecycle) pendingEpubRef.current = null;
     }
-  }, [retireEpub]);
+  }, [retireEpub, markFirstPaint]);
   const clearPendingPdfSource = useCallback((request: PdfReaderOpenRequest) => {
     const pending = pendingPdfOwnershipRef.current;
     if (pending?.request === request && pending.task === request.prepared?.task) {
@@ -315,7 +328,7 @@ function App() {
   const epubInWindow = Boolean(activeEpub?.session);
 
   return (
-    <main className="clio-app" data-night-mode={nightMode ? "true" : "false"}>
+    <main ref={mainRef} className="clio-app" data-night-mode={nightMode ? "true" : "false"}>
       <input
         ref={fileInputRef}
         className="visually-hidden"
@@ -383,10 +396,13 @@ function App() {
             onSnapshot={slotCallbacks.snapshot}
             onBusyChange={slotCallbacks.busyChange}
             onRegisterPositionFlush={registerPdfPositionFlush}
+            onFirstPagePainted={shown ? markFirstPaint : undefined}
           />
           </div>
         );
       })}
+      <IdleScreen bookOpen={epubInWindow || workspace.activeName !== null} ready={settingsReady} paintSignal={firstPaint}
+        readerColor={readerColor} readerKey={`${nightMode}|${workspace.shownKey}|${activeEpub?.generation ?? ""}`} />
     </main>
   );
 }

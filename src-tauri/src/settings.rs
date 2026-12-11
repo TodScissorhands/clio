@@ -16,13 +16,16 @@ use tauri::{AppHandle, Manager, State, WebviewWindow};
 
 const VERSION: u64 = 1;
 const FILE_NAME: &str = "settings.json";
-pub(crate) const SECTIONS: [&str; 2] = ["epub", "pdfRecolor"];
+pub(crate) const SECTIONS: [&str; 3] = ["epub", "pdfRecolor", "idle"];
 
 /// Serializes every read-modify-write of `settings.json`.
 #[derive(Clone, Default)]
 pub struct SettingsLock(pub Arc<Mutex<()>>);
 
 const THEMES: [&str; 8] = ["original", "light", "dark", "sepia", "zathura-dark", "gruvbox-dark", "solarized-dark", "rose-pine-dawn"];
+/// Mirror `IDLE_STYLES` and `IDLE_THEMES` in `src/ambient/idle/options.ts`.
+const IDLE_STYLES: [&str; 4] = ["contours", "streaks", "hair", "dense"];
+const IDLE_THEMES: [&str; 10] = ["graphite", "steel", "titanium", "bronze", "aluminum", "silver", "platinum", "gold", "brass", "copper"];
 const PRESETS: [&str; 9] = ["original", "light", "dark", "zathura-dark", "gruvbox-dark", "solarized-dark", "rose-pine-dawn", "sepia-warm", "custom"];
 
 fn default_epub() -> Value {
@@ -35,8 +38,13 @@ fn default_pdf_recolor() -> Value {
         "recolorReverseVideo":false,"recolorAdjustLightness":false,"activePreset":"zathura-dark"})
 }
 
+/// The idle screen shown when no book is open: on, living contours, Steel.
+fn default_idle() -> Value {
+    json!({"enabled":true,"style":"contours","theme":"steel"})
+}
+
 pub(crate) fn default_section(section: &str) -> Option<Value> {
-    match section { "epub" => Some(default_epub()), "pdfRecolor" => Some(default_pdf_recolor()), _ => None }
+    match section { "epub" => Some(default_epub()), "pdfRecolor" => Some(default_pdf_recolor()), "idle" => Some(default_idle()), _ => None }
 }
 
 fn choice(value: Option<&Value>, choices: &[&str], fallback: &Value) -> Value {
@@ -98,10 +106,22 @@ pub(crate) fn normalize_pdf_recolor(input: &Value) -> Value {
     })
 }
 
+/// Mirrors `normalizeIdleSettings` in `src/settings/globalSettings.ts`: each field falls back on its own.
+pub(crate) fn normalize_idle(input: &Value) -> Value {
+    let defaults = default_idle();
+    let Some(value) = input.as_object() else { return defaults };
+    json!({
+        "enabled": boolean(value.get("enabled"), &defaults["enabled"]),
+        "style": choice(value.get("style"), &IDLE_STYLES, &defaults["style"]),
+        "theme": choice(value.get("theme"), &IDLE_THEMES, &defaults["theme"]),
+    })
+}
+
 pub(crate) fn normalize_section(section: &str, value: &Value) -> Result<Value, String> {
     match section {
         "epub" => Ok(normalize_epub(value)),
         "pdfRecolor" => Ok(normalize_pdf_recolor(value)),
+        "idle" => Ok(normalize_idle(value)),
         _ => Err(format!("Unknown settings section: {section}")),
     }
 }
@@ -390,6 +410,7 @@ mod tests {
         assert_eq!(loaded["revision"], 0);
         assert_eq!(loaded["epub"], default_epub());
         assert_eq!(loaded["pdfRecolor"], default_pdf_recolor());
+        assert_eq!(loaded["idle"], json!({"enabled":true,"style":"contours","theme":"steel"}));
         assert!(loaded.get("warning").is_none());
         assert!(!path.exists(), "loading never creates the file");
     }
@@ -542,5 +563,33 @@ mod tests {
             assert!(require_shell(caller, "load settings").is_err(), "{caller:?}");
         }
         // caller.rs pins the exact capability lists: settings are in the shell's only.
+    }
+
+    #[test]
+    fn idle_fields_fall_back_one_by_one() {
+        assert_eq!(normalize_idle(&json!({"enabled":false,"style":"hair","theme":"copper","extra":1})),
+            json!({"enabled":false,"style":"hair","theme":"copper"}));
+        assert_eq!(normalize_idle(&json!({"enabled":"no","style":"video","theme":"mono"})), default_idle());
+        assert_eq!(normalize_idle(&json!({"style":"dense"})), json!({"enabled":true,"style":"dense","theme":"steel"}));
+        for junk in [json!(null), json!(7), json!("contours"), json!([])] { assert_eq!(normalize_idle(&junk), default_idle()); }
+    }
+
+    #[test]
+    fn idle_section_saves_and_keeps_the_other_sections() {
+        let path = temp_store();
+        save(&path, "pdfRecolor", &json!({"recolor":true})).unwrap();
+        let saved = save(&path, "idle", &json!({"enabled":false,"style":"streaks","theme":"gold"})).unwrap();
+        assert_eq!(saved["value"], json!({"enabled":false,"style":"streaks","theme":"gold"}));
+        let loaded = load(&path).unwrap();
+        assert_eq!(loaded["idle"], saved["value"]);
+        assert_eq!(loaded["pdfRecolor"]["recolor"], true);
+        assert_eq!(loaded["epub"], default_epub());
+        // A store written before the idle section existed loads it as defaults.
+        let older = temp_store();
+        fs::write(&older, br#"{"version":1,"revision":3,"pdfRecolor":{"recolor":true}}"#).unwrap();
+        assert_eq!(load(&older).unwrap()["idle"], default_idle());
+        // A stored invalid idle section loads field by field.
+        fs::write(&older, br#"{"version":1,"idle":{"enabled":false,"theme":"neon"}}"#).unwrap();
+        assert_eq!(load(&older).unwrap()["idle"], json!({"enabled":false,"style":"contours","theme":"steel"}));
     }
 }
