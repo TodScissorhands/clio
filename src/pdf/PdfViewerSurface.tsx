@@ -208,6 +208,8 @@ export function PdfViewerSurface({
   const releaseDocumentRef = useRef(releaseDocument);
   releaseDocumentRef.current = releaseDocument;
   const scheduleTrimRef = useRef<() => void>(() => {});
+  // A background trim released page canvases that showing the tab must redraw.
+  const trimmedRef = useRef(false);
   const refreshRecolorRef = useRef<(appearanceChanged?: boolean) => void>(() => {});
 
   useEffect(() => {
@@ -252,6 +254,7 @@ export function PdfViewerSurface({
           canvas.height = 0;
         }
         pageView.reset?.();
+        trimmedRef.current = true;
         const pristine = pristineCanvasesRef.current.get(index + 1);
         if (pristine) { pristine.width = 0; pristine.height = 0; pristineCanvasesRef.current.delete(index + 1); }
         const detail = detailPristineCanvasesRef.current.get(index + 1);
@@ -804,8 +807,9 @@ export function PdfViewerSurface({
     }
     if (!wasBackgroundRef.current) return;
     wasBackgroundRef.current = false;
-    // Shown again: redraw what the trim released.
-    viewerHandle.current?.update();
+    // Shown again: redraw what the trim released, if it released anything.
+    if (trimmedRef.current) viewerHandle.current?.update();
+    trimmedRef.current = false;
     refreshRecolorRef.current();
   }, [background, releaseDocument, viewerHandle]);
 

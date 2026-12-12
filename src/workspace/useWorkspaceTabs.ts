@@ -7,6 +7,9 @@
  * A slot is one mounted PdfReader:
  * - "tab": shows an awake tab. It is mounted while the tab is awake; a tab
  *   that leaves the awake set saves its position and then unmounts (sleeps).
+ *   The active tab wakes at once. Other awake tabs without a reader (the
+ *   active tab's new neighbours) wake hidden, one at a time, once switching
+ *   has settled, so the next Ctrl+Tab finds a live reader.
  * - "idle": the empty reader shown when no tab is open. Closing the last tab
  *   turns its slot into the idle slot, so the app never quits or remounts.
  * - "candidate": a Ctrl+T open still loading. It stays hidden and becomes a
@@ -15,7 +18,7 @@
  * Tab state changes only when a reader commits or closes, never when an open
  * is requested: an invalid replacement keeps the current document and tab.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { resolveTabKey } from "../reader/interactions";
 import type { PdfReaderOpenRequest } from "../pdf/engine";
 import type { ReaderSnapshot } from "../reader/snapshot";
@@ -24,6 +27,9 @@ import {
   storeSnapshot, tabForPath,
 } from "./tabs";
 import type { TabId, TabsState } from "./tabs";
+import { beginSwitch, markPainted, markShown } from "./switchTiming";
+import { drawTabPicture, encodeTabPicture, pictureFits, releaseTabPicture } from "./tabPicture";
+import type { TabPicture } from "./tabPicture";
 
 type PdfSource = PdfReaderOpenRequest["source"];
 export type OpenMode = "replace" | "new";
@@ -39,6 +45,10 @@ export type ReaderSlot = {
   wakeGeneration: number | null;
   /** Saving its position before it unmounts (the tab went to sleep). */
   sleeping: boolean;
+  /** The reader has painted the first page of its current document. */
+  painted: boolean;
+  /** A woken tab's last view, shown until `painted`. */
+  picture: TabPicture | null;
 };
 
 export type SlotCallbacks = {
@@ -47,6 +57,8 @@ export type SlotCallbacks = {
   snapshot: (snapshot: ReaderSnapshot, document: { name: string; path: string | null }, source: PdfSource) => void;
   busyChange: (busy: boolean) => void;
   consumed: (request: PdfReaderOpenRequest) => void;
+  /** The reader's first page of its current document has rendered. */
+  firstPaint: () => void;
 };
 
 type Model = { tabs: TabsState; slots: readonly ReaderSlot[]; nextKey: number };
@@ -54,10 +66,14 @@ type Intent = { mode: OpenMode | "wake"; slotKey: number };
 
 /** A sleeping tab gives up waiting for its last position save after this long. */
 const SLEEP_FLUSH_LIMIT_MS = 2000;
+/** Quiet time after a switch, open or commit before a background tab wakes. */
+const PREWAKE_DELAY_MS = 300;
 
 export type WorkspaceTabsOptions = {
   /** Starts a new acquisition (App's beginOpenRequest) and returns its generation. */
   acquire: () => number;
+  /** The current acquisition generation, without starting a new one. */
+  currentGeneration: () => number;
   isCurrentGeneration: (generation: number) => boolean;
   /** The native acquisition generation for `generation`, once Rust has issued it. */
   nativeGeneration: () => Promise<number | undefined>;
@@ -72,10 +88,21 @@ export type WorkspaceTabsOptions = {
   onNewTab: () => void;
   /** False while something else owns the window's keys (an EPUB shown in it). */
   tabKeysEnabled: () => boolean;
+  /** The shown reader painted the first page of a document. */
+  onShownFirstPaint: () => void;
+  /** The slot element and its reader viewport, for the tab picture. */
+  slotElements: (key: number) => { slot: HTMLElement; viewport: HTMLElement } | null;
 };
 
+/** The slot shown in the window: the active tab's, or the idle reader with no tabs. */
+function shownSlotKey({ tabs, slots }: Model): number | null {
+  const id = tabs.activeId;
+  if (id === null) return slots.find(slot => slot.role === "idle")?.key ?? null;
+  return slots.find(slot => slot.role === "tab" && slot.tabId === id)?.key ?? null;
+}
+
 const idleSlot = (key: number): ReaderSlot =>
-  ({ key, role: "idle", tabId: null, request: null, committed: false, wakeGeneration: null, sleeping: false });
+  ({ key, role: "idle", tabId: null, request: null, committed: false, wakeGeneration: null, sleeping: false, painted: false, picture: null });
 
 export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
   const optionsRef = useRef(options);
@@ -90,6 +117,11 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
   const pendingPathless = useRef(new WeakMap<PdfSource, Uint8Array>());
   const flushes = useRef(new Map<number, () => Promise<void>>());
   const callbackCache = useRef(new Map<number, SlotCallbacks>());
+  // Tabs whose background wake failed: they wake again only when activated.
+  const prewakeFailed = useRef(new Set<TabId>());
+  const prewakeTimer = useRef<{ timeout?: number; idle?: number }>({});
+  // Each tab's last view, taken when it stops being shown; memory only.
+  const pictures = useRef(new Map<TabId, TabPicture>());
 
   const commit = (next: Model) => {
     modelRef.current = next;
@@ -126,21 +158,50 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
     for (const id of pathlessBytes.current.keys()) {
       if (!open.has(id) && !tabs.closed.some(entry => entry.id === id)) pathlessBytes.current.delete(id);
     }
+    for (const id of prewakeFailed.current) if (!open.has(id)) prewakeFailed.current.delete(id);
+    dropPictures(tabs);
     commit({ tabs, slots, nextKey });
     for (const key of startSleeping) void sleep(key);
     ensureActiveReader();
+    schedulePrewake();
+  };
+
+  /**
+   * Takes the picture of the tab in slot `key` as it goes to sleep: only a
+   * sleeping tab shows one, and a hidden live tab still holds its visible
+   * pages, so the picture is the view it was left at, taken off the key path.
+   */
+  const takePicture = (key: number) => {
+    const slot = modelRef.current.slots.find(other => other.key === key);
+    const id = slot?.tabId;
+    if (!slot?.committed || !slot.painted || id == null) return;
+    const elements = optionsRef.current.slotElements(slot.key);
+    const picture = elements && drawTabPicture(elements.slot, elements.viewport);
+    if (!picture) return;
+    const previous = pictures.current.get(id);
+    pictures.current.set(id, picture);
+    // Taken only after this tab painted, so no cover still shows the previous one.
+    if (previous) releaseTabPicture(previous);
+    schedulePrewake();
+  };
+  /** Drops the pictures of closed tabs. */
+  const dropPictures = (tabs: TabsState) => {
+    for (const [id, picture] of pictures.current) {
+      if (tabs.tabs.some(tab => tab.id === id)) continue;
+      pictures.current.delete(id);
+      releaseTabPicture(picture);
+    }
   };
 
   const sleep = async (key: number) => {
     const flush = flushes.current.get(key);
-    if (flush) {
-      await Promise.race([
-        flush().catch(() => undefined),
-        new Promise(resolve => setTimeout(resolve, SLEEP_FLUSH_LIMIT_MS)),
-      ]);
-    }
+    await Promise.race([
+      flush ? flush().catch(() => undefined) : new Promise(resolve => setTimeout(resolve, 0)),
+      new Promise(resolve => setTimeout(resolve, SLEEP_FLUSH_LIMIT_MS)),
+    ]);
     const current = modelRef.current;
     if (!current.slots.some(slot => slot.key === key && slot.sleeping)) return;
+    takePicture(key);
     commit({ ...current, slots: current.slots.filter(slot => slot.key !== key) });
   };
 
@@ -153,19 +214,70 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
     if (slot?.committed) return;
     if (slot && slot.wakeGeneration === null) return; // A new tab or replacement still opening.
     if (slot?.wakeGeneration != null && optionsRef.current.isCurrentGeneration(slot.wakeGeneration)) return;
-    void wake(id);
+    prewakeFailed.current.delete(id);
+    void wake(id, false);
   };
 
-  const wake = async (id: TabId) => {
-    const generation = optionsRef.current.acquire();
+  /**
+   * Wakes one hidden awake tab once switching has settled: nothing opening or
+   * waking, the active tab committed. Runs again after each commit, so the
+   * awake tabs wake one at a time.
+   */
+  const schedulePrewake = () => {
+    const timer = prewakeTimer.current;
+    window.clearTimeout(timer.timeout);
+    if (timer.idle !== undefined) window.cancelIdleCallback?.(timer.idle);
+    timer.idle = undefined;
+    timer.timeout = window.setTimeout(() => {
+      timer.timeout = undefined;
+      if (typeof window.requestIdleCallback === "function") {
+        timer.idle = window.requestIdleCallback(() => { timer.idle = undefined; prewake(); }, { timeout: 500 });
+      } else prewake();
+    }, PREWAKE_DELAY_MS);
+  };
+  const prewake = () => {
+    const { tabs, slots } = modelRef.current;
+    const { isCurrentGeneration } = optionsRef.current;
+    // An open or wake of the current acquisition is still running.
+    const loading = (slot: ReaderSlot) => slot.role === "candidate" ||
+      (slot.request !== null && isCurrentGeneration(slot.request.generation)) ||
+      (!slot.committed && slot.wakeGeneration !== null && isCurrentGeneration(slot.wakeGeneration));
+    if (slots.some(loading)) return;
+    const active = slots.find(slot => slot.role === "tab" && slot.tabId === tabs.activeId);
+    if (!active?.committed) return;
+    const id = tabs.awake.find(other => {
+      if (prewakeFailed.current.has(other)) return false;
+      const slot = slots.find(candidate => candidate.role === "tab" && candidate.tabId === other);
+      return !slot || (!slot.committed && !slot.sleeping);
+    });
+    if (id !== undefined) { void wake(id, true); return; }
+    // Nothing to wake: encode one drawn picture, then look again.
+    const drawn = [...pictures.current.values()].find(picture => picture.canvas !== null);
+    if (drawn) void encodeTabPicture(drawn).then(schedulePrewake);
+  };
+  useEffect(() => () => {
+    window.clearTimeout(prewakeTimer.current.timeout);
+    if (prewakeTimer.current.idle !== undefined) window.cancelIdleCallback?.(prewakeTimer.current.idle);
+  }, []);
+
+  /**
+   * Reopens tab `id` in its slot. A foreground wake (the tab is shown) starts
+   * an acquisition. A background wake takes none: it runs under the current
+   * generation, so any new acquisition supersedes it, and a failure only
+   * leaves the tab to wake when it is activated.
+   */
+  const wake = async (id: TabId, background: boolean) => {
+    const generation = background ? optionsRef.current.currentGeneration() : optionsRef.current.acquire();
     let current = modelRef.current;
     const tab = current.tabs.tabs.find(other => other.id === id);
     if (!tab) return;
     let slot = current.slots.find(other => other.role === "tab" && other.tabId === id);
+    const stored = pictures.current.get(id);
+    const picture = stored && pictureFits(stored) ? stored : null;
     if (slot) {
-      commit({ ...current, slots: withSlot(current.slots, slot.key, { wakeGeneration: generation, request: null }) });
+      commit({ ...current, slots: withSlot(current.slots, slot.key, { wakeGeneration: generation, request: null, picture: slot.picture ?? picture }) });
     } else {
-      slot = { key: current.nextKey, role: "tab", tabId: id, request: null, committed: false, wakeGeneration: generation, sleeping: false };
+      slot = { key: current.nextKey, role: "tab", tabId: id, request: null, committed: false, wakeGeneration: generation, sleeping: false, painted: false, picture };
       commit({ ...current, slots: [...current.slots, slot], nextKey: current.nextKey + 1 });
     }
     const key = slot.key;
@@ -183,6 +295,16 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
       commit({ ...current, slots: withSlot(current.slots, key, { request: { source, prepared: null, generation, nativeGeneration } }) });
     } catch (cause) {
       if (!optionsRef.current.isCurrentGeneration(generation)) return;
+      if (background) {
+        prewakeFailed.current.add(id);
+        current = modelRef.current;
+        const failed = current.slots.find(other => other.key === key);
+        // Its slot goes unless the tab was shown meanwhile (then it reports below).
+        if (failed && failed.tabId !== current.tabs.activeId) {
+          commit({ ...current, slots: current.slots.filter(other => other.key !== key) });
+          return;
+        }
+      }
       optionsRef.current.onError(`Could not reopen "${tab.name}": ${cause instanceof Error ? cause.message : String(cause)}`);
       // The tab cannot wake: close it. Its snapshot stays reopenable.
       apply(closeTab(modelRef.current.tabs, id));
@@ -208,7 +330,7 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
       next = { ...current, slots: withSlot(current.slots, key, { request }) };
     } else {
       key = current.nextKey;
-      const candidate: ReaderSlot = { key, role: "candidate", tabId: null, request, committed: false, wakeGeneration: null, sleeping: false };
+      const candidate: ReaderSlot = { key, role: "candidate", tabId: null, request, committed: false, wakeGeneration: null, sleeping: false, painted: false, picture: null };
       next = { ...current, slots: [...current.slots, candidate], nextKey: key + 1 };
     }
     intents.current.set(source, { mode, slotKey: key });
@@ -296,6 +418,15 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
       // The request stays on its slot until it commits: it marks an open in
       // progress, and the reader does not reopen the same request object.
       consumed: request => optionsRef.current.onConsumed(request),
+      firstPaint: () => {
+        const current = modelRef.current;
+        const slot = current.slots.find(other => other.key === key);
+        if (!slot) return;
+        markPainted(slot.tabId);
+        if (!slot.painted) commit({ ...current, slots: withSlot(current.slots, key, { painted: true }) });
+        if (shownSlotKey(current) === key) optionsRef.current.onShownFirstPaint();
+        schedulePrewake();
+      },
       busyChange: busy => {
         const slot = modelRef.current.slots.find(other => other.key === key);
         if (slot?.tabId != null) apply(setTabBusy(modelRef.current.tabs, slot.tabId, busy));
@@ -305,8 +436,18 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
     return created;
   }, []);
 
-  const activateNumber = useCallback((digit: number) => apply(activateByNumber(modelRef.current.tabs, digit)), []);
-  const activateNext = useCallback((direction: 1 | -1) => apply(activateRelative(modelRef.current.tabs, direction)), []);
+  /** A tab key switch: applies `tabs` and starts its dev timing. */
+  const switchTo = (tabs: TabsState) => {
+    const current = modelRef.current;
+    const id = tabs.activeId;
+    if (id !== null && id !== current.tabs.activeId) {
+      const slot = current.slots.find(other => other.role === "tab" && other.tabId === id);
+      beginSwitch(id, slot?.committed ? "awake" : "wake", pictures.current.has(id));
+    }
+    apply(tabs);
+  };
+  const activateNumber = useCallback((digit: number) => switchTo(activateByNumber(modelRef.current.tabs, digit)), []);
+  const activateNext = useCallback((direction: 1 | -1) => switchTo(activateRelative(modelRef.current.tabs, direction)), []);
   const reopenClosed = useCallback(() => {
     const before = modelRef.current.tabs;
     const entry = before.closed[0];
@@ -359,14 +500,14 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
     for (const id of pathlessBytes.current.keys()) {
       if (!tabs.closed.some(entry => entry.id === id)) pathlessBytes.current.delete(id);
     }
+    dropPictures(tabs);
     commit({ tabs, slots: [idleSlot(current.nextKey)], nextKey: current.nextKey + 1 });
   }, []);
 
-  const shownKey = useMemo(() => {
-    const id = model.tabs.activeId;
-    if (id === null) return model.slots.find(slot => slot.role === "idle")?.key ?? null;
-    return model.slots.find(slot => slot.role === "tab" && slot.tabId === id)?.key ?? null;
-  }, [model]);
+  const shownKey = useMemo(() => shownSlotKey(model), [model]);
+  useLayoutEffect(() => {
+    if (shownKey !== null) markShown(model.tabs.activeId);
+  }, [shownKey, model.tabs.activeId]);
 
   // Forget callbacks of unmounted slots.
   for (const key of callbackCache.current.keys()) {

@@ -50,6 +50,33 @@
 }
 
 /*
+ * A waking tab's last view (TabPictureCover): over its pages, under the status
+ * bar (2); it replaces the opening spinner and fades out over the first paint.
+ */
+.tab-picture {
+  position: absolute;
+  z-index: 1;
+  pointer-events: none;
+  user-select: none;
+  opacity: 1;
+  transition: opacity 120ms linear;
+}
+
+.tab-picture[data-leaving="true"] {
+  opacity: 0;
+}
+
+.workspace-slot[data-picture="true"] .loading-indicator {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tab-picture {
+    transition: none;
+  }
+}
+
+/*
  * Motion v1 idle screen (shown while no book is open): above the empty
  * reading area, below the status bar (2), spinner (4), errors (5) and
  * palette (10). It never takes pointer input or focus.
