@@ -9,7 +9,8 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { useBookmarks, bookmarkChooserKey } from "./useBookmarks";
 import { capturePdfBookmark, restorePdfBookmark } from "./pdfBookmarks";
 import { commandLineMatches, useClioIndex } from "./clioIndex";
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { recolorAppearanceKey } from "../workspace/tabPicture";
 import { preparePdfDocument, pdfErrorMessage } from "../pdf/engine";
 import type { PdfDocument, PdfLoadingTask, PdfPageGeometry, PdfReaderOpenRequest } from "../pdf/engine";
 import { PdfViewerSurface } from "../pdf/PdfViewerSurface";
@@ -90,7 +91,7 @@ function getPageElementBounds(elements: (HTMLElement | null)[]): RectBounds | nu
 }
 
 
-export function PdfReader({
+function PdfReaderView({
   nightMode,
   onToggleNightMode,
   onOpenDocument,
@@ -103,6 +104,8 @@ export function PdfReader({
   active = true,
   onBusyChange,
   onFirstPagePainted,
+  onOpenFailed,
+  keepDocumentCache = false,
 }: {
   nightMode: boolean;
   onToggleNightMode: () => void;
@@ -128,6 +131,13 @@ export function PdfReader({
   onBusyChange?: (busy: boolean) => void;
   /** Once per committed document, when PDF.js has first rendered one of its pages. */
   onFirstPagePainted?: () => void;
+  /** An open of this reader's initial source failed; the reader shows the error. */
+  onOpenFailed?: () => void;
+  /**
+   * The most recently used background tab: it keeps PDF.js's cached page data
+   * (no pdfDocument.cleanup()), since it is the likeliest tab to be shown next.
+   */
+  keepDocumentCache?: boolean;
 }) {
 
   const [documentPath, setDocumentPath] = useState<string | null>(null);
@@ -201,6 +211,11 @@ export function PdfReader({
   // The shell's acquisition request; a newer one makes this reader's open stale.
   const openGenerationRef = useRef(openGeneration);
   openGenerationRef.current = openGeneration;
+  const onOpenFailedRef = useRef(onOpenFailed);
+  onOpenFailedRef.current = onOpenFailed;
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  const pendingSearchRestoreRef = useRef<{ pdf: PdfDocument; query: string; active: number } | null>(null);
   // Reader sessions. candidateRef holds the latest open: it is in flight until
   // its own `finally` settles it, and is replaced by a newer open or cleared by
   // cancellation, close or unmount. committedRef holds the displayed document
@@ -502,7 +517,10 @@ export function PdfReader({
       version: 1, format: "pdf",
       position: { kind: "pdf", page: position.page, offset: position.offset },
       view: { kind: "pdf", zoom: state.zoomState, viewMode: state.viewMode, continuous: state.continuousScrolling },
-      ...(state.searchedQuery ? { search: { query: state.searchedQuery, active: state.activeMatch } } : {}),
+      ...(state.searchedQuery ? { search: { query: state.searchedQuery, active: state.activeMatch } }
+        // A restored search still waiting for the first paint is kept too.
+        : pendingSearchRestoreRef.current?.pdf === committedRef.current.pdf
+          ? { search: { query: pendingSearchRestoreRef.current.query, active: pendingSearchRestoreRef.current.active } } : {}),
     });
   }, [capturePosition]);
   const emitSnapshot = useCallback((snapshot: ReaderSnapshot | null, source: PdfReaderOpenRequest["source"] | undefined) => {
@@ -850,8 +868,9 @@ export function PdfReader({
       setContinuousScrolling(restoring ? restoring.view.continuous : false);
       if (restoring) setViewMode(restoring.view.viewMode);
       search.clear();
-      // Rerun without navigating: the restored position wins.
-      if (restoring?.search) search.restore(pdf, restoring.search.query, restoring.search.active);
+      // Rerun without navigating (the restored position wins), after the
+      // first page has rendered so the search does not delay it.
+      pendingSearchRestoreRef.current = restoring?.search ? { pdf, ...restoring.search } : null;
       if (previousBookmarkSession) await retireBookmarkSession(previousBookmarkSession);
       // The replaced document is fully retired: hand over its snapshot.
       if (retiring) emitSnapshot(retiringSnapshot, retiringSource);
@@ -868,6 +887,7 @@ export function PdfReader({
           failed = true;
           loadingTaskRef.current = previousTask;
           setError(`Could not open "${source.name}": ${pdfErrorMessage(cause)}`);
+          onOpenFailedRef.current?.();
         }
       }
     } finally {
@@ -889,7 +909,8 @@ export function PdfReader({
       const opening = openPdfSource(initialSource);
       const lifecycle = lifecycleIsCurrent();
       void opening.finally(() => {
-        if (lifecycle() && initialSource.generation === openGenerationRef.current) {
+        // A tab woken hidden in the background must not take focus.
+        if (lifecycle() && initialSource.generation === openGenerationRef.current && activeRef.current) {
           focusReader();
         }
       });
@@ -1332,6 +1353,9 @@ export function PdfReader({
     if (painted && firstPaintedDocumentRef.current !== painted) {
       firstPaintedDocumentRef.current = painted;
       onFirstPagePaintedRef.current?.();
+      const restore = pendingSearchRestoreRef.current;
+      pendingSearchRestoreRef.current = null;
+      if (restore?.pdf === painted) search.restore(painted, restore.query, restore.active);
     }
     if (renderedPage === pageNumberRef.current && pendingPageEdgeRef.current) {
       confirmAndAlignPageEdge();
@@ -1351,7 +1375,7 @@ export function PdfReader({
       () => geometryRef.current === geometry && committedTaskRef.current === task && documentRef.current === pdf,
       () => {},
     );
-  }, [confirmAndAlignPageEdge, retryRestoration, applyBookmark]);
+  }, [confirmAndAlignPageEdge, retryRestoration, applyBookmark, search.restore]);
 
   const registerActiveMatchElement = useCallback((index: number, element: HTMLDivElement | null) => {
     const match = matches[index];
@@ -1692,6 +1716,7 @@ export function PdfReader({
         className="reader-layout"
         data-recolor={recolorSettings.recolor ? "true" : "false"}
         data-recolor-mode={recolorSettings.recolorKeephue || recolorSettings.recolorReverseVideo ? "pixel" : "svg"}
+        data-appearance={recolorAppearanceKey(recolorSettings)}
         style={{
           "--recolor-light-color": recolorSettings.recolor ? recolorSettings.recolorLightcolor : undefined,
           "--recolor-filter": `url(#${recolorFilterId})`,
@@ -1731,7 +1756,7 @@ export function PdfReader({
             recolorSettings={recolorSettings}
             links={pdfLinks}
             background={!active}
-            releaseDocument={!active && !busy && !loading}
+            releaseDocument={!active && !busy && !loading && !keepDocumentCache}
           />
           <footer className="status-bar" data-overlay={overlay ?? undefined} aria-live="polite">
             <span className="status-document">
@@ -1840,5 +1865,11 @@ export function PdfReader({
     </>
   );
 }
+
+/**
+ * Memoized: slot callbacks are cached per slot, so one tab's snapshot or busy
+ * commit does not re-render every mounted reader.
+ */
+export const PdfReader = memo(PdfReaderView);
 
 export default PdfReader;

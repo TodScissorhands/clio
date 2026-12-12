@@ -5,11 +5,13 @@
  * readers and asks this module what to show, which readers to keep mounted
  * and which to retire.
  *
- * Awake and asleep: the active tab and the most recently used tabs, up to
- * `awakeLimit` in all, are awake (their reader stays mounted). Every other tab
- * sleeps: it keeps only its identity and the ReaderSnapshot its reader handed
- * over when it was retired, and wakes by reopening from that snapshot. A
- * sleeping tab without a snapshot reopens at its durable saved position.
+ * Awake and asleep: up to `awakeLimit` tabs are awake (their reader stays
+ * mounted), chosen in this order: the active tab, its next and previous tab in
+ * tab order (where Ctrl+Tab and Ctrl+Shift+Tab go), then the most recently
+ * used others. Every other tab sleeps: it keeps only its identity and the
+ * ReaderSnapshot its reader handed over when it was retired, and wakes by
+ * reopening from that snapshot. A sleeping tab without a snapshot reopens at
+ * its durable saved position.
  *
  * A tab never carries authority: `path` is the canonical path App.tsx already
  * acquired through Rust, and snapshots are parsed again by the reader that
@@ -37,8 +39,13 @@ export type TabsState = {
    */
   tabs: readonly WorkspaceTab[];
   activeId: TabId | null;
-  /** Awake tabs, most recently used first; the active tab is first. */
+  /**
+   * Awake tabs in wake order: the active tab, its next and previous tab in
+   * tab order, then the most recently used others.
+   */
   awake: readonly TabId[];
+  /** Every open tab, most recently used first. */
+  recent: readonly TabId[];
   /**
    * Tabs that must not be put to sleep (an unfinished highlight draft, a
    * running search). They stay awake past `awakeLimit` until released.
@@ -52,7 +59,7 @@ export type TabsState = {
 
 export type OpenTabRequest = { path: string | null; name: string; snapshot?: ReaderSnapshot | null };
 
-export const DEFAULT_AWAKE_LIMIT = 3;
+export const DEFAULT_AWAKE_LIMIT = 4;
 export const MAX_AWAKE_LIMIT = 8;
 export const MAX_TABS = 64;
 export const MAX_CLOSED_TABS = 10;
@@ -60,7 +67,7 @@ export const MAX_CLOSED_TABS = 10;
 export function createTabs(options: { awakeLimit?: number } = {}): TabsState {
   const requested = options.awakeLimit ?? DEFAULT_AWAKE_LIMIT;
   const awakeLimit = Number.isFinite(requested) ? Math.min(MAX_AWAKE_LIMIT, Math.max(1, Math.trunc(requested))) : DEFAULT_AWAKE_LIMIT;
-  return { tabs: [], activeId: null, awake: [], busy: [], closed: [], awakeLimit, nextId: 1 };
+  return { tabs: [], activeId: null, awake: [], recent: [], busy: [], closed: [], awakeLimit, nextId: 1 };
 }
 
 export const activeTab = (state: TabsState): WorkspaceTab | null =>
@@ -72,17 +79,37 @@ export const isAwake = (state: TabsState, id: TabId): boolean => state.awake.inc
 export const tabForPath = (state: TabsState, path: string | null): WorkspaceTab | null =>
   path === null ? null : state.tabs.find(tab => tab.path === path) ?? null;
 
-/** Keeps the first `awakeLimit` tabs awake, plus any busy tab past the limit. */
-function trimAwake(state: TabsState, order: readonly TabId[]): readonly TabId[] {
-  const awake = order.filter((id, index) => index < state.awakeLimit || state.busy.includes(id));
-  return awake.length === state.awake.length && awake.every((id, index) => id === state.awake[index]) ? state.awake : awake;
+/**
+ * The awake set for `state`'s tabs, active tab and recent order: the active
+ * tab, its tab-order neighbours (wrapping, as Ctrl+Tab does), then the most
+ * recently used others, up to `awakeLimit`; a busy tab stays awake past it.
+ * Returns `state.awake` itself when nothing changed.
+ */
+function awakeSet(state: TabsState): readonly TabId[] {
+  const order: TabId[] = [];
+  const add = (id: TabId | undefined) => { if (id !== undefined && !order.includes(id)) order.push(id); };
+  const index = state.tabs.findIndex(tab => tab.id === state.activeId);
+  if (index >= 0) {
+    const length = state.tabs.length;
+    add(state.tabs[index].id);
+    add(state.tabs[(index + 1) % length].id);
+    add(state.tabs[(index - 1 + length) % length].id);
+  }
+  for (const id of state.recent) add(id);
+  const awake = order.filter((id, position) => position < state.awakeLimit || state.busy.includes(id));
+  return awake.length === state.awake.length && awake.every((id, position) => id === state.awake[position]) ? state.awake : awake;
 }
 
-/** Moves `id` to the front of the awake list and puts the oldest idle tab to sleep. */
+/** Recomputes the awake set after a change to tabs, the active tab, recency or busy marks. */
+function settle(state: TabsState): TabsState {
+  const awake = awakeSet(state);
+  return awake === state.awake ? state : { ...state, awake };
+}
+
+/** Makes `id` the active, most recently used tab. */
 function touch(state: TabsState, id: TabId): TabsState {
-  if (state.activeId === id && state.awake[0] === id) return state;
-  const awake = trimAwake(state, [id, ...state.awake.filter(other => other !== id)]);
-  return { ...state, activeId: id, awake };
+  if (state.activeId === id && state.recent[0] === id) return settle(state);
+  return settle({ ...state, activeId: id, recent: [id, ...state.recent.filter(other => other !== id)] });
 }
 
 /**
@@ -91,8 +118,7 @@ function touch(state: TabsState, id: TabId): TabsState {
  */
 export function setTabBusy(state: TabsState, id: TabId, busy: boolean): TabsState {
   if (!state.tabs.some(tab => tab.id === id) || state.busy.includes(id) === busy) return state;
-  const next = { ...state, busy: busy ? [...state.busy, id] : state.busy.filter(other => other !== id) };
-  return { ...next, awake: trimAwake(next, next.awake) };
+  return settle({ ...state, busy: busy ? [...state.busy, id] : state.busy.filter(other => other !== id) });
 }
 
 /**
@@ -124,9 +150,9 @@ export function replaceTab(state: TabsState, id: TabId, request: OpenTabRequest)
   const replaced = state.tabs[index];
   const tab: WorkspaceTab = { id: state.nextId, path: request.path, name: request.name, snapshot: request.snapshot ?? null };
   const tabs = state.tabs.map(other => other.id === id ? tab : other);
-  const awake = state.awake.filter(other => other !== id);
+  const recent = state.recent.filter(other => other !== id);
   const busy = state.busy.filter(other => other !== id);
-  return touch({ ...state, tabs, awake, busy, nextId: state.nextId + 1, closed: rememberClosed(state.closed, replaced, tab.path) }, tab.id);
+  return touch({ ...state, tabs, recent, busy, nextId: state.nextId + 1, closed: rememberClosed(state.closed, replaced, tab.path) }, tab.id);
 }
 
 export function activateTab(state: TabsState, id: TabId): TabsState {
@@ -165,13 +191,14 @@ export function closeTab(state: TabsState, id: TabId): TabsState {
   const index = state.tabs.findIndex(tab => tab.id === id);
   if (index < 0) return state;
   const tabs = state.tabs.filter(tab => tab.id !== id);
-  const awake = state.awake.filter(other => other !== id);
+  const recent = state.recent.filter(other => other !== id);
   const busy = state.busy.filter(other => other !== id);
   const closed = rememberClosed(state.closed, state.tabs[index]);
-  const next = { ...state, tabs, awake, busy, closed };
-  if (state.activeId !== id) return next;
+  const next = { ...state, tabs, recent, busy, closed };
+  // Closing a background tab can give the active tab a new neighbour.
+  if (state.activeId !== id) return settle(next);
   const neighbour = tabs[Math.min(index, tabs.length - 1)];
-  return neighbour ? touch(next, neighbour.id) : { ...next, activeId: null };
+  return neighbour ? touch(next, neighbour.id) : { ...next, activeId: null, awake: [] };
 }
 
 /** Ctrl+Shift+T: reopens the most recently closed tab with its snapshot. */

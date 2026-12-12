@@ -81,6 +81,11 @@ async function nativeKeys(...keys: string[]) {
 }
 
 const evidence: Record<string, unknown> = {};
+// Set when a waking tab's picture (TabPictureCover) enters the page.
+let pictureSeen = false;
+new MutationObserver(records => {
+  if (records.some(record => [...record.addedNodes].some(node => node instanceof Element && (node.matches(".tab-picture") || node.querySelector(".tab-picture"))))) pictureSeen = true;
+}).observe(document.body, { childList: true, subtree: true });
 async function run() {
   pdf = new Uint8Array(await (await fetch("/status.pdf")).arrayBuffer());
   check(title() === "Clio" && slots().length === 1, `idle start: ${describe()}`);
@@ -93,17 +98,22 @@ async function run() {
   await until(() => status().includes("Page 3 /") && title() === "A.pdf — Clio", () => `Ctrl+PageDown did not turn the page: ${describe()}`);
   await sleep(900);
 
-  // Ctrl+T: new tabs go last. Three stay awake; A sleeps after saving its place.
+  // Ctrl+T: new tabs go last. Four stay awake: the active tab, its tab-order
+  // neighbours and the most recent other. From C, A is none of these: it
+  // sleeps after saving its place.
   await openTab("/t/B.pdf", "new");
   await openTab("/t/C.pdf", "new");
   await openTab("/t/D.pdf", "new");
-  await until(() => slots().length === 3, () => `the oldest tab did not sleep: ${describe()}`);
+  await openTab("/t/E.pdf", "new");
+  await digit(3, "alt");
+  await shown("C.pdf");
+  await until(() => slots().length === 4, () => `the tab outside the awake set did not sleep: ${describe()}`);
   check(records.get("/t/A.pdf")?.page === 3, `sleeping tab lost its saved page: ${JSON.stringify(records.get("/t/A.pdf"))}`);
   check(slots().filter(slot => slot.dataset.shown === "false").every(slot => slot.inert && slot.getAttribute("aria-hidden") === "true"),
     "background tabs are not inert and hidden");
 
   // Live background tabs keep only their visible page's canvas.
-  await until(() => hiddenCanvases().length === 2 && hiddenCanvases().every(count => count === 1),
+  await until(() => hiddenCanvases().length === 3 && hiddenCanvases().every(count => count === 1),
     () => `background canvases not trimmed: ${JSON.stringify(hiddenCanvases())}`);
   evidence.backgroundCanvases = hiddenCanvases();
 
@@ -113,40 +123,65 @@ async function run() {
   check(document.querySelectorAll('[aria-label="Page number"]').length === 1, "a background reader reacted to a key");
   await press({ key: "Escape" });
 
-  // Alt+1 wakes A at its place; B, the least recently used, sleeps.
+  // Alt+1 wakes A at its place, showing the picture of its last view until
+  // its first page renders; D, now outside the awake set, sleeps.
+  pictureSeen = false;
   await digit(1, "alt");
   await shown("A.pdf", 3);
   check(reads.includes("/t/A.pdf"), "A woke without reading its file again");
-  await until(() => slots().length === 3, () => `waking did not put the oldest tab to sleep: ${describe()}`);
+  check(pictureSeen, "A woke without showing its picture");
+  await until(() => !document.querySelector(".tab-picture"), () => `the picture stayed over the live page: ${describe()}`);
+  await until(() => slots().length === 4, () => `waking did not put a tab outside the awake set to sleep: ${describe()}`);
 
-  // Ctrl+Tab and Ctrl+Shift+Tab follow tab order (A B C D) and wrap.
+  // A picture taken before the document colours changed is stale: with saved
+  // colours (r) now on, D wakes without its plain picture, then they go off.
+  const recolored = () => shownSlot()?.querySelector<HTMLElement>(".reader-layout")?.dataset.recolor === "true";
+  // A just-woken reader may still be settling its focus: press again until it takes the key.
+  const toggleColours = async (on: boolean) => {
+    for (let attempt = 0; attempt < 5 && recolored() !== on; attempt++) {
+      shownSlot()!.querySelector<HTMLElement>(".document-viewport")!.focus();
+      await press({ key: "r", code: "KeyR" });
+      await sleep(300);
+    }
+    await until(() => recolored() === on, () => `saved colours did not turn ${on ? "on" : "off"}: ${describe()}`);
+  };
+  await toggleColours(true);
+  pictureSeen = false;
+  await digit(4, "alt");
+  await shown("D.pdf");
+  check(!pictureSeen, "D showed a picture taken before the colours changed");
+  await toggleColours(false);
+  await digit(1, "alt");
+  await shown("A.pdf", 3);
+
+  // Ctrl+Tab and Ctrl+Shift+Tab follow tab order (A B C D E) and wrap.
   await ctrlTab(); await shown("B.pdf");
   await ctrlTab(); await shown("C.pdf");
   await ctrlTab(true); await shown("B.pdf");
   await ctrlTab(true); await shown("A.pdf");
-  await ctrlTab(true); await shown("D.pdf");
+  await ctrlTab(true); await shown("E.pdf");
   await ctrlTab(); await shown("A.pdf");
-  evidence.tabOrder = "A→B→C, C→B→A→D (wrap), D→A (wrap)";
+  evidence.tabOrder = "A→B→C, C→B→A→E (wrap), E→A (wrap)";
 
   // Ctrl+9 is the last tab in opening order.
   await digit(9, "ctrl");
-  await shown("D.pdf");
+  await shown("E.pdf");
   await goToPage(3);
 
-  // Ctrl+W on the last tab goes to its left neighbour; Ctrl+Shift+T reopens D at its place.
+  // Ctrl+W on the last tab goes to its left neighbour; Ctrl+Shift+T reopens E at its place.
   await press({ key: "w", code: "KeyW", ctrlKey: true });
-  await shown("C.pdf");
+  await shown("D.pdf");
   await press({ key: "T", code: "KeyT", ctrlKey: true, shiftKey: true });
-  await shown("D.pdf", 3);
+  await shown("E.pdf", 3);
 
-  // Ctrl+O replaces the active tab in place (number 4).
-  await openTab("/t/E.pdf", "replace");
+  // Ctrl+O replaces the active tab in place (number 5).
+  await openTab("/t/R.pdf", "replace");
   await digit(1, "ctrl"); await shown("A.pdf");
-  await digit(4, "ctrl"); await shown("E.pdf");
+  await digit(5, "ctrl"); await shown("R.pdf");
   // Opening a document that is already open shows its tab and opens nothing.
   await window.__tabsApp.open({ kind: "pdf", bytes: pdf.slice(), name: "A.pdf", path: "/t/A.pdf" });
   await shown("A.pdf");
-  await digit(4, "ctrl"); await shown("E.pdf");
+  await digit(5, "ctrl"); await shown("R.pdf");
 
   // Ctrl+T with a pathless (browser) file: it sleeps and wakes from kept bytes.
   await press({ key: "t", code: "KeyT", ctrlKey: true });
@@ -160,7 +195,7 @@ async function run() {
   await digit(3, "ctrl"); await shown("C.pdf");
   await digit(9, "ctrl"); await shown("F.pdf");
 
-  // Native X11 key delivery (tab order: A B C E F).
+  // Native X11 key delivery (tab order: A B C D R F).
   window.__snapshotDone = false;
   bridge({ nativeHost: true });
   await until(() => window.__snapshotDone, () => "native host window missing");

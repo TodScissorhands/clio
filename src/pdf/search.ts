@@ -148,9 +148,18 @@ export function usePdfSearch(
   const runSearch = useCallback(() => execute(pdf, query, null), [execute, pdf, query]);
 
   /** Reruns a snapshot's search once `document` is the rendered pdf. */
+  const pdfRef = useRef(pdf);
+  pdfRef.current = pdf;
   const restore = useCallback((document: PdfDocument, restoredQuery: string, active: number) => {
+    if (document === pdfRef.current) {
+      // Already the rendered pdf: run now (a wake restores after its first paint).
+      pendingRestoreRef.current = null;
+      setQueryState(restoredQuery);
+      void execute(document, restoredQuery, active);
+      return;
+    }
     pendingRestoreRef.current = { pdf: document, query: restoredQuery, active };
-  }, []);
+  }, [execute]);
   useEffect(() => {
     const pending = pendingRestoreRef.current;
     if (!pending || pending.pdf !== pdf) return;

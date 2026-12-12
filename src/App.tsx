@@ -13,8 +13,10 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { closeWithin, createReaderSession } from "./reader/session";
 import type { ReaderSession } from "./reader/session";
-import { initGlobalSettings } from "./settings/globalSettings";
+import { currentRecolorSettings, initGlobalSettings } from "./settings/globalSettings";
 import { useWorkspaceTabs } from "./workspace/useWorkspaceTabs";
+import { TabPictureCover } from "./workspace/TabPictureCover";
+import { recolorAppearanceKey } from "./workspace/tabPicture";
 import type { OpenMode } from "./workspace/useWorkspaceTabs";
 import { IdleScreen } from "./workspace/IdleScreen";
 
@@ -195,6 +197,7 @@ function App() {
   }, []);
   const workspace = useWorkspaceTabs({
     acquire: () => beginOpenRequest(),
+    currentGeneration: () => openGenerationRef.current,
     isCurrentGeneration: generation => generation === openGenerationRef.current,
     nativeGeneration: async () => isTauriRuntime() ? (await nativeAcquisitionRef.current) ?? undefined : undefined,
     readPdf: async path => new Uint8Array(await invoke<ArrayBuffer>("read_pdf_file", { path })),
@@ -203,6 +206,14 @@ function App() {
     onConsumed: clearPendingPdfSource,
     onNewTab: () => openDocumentRef.current(undefined, "new"),
     tabKeysEnabled: () => !activeEpubRef.current?.session,
+    onShownFirstPaint: markFirstPaint,
+    slotElements: key => {
+      const slot = mainRef.current?.querySelector<HTMLElement>(`.workspace-slot[data-slot-key="${key}"]`);
+      const viewport = slot?.querySelector<HTMLElement>(".document-viewport");
+      return slot && viewport ? { slot, viewport } : null;
+    },
+    // A woken reader starts from the saved settings.
+    currentAppearance: () => recolorAppearanceKey(currentRecolorSettings()),
   });
   discardCandidatesRef.current = workspace.discardCandidates;
   workspaceRef.current = workspace;
@@ -380,10 +391,13 @@ function App() {
       {/* One reader per awake PDF tab; only the shown one is visible and takes input. */}
       {settingsReady && !epubInWindow && workspace.slots.map((slot) => {
         const shown = slot.key === workspace.shownKey;
+        // The most recently used background tab keeps its cached page data.
+        const recentBackground = workspace.tabs.recent.find(id => id !== workspace.tabs.activeId);
         const slotCallbacks = workspace.callbacks(slot.key);
         const registerPdfPositionFlush = slotCallbacks.registerFlush;
         return (
-          <div key={slot.key} className="workspace-slot" data-shown={shown ? "true" : "false"} inert={!shown} aria-hidden={shown ? undefined : true}>
+          <div key={slot.key} className="workspace-slot" data-slot-key={slot.key} data-shown={shown ? "true" : "false"}
+            data-picture={slot.picture && !slot.painted ? "true" : undefined} inert={!shown} aria-hidden={shown ? undefined : true}>
           <PdfReader
             active={shown}
             nightMode={nightMode}
@@ -396,8 +410,11 @@ function App() {
             onSnapshot={slotCallbacks.snapshot}
             onBusyChange={slotCallbacks.busyChange}
             onRegisterPositionFlush={registerPdfPositionFlush}
-            onFirstPagePainted={shown ? markFirstPaint : undefined}
+            onFirstPagePainted={slotCallbacks.firstPaint}
+            onOpenFailed={slotCallbacks.openFailed}
+            keepDocumentCache={slot.tabId !== null && slot.tabId === recentBackground}
           />
+          {slot.picture && <TabPictureCover picture={slot.picture} painted={slot.painted} />}
           </div>
         );
       })}

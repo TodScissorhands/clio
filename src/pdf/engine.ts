@@ -20,8 +20,21 @@ export type PdfReaderOpenRequest = {
   prepared: PreparedPdfDocument | null;
 };
 
+/**
+ * One PDF.js worker for every document, created on first use. Without it each
+ * getDocument spawns its own worker and parses pdf.worker again, which every
+ * tab wake paid for. A task given a worker does not destroy it, so destroying
+ * a document leaves the shared worker running.
+ */
+let sharedWorker: InstanceType<typeof pdfjs.PDFWorker> | null = null;
+
+function pdfWorker(): InstanceType<typeof pdfjs.PDFWorker> {
+  if (!sharedWorker || sharedWorker.destroyed) sharedWorker = new pdfjs.PDFWorker();
+  return sharedWorker;
+}
+
 export function createPdfLoadingTask(data: Uint8Array): PdfLoadingTask {
-  return pdfjs.getDocument({ data });
+  return pdfjs.getDocument({ data, worker: pdfWorker() });
 }
 
 export class PdfPageGeometry {
