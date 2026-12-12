@@ -10,6 +10,7 @@ import { useBookmarks, bookmarkChooserKey } from "./useBookmarks";
 import { capturePdfBookmark, restorePdfBookmark } from "./pdfBookmarks";
 import { commandLineMatches, useClioIndex } from "./clioIndex";
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { recolorAppearanceKey } from "../workspace/tabPicture";
 import { preparePdfDocument, pdfErrorMessage } from "../pdf/engine";
 import type { PdfDocument, PdfLoadingTask, PdfPageGeometry, PdfReaderOpenRequest } from "../pdf/engine";
 import { PdfViewerSurface } from "../pdf/PdfViewerSurface";
@@ -103,6 +104,7 @@ function PdfReaderView({
   active = true,
   onBusyChange,
   onFirstPagePainted,
+  onOpenFailed,
   keepDocumentCache = false,
 }: {
   nightMode: boolean;
@@ -129,6 +131,8 @@ function PdfReaderView({
   onBusyChange?: (busy: boolean) => void;
   /** Once per committed document, when PDF.js has first rendered one of its pages. */
   onFirstPagePainted?: () => void;
+  /** An open of this reader's initial source failed; the reader shows the error. */
+  onOpenFailed?: () => void;
   /**
    * The most recently used background tab: it keeps PDF.js's cached page data
    * (no pdfDocument.cleanup()), since it is the likeliest tab to be shown next.
@@ -207,6 +211,8 @@ function PdfReaderView({
   // The shell's acquisition request; a newer one makes this reader's open stale.
   const openGenerationRef = useRef(openGeneration);
   openGenerationRef.current = openGeneration;
+  const onOpenFailedRef = useRef(onOpenFailed);
+  onOpenFailedRef.current = onOpenFailed;
   const activeRef = useRef(active);
   activeRef.current = active;
   const pendingSearchRestoreRef = useRef<{ pdf: PdfDocument; query: string; active: number } | null>(null);
@@ -511,7 +517,10 @@ function PdfReaderView({
       version: 1, format: "pdf",
       position: { kind: "pdf", page: position.page, offset: position.offset },
       view: { kind: "pdf", zoom: state.zoomState, viewMode: state.viewMode, continuous: state.continuousScrolling },
-      ...(state.searchedQuery ? { search: { query: state.searchedQuery, active: state.activeMatch } } : {}),
+      ...(state.searchedQuery ? { search: { query: state.searchedQuery, active: state.activeMatch } }
+        // A restored search still waiting for the first paint is kept too.
+        : pendingSearchRestoreRef.current?.pdf === committedRef.current.pdf
+          ? { search: { query: pendingSearchRestoreRef.current.query, active: pendingSearchRestoreRef.current.active } } : {}),
     });
   }, [capturePosition]);
   const emitSnapshot = useCallback((snapshot: ReaderSnapshot | null, source: PdfReaderOpenRequest["source"] | undefined) => {
@@ -878,6 +887,7 @@ function PdfReaderView({
           failed = true;
           loadingTaskRef.current = previousTask;
           setError(`Could not open "${source.name}": ${pdfErrorMessage(cause)}`);
+          onOpenFailedRef.current?.();
         }
       }
     } finally {
@@ -1706,6 +1716,7 @@ function PdfReaderView({
         className="reader-layout"
         data-recolor={recolorSettings.recolor ? "true" : "false"}
         data-recolor-mode={recolorSettings.recolorKeephue || recolorSettings.recolorReverseVideo ? "pixel" : "svg"}
+        data-appearance={recolorAppearanceKey(recolorSettings)}
         style={{
           "--recolor-light-color": recolorSettings.recolor ? recolorSettings.recolorLightcolor : undefined,
           "--recolor-filter": `url(#${recolorFilterId})`,

@@ -59,6 +59,8 @@ export type SlotCallbacks = {
   consumed: (request: PdfReaderOpenRequest) => void;
   /** The reader's first page of its current document has rendered. */
   firstPaint: () => void;
+  /** The reader's open of its request failed (it shows the error). */
+  openFailed: () => void;
 };
 
 type Model = { tabs: TabsState; slots: readonly ReaderSlot[]; nextKey: number };
@@ -92,6 +94,8 @@ export type WorkspaceTabsOptions = {
   onShownFirstPaint: () => void;
   /** The slot element and its reader viewport, for the tab picture. */
   slotElements: (key: number) => { slot: HTMLElement; viewport: HTMLElement } | null;
+  /** The appearance key (recolorAppearanceKey) a reader woken now would show, or null if unknown. */
+  currentAppearance: () => string | null;
 };
 
 /** The slot shown in the window: the active tab's, or the idle reader with no tabs. */
@@ -237,7 +241,9 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
   };
   const prewake = () => {
     const { tabs, slots } = modelRef.current;
-    const { isCurrentGeneration } = optionsRef.current;
+    const { isCurrentGeneration, tabKeysEnabled } = optionsRef.current;
+    // An EPUB owns the window: leave the PDF tabs alone.
+    if (!tabKeysEnabled()) return;
     // An open or wake of the current acquisition is still running.
     const loading = (slot: ReaderSlot) => slot.role === "candidate" ||
       (slot.request !== null && isCurrentGeneration(slot.request.generation)) ||
@@ -273,7 +279,7 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
     if (!tab) return;
     let slot = current.slots.find(other => other.role === "tab" && other.tabId === id);
     const stored = pictures.current.get(id);
-    const picture = stored && pictureFits(stored) ? stored : null;
+    const picture = stored && pictureFits(stored, optionsRef.current.currentAppearance()) ? stored : null;
     if (slot) {
       commit({ ...current, slots: withSlot(current.slots, slot.key, { wakeGeneration: generation, request: null, picture: slot.picture ?? picture }) });
     } else {
@@ -396,7 +402,8 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
     sourceTabs.current.set(source, tabId);
     const kept = pendingPathless.current.get(source);
     if (kept) pathlessBytes.current.set(tabId, kept);
-    apply(tabs, { ...current, slots: withSlot(current.slots, key, { role: "tab", tabId, committed: true, request: null }) });
+    // A new document has not painted yet (Ctrl+O replaces a painted one).
+    apply(tabs, { ...current, slots: withSlot(current.slots, key, { role: "tab", tabId, committed: true, request: null, painted: false }) });
   };
 
   const callbacks = useCallback((key: number): SlotCallbacks => {
@@ -426,6 +433,22 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
         if (!slot.painted) commit({ ...current, slots: withSlot(current.slots, key, { painted: true }) });
         if (shownSlotKey(current) === key) optionsRef.current.onShownFirstPaint();
         schedulePrewake();
+      },
+      openFailed: () => {
+        const current = modelRef.current;
+        const slot = current.slots.find(other => other.key === key);
+        // A failed replacement keeps the committed document; a candidate is App's.
+        if (!slot || slot.committed || slot.role !== "tab" || slot.tabId === null) return;
+        if (slot.tabId !== current.tabs.activeId) {
+          // A background wake: its slot goes; the tab wakes again when activated.
+          prewakeFailed.current.add(slot.tabId);
+          commit({ ...current, slots: current.slots.filter(other => other.key !== key) });
+          schedulePrewake();
+          return;
+        }
+        // The shown tab keeps its slot and error, without the picture (it
+        // would look like a frozen page) and no longer counts as opening.
+        commit({ ...current, slots: withSlot(current.slots, key, { picture: null, request: null, wakeGeneration: null }) });
       },
       busyChange: busy => {
         const slot = modelRef.current.slots.find(other => other.key === key);

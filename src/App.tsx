@@ -13,9 +13,10 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { closeWithin, createReaderSession } from "./reader/session";
 import type { ReaderSession } from "./reader/session";
-import { initGlobalSettings } from "./settings/globalSettings";
+import { currentRecolorSettings, initGlobalSettings } from "./settings/globalSettings";
 import { useWorkspaceTabs } from "./workspace/useWorkspaceTabs";
 import { TabPictureCover } from "./workspace/TabPictureCover";
+import { recolorAppearanceKey } from "./workspace/tabPicture";
 import type { OpenMode } from "./workspace/useWorkspaceTabs";
 import { IdleScreen } from "./workspace/IdleScreen";
 
@@ -211,6 +212,8 @@ function App() {
       const viewport = slot?.querySelector<HTMLElement>(".document-viewport");
       return slot && viewport ? { slot, viewport } : null;
     },
+    // A woken reader starts from the saved settings.
+    currentAppearance: () => recolorAppearanceKey(currentRecolorSettings()),
   });
   discardCandidatesRef.current = workspace.discardCandidates;
   workspaceRef.current = workspace;
@@ -408,6 +411,7 @@ function App() {
             onBusyChange={slotCallbacks.busyChange}
             onRegisterPositionFlush={registerPdfPositionFlush}
             onFirstPagePainted={slotCallbacks.firstPaint}
+            onOpenFailed={slotCallbacks.openFailed}
             keepDocumentCache={slot.tabId !== null && slot.tabId === recentBackground}
           />
           {slot.picture && <TabPictureCover picture={slot.picture} painted={slot.painted} />}

@@ -133,6 +133,22 @@ async function run() {
   await until(() => !document.querySelector(".tab-picture"), () => `the picture stayed over the live page: ${describe()}`);
   await until(() => slots().length === 4, () => `waking did not put a tab outside the awake set to sleep: ${describe()}`);
 
+  // A picture taken before the document colours changed is stale: with saved
+  // colours (r) now on, D wakes without its plain picture, then they go off.
+  const recolored = () => shownSlot()?.querySelector<HTMLElement>(".reader-layout")?.dataset.recolor === "true";
+  shownSlot()!.querySelector<HTMLElement>(".document-viewport")!.focus();
+  await press({ key: "r", code: "KeyR" });
+  await until(recolored, () => `saved colours did not turn on: ${describe()}`);
+  pictureSeen = false;
+  await digit(4, "alt");
+  await shown("D.pdf");
+  check(!pictureSeen, "D showed a picture taken before the colours changed");
+  shownSlot()!.querySelector<HTMLElement>(".document-viewport")!.focus();
+  await press({ key: "r", code: "KeyR" });
+  await until(() => !recolored(), () => `saved colours did not turn off: ${describe()}`);
+  await digit(1, "alt");
+  await shown("A.pdf", 3);
+
   // Ctrl+Tab and Ctrl+Shift+Tab follow tab order (A B C D E) and wrap.
   await ctrlTab(); await shown("B.pdf");
   await ctrlTab(); await shown("C.pdf");

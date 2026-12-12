@@ -15,7 +15,42 @@ export type TabPicture = {
   left: number; top: number; width: number; height: number;
   /** Window size when taken: after a resize the pages no longer line up. */
   windowWidth: number; windowHeight: number;
+  /** The PDF appearance when taken (see readAppearance): a different one makes the picture stale. */
+  appearance: string;
+  /**
+   * The recolor colour matrix the reader applied to its canvases as a CSS
+   * filter (SVG recolor mode), or null. The picture holds the canvases' raw
+   * pixels, so the cover applies the same filter.
+   */
+  filterMatrix: string | null;
 };
+
+/**
+ * What a reader with `settings` paints: plain pages, or recolored ones. A
+ * background reader takes new settings only when it is shown again, so each
+ * reader publishes its own key (data-appearance on .reader-layout).
+ */
+export function recolorAppearanceKey(settings: PdfRecolorSettings): string {
+  if (!settings.recolor) return "plain";
+  return JSON.stringify([settings.recolorLightcolor.toLowerCase(), settings.recolorDarkcolor.toLowerCase(),
+    settings.recolorKeephue, settings.recolorReverseVideo, settings.recolorAdjustLightness]);
+}
+
+/**
+ * The appearance the reader in `slot` shows, and its SVG recolor matrix when
+ * that is a CSS filter over the canvases (pixel recolor modes bake colours
+ * into the pixels instead). Null without a reader.
+ */
+export function readAppearance(slot: Element): { key: string; filterMatrix: string | null } | null {
+  const layout = slot.querySelector<HTMLElement>(".reader-layout");
+  const key = layout?.dataset.appearance;
+  if (!layout || !key) return null;
+  const filtered = layout.dataset.recolor === "true" && layout.dataset.recolorMode === "svg";
+  const matrix = filtered ? slot.querySelector("feColorMatrix")?.getAttribute("values") ?? null : null;
+  return { key, filterMatrix: matrix };
+}
+
+import type { PdfRecolorSettings } from "../pdf/recolor";
 
 const JPEG_QUALITY = 0.82;
 
@@ -25,6 +60,8 @@ const JPEG_QUALITY = 0.82;
  * nothing is rendered.
  */
 export function drawTabPicture(slot: HTMLElement, viewport: HTMLElement): TabPicture | null {
+  const appearance = readAppearance(slot);
+  if (!appearance) return null;
   const bounds = viewport.getBoundingClientRect();
   const width = Math.round(bounds.width), height = Math.round(bounds.height);
   if (width <= 0 || height <= 0) return null;
@@ -50,6 +87,7 @@ export function drawTabPicture(slot: HTMLElement, viewport: HTMLElement): TabPic
   const placement = {
     left: bounds.left - slotBounds.left, top: bounds.top - slotBounds.top, width, height,
     windowWidth: window.innerWidth, windowHeight: window.innerHeight,
+    appearance: appearance.key, filterMatrix: appearance.filterMatrix,
   };
   if (!drawn) { work.width = 0; work.height = 0; return null; }
   return { canvas: work, url: null, ...placement };
@@ -77,7 +115,10 @@ export function releaseTabPicture(picture: TabPicture): void {
   picture.canvas = null;
 }
 
-/** Whether `picture` still lines up with the window as it is now. */
-export function pictureFits(picture: TabPicture): boolean {
-  return Math.abs(picture.windowWidth - window.innerWidth) <= 1 && Math.abs(picture.windowHeight - window.innerHeight) <= 1;
+/**
+ * Whether `picture` still lines up with the window as it is now and was taken
+ * in the `appearance` key now shown (null: unknown, so it does not fit).
+ */
+export function pictureFits(picture: TabPicture, appearance: string | null): boolean {
+  return appearance === picture.appearance && Math.abs(picture.windowWidth - window.innerWidth) <= 1 && Math.abs(picture.windowHeight - window.innerHeight) <= 1;
 }
