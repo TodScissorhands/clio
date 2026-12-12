@@ -17,12 +17,6 @@ export type TabPicture = {
   windowWidth: number; windowHeight: number;
   /** The PDF appearance when taken (see readAppearance): a different one makes the picture stale. */
   appearance: string;
-  /**
-   * The recolor colour matrix the reader applied to its canvases as a CSS
-   * filter (SVG recolor mode), or null. The picture holds the canvases' raw
-   * pixels, so the cover applies the same filter.
-   */
-  filterMatrix: string | null;
 };
 
 /**
@@ -71,8 +65,6 @@ export function drawTabPicture(slot: HTMLElement, viewport: HTMLElement): TabPic
   work.width = width; work.height = height;
   const context = work.getContext("2d");
   if (!context) return null;
-  context.fillStyle = getComputedStyle(viewport).backgroundColor || "transparent";
-  context.fillRect(0, 0, width, height);
   let drawn = false;
   for (const canvas of canvases) {
     const rect = canvas.getBoundingClientRect();
@@ -83,14 +75,43 @@ export function drawTabPicture(slot: HTMLElement, viewport: HTMLElement): TabPic
       drawn = true;
     } catch { /* A canvas PDF.js is resetting: skip it. */ }
   }
+  // SVG recolor mode filters only the page canvases in CSS: bake the same
+  // colour matrix into their pixels, before the background goes behind them.
+  if (drawn && appearance.filterMatrix) applyColorMatrix(context, width, height, appearance.filterMatrix);
+  context.globalCompositeOperation = "destination-over";
+  context.fillStyle = getComputedStyle(viewport).backgroundColor || "transparent";
+  context.fillRect(0, 0, width, height);
+  context.globalCompositeOperation = "source-over";
   const slotBounds = slot.getBoundingClientRect();
   const placement = {
     left: bounds.left - slotBounds.left, top: bounds.top - slotBounds.top, width, height,
     windowWidth: window.innerWidth, windowHeight: window.innerHeight,
-    appearance: appearance.key, filterMatrix: appearance.filterMatrix,
+    appearance: appearance.key,
   };
   if (!drawn) { work.width = 0; work.height = 0; return null; }
   return { canvas: work, url: null, ...placement };
+}
+
+/**
+ * Applies an SVG feColorMatrix `values` list (4×5, sRGB, offsets in 0..1) to
+ * the drawn pixels, as the reader's CSS filter does on screen. Transparent
+ * pixels (between pages) are left for the background.
+ */
+function applyColorMatrix(context: CanvasRenderingContext2D, width: number, height: number, values: string): void {
+  const m = values.trim().split(/[\s,]+/).map(Number);
+  if (m.length !== 20 || m.some(value => !Number.isFinite(value))) return;
+  const image = context.getImageData(0, 0, width, height);
+  const data = image.data;
+  for (let index = 0; index < data.length; index += 4) {
+    const a = data[index + 3] / 255;
+    if (a === 0) continue;
+    const r = data[index] / 255, g = data[index + 1] / 255, b = data[index + 2] / 255;
+    data[index] = 255 * (m[0] * r + m[1] * g + m[2] * b + m[3] * a + m[4]);
+    data[index + 1] = 255 * (m[5] * r + m[6] * g + m[7] * b + m[8] * a + m[9]);
+    data[index + 2] = 255 * (m[10] * r + m[11] * g + m[12] * b + m[13] * a + m[14]);
+    data[index + 3] = 255 * (m[15] * r + m[16] * g + m[17] * b + m[18] * a + m[19]);
+  }
+  context.putImageData(image, 0, 0);
 }
 
 /** Encodes a drawn picture as a JPEG and frees its canvas; false if it was released or failed. */

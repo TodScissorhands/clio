@@ -136,16 +136,21 @@ async function run() {
   // A picture taken before the document colours changed is stale: with saved
   // colours (r) now on, D wakes without its plain picture, then they go off.
   const recolored = () => shownSlot()?.querySelector<HTMLElement>(".reader-layout")?.dataset.recolor === "true";
-  shownSlot()!.querySelector<HTMLElement>(".document-viewport")!.focus();
-  await press({ key: "r", code: "KeyR" });
-  await until(recolored, () => `saved colours did not turn on: ${describe()}`);
+  // A just-woken reader may still be settling its focus: press again until it takes the key.
+  const toggleColours = async (on: boolean) => {
+    for (let attempt = 0; attempt < 5 && recolored() !== on; attempt++) {
+      shownSlot()!.querySelector<HTMLElement>(".document-viewport")!.focus();
+      await press({ key: "r", code: "KeyR" });
+      await sleep(300);
+    }
+    await until(() => recolored() === on, () => `saved colours did not turn ${on ? "on" : "off"}: ${describe()}`);
+  };
+  await toggleColours(true);
   pictureSeen = false;
   await digit(4, "alt");
   await shown("D.pdf");
   check(!pictureSeen, "D showed a picture taken before the colours changed");
-  shownSlot()!.querySelector<HTMLElement>(".document-viewport")!.focus();
-  await press({ key: "r", code: "KeyR" });
-  await until(() => !recolored(), () => `saved colours did not turn off: ${describe()}`);
+  await toggleColours(false);
   await digit(1, "alt");
   await shown("A.pdf", 3);
 
