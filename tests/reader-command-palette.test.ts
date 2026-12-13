@@ -58,7 +58,8 @@ test.skipIf(!probe || probe.exitCode !== 0)("palette sheet, grid, filtering, key
     if (exitCode !== 0) throw new Error(`WebKit palette regression failed:\n${stdout}\n${stderr}`);
     const result = JSON.parse(stdout);
     expect(result.passed).toBe(true);
-    expect(result.modifierResults).toHaveLength(16);
+    // 16 n/j/k routes and 16 direct-key rounds (2 readers × paged/continuous × Caps Lock × Shift).
+    expect(result.modifierResults).toHaveLength(32);
     console.info("WebKit modifier routing results:", JSON.stringify(result.modifierResults));
     console.info("WebKit palette geometry:", JSON.stringify(result.results));
   } finally {

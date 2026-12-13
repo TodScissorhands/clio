@@ -435,6 +435,131 @@
   flex: none;
 }
 
+/* The ⇥ preview hint: dim, only while the tab switcher is open. */
+.command-keys-extra {
+  margin-right: calc(12px * var(--clio-chrome-scale));
+  color: var(--palette-s3);
+}
+
+/*
+ * The tab switcher (docs/DESIGN.md, Document tabs): the Recent line, then the
+ * fixed grid (Recent + 6 rows is the height of every other list's 7 rows) and,
+ * when on and there is room, the preview panel on the right.
+ */
+.switcher-recent {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  align-items: center;
+  column-gap: var(--palette-gap);
+  box-sizing: border-box;
+  /* As wide as the grid: the line never widens the sheet. */
+  width: 0;
+  min-width: 100%;
+  height: var(--palette-row);
+  padding: 0 var(--palette-inset);
+  overflow: hidden;
+  border-bottom: 1px solid color-mix(in srgb, var(--palette-s3) 55%, transparent);
+}
+
+.switcher-recent[data-hairline="true"] {
+  border-bottom-color: transparent;
+}
+
+.switcher-recent .switcher-hairline {
+  top: auto;
+  bottom: -1px;
+}
+
+.switcher-recent-label {
+  flex: none;
+  line-height: calc(var(--palette-row) - 1px);
+  color: var(--palette-s2);
+}
+
+/* A Recent tab that does not fit wraps out of sight and is dropped (TabSwitcher.tsx). */
+.switcher-recent-item {
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: calc(var(--palette-row) - 1px);
+  margin: 0 calc(-6px * var(--clio-chrome-scale));
+  padding: 0 calc(6px * var(--clio-chrome-scale));
+  cursor: pointer;
+}
+
+.switcher-recent-item[data-focused="true"] {
+  background: color-mix(in srgb, var(--palette-s3) 45%, transparent);
+}
+
+.switcher-number {
+  flex: none;
+  margin-right: var(--palette-inset);
+  color: var(--palette-s1);
+}
+
+.switcher-row .switcher-number {
+  margin-right: 0;
+}
+
+.switcher-recent-item .switcher-number {
+  margin-right: calc(4px * var(--clio-chrome-scale));
+}
+
+.switcher-row[data-asleep="true"] .command-label,
+.switcher-row[data-asleep="true"] .switcher-number {
+  color: var(--palette-s3);
+}
+
+.switcher-flag {
+  flex: none;
+  margin-left: calc(-3px * var(--clio-chrome-scale));
+  color: var(--palette-s2);
+}
+
+.switcher-body {
+  display: flex;
+  align-items: stretch;
+}
+
+.switcher-preview {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: calc(4px * var(--clio-chrome-scale));
+  box-sizing: border-box;
+  width: calc(180px * var(--clio-chrome-scale));
+  height: calc(var(--palette-rows) * var(--palette-row) + 2 * var(--palette-pad));
+  margin: 0 calc(-1 * var(--palette-side)) 0 var(--palette-side);
+  padding: var(--palette-side);
+  color: var(--palette-s3);
+}
+
+.switcher-picture {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* Scaled to the panel's full width, cropped at the bottom. */
+.switcher-picture img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.switcher-preview-title,
+.switcher-preview-meta {
+  flex: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.switcher-preview-title {
+  color: var(--palette-s1);
+}
+
 .loading-indicator {
   position: fixed;
   z-index: 4;

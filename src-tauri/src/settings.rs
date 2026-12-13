@@ -16,7 +16,7 @@ use tauri::{AppHandle, Manager, State, WebviewWindow};
 
 const VERSION: u64 = 1;
 const FILE_NAME: &str = "settings.json";
-pub(crate) const SECTIONS: [&str; 5] = ["epub", "pdfRecolor", "idle", "hints", "chrome"];
+pub(crate) const SECTIONS: [&str; 6] = ["epub", "pdfRecolor", "idle", "hints", "chrome", "palette"];
 
 /// Serializes every read-modify-write of `settings.json`.
 #[derive(Clone, Default)]
@@ -56,10 +56,16 @@ fn default_chrome() -> Value {
     json!({"size":11})
 }
 
+/// Palette choices: the tab switcher's page preview, off by default.
+fn default_palette() -> Value {
+    json!({"tabPreview":false})
+}
+
 pub(crate) fn default_section(section: &str) -> Option<Value> {
     match section {
         "epub" => Some(default_epub()), "pdfRecolor" => Some(default_pdf_recolor()), "idle" => Some(default_idle()),
-        "hints" => Some(default_hints()), "chrome" => Some(default_chrome()), _ => None,
+        "hints" => Some(default_hints()), "chrome" => Some(default_chrome()),
+        "palette" => Some(default_palette()), _ => None,
     }
 }
 
@@ -156,6 +162,13 @@ pub(crate) fn normalize_chrome(input: &Value) -> Value {
     json!({ "size": normalize_chrome_size(input.as_object().and_then(|value| value.get("size"))) })
 }
 
+/// Mirrors `normalizePaletteSettings` in `src/settings/globalSettings.ts`.
+pub(crate) fn normalize_palette(input: &Value) -> Value {
+    let defaults = default_palette();
+    let Some(value) = input.as_object() else { return defaults };
+    json!({ "tabPreview": boolean(value.get("tabPreview"), &defaults["tabPreview"]) })
+}
+
 pub(crate) fn normalize_section(section: &str, value: &Value) -> Result<Value, String> {
     match section {
         "epub" => Ok(normalize_epub(value)),
@@ -163,6 +176,7 @@ pub(crate) fn normalize_section(section: &str, value: &Value) -> Result<Value, S
         "idle" => Ok(normalize_idle(value)),
         "hints" => Ok(normalize_hints(value)),
         "chrome" => Ok(normalize_chrome(value)),
+        "palette" => Ok(normalize_palette(value)),
         _ => Err(format!("Unknown settings section: {section}")),
     }
 }
@@ -646,6 +660,16 @@ mod tests {
         let loaded = load(&path).unwrap();
         assert_eq!(loaded["hints"], json!({"commandsSeen":true}));
         assert_eq!(loaded["idle"]["enabled"], false);
+    }
+
+    #[test]
+    fn palette_tab_preview_saves_and_falls_back() {
+        assert_eq!(normalize_palette(&json!({"tabPreview":true,"extra":1})), json!({"tabPreview":true}));
+        for junk in [json!(null), json!(7), json!({"tabPreview":"yes"}), json!([])] { assert_eq!(normalize_palette(&junk), default_palette()); }
+        let path = temp_store();
+        assert_eq!(load(&path).unwrap()["palette"], json!({"tabPreview":false}), "off by default");
+        save(&path, "palette", &json!({"tabPreview":true})).unwrap();
+        assert_eq!(load(&path).unwrap()["palette"], json!({"tabPreview":true}));
     }
 
     #[test]

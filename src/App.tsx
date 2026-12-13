@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import PdfReader from "./reader/PdfReader";
 import { FoliateReader } from "./epub/FoliateReader";
 import { prepareFoliateSession } from "./epub/foliateSession";
@@ -346,6 +346,9 @@ function App() {
   }, [openDocument, closeCommittedDocument]);
 
   const epubInWindow = Boolean(activeEpub?.session);
+  // The palette's tab switcher reads the tabs when it opens; stable, so readers do not re-render.
+  const tabSwitcherSource = useMemo(() => ({ read: workspace.switcherTabs, thumb: workspace.thumb, activate: workspace.activateId }),
+    [workspace.switcherTabs, workspace.thumb, workspace.activateId]);
   const metalRamp = useMetalRamp();
   const titleSlot = workspace.shownKey === null ? undefined : workspace.titleSlots.get(workspace.shownKey);
 
@@ -430,6 +433,7 @@ function App() {
             keepDocumentCache={slot.tabId !== null && slot.tabId === recentBackground}
             canReopenTab={workspace.tabs.closed.length > 0}
             onReopenTab={workspace.reopenClosed}
+            tabs={tabSwitcherSource}
           />
           {slot.picture && <TabPictureCover picture={slot.picture} painted={slot.painted} />}
           </div>

@@ -141,6 +141,8 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
   const pictures = useRef(new Map<TabId, TabPicture>());
   // Each tab's switcher thumbnail (a small JPEG data URL), memory only.
   const thumbs = useRef(new Map<TabId, string>());
+  /** The previously active tab (flag "-" in the palette's tab switcher). */
+  const previousId = useRef<TabId | null>(null);
   // Promotes the shown tab in the recent order (tabs.ts promoteRecent) once
   // it was shown for RECENT_DWELL_MS; interaction promotes it at once.
   const dwellTimer = useRef<number | undefined>(undefined);
@@ -187,7 +189,7 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
     for (const id of prewakeFailed.current) if (!open.has(id)) prewakeFailed.current.delete(id);
     dropPictures(tabs);
     const leaving = base.tabs.activeId;
-    if (leaving !== null && leaving !== tabs.activeId) captureThumb(leaving);
+    if (leaving !== null && leaving !== tabs.activeId) { captureThumb(leaving); previousId.current = leaving; }
     if (tabs.activeId !== base.tabs.activeId) scheduleDwell(tabs.activeId);
     commit({ tabs, slots, nextKey });
     for (const key of startSleeping) void sleep(key);
@@ -522,6 +524,27 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
     apply(tabs);
   };
   const activateNumber = useCallback((digit: number) => switchTo(activateByNumber(modelRef.current.tabs, digit)), []);
+  /** The palette's tab switcher picked tab `id`. */
+  const activateId = useCallback((id: TabId) => switchTo(activateTab(modelRef.current.tabs, id)), []);
+  /**
+   * The tabs as the palette's tab switcher shows them, with fresh thumbnails
+   * of the live tabs (the shown one at its current page).
+   */
+  const switcherTabs = useCallback(() => {
+    for (const slot of modelRef.current.slots) if (slot.role === "tab" && slot.tabId !== null) captureThumb(slot.tabId);
+    const { tabs, activeId, awake, recent } = modelRef.current.tabs;
+    const open = new Set(tabs.map(tab => tab.id));
+    const previous = previousId.current !== null && open.has(previousId.current) && previousId.current !== activeId ? previousId.current : null;
+    return {
+      tabs: tabs.map(tab => ({ id: tab.id, name: tab.name, awake: awake.includes(tab.id),
+        page: tab.snapshot?.position.kind === "pdf" ? tab.snapshot.position.page : null })),
+      activeId,
+      previousId: previous,
+      // The previous tab first (it may not count as read yet), then the read order.
+      recent: [...(previous === null ? [] : [previous]), ...recent.filter(id => id !== previous)],
+    };
+  }, []);
+  const thumb = useCallback((id: TabId) => thumbs.current.get(id) ?? null, []);
   const activateNext = useCallback((direction: 1 | -1) => switchTo(activateRelative(modelRef.current.tabs, direction)), []);
 
   const setSwitcher = (next: TabSwitcher | null) => {
@@ -673,11 +696,11 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
     activeName: activeTab(model.tabs)?.name ?? null,
     open, keepPathless, showPath, hasTabs, discardCandidates, callbacks,
     /** Retries the active tab's wake if a newer acquisition superseded it and opened nothing. */
-    retryActive, flushAll, closeAll, activateNumber, activateNext, reopenClosed,
+    retryActive, flushAll, closeAll, activateNumber, activateNext, reopenClosed, activateId, switcherTabs,
     /** The Ctrl+Tab switcher while it is open. */
     switcher,
     /** Tab `id`'s switcher thumbnail, if one was drawn. */
-    thumb: (id: TabId) => thumbs.current.get(id) ?? null,
+    thumb,
     /** The footer title element of each slot, by slot key. */
     titleSlots,
     noteInteraction,

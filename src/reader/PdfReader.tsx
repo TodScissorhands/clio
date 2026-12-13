@@ -28,7 +28,7 @@ import {
   isValidHexColor,
   normalizeHexColor,
 } from "../pdf/recolor";
-import { CHROME_SIZES, currentHints, currentRecolorSettings, markCommandsSeen, persistChromeSize, persistRecolorSettings } from "../settings/globalSettings";
+import { CHROME_SIZES, currentHints, currentPaletteSettings, currentRecolorSettings, markCommandsSeen, persistChromeSize, persistRecolorSettings, setTabPreview } from "../settings/globalSettings";
 import type { PdfRecolorSettings } from "../pdf/recolor";
 import { applyPdfTheme, getPdfSearchAppearance, getPdfThemeState } from "../pdf/appearance";
 import { DOCUMENT_THEMES } from "./appearance";
@@ -57,6 +57,8 @@ import {
 import type { PdfPanDirection, PdfZoomOverflow, ReaderCommandId, ReaderOverlay } from "./interactions";
 import type { ReaderCommand } from "./interactions";
 import { MARK_LIST_KEYS, ReaderCommandPalette, useChromeSize } from "./ReaderCommandPalette";
+import type { ShellTabs, TabSwitcherSource } from "./TabSwitcher";
+import type { SwitcherInput } from "./tabSwitcherModel";
 import { idleRoot, isFiltering, nextTimeHint, paletteRoot, parsePaletteQuery } from "./paletteModel";
 import type { RootEntry, RootId } from "./paletteModel";
 import { commandAliases, firstKey, rankPalette } from "./paletteEntries";
@@ -112,6 +114,7 @@ function PdfReaderView({
   keepDocumentCache = false,
   canReopenTab = false,
   onReopenTab,
+  tabs,
 }: {
   nightMode: boolean;
   onToggleNightMode: () => void;
@@ -154,6 +157,8 @@ function PdfReaderView({
   canReopenTab?: boolean;
   /** Reopens the most recently closed tab (Ctrl+Shift+T). */
   onReopenTab?: () => void;
+  /** The window's tabs, for the palette's tab switcher (`b`, `@`). */
+  tabs?: ShellTabs;
 }) {
 
   const [documentPath, setDocumentPath] = useState<string | null>(null);
@@ -1589,7 +1594,14 @@ function PdfReaderView({
       },
       goToPage: jumpToPage,
       reportInvalidPage: setJumpError,
-      runCommand: id => { if (id === "mark_location") void bookmarks.action("add"); else runReaderCommand(id); },
+      runCommand: id => {
+        if (id === "mark_location") void bookmarks.action("add");
+        else if (id === "show_tabs") { if (document) openCommandIndex("root", "@"); }
+        else if (id === "show_bookmarks") { if (document) openCommandIndex("marks"); }
+        else if (id === "go_to_contents") { if (document) openCommandIndex("contents"); }
+        else if (id === "next_chapter" || id === "previous_chapter") moveChapter(id === "next_chapter" ? 1 : -1);
+        else runReaderCommand(id);
+      },
       isPdfZoomedIn,
       getPdfZoomOverflow,
       panPdf,
@@ -1637,13 +1649,28 @@ function PdfReaderView({
   useEffect(() => {
     if (overlay === "commands") markCommandsSeen();
   }, [overlay]);
-  function openCommandIndex() {
+  /** Opens the palette at its root (or a list from the root, with the root kept for Back), with `query` typed. */
+  function openCommandIndex(screen: PdfPaletteScreen = "root", query = "") {
     void highlights.prepare().then(valid => {
       if (!valid) return;
-      paletteParentsRef.current = []; setPaletteScreen("root"); setCommandQuery(""); setOverlay("commands");
+      paletteParentsRef.current = screen === "root" ? [] : [{ screen: "root", query: "" }];
+      setPaletteScreen(screen); setCommandQuery(query); setOverlay("commands");
       // Marks are listed for the ' prefix too.
       if (documentRef.current) void bookmarks.action("list");
     });
+  }
+  // The tab switcher's preview panel (palette.tabPreview), off by default.
+  const [tabPreview, setTabPreviewState] = useState(() => currentPaletteSettings().tabPreview);
+  // The tabs, read once each time the switcher opens.
+  const switcherReadRef = useRef<SwitcherInput | null>(null);
+  /** `]` and `[`: the next or previous top-level contents entry (a chapter), by page. */
+  function moveChapter(direction: 1 | -1) {
+    if (!loadedContents) return;
+    const top = Math.min(...loadedContents.entries.map(entry => entry.depth));
+    const pages = loadedContents.targets.flatMap((target, i) => target && loadedContents.entries[i]!.depth === top ? [target.page] : []);
+    const current = pageNumberRef.current;
+    const page = direction > 0 ? pages.filter(p => p > current).sort((a, b) => a - b)[0] : pages.filter(p => p < current).sort((a, b) => b - a)[0];
+    if (page !== undefined) goToPage(page);
   }
   const palette = overlay === "commands" ? buildPalette() : null;
   // The Marks list, opened from the root or by `'`: it has its own keys.
@@ -1735,7 +1762,7 @@ function PdfReaderView({
         search: () => runAndClose("search", hint),
         page: () => runAndClose("goto_page_with_page_number", hint),
         contents: () => openList("contents"),
-        tabs: () => {},
+        tabs: () => setCommandQuery("@"),
         marks: () => openList("marks"),
         add_mark: () => { closeAndFocus(); void bookmarks.action("add"); showHint(hint); },
         highlights: () => openList("highlights"),
@@ -1751,13 +1778,13 @@ function PdfReaderView({
     // Catalog commands that a root entry stands for are found through it.
     const covered: Partial<Record<RootId, ReaderCommandId>> = {
       open: "open_document", search: "search", page: "goto_page_with_page_number", contents: "go_to_contents", marks: "show_bookmarks",
-      theme: "document_appearance", close_tab: "close_document", light_dark: "toggle_night_mode",
+      tabs: "show_tabs", theme: "document_appearance", close_tab: "close_document", light_dark: "toggle_night_mode",
     };
     const rootEntries = (hasDocument ? paletteRoot("pdf") : idleRoot()).map((entry): PaletteEntry => {
       const command = covered[entry.id] && catalogCommand(covered[entry.id]!);
       return {
         row: { key: `root:${entry.id}`, label: entry.label, right: entry.key || undefined,
-          disabled: entry.id === "tabs" || (entry.id === "reopen_tab" && !canReopenTab),
+          disabled: (entry.id === "tabs" && !tabs) || (entry.id === "reopen_tab" && !canReopenTab),
           description: command ? (command.state ?? commandStates[command.id])?.text : undefined },
         run: rootRun(entry), aliases: [...entry.aliases, ...(command ? commandAliases(command) : [])],
       };
@@ -1790,7 +1817,7 @@ function PdfReaderView({
         if (!query.text.trim()) initialFocus = Math.max(0, currentContents);
         listKey += `|${loadedContents ? "loaded" : "loading"}`;
       } else if (query.kind === "marks") { entries = rankPalette(query.text, markEntries); emptyMessage = markEntries.length ? "No match" : "No bookmarks"; }
-      else if (query.kind === "tabs") { entries = []; emptyMessage = "No tab list here yet"; }
+      else if (query.kind === "tabs") { entries = []; emptyMessage = "No tabs in this window"; }
       else if (query.kind === "number") {
         const page = query.value;
         entries = [{ row: { key: `page:${page}`, label: `Page ${page}`, right: `of ${totalPages}`, disabled: page < 1 || page > totalPages },
@@ -1813,7 +1840,21 @@ function PdfReaderView({
       contents: "Contents", marks: "Bookmarks", highlights: "Highlights",
     };
     const listName = paletteScreen === "root" && query.kind === "contents" ? "Contents" : paletteScreen === "root" && query.kind === "marks" ? "Bookmarks" : names[paletteScreen];
-    return { entries, filtered, emptyMessage, initialFocus, listKey, listName, idle: !hasDocument };
+    // The tab switcher, while the root's input starts with `@`.
+    let switcher: TabSwitcherSource | null = null;
+    if (paletteScreen === "root" && hasDocument && query.kind === "tabs" && tabs) {
+      switcherReadRef.current ??= tabs.read();
+      const input = switcherReadRef.current;
+      switcher = {
+        // The shown tab's page is the one on screen now.
+        input: { ...input, tabs: input.tabs.map(tab => tab.id === input.activeId ? { ...tab, page: pageNumber } : tab) },
+        thumb: tabs.thumb,
+        preview: tabPreview,
+        onPreviewChange: on => { setTabPreviewState(on); setTabPreview(on); },
+        onSwitch: id => { closeOverlay(); if (id !== input.activeId) tabs.activate(id); },
+      };
+    } else switcherReadRef.current = null;
+    return { entries, filtered, emptyMessage, initialFocus, listKey, listName, idle: !hasDocument, switcher, switcherFilter: query.kind === "tabs" ? query.text : "" };
   }
   return (
     <>
@@ -1982,6 +2023,8 @@ function PdfReaderView({
             feedback={bookmarks.feedback || paletteHint || undefined}
             onListKey={(event, row) => markList && bookmarkListKey(event.nativeEvent, row?.key, bookmarks.action)}
             keys={markList ? MARK_LIST_KEYS : undefined}
+            switcher={palette.switcher}
+            switcherFilter={palette.switcherFilter}
           />}
         </div>
       </section>

@@ -651,7 +651,8 @@ async function chapterReversalProbe() {
         let immediate: ReturnType<typeof sample>;
         try {
           focusReader();
-          await key(direction === 1 ? "n" : "N", { code: "KeyN", shiftKey: direction === -1 });
+          // ] and [ turn chapters (n and Shift+N are search matches since the direct keys).
+          await key(direction === 1 ? "]" : "[", { code: direction === 1 ? "BracketRight" : "BracketLeft" });
           arrived = await navigation;
           immediate = sample(expected);
         } finally { view.goTo = original; }
@@ -711,7 +712,7 @@ async function chapterReversalProbe() {
       }
       // Issue a reverse without the usual 400ms settlement after the forward
       // command; also overlap explicit navigation with a screen/page turn.
-      focusReader(); await key("n", { code: "KeyN" });
+      focusReader(); await key("]", { code: "BracketRight" });
       await until(() => location()?.start.index === 2, "rapid forward did not reach Chapter 2");
       await step("rapid-reverse", 0, -1);
       focusReader();

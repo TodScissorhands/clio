@@ -73,7 +73,17 @@ export function stepChromeSize(size: number, direction: 1 | -1 | 0): ChromeSize 
   return CHROME_SIZES[Math.max(0, Math.min(CHROME_SIZES.length - 1, index + direction))]!;
 }
 
-type Cache = { pdfRecolor: PdfRecolorSettings; idle: IdleScreenSettings; hints: InterfaceHints; chrome: ChromeSettings };
+/** Palette choices (docs/DESIGN.md, Document tabs): the tab switcher's page preview. */
+export type PaletteSettings = { tabPreview: boolean };
+export const DEFAULT_PALETTE_SETTINGS: PaletteSettings = { tabPreview: false };
+
+/** Mirrors `normalize_palette` in Rust. */
+export function normalizePaletteSettings(input: unknown): PaletteSettings {
+  const value = (typeof input === "object" && input !== null && !Array.isArray(input) ? input : {}) as Record<string, unknown>;
+  return { tabPreview: typeof value.tabPreview === "boolean" ? value.tabPreview : DEFAULT_PALETTE_SETTINGS.tabPreview };
+}
+
+type Cache = { pdfRecolor: PdfRecolorSettings; idle: IdleScreenSettings; hints: InterfaceHints; chrome: ChromeSettings; palette?: PaletteSettings };
 let cache: Cache | null = null;
 let initialization: Promise<void> | null = null;
 let backend: SettingsBackend | null = null;
@@ -87,6 +97,10 @@ let savingIdle: Promise<void> | null = null;
 // Hints: like the idle screen, session-only outside the app.
 let sessionHints: InterfaceHints = DEFAULT_HINTS;
 let savingHints: Promise<void> | null = null;
+// Palette choices: session-only outside the app.
+let sessionPalette: PaletteSettings = DEFAULT_PALETTE_SETTINGS;
+let savingPalette: Promise<void> | null = null;
+let pendingPalette: PaletteSettings | null = null;
 // Chrome size. An EPUB window (no settings backend) starts from its opening and
 // saves its changes through its own session (`setChromeSessionSaver`).
 let sessionChrome: ChromeSettings = { size: DEFAULT_CHROME_SIZE };
@@ -130,9 +144,9 @@ export function initGlobalSettings(run: SettingsBackend | null = isTauriRuntime(
       const origin = typeof location === "undefined" ? "unknown" : location.origin;
       await run("migrate_local_settings", { origin, entries: readLocal(localStorageOrUndefined()) })
         .catch((error: unknown) => console.warn("Settings import from localStorage failed; will retry next launch", error));
-      const loaded = await run("load_settings") as { pdfRecolor?: unknown; idle?: unknown; hints?: unknown; chrome?: unknown; warning?: string };
+      const loaded = await run("load_settings") as { pdfRecolor?: unknown; idle?: unknown; hints?: unknown; chrome?: unknown; palette?: unknown; warning?: string };
       if (loaded.warning) console.warn(loaded.warning);
-      cache = { pdfRecolor: normalizeRecolorSettings(loaded.pdfRecolor), idle: normalizeIdleSettings(loaded.idle), hints: normalizeHints(loaded.hints), chrome: normalizeChromeSettings(loaded.chrome) };
+      cache = { pdfRecolor: normalizeRecolorSettings(loaded.pdfRecolor), idle: normalizeIdleSettings(loaded.idle), hints: normalizeHints(loaded.hints), chrome: normalizeChromeSettings(loaded.chrome), palette: normalizePaletteSettings(loaded.palette) };
     } catch (error) {
       console.warn("Settings unavailable; using this window's old values for the session", error);
       cache = { pdfRecolor: loadRecolorSettings(), idle: DEFAULT_IDLE_SETTINGS, hints: DEFAULT_HINTS, chrome: { size: DEFAULT_CHROME_SIZE } };
@@ -230,6 +244,30 @@ export function markCommandsSeen(): void {
     .finally(() => { savingHints = null; });
 }
 
+/** Palette choices: the Rust store in the app, the session's elsewhere. */
+export function currentPaletteSettings(): PaletteSettings {
+  return { ...(backend ? cache?.palette ?? DEFAULT_PALETTE_SETTINGS : sessionPalette) };
+}
+
+/** Turns the tab switcher's page preview on or off and saves it; a failed save keeps it for the session. */
+export function setTabPreview(on: boolean): void {
+  const settings: PaletteSettings = { tabPreview: on };
+  if (!backend) { sessionPalette = settings; return; }
+  cache = { ...(cache ?? { pdfRecolor: DEFAULT_RECOLOR_SETTINGS, idle: DEFAULT_IDLE_SETTINGS, hints: DEFAULT_HINTS, chrome: { size: DEFAULT_CHROME_SIZE } }), palette: settings };
+  pendingPalette = settings;
+  if (savingPalette) return;
+  const run = backend;
+  savingPalette = (async () => {
+    for (;;) {
+      const value = pendingPalette;
+      if (!value) { savingPalette = null; return; }
+      pendingPalette = null;
+      await run("save_settings", { section: "palette", value })
+        .catch((error: unknown) => console.warn("The tab preview choice was not saved; kept for this session", error));
+    }
+  })();
+}
+
 /** The chrome size: the Rust store in the shell app, this window's session elsewhere. */
 export function currentChromeSize(): ChromeSize {
   return (backend ? cache?.chrome ?? { size: DEFAULT_CHROME_SIZE } : sessionChrome).size;
@@ -302,7 +340,7 @@ export function applyChromeSize(size: number, root: HTMLElement | null = typeof 
 
 /** Tests only: settles once every queued save has been sent. */
 export async function settledSettingsSavesForTests(): Promise<void> {
-  while (saving || savingIdle || savingHints || savingChrome) await (saving ?? savingIdle ?? savingHints ?? savingChrome);
+  while (saving || savingIdle || savingHints || savingChrome || savingPalette) await (saving ?? savingIdle ?? savingHints ?? savingChrome ?? savingPalette);
 }
 
 /** Tests only: forget the initialized backend and cache. */
@@ -311,4 +349,5 @@ export function resetGlobalSettingsForTests(): void {
   sessionIdle = DEFAULT_IDLE_SETTINGS; pendingIdle = null; savingIdle = null;
   sessionHints = DEFAULT_HINTS; savingHints = null; idleListeners.clear(); recolorListeners.clear();
   sessionChrome = { size: DEFAULT_CHROME_SIZE }; pendingChrome = null; savingChrome = null; chromeListeners.clear(); chromeSessionSaver = null;
+  sessionPalette = DEFAULT_PALETTE_SETTINGS; savingPalette = null; pendingPalette = null;
 }

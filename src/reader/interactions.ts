@@ -32,6 +32,8 @@ export type ReaderCommandId =
   | "continuous_layout"
   | "mark_location"
   | "show_bookmarks"
+  | "show_tabs"
+  | "goto_percent"
   | "select_bookmark"
   | "select_chapter"
   | "go_to_contents"
@@ -83,8 +85,9 @@ export type ReaderCommand = {
 };
 
 export const READER_COMMANDS: ReaderCommand[] = [
-  { id: "highlight_selection", shortcut: "", label: "Highlight selection" },
-  { id: "show_bookmarks", shortcut: "", scope: "pdf", label: "Bookmarks…" },
+  { id: "highlight_selection", shortcut: "H", label: "Highlight selection" },
+  { id: "show_bookmarks", shortcut: "M", scope: "pdf", label: "Bookmarks…" },
+  { id: "show_tabs", shortcut: "b", scope: "pdf", label: "Tabs…" },
   { id: "open_document", shortcut: "Ctrl+O", label: "Open document" },
   { id: "close_document", shortcut: "Ctrl+W", label: "Close document" },
   { id: "search", shortcut: "/ · Ctrl+F", label: "Search document" },
@@ -94,8 +97,10 @@ export const READER_COMMANDS: ReaderCommand[] = [
   { id: "next_page", shortcut: "Ctrl+PageDown · Shift+J", label: "Next page" },
   { id: "previous_page", shortcut: "Ctrl+PageUp · Shift+K", label: "Previous page" },
   { id: "goto_beginning", shortcut: "Home", label: "Go to beginning" },
-  { id: "goto_end", shortcut: "End", label: "Go to end" },
-  { id: "go_to_contents", shortcut: "", label: "Contents…" },
+  { id: "goto_end", shortcut: "End · G", label: "Go to end" },
+  { id: "go_to_contents", shortcut: "t", label: "Contents…" },
+  { id: "next_chapter", shortcut: "]", label: "Next chapter" },
+  { id: "previous_chapter", shortcut: "[", label: "Previous chapter" },
   { id: "history_back", shortcut: "Alt+Left", label: "Back to previous location" },
   { id: "history_forward", shortcut: "Alt+Right", label: "Forward to next location" },
   { id: "zoom_in", shortcut: "+", label: "Zoom in" },
@@ -105,25 +110,33 @@ export const READER_COMMANDS: ReaderCommand[] = [
   { id: "two_page_spread", shortcut: "", label: "Two page spread" },
   { id: "fit_to_page", shortcut: "w", label: "Fit to page" },
   { id: "fit_to_spread", shortcut: "F", label: "Fit to spread" },
-  { id: "toggle_continuous_scrolling", shortcut: "", label: "Toggle continuous scrolling" },
+  { id: "toggle_continuous_scrolling", shortcut: "c", label: "Toggle continuous scrolling" },
   { id: "toggle_night_mode", shortcut: "i", label: "Toggle application appearance" },
   { id: "document_appearance", shortcut: "", label: "Document theme…" },
   { id: "pdf_advanced_appearance", shortcut: "", label: "Advanced PDF appearance…" },
 ];
 
 export const EPUB_READER_COMMANDS: ReaderCommand[] = [
-  { id: "show_bookmarks", shortcut: "", scope: "epub", label: "Bookmarks…" },
-  { id: "open_document", shortcut: "o · Ctrl+O", scope: "epub", label: "Open document" },
+  { id: "show_bookmarks", shortcut: "M", scope: "epub", label: "Bookmarks…" },
+  { id: "show_tabs", shortcut: "b", scope: "epub", label: "Tabs…" },
+  { id: "open_document", shortcut: "Ctrl+O", scope: "epub", label: "Open document" },
   { id: "close_document", shortcut: "Ctrl+W", scope: "epub", label: "Close document" },
-  { id: "go_to_chapter", shortcut: "", scope: "epub", label: "Go to chapter…" },
-  { id: "previous_chapter", shortcut: "Shift+N", scope: "epub", label: "Previous chapter" },
-  { id: "next_chapter", shortcut: "n", scope: "epub", label: "Next chapter" },
+  { id: "go_to_chapter", shortcut: "t", scope: "epub", label: "Go to chapter…" },
+  { id: "previous_chapter", shortcut: "[", scope: "epub", label: "Previous chapter" },
+  { id: "next_chapter", shortcut: "]", scope: "epub", label: "Next chapter" },
+  { id: "next_item", shortcut: "n", scope: "epub", label: "Next search match" },
+  { id: "previous_item", shortcut: "N", scope: "epub", label: "Previous search match" },
+  { id: "goto_percent", shortcut: "g", scope: "epub", label: "Go to percent" },
+  { id: "goto_beginning", shortcut: "Home", scope: "epub", label: "Go to beginning" },
+  { id: "goto_end", shortcut: "End · G", scope: "epub", label: "Go to end" },
   { id: "history_back", shortcut: "Alt+Left", scope: "epub", label: "Back to previous location" },
   { id: "history_forward", shortcut: "Alt+Right", scope: "epub", label: "Forward to next location" },
   { id: "next_page", shortcut: "PageDown", scope: "epub", label: "Next page" },
   { id: "previous_page", shortcut: "PageUp", scope: "epub", label: "Previous page" },
   { id: "paged_layout", shortcut: "", scope: "epub", label: "Paged" },
   { id: "continuous_layout", shortcut: "", scope: "epub", label: "Continuous" },
+  { id: "toggle_continuous_scrolling", shortcut: "c", scope: "epub", label: "Toggle paged and continuous" },
+  { id: "toggle_recolor", shortcut: "r", scope: "epub", label: "Toggle document theme" },
   { id: "toggle_night_mode", shortcut: "i", scope: "epub", label: "Toggle application appearance" },
   { id: "document_appearance", shortcut: "", scope: "epub", label: "Document theme…" },
   { id: "epub_reading_preferences", shortcut: "", scope: "epub", label: "Reading preferences…" },
@@ -316,6 +329,48 @@ export function resolveHistoryKey(
 ): "history_back" | "history_forward" | null {
   if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return null;
   return event.key === "ArrowLeft" ? "history_back" : event.key === "ArrowRight" ? "history_forward" : null;
+}
+
+/**
+ * The direct reader keys (docs/reader-controls.md): plain letters and
+ * brackets, Shift letters, and in EPUB the text-size and edge keys. Letter
+ * case comes from `shiftKey`, not from the character: Caps Lock alone keeps
+ * the unshifted meaning, and Shift works with Caps Lock on.
+ */
+export function resolveDirectReaderKey(
+  event: Pick<KeyboardEvent, "key" | "code" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey">,
+  kind: ReaderKind,
+): ReaderCommandId | null {
+  if (event.altKey || event.metaKey) return null;
+  if (event.ctrlKey) {
+    // EPUB Ctrl+= / Ctrl+- (and Ctrl++) step the text size; PDF keeps them as zoom.
+    if (kind !== "epub") return null;
+    const zoom = resolvePdfControlCommand(event);
+    return zoom === "zoom_in" ? "epub_text_larger" : zoom === "zoom_out" ? "epub_text_smaller" : null;
+  }
+  const key = event.key.toLowerCase();
+  if (kind === "epub" && (event.key === "+" || event.code === "NumpadAdd")) return "epub_text_larger";
+  if (kind === "epub" && (event.key === "-" || event.code === "NumpadSubtract")) return "epub_text_smaller";
+  if (event.shiftKey) {
+    if (key === "h") return "highlight_selection";
+    if (key === "m") return "show_bookmarks";
+    if (key === "g") return "goto_end";
+    if (kind === "epub" && key === "n") return "previous_item";
+    return null;
+  }
+  if (key === "b") return "show_tabs";
+  if (key === "t") return "go_to_contents";
+  if (key === "c") return "toggle_continuous_scrolling";
+  if (event.key === "]") return "next_chapter";
+  if (event.key === "[") return "previous_chapter";
+  if (kind === "epub") {
+    if (key === "r") return "toggle_recolor";
+    if (key === "g") return "goto_percent";
+    if (key === "n") return "next_item";
+    if (event.key === "Home") return "goto_beginning";
+    if (event.key === "End") return "goto_end";
+  }
+  return null;
 }
 
 export type TabKeyCommand =
@@ -513,6 +568,13 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
         return;
       }
       if (overlay === "jump") {
+        // g in the empty page editor (g g) goes to the beginning.
+        if (unmodified && !event.shiftKey && event.key.toLowerCase() === "g" && jumpInput === "") {
+          event.preventDefault();
+          closeOverlay();
+          runCommand("goto_beginning");
+          return;
+        }
         if (event.key === "Enter") {
           event.preventDefault();
           const page = Number(jumpInput);
@@ -548,6 +610,12 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
         runCommand("toggle_night_mode");
         return;
       }
+      const direct = resolveDirectReaderKey(event, readerKind);
+      if (direct) {
+        event.preventDefault();
+        if (!event.repeat) runCommand(direct);
+        return;
+      }
       if (readerKind === "epub") {
         if ((modifier && !event.altKey && sharedKey === "f") || (unmodified && event.key === "/")) {
           event.preventDefault();
@@ -559,20 +627,10 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
           setOverlay("commands");
           return;
         }
-        if (!typing && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "o") {
-          event.preventDefault();
-          runCommand("open_document");
-          return;
-        }
         if (typing || !unmodified) return;
 
         const key = event.key.toLowerCase();
         if (key === "m" && !event.shiftKey) { event.preventDefault(); runCommand("mark_location"); return; }
-        if (key === "n") {
-          event.preventDefault();
-          runCommand(event.shiftKey ? "previous_chapter" : "next_chapter");
-          return;
-        }
         const layoutMode = current.state.epubLayoutMode ?? "paged";
         if (layoutMode === "continuous") {
           const direction =

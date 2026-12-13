@@ -4,9 +4,9 @@ Shortcuts apply when the reader receives keyboard input and no editor owns it. C
 
 ## Clio Index (the palette)
 
-Press `:` (or click the footer's `:`) to open the palette: a small sheet bottom-left above the footer, with its input in the footer, focused. Type straight away to filter; Enter runs the focused entry ([design](DESIGN.md#commands-and-focus)). With no book open it offers only Open and Reopen tab.
+Press `:` (or click the footer's `:`) to open the palette (`b`, `t` and `M` open it straight at the tab switcher, Contents and Marks): a small sheet bottom-left above the footer, with its input in the footer, focused. Type straight away to filter; Enter runs the focused entry ([design](DESIGN.md#commands-and-focus)). With no book open it offers only Open and Reopen tab.
 
-The root has 14 commands, the key to use next time dim on the right: Open (Ctrl+O), Search (/), Page (g), Contents, Tabs, Marks, Add mark (m), Highlights, Theme (r), Size (+ -), View, Close tab (Ctrl+W), Reopen tab (Ctrl+Shift+T), Light/dark (i). Tabs is disabled until the tab switcher arrives. Everything else is found by typing: `back`, `forward`, `highlight`, `fit width`, `typography`, `sepia`, `chrome size` and so on. `:marks`, `:contents`, `:toc`, `:back`, `:forward` and `:highlight` still work: type the name after `:`.
+The root has 14 commands, the key to use next time dim on the right: Open (Ctrl+O), Search (/), Page (g), Contents (t), Tabs (b), Marks (M), Add mark (m), Highlights, Theme (r), Size (+ -), View (c), Close tab (Ctrl+W), Reopen tab (Ctrl+Shift+T), Light/dark (i). Tabs is disabled in an EPUB window, which has no tabs. Everything else is found by typing: `back`, `forward`, `highlight`, `fit width`, `typography`, `sepia`, `chrome size` and so on. `:marks`, `:contents`, `:toc`, `:back`, `:forward` and `:highlight` still work: type the name after `:`.
 
 | Input | Shows |
 | --- | --- |
@@ -14,7 +14,7 @@ The root has 14 commands, the key to use next time dim on the right: Open (Ctrl+
 | `#` text | Contents (EPUB: chapters), title left, page right |
 | `'` text | Bookmarks |
 | a number | PDF: Go to page *n*; EPUB: Go to *n* % |
-| `@` | Reserved for the tab switcher |
+| `@` text | The tab switcher, filtered by title or number |
 
 | Keys | Palette behavior |
 | --- | --- |
@@ -25,6 +25,20 @@ The root has 14 commands, the key to use next time dim on the right: Open (Ctrl+
 | Backspace (empty filter) | Back from a sub-list |
 | Delete / Ctrl+Z (Marks list) | Remove the focused bookmark / undo the last removal |
 | Ctrl+Alt+= / Ctrl+Alt+- / Ctrl+Alt+0 | Chrome size up / down / back to 11 px (also outside the palette) |
+
+### Tab switcher
+
+`b` while reading, the palette's Tabs row or `@` in the palette input opens the open tabs ([design](DESIGN.md#document-tabs-workspace-w0)): a Recent line (up to four recently used tabs), then the tabs in tab order in two columns of six, each as its number and full title, `*` on the current tab and `-` on the previous one, asleep tabs darker. Typing filters by title or by number prefix ("n of N tabs" replaces Recent). A line under Recent shows where you are when there are more than 12 tabs.
+
+| Keys | Tab switcher |
+| --- | --- |
+| typing | Filter by title, or by number prefix |
+| Up / Down, Ctrl+K / Ctrl+J | Move; from the bottom of a column to the top of the next. Up from the first tab enters Recent |
+| Left / Right, Ctrl+H / Ctrl+L | Jump a column (in Recent: move along it); past 12 tabs the view slides one column, stopping at the ends |
+| Tab | Preview panel on/off (the last-seen page, title, page and awake state); remembered |
+| Enter, click | Switch to the focused tab |
+| Escape | Close |
+| Backspace over `@` | Back to the commands |
 
 Theme, Size, View, typography and colour choices apply at once and keep their list open, the current value marked `•`. Every list is the same 2 × 7 grid; a filter shrinks the sheet to its results. A thin line at the top shows where you are in a list longer than the grid. After a command with a key runs from the palette, the footer shows "Next time: *key*" once per session.
 
@@ -41,6 +55,16 @@ Theme, Size, View, typography and colour choices apply at once and keep their li
 | Ctrl+Alt+= / Ctrl+Alt+- | Chrome size (footer and palette) up / down: 11, 12, 13, 14, 16 px; numpad + / - too |
 | Ctrl+Alt+0 | Chrome size back to 11 px |
 | `m` | Save a bookmark at the current location (native PDF/EPUB) |
+| `M` (Shift+M) | Open the bookmarks list |
+| `H` (Shift+H) | Highlight the selection (same as `:highlight`) |
+| `b` | Open the tab switcher (an EPUB window has no tabs and says so) |
+| `t` | Open the contents (PDF outline, EPUB chapters) |
+| `c` | Toggle continuous: PDF continuous scrolling, EPUB Paged/Continuous |
+| `r` | Document theme on/off: PDF recoloring; EPUB Original and the saved theme |
+| `n` / Shift+N | Next/previous search match |
+| `]` / `[` | Next/previous chapter (PDF: the next/previous top-level outline entry by page; EPUB: linear chapters) |
+| `G` (Shift+G) | Go to the end |
+| `g`, then `g` | In the empty page (PDF) or percent (EPUB) editor, `g` goes to the beginning |
 | Alt+Left / Alt+Right | Back to where you were before a jump / forward again ([back/forward](#contents-links-and-backforward)) |
 
 ## Contents, links and back/forward
@@ -54,7 +78,7 @@ Click a link in a PDF to follow it. Links inside the document jump there and kee
 | Alt+Left | Back to where you were before the last jump |
 | Alt+Right | Forward again |
 
-Jumps are: following a link, a contents entry, a bookmark, a search (one entry for the whole search, the place you searched from), go to page (`g`), and Home/End, Ctrl+Home/End and Go to beginning/end. Page turns, scrolling, zoom and EPUB chapter turns (`n`/Shift+N) are not jumps. A new jump clears Forward. Each tab remembers up to 50 places each way while it is awake; a sleeping tab forgets them, and opening, replacing or closing a document clears them. In the palette, `back` and `forward` do the same and are disabled when there is nowhere to go. Real Alt+Left/Alt+Right delivery is tested on X11 under Xvfb (PDF, and EPUB with focus in the publication); other platforms, compositors and physical keyboards are not.
+Jumps are: following a link, a contents entry, a bookmark, a search (one entry for the whole search, the place you searched from), go to page (`g`), and Home/End, Ctrl+Home/End and Go to beginning/end. Page turns, scrolling, zoom and chapter turns (`]`/`[`) are not jumps. A new jump clears Forward. Each tab remembers up to 50 places each way while it is awake; a sleeping tab forgets them, and opening, replacing or closing a document clears them. In the palette, `back` and `forward` do the same and are disabled when there is nowhere to go. Real Alt+Left/Alt+Right delivery is tested on X11 under Xvfb (PDF, and EPUB with focus in the publication); other platforms, compositors and physical keyboards are not.
 
 ## PDF tabs
 
@@ -89,20 +113,22 @@ Ctrl+PageUp/PageDown stay page turns. Tab titles come from the file names. Tabs 
 | `+` / `-`, Ctrl++ / Ctrl+- | Manual zoom, 5% multiplicative steps; Ctrl+= and Control numpad Add/Subtract also work (Ctrl+Alt+= / Ctrl+Alt+- are chrome size) |
 | `=` / `w` / Shift+F | Fit width/page/spread |
 | `r` | Toggle saved document recoloring |
-| `n` / Shift+N | Next/previous search match |
 
-Groups are single pages or spreads paired 1–2, 3–4, etc.; narrow windows fall back to single pages and navigation clamps at document ends. Shift+PageUp/PageDown retain ordinary page-key behavior. Keyboard zoom preserves the fit basis, limits and viewport-center anchor. Ctrl++ is zoom; chrome size is Ctrl+Alt+= / Ctrl+Alt+-. Use the palette for view grouping and continuous scrolling (View), document themes and advanced PDF colors (Theme).
+Groups are single pages or spreads paired 1–2, 3–4, etc.; narrow windows fall back to single pages and navigation clamps at document ends. Shift+PageUp/PageDown retain ordinary page-key behavior. Keyboard zoom preserves the fit basis, limits and viewport-center anchor. Ctrl++ is zoom; chrome size is Ctrl+Alt+= / Ctrl+Alt+-. Use the palette for view grouping (View; `c` toggles continuous scrolling), document themes and advanced PDF colors (Theme).
 
 ## EPUB
 
 | Keys | Action |
 | --- | --- |
-| `o` | Open document |
-| `n` / Shift+N | Next/previous linear chapter |
 | `j` / `k`, Right / Left, PageDown / PageUp | Paged: next/previous page |
 | `j` / `k`, Down / Up | Continuous: scroll a line |
 | PageDown / PageUp | Continuous: scroll a screen |
 | `m` | Save a bookmark at the current location |
+| `+` / `-`, Ctrl+= / Ctrl+- | Text size larger/smaller (Ctrl++ and the numpad too; Ctrl+Alt+= / Ctrl+Alt+- are chrome size) |
+| Home / End, `G` | Beginning / end of the book |
+| `g` | Percent editor: `g 4 5 Enter` goes to 45 %; `g g` to the beginning |
+
+There is no plain `o`: an accidental press would open a file dialog mid-read; Ctrl+O opens. `n` is the next search match, as in a PDF; chapters are `]` and `[`.
 
 Continuous line motion uses 40 CSS pixels initially and 160 on accepted native repeats, with one movement in flight; input during motion is dropped. Reduced motion disables animation. Continuous wheel scrolling stays native. No paged wheel policy or Ctrl+Wheel font gesture ships; see [wheel limitations](epub-wheel-input.md).
 
