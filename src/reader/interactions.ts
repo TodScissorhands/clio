@@ -270,18 +270,18 @@ export function resolveContinuousPdfNavigationAction(
 }
 
 /**
- * Chrome size keys: Ctrl+Shift+= one step up, Ctrl+Shift+- one step down,
- * Ctrl+Shift+0 back to 11 px. Read from `code` too, so the shifted characters
- * (+, _, )) of a layout do not matter. Ctrl+= and Ctrl+- without Shift stay
- * book zoom.
+ * Chrome size keys: Ctrl+Alt+= one step up, Ctrl+Alt+- one step down,
+ * Ctrl+Alt+0 back to 11 px (numpad +, - and 0 too). Read from `code`, Shift
+ * ignored. Ctrl++ (Shift+= on US layouts), Ctrl+= and Ctrl+- stay book zoom.
  */
 export function resolveChromeSizeKey(
-  event: Pick<KeyboardEvent, "key" | "code" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey">,
+  event: Pick<KeyboardEvent, "code" | "ctrlKey" | "metaKey" | "altKey">,
 ): 1 | -1 | 0 | null {
-  if (!event.ctrlKey || !event.shiftKey || event.metaKey || event.altKey) return null;
-  if (event.code === "Equal" || (!event.code && (event.key === "+" || event.key === "="))) return 1;
-  if (event.code === "Minus" || (!event.code && (event.key === "_" || event.key === "-"))) return -1;
-  if (event.code === "Digit0" || (!event.code && (event.key === ")" || event.key === "0"))) return 0;
+  // Ctrl+Alt with =, - or 0 (Shift ignored): Ctrl++ and Ctrl+- stay book zoom.
+  if (!event.ctrlKey || !event.altKey || event.metaKey) return null;
+  if (event.code === "Equal" || event.code === "NumpadAdd") return 1;
+  if (event.code === "Minus" || event.code === "NumpadSubtract") return -1;
+  if (event.code === "Digit0" || event.code === "Numpad0") return 0;
   return null;
 }
 
@@ -289,7 +289,6 @@ export function resolvePdfControlCommand(
   event: Pick<KeyboardEvent, "key" | "code" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey">,
 ): ReaderCommandId | null {
   if (!event.ctrlKey || event.metaKey || event.altKey) return null;
-  if (resolveChromeSizeKey(event) !== null) return null;
   const key = !event.key || event.key === "Unidentified" ? event.code : event.key;
   // Prefer the character; numpad codes also cover legacy Add/Subtract key names.
   if (key === "+" || key === "=" || key === "Add" || key === "Equal" || event.code === "NumpadAdd") {

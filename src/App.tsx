@@ -13,7 +13,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { closeWithin, createReaderSession } from "./reader/session";
 import type { ReaderSession } from "./reader/session";
-import { applyChromeSize, currentChromeSize, currentRecolorSettings, initGlobalSettings, subscribeChromeSize } from "./settings/globalSettings";
+import { adoptChromeSize, applyChromeSize, currentChromeSize, currentRecolorSettings, initGlobalSettings, subscribeChromeSize } from "./settings/globalSettings";
 import { useWorkspaceTabs } from "./workspace/useWorkspaceTabs";
 import { TabPictureCover } from "./workspace/TabPictureCover";
 import { recolorAppearanceKey } from "./workspace/tabPicture";
@@ -339,6 +339,8 @@ function App() {
       }),
       // From an EPUB window a PDF opens in a new tab, never over the active one.
       listen("epub-request-open", () => openDocument(undefined, "new")),
+      // An EPUB window saved a chrome-size change: take it without saving again.
+      listen<unknown>("chrome-size-changed", event => adoptChromeSize(event.payload)),
     ];
     return () => { void Promise.all(subscriptions).then(unlisten => unlisten.forEach(stop => stop())); };
   }, [openDocument, closeCommittedDocument]);

@@ -46,6 +46,7 @@ const options=()=>[...document.querySelectorAll<HTMLElement>('.command-list [rol
  await prepared.view.goTo(2);await sleep(150);document.querySelector<HTMLElement>('.foliate-publication')!.focus();await key('m');await sleep(150);check(records.length===2,"multiple marks");
  await command('marks');await until(()=>options().length===2);
  check(document.querySelector('.command-crumb')?.textContent==='marks ›','Marks did not open its list');
+ check(document.querySelector('.command-keys')?.textContent==='↵ go · del remove · ^z undo','Marks list footer does not name its keys');
  failDelete=true;await key('Delete');await sleep();check(records.length===2 && options().length===2,'failed deletion lost bookmarks');failDelete=false;
  const focused=()=>document.querySelector<HTMLElement>('.command-row[data-focused="true"]')?.dataset.key;
  const first=focused();await key('Delete');await sleep();check(records.length===1 && !records.some(r=>r.id===first),'Delete did not remove the focused bookmark');

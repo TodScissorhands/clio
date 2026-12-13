@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-save-epub-session-chrome"
+description = "Enables the save_epub_session_chrome command without any pre-configured scope."
+commands.allow = ["save_epub_session_chrome"]
+
+[[permission]]
+identifier = "deny-save-epub-session-chrome"
+description = "Denies the save_epub_session_chrome command without any pre-configured scope."
+commands.deny = ["save_epub_session_chrome"]

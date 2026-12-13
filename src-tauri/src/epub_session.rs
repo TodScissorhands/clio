@@ -339,6 +339,41 @@ pub async fn save_epub_session_preferences(app: AppHandle, window: WebviewWindow
     super::blocking_io(move || save_session_preferences(&Sessions(state), &caller, &session_id, &preferences, &super::settings::settings_file(&app)?, &settings_lock.0)).await
 }
 
+/// A reader's chrome-size change: its own session only, into the `chrome`
+/// section only, normalised like any save (as EPUB preferences, item 10C).
+fn save_session_chrome(sessions: &Sessions, caller: &str, id: &str, size: &serde_json::Value, destination: &std::path::Path, lock: &Mutex<()>) -> Result<serde_json::Value, String> {
+    drop(authorized_sessions(sessions, caller, id)?);
+    super::settings::with_lock(lock, || super::settings::save(destination, "chrome", &serde_json::json!({ "size": size })))
+}
+
+/// Saves the chrome size a reader changed and tells the shell window only.
+#[tauri::command]
+pub async fn save_epub_session_chrome(app: AppHandle, window: WebviewWindow, sessions: State<'_, Sessions>, settings_lock: State<'_, super::settings::SettingsLock>, session_id: String, size: serde_json::Value) -> Result<serde_json::Value, String> {
+    let state = Arc::clone(&sessions.0);
+    let settings_lock = settings_lock.inner().clone();
+    let caller = super::caller::webview_label(&window).to_owned();
+    let store = app.clone();
+    let saved = super::blocking_io(move || save_session_chrome(&Sessions(state), &caller, &session_id, &size, &super::settings::settings_file(&store)?, &settings_lock.0)).await?;
+    let _ = app.emit_to("main", "chrome-size-changed", &saved["value"]["size"]);
+    Ok(saved)
+}
+
+/// The stored chrome size, read-only, for a reader of its own session.
+fn read_session_chrome(sessions: &Sessions, caller: &str, id: &str, path: &std::path::Path, lock: &Mutex<()>) -> Result<serde_json::Value, String> {
+    drop(authorized_sessions(sessions, caller, id)?);
+    Ok(opening_section(path, lock, "chrome"))
+}
+
+/// Re-read by a reader window when it is shown again, so a change made in the
+/// shell or another reader appears there.
+#[tauri::command]
+pub async fn load_epub_session_chrome(app: AppHandle, window: WebviewWindow, sessions: State<'_, Sessions>, settings_lock: State<'_, super::settings::SettingsLock>, session_id: String) -> Result<serde_json::Value, String> {
+    let state = Arc::clone(&sessions.0);
+    let settings_lock = settings_lock.inner().clone();
+    let caller = super::caller::webview_label(&window).to_owned();
+    super::blocking_io(move || read_session_chrome(&Sessions(state), &caller, &session_id, &super::settings::settings_file(&app)?, &settings_lock.0)).await
+}
+
 #[tauri::command]
 pub async fn save_epub_session_position(app: AppHandle, window: WebviewWindow, sessions: State<'_, Sessions>, lock: State<'_, Arc<Mutex<()>>>, session_id: String, cfi: String) -> Result<(), String> {
     let state = Arc::clone(&sessions.0);
@@ -388,6 +423,31 @@ mod tests {
         std::fs::write(&destination, br#"{"version":9}"#).unwrap();
         assert_eq!(opening_preferences(&destination, &lock), super::super::settings::default_section("epub").unwrap(), "a newer store opens with defaults");
         assert_eq!(opening_section(&destination, &lock, "chrome"), serde_json::json!({"size":11}), "the chrome size opens with its default too");
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn a_reader_saves_and_reads_only_its_own_sessions_chrome_size() {
+        let sessions = Sessions::default();
+        sessions.0.lock().unwrap().insert("7".into(), Session { path: "/book.epub".into(), bytes: Arc::from([]), ready: None, generation: 1, committed: true, lifecycle: None, snapshot: None });
+        let directory = std::env::temp_dir().join(format!("clio-epub-chrome-{}-{}", std::process::id(), NEXT_SESSION.fetch_add(1, Ordering::Relaxed)));
+        std::fs::create_dir_all(&directory).unwrap();
+        let destination = directory.join("settings.json");
+        let lock = Mutex::new(());
+        for caller in ["main", "epub-8", "epub-", "workspace"] {
+            assert!(save_session_chrome(&sessions, caller, "7", &serde_json::json!(14), &destination, &lock).is_err(), "{caller}");
+            assert!(read_session_chrome(&sessions, caller, "7", &destination, &lock).is_err(), "{caller} read");
+        }
+        assert!(save_session_chrome(&sessions, "epub-8", "8", &serde_json::json!(14), &destination, &lock).is_err(), "closed session");
+        assert!(!destination.exists());
+        std::fs::write(&destination, br#"{"version":1,"revision":2,"pdfRecolor":{"recolor":true},"epub":{"version":1,"theme":"sepia"}}"#).unwrap();
+        let saved = save_session_chrome(&sessions, "epub-7", "7", &serde_json::json!(15), &destination, &lock).unwrap();
+        assert_eq!(saved["value"], serde_json::json!({"size": 14}), "normalised to the nearest step");
+        let stored = super::super::settings::load(&destination).unwrap();
+        assert_eq!(stored["chrome"]["size"], 14);
+        assert_eq!(stored["pdfRecolor"]["recolor"], true, "only the chrome section changes");
+        assert_eq!(stored["epub"]["theme"], "sepia", "only the chrome section changes");
+        assert_eq!(read_session_chrome(&sessions, "epub-7", "7", &destination, &lock).unwrap(), serde_json::json!({"size": 14}));
         std::fs::remove_dir_all(directory).unwrap();
     }
 

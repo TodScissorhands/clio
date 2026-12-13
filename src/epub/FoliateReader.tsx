@@ -26,12 +26,12 @@ import type { EpubPreferenceField } from "../reader/appearanceCommands";
 import { getEpubCommandStates } from "../reader/commandState";
 import { EPUB_READER_COMMANDS, useReaderKeyboard } from "../reader/interactions";
 import type { ReaderCommand, ReaderCommandId, ReaderOverlay } from "../reader/interactions";
-import { ReaderCommandPalette, useChromeSize } from "../reader/ReaderCommandPalette";
+import { MARK_LIST_KEYS, ReaderCommandPalette, useChromeSize } from "../reader/ReaderCommandPalette";
 import { isFiltering, nextTimeHint, paletteRoot, parsePaletteQuery } from "../reader/paletteModel";
 import type { RootEntry, RootId } from "../reader/paletteModel";
 import { commandAliases, firstKey, rankPalette } from "../reader/paletteEntries";
 import type { PaletteEntry } from "../reader/paletteEntries";
-import { adoptChromeSize, applyChromeSize, CHROME_SIZES, currentChromeSize, persistChromeSize, subscribeChromeSize } from "../settings/globalSettings";
+import { adoptChromeSize, applyChromeSize, CHROME_SIZES, currentChromeSize, persistChromeSize, setChromeSessionSaver, subscribeChromeSize } from "../settings/globalSettings";
 import { useNavigationHistory } from "../reader/navigationHistory";
 import { closeWithin, createReaderSession, guard, onAbort } from "../reader/session";
 import type { ReaderSession } from "../reader/session";
@@ -84,10 +84,26 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   }, [paletteHint]);
   const chromeSize = useChromeSize();
   // An EPUB window has no shell to set the chrome tokens: it sets its own.
+  // Its changes are saved through its own session, and it re-reads the stored
+  // size when shown again, so a change made elsewhere appears here too.
   useEffect(() => {
     if (!sessionId) return;
     applyChromeSize(currentChromeSize());
-    return subscribeChromeSize(applyChromeSize);
+    const unsubscribe = subscribeChromeSize(applyChromeSize);
+    setChromeSessionSaver(size => invoke("save_epub_session_chrome", { sessionId, size }));
+    const reread = () => {
+      if (document.visibilityState !== "visible") return;
+      void invoke<{ size?: unknown }>("load_epub_session_chrome", { sessionId })
+        .then(chrome => { if (chrome?.size != null) adoptChromeSize(chrome.size); })
+        .catch((error: unknown) => console.warn("The chrome size was not re-read", error));
+    };
+    window.addEventListener("focus", reread);
+    document.addEventListener("visibilitychange", reread);
+    return () => {
+      unsubscribe(); setChromeSessionSaver(null);
+      window.removeEventListener("focus", reread);
+      document.removeEventListener("visibilitychange", reread);
+    };
   }, [sessionId]);
   const statusLabelRef = useRef<(cfi: string) => string>(() => "EPUB");
   const bookmarks = useBookmarks({
@@ -366,6 +382,8 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     { id: "next_item", scope: "epub", label: "Next search match", shortcut: "Enter in search" },
     { id: "previous_item", scope: "epub", label: "Previous search match", shortcut: "Shift+Enter in search" });
   const palette = overlay === "commands" ? buildPalette() : null;
+  // The Marks list, opened from the root or by `'`: it has its own keys.
+  const markList = menu === "marks" || menu === "root" && parsePaletteQuery(query).kind === "marks";
   function buildPalette() {
     const rootStates = getEpubCommandStates(mode);
     const showHint = (hint?: { id: string; key: string }) => {
@@ -865,7 +883,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       onRun={(_row, index) => palette.entries[index]?.run()} filtered={palette.filtered}
       ariaLabel={palette.listName} inputLabel={`Filter ${palette.listName.toLowerCase()}`} emptyMessage={palette.emptyMessage}
       feedback={bookmarkFeedback || paletteHint || undefined}
-      onListKey={(event, row) => (menu === "marks" || menu === "root" && parsePaletteQuery(query).kind === "marks")
-        && bookmarkListKey(event.nativeEvent, row?.key, bookmarkAction)} />}
+      onListKey={(event, row) => markList && bookmarkListKey(event.nativeEvent, row?.key, bookmarkAction)}
+      keys={markList ? MARK_LIST_KEYS : undefined} />}
   </>, mounted.chrome);
 }

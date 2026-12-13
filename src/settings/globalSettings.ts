@@ -87,9 +87,10 @@ let savingIdle: Promise<void> | null = null;
 // Hints: like the idle screen, session-only outside the app.
 let sessionHints: InterfaceHints = DEFAULT_HINTS;
 let savingHints: Promise<void> | null = null;
-// Chrome size: session-only outside the app, like the idle screen. An EPUB
-// window (no settings backend) starts from its opening and keeps changes for itself.
+// Chrome size. An EPUB window (no settings backend) starts from its opening and
+// saves its changes through its own session (`setChromeSessionSaver`).
 let sessionChrome: ChromeSettings = { size: DEFAULT_CHROME_SIZE };
+let chromeSessionSaver: ((size: ChromeSize) => Promise<unknown>) | null = null;
 let pendingChrome: ChromeSettings | null = null;
 let savingChrome: Promise<void> | null = null;
 const chromeListeners = new Set<(size: ChromeSize) => void>();
@@ -241,15 +242,23 @@ export function subscribeChromeSize(listener: (size: ChromeSize) => void): () =>
 }
 
 /**
- * An EPUB window's chrome size from its opening (read-only there: the window
- * has no settings backend, so changes it makes stay with it).
+ * Takes a chrome size already in the store, without saving it again: an EPUB
+ * window's opening or re-read, or (in the shell) a change an EPUB window saved.
+ * Ignored while this window's own change is still being saved, so a stale read
+ * cannot undo it.
  */
 export function adoptChromeSize(input: unknown): void {
-  if (backend) return;
+  if (savingChrome) return;
   const size = normalizeChromeSize(input);
-  if (size === sessionChrome.size) return;
-  sessionChrome = { size };
+  if (size === currentChromeSize()) return;
+  if (backend) cache = { ...(cache ?? { pdfRecolor: DEFAULT_RECOLOR_SETTINGS, idle: DEFAULT_IDLE_SETTINGS, hints: DEFAULT_HINTS, chrome: { size } }), chrome: { size } };
+  else sessionChrome = { size };
   for (const listener of [...chromeListeners]) listener(size);
+}
+
+/** How a window without the settings backend (an EPUB reader) saves its chrome-size changes; null to stop. */
+export function setChromeSessionSaver(saver: ((size: ChromeSize) => Promise<unknown>) | null): void {
+  chromeSessionSaver = saver;
 }
 
 /** Sets the chrome size (normalized) and saves it; the session keeps it if the save fails. Never changed automatically. */
@@ -259,23 +268,26 @@ export function persistChromeSize(input: unknown): ChromeSize {
   if (backend) cache = { ...(cache ?? { pdfRecolor: DEFAULT_RECOLOR_SETTINGS, idle: DEFAULT_IDLE_SETTINGS, hints: DEFAULT_HINTS, chrome: settings }), chrome: settings };
   else sessionChrome = settings;
   if (changed) for (const listener of [...chromeListeners]) listener(settings.size);
-  if (!backend || !changed) return settings.size;
+  const run = backend;
+  const saver = chromeSessionSaver;
+  const save = run ? (value: ChromeSettings) => run("save_settings", { section: "chrome", value })
+    : saver ? (value: ChromeSettings) => saver(value.size) : null;
+  if (!save || !changed) return settings.size;
   pendingChrome = settings;
   if (savingChrome) return settings.size;
-  const run = backend;
   savingChrome = (async () => {
     for (;;) {
       const value = pendingChrome;
       if (!value) { savingChrome = null; return; }
       pendingChrome = null;
-      await run("save_settings", { section: "chrome", value })
+      await save(value)
         .catch((error: unknown) => console.warn("The chrome size was not saved; kept for this session", error));
     }
   })();
   return settings.size;
 }
 
-/** Steps the chrome size (Ctrl+Shift+= / Ctrl+Shift+- / Ctrl+Shift+0). */
+/** Steps the chrome size (Ctrl+Alt+= / Ctrl+Alt+- / Ctrl+Alt+0). */
 export function changeChromeSize(direction: 1 | -1 | 0): ChromeSize {
   return persistChromeSize(stepChromeSize(currentChromeSize(), direction));
 }
@@ -298,5 +310,5 @@ export function resetGlobalSettingsForTests(): void {
   cache = null; initialization = null; backend = null; pendingRecolor = null; saving = null;
   sessionIdle = DEFAULT_IDLE_SETTINGS; pendingIdle = null; savingIdle = null;
   sessionHints = DEFAULT_HINTS; savingHints = null; idleListeners.clear(); recolorListeners.clear();
-  sessionChrome = { size: DEFAULT_CHROME_SIZE }; pendingChrome = null; savingChrome = null; chromeListeners.clear();
+  sessionChrome = { size: DEFAULT_CHROME_SIZE }; pendingChrome = null; savingChrome = null; chromeListeners.clear(); chromeSessionSaver = null;
 }

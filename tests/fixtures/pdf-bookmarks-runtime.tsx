@@ -66,6 +66,7 @@ async function run(){
  const saved=records()[1]!;check(saved.offset>.1&&saved.offset<.4,'normalized offset missing');
  const both=structuredClone(records());
  await marks();check(options().length===2,'two marks not listed');
+ check(document.querySelector('.command-keys')?.textContent==='↵ go · del remove · ^z undo','Marks list footer does not name its keys');
  failDelete=true;await key('Delete');await sleep();check(records().length===2&&options().length===2,'failed delete changed the list');failDelete=false;
  const firstId=focusedKey()!;await key('Delete');await sleep();check(records().length===1&&!records().some(r=>r.id===firstId),'Delete did not remove the focused mark');
  await key('z',{ctrlKey:true});await sleep();check(records().length===2,'undo failed');

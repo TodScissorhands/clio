@@ -133,8 +133,8 @@ async function openPalette() {
   check(document.activeElement === filter(), "the filter does not have focus after `:`");
 }
 async function chrome(step: "up" | "down" | "reset", times = 1) {
-  const init = step === "up" ? { key: "+", code: "Equal" } : step === "down" ? { key: "_", code: "Minus" } : { key: ")", code: "Digit0" };
-  for (let i = 0; i < times; i++) await key(init.key, { ...init, ctrlKey: true, shiftKey: true });
+  const init = step === "up" ? { key: "=", code: "Equal" } : step === "down" ? { key: "-", code: "Minus" } : { key: "0", code: "Digit0" };
+  for (let i = 0; i < times; i++) await key(init.key, { ...init, ctrlKey: true, altKey: true });
 }
 async function resize(width: number, height: number) {
   bridge({ resize: [width, height], scale: devicePixelRatio });
@@ -370,10 +370,10 @@ async function run() {
   check(labels()[0] === "Section 4" && rows().length > 1, `# prefix: ${labels()}`);
   await key("Escape");
 
-  // Chrome size: Ctrl+Shift+= steps up; at 14 px the footer and sheet scale, the grid keeps 2 × 7.
+  // Chrome size: Ctrl+Alt+= steps up; at 14 px the footer and sheet scale, the grid keeps 2 × 7.
   await openPalette();
   await chrome("up", 3);
-  check(getComputedStyle(document.documentElement).getPropertyValue("--clio-chrome-size").trim() === "14px", "Ctrl+Shift+= did not reach 14 px");
+  check(getComputedStyle(document.documentElement).getPropertyValue("--clio-chrome-size").trim() === "14px", "Ctrl+Alt+= did not reach 14 px");
   const scale = 14 / 11;
   check(near(box(footer()).height, 24 * scale, 1), `footer at 14 px is ${box(footer()).height}`);
   check(shape() === "2x7" && near(rows()[0]!.getBoundingClientRect().height, 22 * scale, 1), `14 px grid ${shape()}, row ${rows()[0]!.getBoundingClientRect().height}`);
@@ -394,7 +394,7 @@ async function run() {
   check(shape() === "2x7", `widening did not restore 2 x 7: ${shape()}`);
   check(focused() === "Light/dark", "the focused entry left the view on resize");
   await chrome("reset");
-  check(getComputedStyle(document.documentElement).getPropertyValue("--clio-chrome-size").trim() === "11px", "Ctrl+Shift+0 did not reset");
+  check(getComputedStyle(document.documentElement).getPropertyValue("--clio-chrome-size").trim() === "11px", "Ctrl+Alt+0 did not reset");
   await chrome("down");
   check(getComputedStyle(document.documentElement).getPropertyValue("--clio-chrome-size").trim() === "11px", "chrome size went below 11");
   await key("Escape");

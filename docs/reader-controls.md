@@ -24,7 +24,7 @@ The root has 14 commands, the key to use next time dim on the right: Open (Ctrl+
 | Escape | Close; inside a sub-list with an empty filter, back first |
 | Backspace (empty filter) | Back from a sub-list |
 | Delete / Ctrl+Z (Marks list) | Remove the focused bookmark / undo the last removal |
-| Ctrl+Shift+= / Ctrl+Shift+- / Ctrl+Shift+0 | Chrome size up / down / back to 11 px (also outside the palette) |
+| Ctrl+Alt+= / Ctrl+Alt+- / Ctrl+Alt+0 | Chrome size up / down / back to 11 px (also outside the palette) |
 
 Theme, Size, View, typography and colour choices apply at once and keep their list open, the current value marked `•`. Every list is the same 2 × 7 grid; a filter shrinks the sheet to its results. A thin line at the top shows where you are in a list longer than the grid. After a command with a key runs from the palette, the footer shows "Next time: *key*" once per session.
 
@@ -38,8 +38,8 @@ Theme, Size, View, typography and colour choices apply at once and keep their li
 | Escape in an editor | Close editor; PDF search results remain available |
 | `i` | Toggle Light/Dark application chrome independently of document theme |
 | `:` | Open the palette |
-| Ctrl+Shift+= / Ctrl+Shift+- | Chrome size (footer and palette) up / down: 11, 12, 13, 14, 16 px |
-| Ctrl+Shift+0 | Chrome size back to 11 px |
+| Ctrl+Alt+= / Ctrl+Alt+- | Chrome size (footer and palette) up / down: 11, 12, 13, 14, 16 px; numpad + / - too |
+| Ctrl+Alt+0 | Chrome size back to 11 px |
 | `m` | Save a bookmark at the current location (native PDF/EPUB) |
 | Alt+Left / Alt+Right | Back to where you were before a jump / forward again ([back/forward](#contents-links-and-backforward)) |
 
@@ -86,12 +86,12 @@ Ctrl+PageUp/PageDown stay page turns. Tab titles come from the file names. Tabs 
 | Home / End | Document beginning/end |
 | Ctrl+Home / Ctrl+End | Document beginning/end |
 | `g` | Page-number editor; Enter accepts a whole number in range, invalid input remains editable |
-| `+` / `-`, Ctrl++ / Ctrl+- | Manual zoom, 5% multiplicative steps; Ctrl+= and Control numpad Add/Subtract also work |
+| `+` / `-`, Ctrl++ / Ctrl+- | Manual zoom, 5% multiplicative steps; Ctrl+= and Control numpad Add/Subtract also work (Ctrl+Alt+= / Ctrl+Alt+- are chrome size) |
 | `=` / `w` / Shift+F | Fit width/page/spread |
 | `r` | Toggle saved document recoloring |
 | `n` / Shift+N | Next/previous search match |
 
-Groups are single pages or spreads paired 1–2, 3–4, etc.; narrow windows fall back to single pages and navigation clamps at document ends. Shift+PageUp/PageDown retain ordinary page-key behavior. Keyboard zoom preserves the fit basis, limits and viewport-center anchor. Ctrl+Shift+= is chrome size, not zoom. Use the palette for view grouping and continuous scrolling (View), document themes and advanced PDF colors (Theme).
+Groups are single pages or spreads paired 1–2, 3–4, etc.; narrow windows fall back to single pages and navigation clamps at document ends. Shift+PageUp/PageDown retain ordinary page-key behavior. Keyboard zoom preserves the fit basis, limits and viewport-center anchor. Ctrl++ is zoom; chrome size is Ctrl+Alt+= / Ctrl+Alt+-. Use the palette for view grouping and continuous scrolling (View), document themes and advanced PDF colors (Theme).
 
 ## EPUB
 

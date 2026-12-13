@@ -51,7 +51,12 @@ type ReaderCommandPaletteProps = {
   feedback?: string;
   /** List-specific keys (bookmark removal); true when consumed. */
   onListKey?: (event: ReactKeyboardEvent, row: PaletteRow | undefined) => boolean;
+  /** The footer's key hint; a list with extra keys names them. */
+  keys?: string;
 };
+
+/** The footer key hint for a bookmark list (Delete removes, Ctrl+Z undoes). */
+export const MARK_LIST_KEYS = "↵ go · del remove · ^z undo";
 
 const ARROWS: Record<string, Direction> = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right" };
 
@@ -95,7 +100,7 @@ function marked(label: string, ranges: readonly MatchRange[] | undefined): React
 export function ReaderCommandPalette({
   rows, listKey, initialFocus = 0, query, onQueryChange, crumb, onBack, onClose, onRun,
   filtered, idle = false, ariaLabel = "Reader commands", inputLabel = "Filter commands",
-  emptyMessage = "No match", feedback, onListKey,
+  emptyMessage = "No match", feedback, onListKey, keys = "↵ run · esc",
 }: ReaderCommandPaletteProps) {
   const layerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -249,7 +254,7 @@ export function ReaderCommandPalette({
           onChange={event => onQueryChange(event.currentTarget.value)}
         />
         {feedback && <span className="command-feedback" role="status">{feedback}</span>}
-        <span className="command-keys" aria-hidden="true">↵ run · esc</span>
+        <span className="command-keys" aria-hidden="true">{keys}</span>
       </div>
     </div>
   );

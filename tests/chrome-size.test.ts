@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
   adoptChromeSize, changeChromeSize, currentChromeSize, initGlobalSettings, normalizeChromeSettings, normalizeChromeSize,
-  persistChromeSize, resetGlobalSettingsForTests, settledSettingsSavesForTests, stepChromeSize, subscribeChromeSize,
+  persistChromeSize, resetGlobalSettingsForTests, setChromeSessionSaver, settledSettingsSavesForTests, stepChromeSize, subscribeChromeSize,
 } from "../src/settings/globalSettings";
 import { resolveChromeSizeKey, resolvePdfControlCommand } from "../src/reader/interactions";
 
@@ -11,18 +11,30 @@ beforeEach(resetGlobalSettingsForTests);
 afterEach(resetGlobalSettingsForTests);
 
 describe("chrome size keys", () => {
-  test("Ctrl+Shift+= and Ctrl+Shift+- step, Ctrl+Shift+0 resets", () => {
-    expect(resolveChromeSizeKey(key({ ctrlKey: true, shiftKey: true, key: "+", code: "Equal" }))).toBe(1);
-    expect(resolveChromeSizeKey(key({ ctrlKey: true, shiftKey: true, key: "_", code: "Minus" }))).toBe(-1);
-    expect(resolveChromeSizeKey(key({ ctrlKey: true, shiftKey: true, key: ")", code: "Digit0" }))).toBe(0);
-    expect(resolveChromeSizeKey(key({ ctrlKey: true, key: "=", code: "Equal" }))).toBeNull();
-    expect(resolveChromeSizeKey(key({ ctrlKey: true, shiftKey: true, altKey: true, code: "Equal" }))).toBeNull();
+  test("Ctrl+Alt+= and Ctrl+Alt+- step, Ctrl+Alt+0 resets, Shift ignored, numpad too", () => {
+    expect(resolveChromeSizeKey(key({ ctrlKey: true, altKey: true, key: "=", code: "Equal" }))).toBe(1);
+    expect(resolveChromeSizeKey(key({ ctrlKey: true, altKey: true, key: "-", code: "Minus" }))).toBe(-1);
+    expect(resolveChromeSizeKey(key({ ctrlKey: true, altKey: true, key: "0", code: "Digit0" }))).toBe(0);
+    expect(resolveChromeSizeKey(key({ ctrlKey: true, altKey: true, shiftKey: true, key: "+", code: "Equal" }))).toBe(1);
+    expect(resolveChromeSizeKey(key({ ctrlKey: true, altKey: true, code: "NumpadAdd" }))).toBe(1);
+    expect(resolveChromeSizeKey(key({ ctrlKey: true, altKey: true, code: "NumpadSubtract" }))).toBe(-1);
+    expect(resolveChromeSizeKey(key({ ctrlKey: true, altKey: true, code: "Numpad0" }))).toBe(0);
+    expect(resolveChromeSizeKey(key({ ctrlKey: true, altKey: true, metaKey: true, code: "Equal" }))).toBeNull();
+    expect(resolveChromeSizeKey(key({ altKey: true, code: "Equal" }))).toBeNull();
   });
-  test("Ctrl+= and Ctrl+- stay book zoom; the Shift chords no longer zoom", () => {
-    expect(resolvePdfControlCommand(key({ ctrlKey: true, key: "=", code: "Equal" }))).toBe("zoom_in");
-    expect(resolvePdfControlCommand(key({ ctrlKey: true, key: "-", code: "Minus" }))).toBe("zoom_out");
-    expect(resolvePdfControlCommand(key({ ctrlKey: true, key: "+", code: "NumpadAdd" }))).toBe("zoom_in");
-    expect(resolvePdfControlCommand(key({ ctrlKey: true, shiftKey: true, key: "+", code: "Equal" }))).toBeNull();
+  test("Ctrl++, Ctrl+=, Ctrl+- and the numpad stay book zoom, never a chrome step", () => {
+    const zoom: [Partial<KeyboardEvent>, "zoom_in" | "zoom_out"][] = [
+      [{ ctrlKey: true, shiftKey: true, key: "+", code: "Equal" }, "zoom_in"],
+      [{ ctrlKey: true, key: "=", code: "Equal" }, "zoom_in"],
+      [{ ctrlKey: true, key: "-", code: "Minus" }, "zoom_out"],
+      [{ ctrlKey: true, key: "+", code: "NumpadAdd" }, "zoom_in"],
+      [{ ctrlKey: true, key: "-", code: "NumpadSubtract" }, "zoom_out"],
+    ];
+    for (const [init, command] of zoom) {
+      expect(resolvePdfControlCommand(key(init))).toBe(command);
+      expect(resolveChromeSizeKey(key(init))).toBeNull();
+    }
+    expect(resolvePdfControlCommand(key({ ctrlKey: true, altKey: true, key: "=", code: "Equal" }))).toBeNull();
   });
   test("steps go 11, 12, 13, 14, 16 and clamp at both ends", () => {
     expect([11, 12, 13, 14].map(size => stepChromeSize(size, 1))).toEqual([12, 13, 14, 16]);
@@ -63,9 +75,47 @@ describe("chrome size settings", () => {
     expect(seen).toEqual([16]);
     unsubscribe();
   });
-  test("an EPUB window adopts its opening's size and keeps changes for itself", () => {
-    adoptChromeSize(13);
-    expect(currentChromeSize()).toBe(13);
-    expect(changeChromeSize(1)).toBe(14);
+  test("an EPUB window's change reaches the store and the shell's currentChromeSize()", async () => {
+    // A fake settings.json shared by both windows; Rust saves only the chrome section, normalised.
+    const store: { chrome: { size: number }; epub: { theme: string } } = { chrome: { size: 11 }, epub: { theme: "sepia" } };
+    const emitted: unknown[] = [];
+    const saveEpubSessionChrome = async (sessionId: string, size: unknown) => {
+      expect(sessionId).toBe("7");
+      store.chrome = { size: normalizeChromeSize(size) };
+      emitted.push(store.chrome.size); // emit_to("main", "chrome-size-changed", size)
+      return { revision: 2, value: store.chrome };
+    };
+
+    // The EPUB window: no settings backend; opening read, then a change saved through its session.
+    adoptChromeSize(store.chrome.size);
+    setChromeSessionSaver(size => saveEpubSessionChrome("7", size));
+    expect(changeChromeSize(1)).toBe(12);
+    expect(changeChromeSize(1)).toBe(13);
+    await settledSettingsSavesForTests();
+    expect(store).toEqual({ chrome: { size: 13 }, epub: { theme: "sepia" } });
+    expect(emitted.at(-1)).toBe(13);
+    // A stale re-read while a save is in flight cannot undo the change.
+    changeChromeSize(1);
+    adoptChromeSize(11);
+    expect(currentChromeSize()).toBe(14);
+    await settledSettingsSavesForTests();
+    expect(store.chrome.size).toBe(14);
+
+    // The shell window: loads the store, then takes the event without saving again.
+    resetGlobalSettingsForTests();
+    const saves: unknown[] = [];
+    await initGlobalSettings(async (command, args) => {
+      if (command === "migrate_local_settings") return { imported: [] };
+      if (command === "load_settings") return { chrome: { size: 12 } };
+      if (command === "save_settings") { saves.push(args); return { value: args?.value }; }
+      throw Error(command);
+    });
+    const seen: number[] = [];
+    subscribeChromeSize(size => seen.push(size));
+    adoptChromeSize(emitted.at(-1));
+    expect(currentChromeSize()).toBe(14);
+    expect(seen).toEqual([14]);
+    await settledSettingsSavesForTests();
+    expect(saves).toEqual([]);
   });
 });

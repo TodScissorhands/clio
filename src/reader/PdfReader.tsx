@@ -56,7 +56,7 @@ import {
 } from "./interactions";
 import type { PdfPanDirection, PdfZoomOverflow, ReaderCommandId, ReaderOverlay } from "./interactions";
 import type { ReaderCommand } from "./interactions";
-import { ReaderCommandPalette, useChromeSize } from "./ReaderCommandPalette";
+import { MARK_LIST_KEYS, ReaderCommandPalette, useChromeSize } from "./ReaderCommandPalette";
 import { idleRoot, isFiltering, nextTimeHint, paletteRoot, parsePaletteQuery } from "./paletteModel";
 import type { RootEntry, RootId } from "./paletteModel";
 import { commandAliases, firstKey, rankPalette } from "./paletteEntries";
@@ -1646,6 +1646,8 @@ function PdfReaderView({
     });
   }
   const palette = overlay === "commands" ? buildPalette() : null;
+  // The Marks list, opened from the root or by `'`: it has its own keys.
+  const markList = paletteScreen === "marks" || paletteScreen === "root" && parsePaletteQuery(commandQuery).kind === "marks";
   function buildPalette() {
     const hasDocument = document !== null && !loading;
     const showHint = (hint?: { id: string; key: string }) => {
@@ -1978,8 +1980,8 @@ function PdfReaderView({
             inputLabel={`Filter ${palette.listName.toLowerCase()}`}
             emptyMessage={palette.emptyMessage}
             feedback={bookmarks.feedback || paletteHint || undefined}
-            onListKey={(event, row) => (paletteScreen === "marks" || parsePaletteQuery(commandQuery).kind === "marks" && paletteScreen === "root")
-              && bookmarkListKey(event.nativeEvent, row?.key, bookmarks.action)}
+            onListKey={(event, row) => markList && bookmarkListKey(event.nativeEvent, row?.key, bookmarks.action)}
+            keys={markList ? MARK_LIST_KEYS : undefined}
           />}
         </div>
       </section>

@@ -35,6 +35,10 @@ test("Ctrl or Alt with 1..9 picks a tab; other digit chords are not tab keys", (
   expect(resolveTabKey(key("1", { meta: true }, "Digit1"))).toBeNull();
 });
 
+test("chrome-size chords Ctrl+Alt+0 / Ctrl+Alt+= are never tab keys", () => {
+  for (const [k, code] of [["0", "Digit0"], ["=", "Equal"], ["-", "Minus"]]) expect(resolveTabKey(key(k!, { ctrl: true, alt: true }, code))).toBeNull();
+});
+
 test("Ctrl+PageUp and Ctrl+PageDown stay page turns", () => {
   expect(resolveTabKey(key("PageUp", { ctrl: true }, "PageUp"))).toBeNull();
   expect(resolveTabKey(key("PageDown", { ctrl: true }, "PageDown"))).toBeNull();
