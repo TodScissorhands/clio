@@ -1,6 +1,6 @@
 import { flushSync } from "react-dom";
+import { changeChromeSize } from "../settings/globalSettings";
 import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
-import type { Dispatch, SetStateAction } from "react";
 
 export type ReaderOverlay = "search" | "jump" | "commands" | "recolor-color" | null;
 export type ReaderKind = "pdf" | "epub";
@@ -172,24 +172,22 @@ type ReaderKeyboardState = {
   shellTabKeys?: boolean;
   documentIdentity?: unknown;
   overlay: ReaderOverlay;
-  commands: ReaderCommand[];
   searchReady: boolean;
   matchCount: number;
   jumpInput: string;
   pageCount: number;
-  commandIndex: number;
   epubLayoutMode?: "paged" | "continuous";
   continuousScrolling?: boolean;
 };
 
 type ReaderKeyboardActions = {
+  /** Sees each key while the palette is open (it handles its own keys). */
   paletteKey?: (event: KeyboardEvent) => void;
   closeOverlay: () => void;
   moveMatch: (direction: number) => void;
   runSearch: () => void;
   goToPage: (page: number) => void;
   reportInvalidPage?: (message: string) => void;
-  executePaletteCommand: (command: ReaderCommand) => void;
   runCommand: (command: ReaderCommandId) => void;
   scrollContinuous?: (direction: -1 | 1, amount: "page" | "line", repeat: boolean) => void;
   scrollPdfContinuous?: (direction: PdfPanDirection) => void;
@@ -199,8 +197,6 @@ type ReaderKeyboardActions = {
   panPdfPage?: (direction: -1 | 1) => boolean;
   navigatePageWithBoundary?: (direction: -1 | 1) => void;
   scrollPdfToPageEdge?: (edge: "top" | "bottom") => void;
-  setCommandQuery: (query: string) => void;
-  setCommandIndex: Dispatch<SetStateAction<number>>;
   setOverlay: (overlay: ReaderOverlay) => void;
 };
 
@@ -271,6 +267,22 @@ export function resolveContinuousPdfNavigationAction(
     key.toLowerCase() === "j" ? "down" :
     null;
   return direction ? { kind: "scroll", direction } : null;
+}
+
+/**
+ * Chrome size keys: Ctrl+Alt+= one step up, Ctrl+Alt+- one step down,
+ * Ctrl+Alt+0 back to 11 px (numpad +, - and 0 too). Read from `code`, Shift
+ * ignored. Ctrl++ (Shift+= on US layouts), Ctrl+= and Ctrl+- stay book zoom.
+ */
+export function resolveChromeSizeKey(
+  event: Pick<KeyboardEvent, "code" | "ctrlKey" | "metaKey" | "altKey">,
+): 1 | -1 | 0 | null {
+  // Ctrl+Alt with =, - or 0 (Shift ignored): Ctrl++ and Ctrl+- stay book zoom.
+  if (!event.ctrlKey || !event.altKey || event.metaKey) return null;
+  if (event.code === "Equal" || event.code === "NumpadAdd") return 1;
+  if (event.code === "Minus" || event.code === "NumpadSubtract") return -1;
+  if (event.code === "Digit0" || event.code === "Numpad0") return 0;
+  return null;
 }
 
 export function resolvePdfControlCommand(
@@ -467,16 +479,24 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
       // close, an open) would reach the newly active one too: route it once.
       if (routedKeyEvents.has(event)) return;
       routedKeyEvents.add(event);
-      const { readerKind, overlay, commands, searchReady, matchCount, jumpInput, pageCount, commandIndex } = current.state;
-      const { closeOverlay, moveMatch, runSearch, goToPage, executePaletteCommand, runCommand, scrollContinuous, setCommandQuery, setCommandIndex, setOverlay } = current.actions;
+      const { readerKind, overlay, searchReady, matchCount, jumpInput, pageCount } = current.state;
+      const { closeOverlay, moveMatch, runSearch, goToPage, runCommand, scrollContinuous, setOverlay } = current.actions;
       const typing = isInteractiveTarget(event.target);
       if (typing || overlay) cancelNavigation();
 
       const modifier = event.ctrlKey || event.metaKey;
       const unmodified = !modifier && !event.altKey;
 
-      if (overlay === "commands" && current.actions.paletteKey) {
-        current.actions.paletteKey(event);
+      // Chrome size works everywhere, the palette and footer inputs included.
+      const chromeStep = resolveChromeSizeKey(event);
+      if (chromeStep !== null) {
+        event.preventDefault();
+        if (!event.repeat) changeChromeSize(chromeStep);
+        return;
+      }
+      // The palette owns every other key while it is open (ReaderCommandPalette).
+      if (overlay === "commands") {
+        current.actions.paletteKey?.(event);
         return;
       }
       if (event.key === "Escape" && overlay) {
@@ -510,20 +530,6 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
       if (overlay === "recolor-color") {
         return;
       }
-      if (overlay === "commands") {
-        if (event.key === "ArrowDown" && commands.length) {
-          event.preventDefault();
-          setCommandIndex((index) => Math.min(clampCommandIndex(index, commands.length) + 1, commands.length - 1));
-        } else if (event.key === "ArrowUp" && commands.length) {
-          event.preventDefault();
-          setCommandIndex((index) => Math.max(clampCommandIndex(index, commands.length) - 1, 0));
-        } else if (event.key === "Enter") {
-          event.preventDefault();
-          const command = commands[clampCommandIndex(commandIndex, commands.length)];
-          if (command && !command.disabled) executePaletteCommand(command);
-        }
-        return;
-      }
       if (typing || overlay) return;
       const historyCommand = resolveHistoryKey(event);
       if (historyCommand) {
@@ -550,8 +556,6 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
         }
         if (!typing && unmodified && (event.key === ":" || (event.code === "Semicolon" && event.shiftKey))) {
           event.preventDefault();
-          setCommandQuery("");
-          setCommandIndex(0);
           setOverlay("commands");
           return;
         }
@@ -704,8 +708,6 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
         runCommand(event.shiftKey ? "previous_item" : "next_item");
       } else if (unmodified && (event.key === ":" || (event.code === "Semicolon" && event.shiftKey))) {
         event.preventDefault();
-        setCommandQuery("");
-        setCommandIndex(0);
         setOverlay("commands");
       }
     }

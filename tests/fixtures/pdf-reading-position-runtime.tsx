@@ -1,4 +1,4 @@
-import { indexFilter } from "./index-driver";
+import { indexClose, indexFilter } from "./index-driver";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "../../src/App";
@@ -54,8 +54,12 @@ async function command(query: string) {
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, query);
   input.dispatchEvent(new Event("input", { bubbles: true }));
   await sleep(30);
-  check(document.querySelectorAll('[role="option"]').length === 1, `ambiguous command: ${query}`);
-  await sleep(30); await key("Enter");
+  const rows = [...document.querySelectorAll<HTMLElement>('.command-list [role="option"]')];
+  // Palette v2 ranks fuzzily: the row named or keyed exactly, else the best match.
+  const target = rows.find((row) => row.dataset.key === query || row.querySelector(".command-label")?.textContent === query) ?? rows[0];
+  check(target, `no command for query: ${query}`);
+  target!.click(); await sleep(30);
+  if (document.querySelector<HTMLInputElement>(".command-filter")?.value === query) await indexClose();
 }
 async function page(number: number) {
   document.querySelector<HTMLElement>(".document-viewport")!.focus();

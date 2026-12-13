@@ -70,10 +70,14 @@ async function filter(query: string) {
 async function choose(query: string) {
   if (query.startsWith("Back to")) { await indexBack(); return; }
   await filter(query);
-  const rows = document.querySelectorAll<HTMLElement>('[role="option"]');
-  check(rows.length === 1, `ambiguous choice ${query}: ${[...rows].map((row) => row.textContent)}`);
-  check(rows[0]!.getAttribute("aria-disabled") !== "true", `disabled choice ${query}`);
-  await key("Enter");
+  // Palette v2 ranks fuzzily: pick the row named or keyed exactly, else the only match.
+  const rows = [...document.querySelectorAll<HTMLElement>('.command-list [role="option"]')];
+  const exact = rows.filter((row) => row.dataset.key === query || row.querySelector(".command-label")?.textContent === query);
+  const target = exact.length === 1 ? exact[0] : rows.length === 1 ? rows[0] : undefined;
+  check(target, `ambiguous choice ${query}: ${rows.map((row) => row.textContent)}`);
+  check(target!.getAttribute("aria-disabled") !== "true", `disabled choice ${query}`);
+  target!.click();
+  await settle();
 }
 async function palette() {
   if (document.querySelector(".command-palette")) await indexClose();
@@ -156,7 +160,7 @@ function anchorVisible(cfi: string) {
   });
 }
 async function applied(size: string) {
-  await until(() => Math.abs(parseFloat(bodyFont() ?? "") - parseFloat(size)) < .01 && !document.querySelector('.command-state-text')?.textContent?.includes("Requested"), `font ${size} did not apply`);
+  await until(() => Math.abs(parseFloat(bodyFont() ?? "") - parseFloat(size)) < .01 && !document.querySelector('.command-state')?.textContent?.includes("Requested"), `font ${size} did not apply`);
 }
 async function resize(width: number, height: number) {
   bridge({ resize: [width, height], scale: devicePixelRatio });
@@ -316,7 +320,7 @@ async function run() {
     await open(name, `/canonical/${name}`);
     await until(() => bodyFont() === "20px", `${name}: unsupported typography applied`);
     await command("epub_reading_preferences");
-    check([...document.querySelectorAll('.command-state-text')].some((node) => /Fixed-layout|Vertical writing/.test(node.textContent ?? "")), "unsupported preferences not explained");
+    check([...document.querySelectorAll('.command-state')].some((node) => /Fixed-layout|Vertical writing/.test(node.textContent ?? "")), "unsupported preferences not explained");
     check(stored().fontScale === 120, "fixed/vertical erased global preference");
     await dismiss();
   }

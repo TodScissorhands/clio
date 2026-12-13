@@ -74,7 +74,7 @@ async function run(){
  evidence.push({label:'rapid-alternating-taps',commands:4});await hold('plus',1100,'single-plus-hold');await hold('minus',1100,'single-minus-hold');await hold('plus',800,'single-plus-second-cycle');
  await command('Two page spread');viewer().focus();await hold('plus',900,'spread-plus-hold');await hold('minus',900,'spread-minus-hold');
  await command('Toggle continuous scrolling');viewer().focus();await hold('plus',900,'continuous-plus-hold');await hold('minus',900,'continuous-minus-hold');
- viewer().focus();await hold('Control_L+plus',900,'ctrl-plus');await hold('Control_L+minus',900,'ctrl-minus');
+ viewer().focus();await hold('Control_L+plus',900,'ctrl-plus');await hold('Control_L+equal',900,'ctrl-equal');await hold('Control_L+minus',900,'ctrl-minus');
  await hold('Shift_L+equal',900,'shift-equal-plus');await hold('Control_L+KP_Add',900,'ctrl-numpad-plus');await hold('Control_L+KP_Subtract',900,'ctrl-numpad-minus');
  await hold('plus',2500,'upper-limit');check(window.__zoomState.factor===3,'upper zoom limit');await hold('plus',900,'upper-limit-repeat');check(window.__zoomState.factor===3,'upper limit escaped');
  await hold('minus',3500,'lower-limit');check((window.__zoomState.factor as number)===.5,'lower zoom limit');await hold('minus',900,'lower-limit-repeat');check((window.__zoomState.factor as number)===.5,'lower limit escaped');

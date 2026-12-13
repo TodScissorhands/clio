@@ -1,4 +1,4 @@
-import { indexFilter, indexClose } from "./index-driver";
+import { indexClose, indexFilter } from "./index-driver";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import type { View } from "foliate-js/view.js";
@@ -123,9 +123,16 @@ async function palette() {
   await until(() => document.querySelector(".command-filter"), "palette did not open");
 }
 async function choose(query: string) {
-  await inputValue(document.querySelector<HTMLInputElement>(".command-filter")!, query);
-  check(document.querySelectorAll('[role="option"]').length === 1, `ambiguous command query: ${query}`);
-  await key("Enter");
+  const input = document.querySelector<HTMLInputElement>(".command-filter")!;
+  await inputValue(input, query);
+  // Palette v2 ranks fuzzily: the row named or keyed exactly, else the best match.
+  const rows = [...document.querySelectorAll<HTMLElement>('.command-list [role="option"]')];
+  const target = rows.find((row) => row.dataset.key === query || row.querySelector(".command-label")?.textContent === query) ?? rows[0];
+  check(target, `no command for query: ${query}`);
+  target!.click(); await settle();
+  // View choices apply in place and keep the palette open; close it as a person would.
+  // Themes stay open for the caller to check focus and dismiss.
+  if (!query.startsWith("theme_") && document.querySelector<HTMLInputElement>(".command-filter")?.value === query) await indexClose();
 }
 async function command(query: string) { await palette(); await choose(query); }
 async function chapter(query: string, paged = true) {

@@ -83,7 +83,7 @@
  */
 .idle-screen-host {
   position: absolute;
-  inset: 0 0 24px;
+  inset: 0 0 var(--clio-footer-height);
   z-index: 1;
   pointer-events: none;
 }

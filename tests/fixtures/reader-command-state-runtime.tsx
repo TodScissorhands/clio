@@ -2,12 +2,12 @@ import { indexFilter, indexClose, indexBack } from "./index-driver";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "../../src/App";
-import { EPUB_READER_COMMANDS, READER_COMMANDS } from "../../src/reader/interactions";
+import { READER_COMMANDS } from "../../src/reader/interactions";
 import type { ReaderCommandId } from "../../src/reader/interactions";
 import { DEFAULT_RECOLOR_SETTINGS, RECOLOR_PRESETS } from "../../src/pdf/recolor";
 import type { PdfRecolorSettings } from "../../src/pdf/recolor";
-import { epubPreferenceCommands, pdfAdvancedAppearanceCommands, themeCommands } from "../../src/reader/appearanceCommands";
-import { DEFAULT_EPUB_PREFERENCES } from "../../src/epub/preferences";
+import { pdfAdvancedAppearanceCommands, themeCommands } from "../../src/reader/appearanceCommands";
+import { matchText } from "../../src/reader/paletteModel";
 import { epubDocument, epubText, foliateView } from "./foliate-test-reader";
 import "../../src/index.css";
 
@@ -73,42 +73,53 @@ const optionCommands = [
   ["recolor_toggle_adjust_lightness", "recolorAdjustLightness"],
 ] as const;
 const fits = ["fit_to_page", "fit_to_page_width", "fit_to_spread"] as const;
+// Catalog commands that a root entry or a sub-list row stands for in Palette v2.
+const STANDS_FOR: Partial<Record<ReaderCommandId, string[]>> = {
+  open_document: ["root:open"], search: ["root:search"], goto_page_with_page_number: ["root:page"],
+  go_to_contents: ["root:contents"], go_to_chapter: ["root:contents"], show_bookmarks: ["root:marks"],
+  document_appearance: ["root:theme"], close_document: ["root:close_tab"], toggle_night_mode: ["root:light_dark"],
+  pdf_advanced_appearance: ["advanced"],
+};
+// Choices that share an action id (font families) are keyed `id:value`; the applied one stands for the id.
+const findRow = (id: ReaderCommandId) => [id, ...(STANDS_FOR[id] ?? [])]
+  .map(key => rows().find(candidate => candidate.dataset.key === key)).find(Boolean)
+  ?? (() => {
+    const shared = rows().filter(candidate => candidate.dataset.key?.startsWith(`${id}:`));
+    return shared.find(candidate => candidate.hasAttribute("data-applied")) ?? shared[0];
+  })();
 function row(id: ReaderCommandId) {
-  const epub = !!foliateView();
-  const definitions = epub ? [
-    ...EPUB_READER_COMMANDS,
-    ...themeCommands("epub", "original"),
-    ...epubPreferenceCommands(DEFAULT_EPUB_PREFERENCES, DEFAULT_EPUB_PREFERENCES),
-  ] : [...READER_COMMANDS, ...themeCommands("pdf", "original"), ...pdfAdvancedAppearanceCommands()];
-  const definition = definitions.find((command) => command.id === id)!;
-  const label = epub && (id === "next_page" || id === "previous_page") &&
-    foliateView()!.renderer.getAttribute("flow") === "scrolled"
-    ? id === "next_page" ? "Next screen" : "Previous screen" : definition.label;
-  const result = rows().find((candidate) => {
-    const text = candidate.querySelector(".command-label")?.textContent;
-    return text === label || id.startsWith("theme_") && text === `Document theme: ${label}`;
-  });
-  check(result, `missing production command row: ${id}`);
+  const result = findRow(id);
+  check(result, `missing production command row: ${id} (list ${filter()?.getAttribute("aria-label")}, query ${JSON.stringify(filter()?.value)}, rows ${rows().map(r => r.dataset.key).join(",")})`);
   return result!;
 }
+/** Filters the open list to the command so its row can be read. */
+async function show(id: ReaderCommandId) {
+  if (findRow(id) && filter().value === id) return row(id);
+  await value(filter(), id);
+  return row(id);
+}
 function stateText(id: ReaderCommandId) {
-  return row(id).querySelector(".command-state-text")?.textContent?.trim() ?? "";
+  return row(id).querySelector(".command-state")?.textContent?.trim() ?? "";
 }
 function isCurrent(id: ReaderCommandId) {
   return row(id).hasAttribute("data-applied");
 }
-function state(id: ReaderCommandId, active: boolean, ...meaning: RegExp[]) {
-  const option = row(id);
+async function state(id: ReaderCommandId, active: boolean, ...meaning: RegExp[]) {
+  const option = await show(id);
   const description = option.querySelector<HTMLElement>(".command-state");
   check(description && option.getAttribute("aria-describedby") === description.id, `${id} lacks its accessible setting description`);
-  check(isCurrent(id) === active, `${id} has the wrong application-state mark: ${description!.textContent}`);
+  // A root entry keeps its key on the right; its state is announced only.
+  if (!option.dataset.key!.startsWith("root:")) {
+    check(isCurrent(id) === active, `${id} has the wrong application-state mark: ${description!.textContent}`);
+    check(!!option.querySelector(".command-current") === active, `${id} shows the wrong current mark`);
+  }
   const text = stateText(id);
   check(meaning.every((pattern) => pattern.test(text)), `${id} lacks semantic setting feedback: ${text}`);
   check(!option.hasAttribute("aria-checked"), `${id} conflates command options with checkbox state`);
   return text;
 }
-function noStockCurrent() {
-  for (const id of stockIds) state(stockCommand(id), false);
+async function noStockCurrent() {
+  for (const id of stockIds) await state(stockCommand(id), false);
 }
 async function openPalette(query = "") {
   if (!document.querySelector(".command-filter")) {
@@ -126,18 +137,17 @@ async function closePalette() {
   const label = foliateView() ? "EPUB reading area" : "PDF reading area";
   check(document.activeElement?.getAttribute("aria-label") === label, `palette did not restore ${label} focus`);
 }
-// The root query that opened the current subchooser; Back restores it by design.
+const listLabel = () => filter()?.getAttribute("aria-label")?.toLowerCase();
+// The root query that opened the current sub-list; Back restores it by design.
 let parentQuery = "";
-/** Runs one command through its visible row, from the chooser that lists it. */
+/** Runs one command through its visible row: from the open list if it has it, else from the root. */
 async function executeRow(id: ReaderCommandId, pointer: boolean) {
-  const currentChooser = filter()?.getAttribute("aria-label");
-  const sameChooser = currentChooser === "Filter document themes" && id.startsWith("theme_") ||
-    currentChooser === "Filter advanced PDF appearance" && (id === "toggle_recolor" || id.startsWith("recolor_")) ||
-    currentChooser === "Filter reading preferences" && id.startsWith("epub_") && id !== "epub_reading_preferences";
-  if (currentChooser && currentChooser !== "Filter commands" && !sameChooser) {
-    await execute("back_to_commands");
+  await openPalette(filter()?.value ?? "");
+  await value(filter(), id);
+  if (!findRow(id) && document.querySelector(".command-crumb")) {
+    while (document.querySelector(".command-crumb")) await indexBack();
+    await value(filter(), id);
   }
-  await openPalette(id);
   const executionFilter = filter();
   const executionQuery = executionFilter.value;
   const target = row(id);
@@ -150,40 +160,46 @@ async function executeRow(id: ReaderCommandId, pointer: boolean) {
     target.dispatchEvent(new MouseEvent("click", init));
     await settle();
   } else {
-    // Deterministic substring aliases can return multiple actions (fit_to_page also finds width).
-    const selectedIndex = rows().findIndex((option) => option.id === filter().getAttribute("aria-activedescendant"));
-    const offset = rows().indexOf(target) - selectedIndex;
-    for (let index = 0; index < Math.abs(offset); index++) await key(offset < 0 ? "ArrowUp" : "ArrowDown");
-    check(selectedVisible() === target, "filtered keyboard execution disagrees with the target option");
+    // Several rows can match one query; arrows walk the grid to the target.
+    for (let step = 0; selectedVisible() !== target; step++) {
+      check(step < 40, `keyboard could not reach ${id}`);
+      await key(rows().indexOf(target) < rows().indexOf(selectedVisible()) ? "ArrowUp" : "ArrowDown");
+    }
     await key("Enter");
   }
   return { executionFilter, executionQuery };
 }
+const CHOOSERS: Partial<Record<ReaderCommandId, string>> = {
+  document_appearance: "filter document themes", pdf_advanced_appearance: "filter advanced pdf appearance",
+  epub_reading_preferences: "filter reading preferences", back_to_commands: "filter reader commands",
+};
+// View and size choices apply in place and keep their list open (Palette v2).
+const IN_PLACE = new Set<ReaderCommandId>(["single_page_view", "two_page_spread", "toggle_continuous_scrolling", "fit_to_page",
+  "fit_to_page_width", "fit_to_spread", "zoom_in", "zoom_out", "paged_layout", "continuous_layout"]);
 async function execute(id: ReaderCommandId, pointer = false) {
-  // The Index lists no "Back to commands" row: its parent control is the UI path back.
+  // The palette lists no "Back to commands" row: its crumb is the UI path back.
   const restoredQuery = parentQuery;
   const { executionFilter, executionQuery } = id === "back_to_commands"
     ? (await indexBack(), { executionFilter: filter(), executionQuery: filter().value })
     : await executeRow(id, pointer);
   if (id === "document_appearance" || id === "pdf_advanced_appearance" || id === "epub_reading_preferences") parentQuery = executionQuery;
   if (id === "go_to_chapter") {
-    await until(() => filter()?.getAttribute("aria-label") === "Filter chapters", "chapter command did not enter destination mode");
+    await until(() => listLabel() === "filter choose a chapter", "chapter command did not enter destination mode");
     return;
   }
-  if (id === "document_appearance" || id === "pdf_advanced_appearance" || id === "epub_reading_preferences" || id === "back_to_commands") {
-    const label = id === "document_appearance" ? "Filter document themes" : id === "pdf_advanced_appearance"
-      ? "Filter advanced PDF appearance" : id === "epub_reading_preferences" ? "Filter reading preferences" : "Filter commands";
-    await until(() => filter()?.getAttribute("aria-label") === label, `${id} did not enter its command chooser`);
-    // Back keeps the parent chooser's query (Index history); entering a chooser starts it empty.
+  const chooser = CHOOSERS[id];
+  if (chooser) {
+    await until(() => listLabel() === chooser, `${id} did not enter its command chooser (${listLabel()})`);
+    // Back keeps the parent list's query; entering a sub-list starts it empty.
     const expected = id === "back_to_commands" ? restoredQuery : "";
     check(filter().value === expected && document.activeElement === filter(),
       `${id} failed to restore and focus its chooser filter: expected ${JSON.stringify(expected)}, got ${JSON.stringify(filter().value)}`);
     return;
   }
-  if (id.startsWith("theme_") || id === "toggle_recolor" || id.startsWith("recolor_toggle_") ||
-      id.startsWith("epub_")) {
+  if (id.startsWith("theme_") || id === "toggle_recolor" || id.startsWith("recolor_toggle_") || id.startsWith("epub_") || IN_PLACE.has(id)) {
     check(filter() === executionFilter && filter().value === executionQuery && document.activeElement === executionFilter,
-      `${id} did not retain its chooser and focused filter`);
+      `${id} did not retain its list and focused filter`);
+    if (IN_PLACE.has(id)) await closePalette();
     return;
   }
   await until(() => !document.querySelector(".command-palette"), `${id} did not execute and close the palette`);
@@ -193,13 +209,21 @@ async function execute(id: ReaderCommandId, pointer = false) {
   }
 }
 async function excludedStatusWords(words: string[]) {
-  await openPalette();
+  await openPalette(filter()?.value ?? "");
   for (const word of words) {
     await value(filter(), word);
-    check(rows().length === 0 && document.querySelector('[role="status"].command-empty'), `status-only phrase leaked into command filtering: ${word}`);
-    check(!filter().hasAttribute("aria-activedescendant"), "empty filter references a nonexistent option");
-    await key("Enter");
-    check(!!document.querySelector(".command-palette"), "Enter executed a command from an empty result set");
+    // Ranking reads names and command ids only, never the state text.
+    for (const option of rows()) {
+      const label = option.querySelector(".command-label")!.textContent!;
+      check(matchText(word, label) || matchText(word, option.dataset.key!.replace(/^root:/, "").replaceAll("_", " ")),
+        `status-only phrase leaked into command filtering: ${word} found ${label}`);
+    }
+    if (!rows().length) {
+      check(document.querySelector('[role="status"].command-empty'), "an empty result does not say so");
+      check(!filter().hasAttribute("aria-activedescendant"), "empty filter references a nonexistent option");
+      await key("Enter");
+      check(!!document.querySelector(".command-palette"), "Enter executed a command from an empty result set");
+    }
   }
   await value(filter(), "");
 }
@@ -210,17 +234,23 @@ function selectedVisible() {
   const list = document.querySelector<HTMLElement>(".command-list")!;
   const bounds = selected.getBoundingClientRect();
   const clip = list.getBoundingClientRect();
-  check(bounds.top >= clip.top - 1 && bounds.bottom <= clip.bottom + 1,
-    `active command is outside its list: ${JSON.stringify({ label: selected.querySelector(".command-label")?.textContent, rowTop: bounds.top, rowBottom: bounds.bottom, listTop: clip.top, listBottom: clip.bottom, scrollTop: list.scrollTop, clientHeight: list.clientHeight })}`);
+  check(bounds.top >= clip.top - 1 && bounds.bottom <= clip.bottom + 1 && bounds.left >= clip.left - 1 && bounds.right <= clip.right + 1,
+    `active command is outside its list: ${JSON.stringify({ label: selected.querySelector(".command-label")?.textContent, row: bounds, list: clip })}`);
   return selected;
 }
-function settingContrast(option: HTMLElement) {
-  const channels = (color: string) => color.match(/[\d.]+/g)!.map(Number);
-  const palette = channels(getComputedStyle(document.querySelector(".command-palette")!).backgroundColor);
+/** Parses rgb()/rgba() and color(srgb …) computed colours into 0–255 channels and alpha. */
+function channels(color: string) {
+  const values = color.match(/[\d.]+/g)!.map(Number);
+  if (color.startsWith("color(")) return [...values.slice(0, 3).map(value => value * 255), values[3] ?? 1];
+  return [...values.slice(0, 3), values[3] ?? 1];
+}
+function textContrast(option: HTMLElement) {
+  const ground = channels(getComputedStyle(document.querySelector(".command-sheet")!).backgroundColor);
   const row = channels(getComputedStyle(option).backgroundColor);
-  const alpha = row[3] ?? 1;
-  const background = row.slice(0, 3).map((value, index) => value * alpha + palette[index]! * (1 - alpha));
-  const foreground = channels(getComputedStyle(option.querySelector(".command-state")!).color).slice(0, 3);
+  const alpha = row[3]!;
+  const background = row.slice(0, 3).map((value, index) => value * alpha + ground[index]! * (1 - alpha));
+  const text = channels(getComputedStyle(option.querySelector(".command-label")!).color);
+  const foreground = text.slice(0, 3).map((value, index) => value * text[3]! + background[index]! * (1 - text[3]!));
   const luminance = (rgb: number[]) => rgb.map((value) => {
     const channel = value / 255;
     return channel <= .04045 ? channel / 12.92 : ((channel + .055) / 1.055) ** 2.4;
@@ -229,38 +259,30 @@ function settingContrast(option: HTMLElement) {
   return (high! + .05) / (low! + .05);
 }
 function paletteLayout() {
-  const palette = document.querySelector<HTMLElement>(".command-palette")!;
+  const sheet = document.querySelector<HTMLElement>(".command-sheet")!;
   const list = document.querySelector<HTMLElement>(".command-list")!;
-  const bounds = palette.getBoundingClientRect();
+  const footer = document.querySelector<HTMLElement>(".status-bar")!.getBoundingClientRect();
+  const bounds = sheet.getBoundingClientRect();
   check(bounds.left >= -1 && bounds.top >= -1 && bounds.right <= innerWidth + 1 && bounds.bottom <= innerHeight + 1,
     "palette escapes the viewport");
-  check(list.scrollWidth <= list.clientWidth + 1, "setting descriptions cause horizontal list overflow");
+  check(bounds.bottom <= footer.top + 1 && bounds.left <= 1, "palette is not anchored bottom-left above the footer");
+  check(list.scrollWidth <= list.clientWidth + 1 && list.offsetWidth === list.clientWidth, "the palette list overflows or shows a scrollbar");
   let describedSettings = 0;
-  let wrappedLabels = 0;
   for (const option of rows()) {
     const rect = option.getBoundingClientRect();
-    const content = option.querySelector<HTMLElement>(".command-content")!;
     const label = option.querySelector<HTMLElement>(".command-label")!;
-    const shortcut = option.querySelector<HTMLElement>(".command-shortcut")!;
-    check(content && label && shortcut, "command content no longer separates label, state and shortcut");
     const labelledBy = option.getAttribute("aria-labelledby")?.split(/\s+/) ?? [];
-    check(labelledBy.includes(label.id) && labelledBy.includes(shortcut.id) &&
-      labelledBy.every((id) => document.getElementById(id)), "accessible command name omits its label or shortcut");
-    check(!option.querySelector("button, input, a, [tabindex]"), "setting descriptions introduced a focusable row descendant");
-    check(rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1, "command row exceeds palette width");
-    for (const child of [content, label, shortcut]) {
+    check(label && labelledBy.includes(label.id) && labelledBy.every((id) => document.getElementById(id)), "accessible command name omits its label");
+    check(!option.querySelector("button, input, a, [tabindex]"), "a row has a focusable descendant");
+    check(rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1 && rect.top >= bounds.top - 1 && rect.bottom <= bounds.bottom + 1,
+      "command row exceeds the sheet");
+    for (const child of option.children) {
       const childRect = child.getBoundingClientRect();
-      check(childRect.left >= rect.left - 1 && childRect.right <= rect.right + 1, "command content or shortcut escapes its row");
-      check(childRect.top >= rect.top - 1 && childRect.bottom <= rect.bottom + 1, "wrapped command escapes vertically");
-      check(child.scrollWidth <= child.clientWidth + 1, "command text is clipped instead of wrapping");
-      check(child.scrollHeight <= child.clientHeight + 1, "wrapped command text is clipped vertically");
+      if (child.classList.contains("command-state")) continue;
+      check(childRect.left >= rect.left - 1 && childRect.right <= rect.right + 1 && childRect.top >= rect.top - 1 && childRect.bottom <= rect.bottom + 1,
+        "row content escapes its row");
     }
-    const contentRect = content.getBoundingClientRect();
-    const shortcutRect = shortcut.getBoundingClientRect();
-    check(contentRect.right <= shortcutRect.left + 1, "setting content overlaps its separate shortcut column");
-    const range = document.createRange();
-    range.selectNodeContents(label);
-    if (range.getClientRects().length > 1) wrappedLabels += 1;
+    if (option.getAttribute("aria-disabled") !== "true") check(textContrast(option) >= 4.5, `row text contrast too low: ${label.textContent} ${textContrast(option).toFixed(2)}`);
     const description = option.querySelector<HTMLElement>(".command-state");
     if (description) {
       describedSettings += 1;
@@ -268,13 +290,12 @@ function paletteLayout() {
         "setting is not exposed separately from the accessible command name");
       check(description.textContent?.trim() && getComputedStyle(description).clipPath === "inset(50%)",
         "full setting description must remain accessible without visible subtext");
-      check(settingContrast(option) >= 4.5, "setting description does not meet small-text contrast");
     } else {
       check(!option.hasAttribute("aria-describedby"), "one-shot command has a spurious setting description");
     }
     check(!option.hasAttribute("aria-checked"), "command row gained checkbox semantics");
   }
-  return { describedSettings, wrappedLabels, rows: rows().length };
+  return { describedSettings, wrappedLabels: 0, rows: rows().length };
 }
 async function modalAndSelection(originalPage: string) {
   await openPalette();
@@ -285,47 +306,38 @@ async function modalAndSelection(originalPage: string) {
   check(document.querySelector('input[type="file"]')!.closest("[inert]"), "background document opening is not inert");
   await key("Tab"); await key("Tab", { shiftKey: true });
   document.querySelector<HTMLElement>(".document-viewport")!.focus();
-  check(document.activeElement === input, "modal focus escaped its inherited filter trap");
-  await key("J");
-  const first = selectedVisible();
-  check(!first.querySelector(".command-state") && row("single_page_view").getAttribute("aria-selected") === "false",
-    "keyboard selection incorrectly follows the current application setting");
-  state("single_page_view", true, /current/i);
-  // Batched real key events exercise the inherited clamp and active-row scrolling.
+  check(document.activeElement === input, "modal focus escaped its filter trap");
+  check(selectedVisible() === rows()[0], "the root does not start on its first entry");
+  // Batched real key events move without wrapping and stop on the last enabled entry.
   const enabledRows = rows().filter(option => option.getAttribute("aria-disabled") !== "true");
-  const initialIndex = enabledRows.indexOf(selectedVisible());
-  const moves = rows().length + 2;
-  for (let index = 0; index < moves; index += 1) dispatchKey("ArrowDown");
+  for (let index = 0; index < rows().length + 2; index += 1) dispatchKey("ArrowDown");
   await settle();
-  check(selectedVisible() === enabledRows[(initialIndex + moves) % enabledRows.length], "ArrowDown did not wrap over enabled commands");
+  check(selectedVisible() === enabledRows.at(-1), "ArrowDown wrapped or stopped early");
+  await value(input, "single_page_view");
+  const single = selectedVisible();
+  check(single === row("single_page_view") && single.getAttribute("aria-selected") === "true", "the exact command id is not the first match");
+  await state("single_page_view", true, /current/i);
   await value(input, "page view");
-  check(rows().length === 1, "single-view label alias failed");
-  selectedVisible();
-  state("single_page_view", true, /current/i);
-  check(settingContrast(row("single_page_view")) >= 4.5, "selected setting description has insufficient text contrast");
+  check(rows().includes(row("single_page_view")), "single-view label alias failed");
   await value(input, "two_page_spread");
   check(selectedVisible() === row("two_page_spread"), "filtered keyboard selection did not move to the requested command");
-  state("two_page_spread", false, /not\s+current/i);
+  await state("two_page_spread", false, /not\s+current/i);
   await value(input, "zoom in");
-  check(rows().length === 1 && !row("zoom_in").querySelector(".command-state"), "readable one-shot command query changed");
+  check(rows()[0] === row("zoom_in") && !row("zoom_in").querySelector(".command-state"), "readable one-shot command query changed");
   await value(input, "recolor toggle keephue");
-  check(rows().length === 1 && row("recolor_toggle_keephue"), "normalized command-ID alias stopped filtering");
-  await value(input, "Ctrl+O");
-  check(rows().length === 1 && row("open_document"), "shortcut text stopped filtering");
-  await value(input, "=");
-  check(rows().length === 1 && row("fit_to_page_width"), "symbol shortcut stopped filtering");
+  check(rows()[0] === row("recolor_toggle_keephue"), "normalized command-ID alias stopped filtering");
   await excludedStatusWords(["current", "enabled", "checked"]);
   await closePalette();
   check(document.querySelector(".status-page")?.textContent === originalPage, "reader page shortcut leaked through the command filter");
   await openPalette();
 }
-function assertFit(active: typeof fits[number] | null) {
-  for (const id of fits) state(id, id === active, active === null ? /custom\s+zoom/i : /current/i);
+async function assertFit(active: typeof fits[number] | null) {
+  for (const id of fits) await state(id, id === active, active === null ? /custom\s+zoom/i : /current/i);
 }
-function assertSpread(narrow: boolean) {
-  state("single_page_view", narrow, narrow ? /displayed/i : /not\s+current/i, narrow ? /narrow/i : /current/i);
-  state("two_page_spread", !narrow, narrow ? /requested/i : /current/i, narrow ? /single\s+page/i : /current/i);
-  state("fit_to_spread", true, /current/i, narrow ? /fallback/i : /current/i);
+async function assertSpread(narrow: boolean) {
+  await state("single_page_view", narrow, narrow ? /displayed/i : /not\s+current/i, narrow ? /narrow/i : /current/i);
+  await state("two_page_spread", !narrow, narrow ? /requested/i : /current/i, narrow ? /single\s+page/i : /current/i);
+  await state("fit_to_spread", true, /current/i, narrow ? /fallback/i : /current/i);
   check(!!document.querySelector(".pdfViewer .spread") === !narrow, "effective setting description disagrees with the real PDF spread DOM");
 }
 interface RuntimeCase {
@@ -341,48 +353,42 @@ async function indexRoot(format: "pdf" | "epub", width: number, height: number) 
   if (document.querySelector(".command-palette")) await indexClose();
   await key(":", { shiftKey: true, code: "Semicolon" });
   await settle();
-  check(document.activeElement?.classList.contains("command-list"), "Index root does not focus Normal mode");
+  check(document.activeElement === filter(), "`:` does not focus the palette input");
   const labels = rows().map(row => row.querySelector(".command-label")!.textContent);
-  check(JSON.stringify(labels) === JSON.stringify(format === "epub"
-    ? ["open", "search", "chapter", "layout", "theme", "typography"]
-    : ["open", "search", "page", "contents", "page layout", "theme", "fit width"]), "Index contextual root changed");
-  const capture = async (name: string) => {
-    (window as any).__snapshotDone = false; bridge({ snapshot: name });
-    await until(() => (window as any).__snapshotDone, "Index snapshot timed out");
-  };
+  check(JSON.stringify(labels) === JSON.stringify(["Open", "Search", "Page", "Contents", "Tabs", "Marks", "Add mark", "Highlights",
+    "Theme", "Size", "View", "Close tab", "Reopen tab", "Light/dark"]), `palette root changed: ${labels}`);
+  const sheet = document.querySelector<HTMLElement>(".command-sheet")!;
+  check(sheet.dataset.cols === "2" && sheet.dataset.rows === "7", `root is not 2 x 7 at ${width}x${height}`);
   const native = async (nativeKey: string) => {
     (window as any).__snapshotDone = false; bridge({ nativeKey });
     await until(() => (window as any).__snapshotDone, "Native App key timed out"); await settle(); await settle();
   };
-  if (format === "epub" && width === 1000) await capture("correction-normal.png");
-  await key(":"); await value(filter(), "th");
-  if (format === "epub" && width === 1000) await capture("correction-command.png");
-  await key("Enter");
-  check(filter().value === "th", "ambiguous command executed unexpectedly");
+  await value(filter(), "th");
+  check(labels.includes(rows()[0]!.querySelector(".command-label")!.textContent!) && rows()[0]!.dataset.key === "root:theme", "prefix ranking lost Theme");
   if (format === "epub" && width === 1000) {
     const before = selectedVisible().id;
-    await native("Down"); check(document.activeElement === filter() && selectedVisible().id !== before, "Native App Down did not select results in input focus");
-    await native("ctrl+p"); check(document.activeElement === filter() && selectedVisible().id === before, "Native App Ctrl+P did not return selection");
+    await native("Down"); check(document.activeElement === filter() && selectedVisible().id !== before, "Native App Down did not move in input focus");
+    await native("Up"); check(document.activeElement === filter() && selectedVisible().id === before, "Native App Up did not return selection");
   }
   await value(filter(), "theme gru");
-  check(rows().length === 1, "automatic command suggestions lost unique theme alias");
+  check(rows()[0]?.dataset.key === "theme_gruvbox_dark", "theme alias search lost Gruvbox");
+  await value(filter(), "");
+  // View is a sub-list: a pick applies at once, keeps the list open and moves the current mark.
+  await value(filter(), "view"); await key("Enter");
+  check(listLabel() === "filter view" && document.querySelector(".command-crumb")?.textContent === "view ›", "View did not open its sub-list");
+  const viewRows = rows().map(option => option.dataset.key);
+  // PDF: Continuous toggles (Two pages can fall back to one page when narrow); EPUB: Continuous replaces Paged.
+  const target = rows()[format === "pdf" ? 2 : 1]!;
+  const current = document.querySelector<HTMLElement>('.command-row[data-applied]')!.dataset.key;
+  while (document.querySelector('.command-row[data-focused="true"]') !== target) await key("ArrowDown");
+  await key("Enter");
+  await until(() => target.hasAttribute("data-applied"), `${format} View pick did not mark the new view`);
+  check(listLabel() === "filter view" && JSON.stringify(rows().map(option => option.dataset.key)) === JSON.stringify(viewRows), "View pick closed or replaced its list");
+  (format === "pdf" ? target : rows().find(option => option.dataset.key === current)!).click(); await settle();
+  await until(() => format === "pdf" ? !target.hasAttribute("data-applied") : rows().find(option => option.dataset.key === current)?.hasAttribute("data-applied"), `${format} View did not reverse`);
+  if (format === "epub") await settledEpub();
   await key("Escape");
-  if (format === "epub" && width === 1000) {
-    await key("/"); await value(filter(), "theme"); await native("Tab");
-    check(document.activeElement?.classList.contains("command-list"), "Filter result focus missing");
-    await capture("correction-filter-results.png"); await key("Escape");
-  }
-  if (format === "epub") {
-    await key("j"); await key("j"); await key("j");
-    const selected = selectedVisible();
-    const before = selected.querySelector(".command-shortcut")!.textContent;
-    await key("Enter");
-    check(selectedVisible() === selected && selected.querySelector(".command-shortcut")!.textContent !== before,
-      "EPUB layout toggle did not preserve selection and update its live value");
-    await key("Enter");
-    check(selected.querySelector(".command-shortcut")!.textContent === before, "EPUB layout toggle failed to reverse");
-    await settledEpub();
-  }
+  check(listLabel() === "filter reader commands", "Esc did not return from View");
   const snapshotWindow = window as unknown as { __snapshotDone: boolean };
   snapshotWindow.__snapshotDone = false;
   bridge({ snapshot: `${format}-root-${width}-${height}-${night() ? "dark" : "light"}.png` });
@@ -396,60 +402,61 @@ async function pdfCase(width: number, height: number, dark: boolean, firstCase: 
   await execute("fit_to_page");
   const originalPage = document.querySelector(".status-page")!.textContent!;
   await openPalette();
-  assertFit("fit_to_page");
-  state("single_page_view", true, /current/i);
-  state("two_page_spread", false, /not\s+current/i);
-  state("toggle_night_mode", dark, dark ? /\bon\b/i : /\boff\b/i);
+  await assertFit("fit_to_page");
+  await state("single_page_view", true, /current/i);
+  await state("two_page_spread", false, /not\s+current/i);
+  await state("toggle_night_mode", dark, dark ? /\bon\b/i : /\boff\b/i);
   const layout = paletteLayout();
   await modalAndSelection(originalPage);
   await execute("two_page_spread", true);
   await execute("fit_to_spread");
   await openPalette();
+  await assertSpread(width === 420);
   const stableInput = filter();
-  const stableSpreadRow = row("two_page_spread");
+  const stableSpreadRow = await show("two_page_spread");
   const count = rows().length;
-  assertSpread(width === 420);
   const alternate = width === 420 ? 1000 : 420;
   await resize(alternate, height);
   await until(() => isCurrent("two_page_spread") === (alternate !== 420), "open palette did not update its effective spread after resize");
   check(filter() === stableInput && row("two_page_spread") === stableSpreadRow && rows().length === count,
     "resize replaced the open palette or changed its command set");
   check(document.activeElement === stableInput, "fallback resize moved modal filter focus");
-  assertSpread(alternate === 420);
+  await assertSpread(alternate === 420);
   paletteLayout();
   await excludedStatusWords(alternate === 420 ? ["requested", "displayed", "single-page fallback"] : ["current"]);
   await resize(width, height);
+  await show("two_page_spread");
   await until(() => isCurrent("two_page_spread") === (width !== 420), "spread request did not recover after widening");
-  assertSpread(width === 420);
+  await assertSpread(width === 420);
   await closePalette();
   await key("=", { code: "Equal" });
-  await openPalette(); assertFit("fit_to_page_width"); await closePalette();
+  await openPalette(); await assertFit("fit_to_page_width"); await closePalette();
   const pageBefore = document.querySelector<HTMLElement>(".pdfViewer .page")!.getBoundingClientRect().width;
   await key("+", { code: "Equal", shiftKey: true });
   await until(() => document.querySelector<HTMLElement>(".pdfViewer .page")!.getBoundingClientRect().width > pageBefore + 1, "manual zoom did not change the actual PDF page size");
-  await openPalette(); assertFit(null); await closePalette();
+  await openPalette(); await assertFit(null); await closePalette();
   await key("w");
-  await openPalette(); assertFit("fit_to_page"); await closePalette();
+  await openPalette(); await assertFit("fit_to_page"); await closePalette();
   await execute("toggle_continuous_scrolling", true);
   await openPalette();
-  state("toggle_continuous_scrolling", true, /\bon\b/i);
+  await state("toggle_continuous_scrolling", true, /\bon\b/i);
   check(document.querySelector(".pdfViewer.continuous-presentation"), "continuous command did not change the real PDF viewer");
   await execute("toggle_continuous_scrolling");
   await openPalette();
-  state("toggle_continuous_scrolling", false, /\boff\b/i);
+  await state("toggle_continuous_scrolling", false, /\boff\b/i);
   check(document.querySelector(".pdfViewer.paged-presentation"), "paged PDF presentation was not restored");
   await execute("toggle_night_mode", true);
   check(night() === !dark, "pointer night command did not update the App appearance");
-  await openPalette(); state("toggle_night_mode", !dark, !dark ? /\bon\b/i : /\boff\b/i); await closePalette();
+  await openPalette(); await state("toggle_night_mode", !dark, !dark ? /\bon\b/i : /\boff\b/i); await closePalette();
   await key("i");
   check(night() === dark, "night keyboard shortcut did not restore the audited appearance");
-  await openPalette(); state("toggle_night_mode", dark, dark ? /\bon\b/i : /\boff\b/i);
+  await openPalette(); await state("toggle_night_mode", dark, dark ? /\bon\b/i : /\boff\b/i);
 
-  const appearanceLeaves = [...themeCommands("pdf", "original"), ...pdfAdvancedAppearanceCommands()]
-    .filter((command) => command.id !== "back_to_commands");
-  check(rows().some((option) => appearanceLeaves.some((command) =>
-    option.querySelector(".command-label")?.textContent === command.label)),
-    "empty filter lost advanced catalog access");
+  // Themes and advanced colours are not on the root but are found by typing.
+  for (const command of [...themeCommands("pdf", "original"), ...pdfAdvancedAppearanceCommands()].filter((command) => command.id !== "back_to_commands")) {
+    await value(filter(), command.label ?? command.id);
+    check(rows().some((option) => option.dataset.key === command.id || option.dataset.key === "advanced"), `typing lost catalog access to ${command.id}`);
+  }
   await value(filter(), "back_to_commands");
   check(rows().length === 0, "root leaf search includes a Back row");
   await value(filter(), "");
@@ -460,9 +467,9 @@ async function pdfCase(width: number, height: number, dark: boolean, firstCase: 
   for (const id of firstCase ? stockIds : ["sepia-warm"] as const) {
     await execute(stockCommand(id), id === "sepia-warm");
     await openPalette();
-    state(stockCommand(id), true, /current/i);
-    state("theme_original", false);
-    for (const other of stockIds.filter((candidate) => candidate !== id)) state(stockCommand(other), false);
+    await state(stockCommand(id), true, /current/i);
+    await state("theme_original", false);
+    for (const other of stockIds.filter((candidate) => candidate !== id)) await state(stockCommand(other), false);
     check(document.querySelector<HTMLElement>(".reader-layout")!.dataset.recolor === "true", "stock command did not enable actual PDF recoloring");
     const saved = savedSettings();
     check(saved.activePreset === id && saved.recolorLightcolor === RECOLOR_PRESETS[id].lightColor && saved.recolorDarkcolor === RECOLOR_PRESETS[id].darkColor,
@@ -473,42 +480,43 @@ async function pdfCase(width: number, height: number, dark: boolean, firstCase: 
   await value(filter(), "theme_sepia");
   check(rows().length === 0, "advanced chooser leaked stock theme choices");
   await value(filter(), "");
-  state("toggle_recolor", true, /sepia/i);
+  await state("toggle_recolor", true, /sepia/i);
   for (const [id, preference] of optionCommands) {
+    await openPalette(filter()?.value ?? ""); await show(id);
     if (isCurrent(id)) await execute(id);
-    await openPalette(); state(id, false, /\boff\b/i);
+    await openPalette(); await state(id, false, /\boff\b/i);
     await execute(id, true);
-    await openPalette(); state(id, true, /\bon\b/i);
+    await openPalette(); await state(id, true, /\bon\b/i);
     check(savedSettings()[preference] === true, "enabled option did not preserve its actual preference");
   }
   await execute("toggle_recolor");
   await openPalette();
-  state("toggle_recolor", false, /\boff\b/i, /sepia/i);
+  await state("toggle_recolor", false, /\boff\b/i, /sepia/i);
   for (const [id, preference] of optionCommands) {
-    state(id, false, /saved.*on/i, /off/i);
+    await state(id, false, /saved.*on/i, /off/i);
     check(savedSettings()[preference] === true, "turning recoloring off erased a saved option");
     await execute(id);
-    await openPalette(); state(id, false, /off/i);
+    await openPalette(); await state(id, false, /off/i);
     check(savedSettings()[preference] === false && savedSettings().recolor === false, "disabled saved option unexpectedly enabled recoloring");
   }
   paletteLayout();
   await execute("document_appearance");
-  state("theme_original", true, /current/i);
-  state("theme_sepia", false, /saved/i, /off/i);
+  await state("theme_original", true, /current/i);
+  await state("theme_sepia", false, /saved/i, /off/i);
   await excludedStatusWords(["saved", "recoloring off"]);
   await execute("toggle_recolor");
   await execute("document_appearance");
-  state("theme_sepia", true, /current/i);
+  await state("theme_sepia", true, /current/i);
   const colorsBeforeOriginal = savedSettings();
   await execute("theme_original", true);
-  await openPalette(); state("theme_original", true, /current/i);
+  await openPalette(); await state("theme_original", true, /current/i);
   check(JSON.stringify(savedSettings()) === JSON.stringify({ ...colorsBeforeOriginal, recolor: false }),
     "Original changed the saved theme, colors or advanced options");
   await closePalette();
   await key("r");
   await execute("document_appearance");
-  state("theme_sepia", true, /current/i);
-  state("theme_original", false);
+  await state("theme_sepia", true, /current/i);
+  await state("theme_original", false);
   check(JSON.stringify(savedSettings()) === JSON.stringify(colorsBeforeOriginal),
     "Original then r failed to restore the saved Sepia appearance");
   await execute("recolor_set_lightcolor");
@@ -517,12 +525,12 @@ async function pdfCase(width: number, height: number, dark: boolean, firstCase: 
   await value(colorInput, "#123456"); await key("Enter");
   await until(() => !document.querySelector('[aria-label="Background hex color"]'), "custom color was not committed");
   await execute("pdf_advanced_appearance");
-  state("toggle_recolor", true, /custom/i);
+  await state("toggle_recolor", true, /custom/i);
   check(savedSettings().activePreset === "custom" && savedSettings().recolorLightcolor === "#123456", "custom command did not update production recolor settings");
   await excludedStatusWords(["custom colors"]);
   paletteLayout();
   await execute("document_appearance");
-  noStockCurrent();
+  await noStockCurrent();
   await closePalette();
   check(document.querySelector(".pdfViewer .textLayer")?.textContent?.includes("Feedback PDF"), "command transitions lost the actual PDF document");
   return { width, height, dark, describedSettings: layout.describedSettings, pdfRows: layout.rows, wrappedLabels: layout.wrappedLabels, epubRows: 0 };
@@ -532,9 +540,9 @@ async function pdfLifecycle() {
   await key("+", { code: "Equal", shiftKey: true });
   await execute("toggle_continuous_scrolling");
   await openPalette();
-  assertFit(null);
-  state("toggle_continuous_scrolling", true, /\bon\b/i);
-  state("two_page_spread", false, /requested/i);
+  await assertFit(null);
+  await state("toggle_continuous_scrolling", true, /\bon\b/i);
+  await state("two_page_spread", false, /requested/i);
   await closePalette();
   const previousPage = document.querySelector(".pdfViewer .page")!;
   const previousRecolor = localStorage.getItem(storageKey);
@@ -542,10 +550,10 @@ async function pdfLifecycle() {
   await until(() => !previousPage.isConnected && !document.querySelector(".loading-indicator") &&
     document.querySelector(".pdfViewer .textLayer")?.textContent?.includes("Feedback PDF"), "successful actual PDF replacement did not finish");
   await openPalette();
-  state("single_page_view", true, /displayed/i, /narrow/i);
-  state("two_page_spread", false, /requested/i, /single\s+page/i);
-  assertFit("fit_to_page");
-  state("toggle_continuous_scrolling", false, /\boff\b/i);
+  await state("single_page_view", true, /displayed/i, /narrow/i);
+  await state("two_page_spread", false, /requested/i, /single\s+page/i);
+  await assertFit("fit_to_page");
+  await state("toggle_continuous_scrolling", false, /\boff\b/i);
   check(document.querySelector(".pdfViewer.paged-presentation"), "PDF replacement did not reset actual continuous presentation");
   check(localStorage.getItem(storageKey) === previousRecolor, "PDF replacement changed saved recoloring");
   await execute("close_document");
@@ -555,11 +563,11 @@ async function pdfLifecycle() {
   await until(() => !document.querySelector(".loading-indicator") && document.querySelector(".pdfViewer .textLayer")?.textContent?.includes("Feedback PDF"),
     "closed PDF did not reopen");
   await openPalette();
-  state("single_page_view", true, /current/i);
-  state("two_page_spread", false, /not\s+current/i);
-  assertFit("fit_to_page");
-  state("toggle_continuous_scrolling", false, /\boff\b/i);
-  await openPalette("toggle_recolor"); state("toggle_recolor", true, /custom/i);
+  await state("single_page_view", true, /current/i);
+  await state("two_page_spread", false, /not\s+current/i);
+  await assertFit("fit_to_page");
+  await state("toggle_continuous_scrolling", false, /\boff\b/i);
+  await openPalette("toggle_recolor"); await state("toggle_recolor", true, /custom/i);
   check(localStorage.getItem(storageKey) === previousRecolor, "close/reopen changed saved recoloring");
   await closePalette();
 }
@@ -625,18 +633,18 @@ async function appearancePersistence() {
   for (const { settings, theme } of seeds) {
     await freshPdf(settings);
     await execute("document_appearance");
-    state("theme_original", !settings.recolor);
-    if (theme) state(stockCommand(theme), settings.recolor, settings.recolor ? /current/i : /saved/i);
-    else noStockCurrent();
+    await state("theme_original", !settings.recolor);
+    if (theme) await state(stockCommand(theme), settings.recolor, settings.recolor ? /current/i : /saved/i);
+    else await noStockCurrent();
     await execute("pdf_advanced_appearance");
-    state("toggle_recolor", settings.recolor, settings.recolor ? theme ? new RegExp(RECOLOR_PRESETS[theme].label, "i") : /custom/i : /off/i);
-    for (const [id, field] of optionCommands) state(id, settings.recolor && settings[field]);
+    await state("toggle_recolor", settings.recolor, settings.recolor ? theme ? new RegExp(RECOLOR_PRESETS[theme].label, "i") : /custom/i : /off/i);
+    for (const [id, field] of optionCommands) await state(id, settings.recolor && settings[field]);
     await closePalette();
     if (!settings.recolor) await key("r");
     check(JSON.stringify(savedSettings()) === JSON.stringify({ ...settings, recolor: true }),
       "r repaired a seeded identity or changed its colors/advanced flags");
     await execute("pdf_advanced_appearance");
-    state("toggle_recolor", true, theme ? new RegExp(RECOLOR_PRESETS[theme].label, "i") : /custom/i);
+    await state("toggle_recolor", true, theme ? new RegExp(RECOLOR_PRESETS[theme].label, "i") : /custom/i);
     check(document.querySelector(".status-preset")?.textContent?.match(theme ? new RegExp(RECOLOR_PRESETS[theme].label, "i") : /custom/i),
       "seeded settings disagree with the actual renderer's theme label");
     await closePalette();
@@ -670,8 +678,8 @@ async function appearancePersistence() {
     await key("r");
     check(JSON.stringify(savedSettings()) === JSON.stringify(enabled), `${id}: r failed to restore exact persisted settings`);
     await execute("document_appearance");
-    if (id === "custom") noStockCurrent();
-    else state(stockCommand(id), true, /current/i);
+    if (id === "custom") await noStockCurrent();
+    else await state(stockCommand(id), true, /current/i);
     await closePalette();
     check(document.querySelector(".status-preset")?.textContent?.match(id === "custom" ? /custom/i : new RegExp(RECOLOR_PRESETS[id].label, "i")),
       `${id}: actual PDF theme label did not restore`);
@@ -691,18 +699,18 @@ async function epubCase(width: number, height: number) {
   await openPalette();
   const layout = paletteLayout();
   for (const id of ["open_document", "previous_chapter", "next_chapter", "next_page", "previous_page", "go_to_chapter", "close_document"] as const) {
-    check(!row(id).querySelector(".command-state"), "EPUB one-shot command incorrectly gained setting state");
+    check(!(await show(id)).querySelector(".command-state"), `EPUB one-shot command ${id} incorrectly gained setting state`);
   }
-  state("paged_layout", true, /current/i);
-  state("continuous_layout", false, /not\s+current/i);
-  check(row("paged_layout").getAttribute("aria-selected") === "false", "EPUB selection incorrectly follows the current layout");
-  check(/PageDown/.test(row("next_page").querySelector(".command-shortcut")!.textContent!) &&
-    /PageUp/.test(row("previous_page").querySelector(".command-shortcut")!.textContent!), "EPUB page commands omit their unconditional navigation shortcuts");
-  check(rows().some((option) => option.querySelector(".command-label")?.textContent === "Document theme: Gruvbox Dark"),
-    "empty EPUB filter lost theme choices");
+  await state("paged_layout", true, /current/i);
+  await state("continuous_layout", false, /not\s+current/i);
+  check(/PageDown/.test((await show("next_page")).querySelector(".command-shortcut")!.textContent!) &&
+    /PageUp/.test((await show("previous_page")).querySelector(".command-shortcut")!.textContent!), "EPUB page commands omit their unconditional navigation shortcuts");
+  await value(filter(), "gruvbox");
+  check(rows().some((option) => option.querySelector(".command-label")?.textContent === "Theme: Gruvbox Dark"),
+    "EPUB root search lost theme choices");
   await execute("document_appearance", true);
-  state("theme_original", true, /current/i);
-  state("theme_gruvbox_dark", false, /not\s+current/i);
+  await state("theme_original", true, /current/i);
+  await state("theme_gruvbox_dark", false, /not\s+current/i);
   await value(filter(), "font");
   check(rows().length === 0, "theme chooser leaked typography commands");
   await value(filter(), "");
@@ -721,13 +729,13 @@ async function epubCase(width: number, height: number) {
     check(rows().every((option) => option.querySelector(".command-label")?.textContent?.startsWith(`${field}:`)),
       `${field} chooser contains unrelated options`);
     if (field === "Text size") {
-      state("epub_size_publisher", true, /current/i);
-      state("epub_text_larger", false, /publisher/i);
+      await state("epub_size_publisher", true, /current/i);
+      await state("epub_text_larger", false, /publisher/i);
     }
-    if (field === "Font") state("epub_set_font_family", true, /current/i);
+    if (field === "Font") await state("epub_set_font_family", true, /current/i);
     await indexBack();
     check(filter().value === field && selectedVisible() === rows()[0] &&
-      filter().placeholder === "Filter reading preferences", `${field} Back did not return to its parent`);
+      listLabel() === "filter reading preferences", `${field} Back did not return to its parent`);
   }
   await value(filter(), "Text size");
   await key("Enter");
@@ -738,36 +746,38 @@ async function epubCase(width: number, height: number) {
   await value(filter(), "");
   await execute("back_to_commands");
   await value(filter(), "gruvbox");
-  state("theme_gruvbox_dark", false, /not\s+current/i);
+  await state("theme_gruvbox_dark", false, /not\s+current/i);
   await value(filter(), "epub_set_font_family");
   check(rows().length > 1 && rows().every((option) => option.hasAttribute("aria-describedby")),
     "root search lost distinct described font choices sharing an action ID");
   await value(filter(), "");
   await execute("continuous_layout", true);
   await openPalette();
+  await show("continuous_layout");
   await until(() => isCurrent("continuous_layout"), "continuous EPUB layout did not update after the real engine reflow");
   await until(() => getComputedStyle(foliateView()!.renderer.shadowRoot!.querySelector('[part="container"]')!).overflowY === "auto",
     "continuous command did not change the actual EPUB engine's scroll presentation");
-  state("continuous_layout", true, /current/i);
-  state("paged_layout", false, /not\s+current/i);
-  check(/next.*screen/i.test(row("next_page").querySelector(".command-label")!.textContent!) &&
-    /previous.*screen/i.test(row("previous_page").querySelector(".command-label")!.textContent!),
+  await state("continuous_layout", true, /current/i);
+  await state("paged_layout", false, /not\s+current/i);
+  check(/next.*screen/i.test((await show("next_page")).querySelector(".command-label")!.textContent!) &&
+    /previous.*screen/i.test((await show("previous_page")).querySelector(".command-label")!.textContent!),
     "continuous EPUB commands misleadingly describe page turns");
-  check(!/\bj\b|\bk\b/.test(row("next_page").querySelector(".command-shortcut")!.textContent!),
+  check(!/\bj\b|\bk\b/.test((await show("next_page")).querySelector(".command-shortcut")!.textContent!),
     "continuous EPUB screen command advertises line-movement keys");
   check(epubText().includes("Feedback EPUB"), "continuous reflow lost the actual EPUB content");
   await settledEpub();
   await excludedStatusWords(["current"]);
   await execute("paged_layout");
   await openPalette();
+  await show("paged_layout");
   await until(() => isCurrent("paged_layout"), "paged EPUB layout did not update after the real engine reflow");
   await until(() => getComputedStyle(foliateView()!.renderer.shadowRoot!.querySelector('[part="container"]')!).overflowY === "hidden",
     "paged command did not restore the actual EPUB engine's paginated presentation");
-  state("paged_layout", true, /current/i);
-  state("continuous_layout", false, /not\s+current/i);
+  await state("paged_layout", true, /current/i);
+  await state("continuous_layout", false, /not\s+current/i);
   await closePalette();
   await execute("go_to_chapter");
-  await until(() => filter()?.getAttribute("aria-label") === "Filter chapters" && rows().length > 0, "chapter destination palette did not open");
+  await until(() => listLabel() === "filter choose a chapter" && rows().length > 0, "chapter destination palette did not open");
   // The only description a chapter row carries is the current-section mark.
   const chapterStates = [...document.querySelectorAll(".command-state")].map(state => state.textContent);
   check(chapterStates.every(text => text === "Current section") && chapterStates.length <= 1
@@ -777,7 +787,7 @@ async function epubCase(width: number, height: number) {
   check(!!document.querySelector('[aria-label="Return to parent chooser"]') && selectedVisible() === rows()[0],
     "chapter chooser omits parent access or initial selection");
   await indexBack();
-  check(filter().placeholder === "Filter commands" && filter().value === "go_to_chapter" && selectedVisible() === rows()[0],
+  check(listLabel() === "filter reader commands" && filter().value === "go_to_chapter" && selectedVisible() === rows()[0],
     "chapter Back did not restore the unfiltered command root");
   await execute("go_to_chapter");
   await key("Tab"); await key("Tab", { shiftKey: true });
@@ -816,12 +826,12 @@ async function run() {
   await until(() => !document.querySelector(".loading-indicator") && document.querySelector(".pdfViewer .textLayer")?.textContent?.includes("Feedback PDF"), "actual 120-page PDF did not render");
   check(document.querySelector(".status-page")?.textContent?.includes("/ 120"), "fixture did not load the generated 120-page PDF");
   await execute("document_appearance");
-  noStockCurrent();
+  await noStockCurrent();
   await execute("pdf_advanced_appearance");
-  state("toggle_recolor", true, /\bon\b/i, /custom/i);
-  state("recolor_toggle_keephue", true, /\bon\b/i);
-  state("recolor_toggle_reverse_video", false, /\boff\b/i);
-  state("recolor_toggle_adjust_lightness", true, /\bon\b/i);
+  await state("toggle_recolor", true, /\bon\b/i, /custom/i);
+  await state("recolor_toggle_keephue", true, /\bon\b/i);
+  await state("recolor_toggle_reverse_video", false, /\boff\b/i);
+  await state("recolor_toggle_adjust_lightness", true, /\bon\b/i);
   check(savedSettings().activePreset === "zathura-dark" && savedSettings().recolorLightcolor === "#123456", "opening a stale stock setting repaired persisted preferences");
   await closePalette();
   if (new URLSearchParams(location.search).has("appearance")) {

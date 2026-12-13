@@ -3,10 +3,9 @@ import { mountEpubHighlights } from "../reader/highlightRendering";
 import { createHighlightSession } from "../reader/highlightSession";
 import type { ReaderHighlightSession } from "../reader/highlightSession";
 import { captureEpubSelection, resolveEpubAnchor } from "./selectionAnchors";
-import { unavailable } from "../reader/highlightAnchors";
-import { useBookmarks, bookmarkChooserKey } from "../reader/useBookmarks";
+import { isHighlightRecord, unavailable } from "../reader/highlightAnchors";
+import { useBookmarks, bookmarkListKey } from "../reader/useBookmarks";
 import { bookmarkRows } from "./bookmarks";
-import { commandLineMatches, useClioIndex } from "../reader/clioIndex";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { loadEpubReadingPosition, saveEpubReadingPosition } from "../platform/readingPosition";
@@ -22,12 +21,17 @@ import { DEFAULT_EPUB_PREFERENCES, loadEpubPreferences, normalizeEpubPreferences
 import type { EpubPreferences } from "./preferences";
 import { persistSessionPreferences } from "./sessionPreferences";
 import { DOCUMENT_THEMES } from "../reader/appearance";
-import { applyEpubPreferenceCommand, commandTheme, epubPreferenceCommands, epubPreferenceMenuCommands, searchableReaderCommands, themeCommands } from "../reader/appearanceCommands";
+import { applyEpubPreferenceCommand, commandTheme, epubPreferenceCommands, epubPreferenceMenuCommands, themeCommands } from "../reader/appearanceCommands";
 import type { EpubPreferenceField } from "../reader/appearanceCommands";
 import { getEpubCommandStates } from "../reader/commandState";
-import { EPUB_READER_COMMANDS, filterReaderCommands, useReaderKeyboard } from "../reader/interactions";
+import { EPUB_READER_COMMANDS, useReaderKeyboard } from "../reader/interactions";
 import type { ReaderCommand, ReaderCommandId, ReaderOverlay } from "../reader/interactions";
-import { ReaderCommandPalette } from "../reader/ReaderCommandPalette";
+import { MARK_LIST_KEYS, ReaderCommandPalette, useChromeSize } from "../reader/ReaderCommandPalette";
+import { isFiltering, nextTimeHint, paletteRoot, parsePaletteQuery } from "../reader/paletteModel";
+import type { RootEntry, RootId } from "../reader/paletteModel";
+import { commandAliases, firstKey, rankPalette } from "../reader/paletteEntries";
+import type { PaletteEntry } from "../reader/paletteEntries";
+import { adoptChromeSize, applyChromeSize, CHROME_SIZES, currentChromeSize, persistChromeSize, setChromeSessionSaver, subscribeChromeSize } from "../settings/globalSettings";
 import { useNavigationHistory } from "../reader/navigationHistory";
 import { closeWithin, createReaderSession, guard, onAbort } from "../reader/session";
 import type { ReaderSession } from "../reader/session";
@@ -36,6 +40,7 @@ import "../reader/ReaderStatus.css";
 import "../App.css";
 import "./FoliateReader.css";
 
+type EpubPaletteScreen = "root" | "contents" | "marks" | "highlights" | "theme" | "size" | "view" | "page" | "preferences" | "preference-field";
 type Props = { sessionId?: string; canonicalPath?: string | null; prepared?: FoliateSession; onClose?: () => void; onOpenDocument?: () => void; nightMode?: boolean; onToggleNightMode?: () => void };
 export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onOpenDocument, nightMode, onToggleNightMode }: Props) {
   const host = useRef<HTMLDivElement>(null);
@@ -65,11 +70,41 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   const loadedPreferences = useRef<EpubPreferences>(preferences);
   const [mode, setMode] = useState<"paged" | "continuous">("paged");
   const [overlay, setOverlay] = useState<ReaderOverlay>(null);
-  const index = useClioIndex();
-  const [menu, setMenu] = useState<"root" | "marks" | "toc" | "appearance" | "preferences" | "preference-field">("root");
+  // The palette's list: the root, or a sub-list opened from it (parents kept for Back).
+  const [menu, setMenu] = useState<EpubPaletteScreen>("root");
+  const menuParents = useRef<{ screen: EpubPaletteScreen; field: EpubPreferenceField; query: string }[]>([]);
   const [preferenceField, setPreferenceField] = useState<EpubPreferenceField>("fontScale");
   const [query, setQuery] = useState("");
-  const [commandIndex, setCommandIndex] = useState(0);
+  // "Next time: m" after a command with a direct key ran from the palette.
+  const [paletteHint, setPaletteHint] = useState("");
+  useEffect(() => {
+    if (!paletteHint) return;
+    const timer = setTimeout(() => setPaletteHint(""), 3000);
+    return () => clearTimeout(timer);
+  }, [paletteHint]);
+  const chromeSize = useChromeSize();
+  // An EPUB window has no shell to set the chrome tokens: it sets its own.
+  // Its changes are saved through its own session, and it re-reads the stored
+  // size when shown again, so a change made elsewhere appears here too.
+  useEffect(() => {
+    if (!sessionId) return;
+    applyChromeSize(currentChromeSize());
+    const unsubscribe = subscribeChromeSize(applyChromeSize);
+    setChromeSessionSaver(size => invoke("save_epub_session_chrome", { sessionId, size }));
+    const reread = () => {
+      if (document.visibilityState !== "visible") return;
+      void invoke<{ size?: unknown }>("load_epub_session_chrome", { sessionId })
+        .then(chrome => { if (chrome?.size != null) adoptChromeSize(chrome.size); })
+        .catch((error: unknown) => console.warn("The chrome size was not re-read", error));
+    };
+    window.addEventListener("focus", reread);
+    document.addEventListener("visibilitychange", reread);
+    return () => {
+      unsubscribe(); setChromeSessionSaver(null);
+      window.removeEventListener("focus", reread);
+      document.removeEventListener("visibilitychange", reread);
+    };
+  }, [sessionId]);
   const statusLabelRef = useRef<(cfi: string) => string>(() => "EPUB");
   const bookmarks = useBookmarks({
     identity: sessionId ?? prepared ?? canonicalPath,
@@ -85,7 +120,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       return view === viewRef.current ? result : null;
     },
   });
-  const { records: bookmarkRecords, selected: selectedMarks, setSelected: setSelectedMarks,
+  const { records: bookmarkRecords, setSelected: setSelectedMarks,
     feedback: bookmarkFeedback, setFeedback: setBookmarkFeedback, action: bookmarkAction } = bookmarks;
   const [searchQuery, setSearchQuery] = useState("");
   const [matches, setMatches] = useState<SearchMatch[]>([]);
@@ -241,17 +276,38 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   snapshotStateRef.current = { mode, activeMatch, matchCount: matches.length };
   const closeOverlay = () => {
     highlights.discard();
-    setBookmarkFeedback(""); setSelectedMarks(new Set()); index.reset(); setOverlay(null); setQuery(""); setMenu("root");
+    setBookmarkFeedback(""); setSelectedMarks(new Set()); menuParents.current = []; setOverlay(null); setQuery(""); setMenu("root");
     restoreHostFocus.current = true;
   };
-  const openMenu = async (next: typeof menu, selectedIndex = commandIndex, focusIndex = 0) => {
-    if(next === "root" && overlay !== "commands" && !await highlights.prepare()) return;
+  /** Opens the palette at its root, or a sub-list (inside the open palette, its parent is kept for Back). */
+  const openMenu = async (next: EpubPaletteScreen) => {
+    if (next === "root") {
+      if (overlay !== "commands" && !await highlights.prepare()) return;
+      menuParents.current = []; setMenu("root"); setQuery(""); setOverlay("commands");
+      return;
+    }
     setSelectedMarks(new Set());
-    if (next !== "root") setBookmarkFeedback("");
-    index.clearSequence();
-    if (overlay === "commands" && next !== "root") index.history.current.push({ screen: menu === "preference-field" ? `field:${preferenceField}` : menu, query, index: selectedIndex, mode: index.mode });
-    else if (next === "root") index.reset();
-    setMenu(next); setQuery(""); setCommandIndex(focusIndex); setOverlay("commands");
+    setBookmarkFeedback("");
+    if (overlay === "commands") menuParents.current.push({ screen: menu, field: preferenceField, query });
+    setMenu(next); setQuery(""); setOverlay("commands");
+    if (next === "marks") void bookmarkAction("list");
+  };
+  const menuBack = () => {
+    setSelectedMarks(new Set());
+    const parent = menuParents.current.pop();
+    if (!parent) { closeOverlay(); return; }
+    setPreferenceField(parent.field); setMenu(parent.screen); setQuery(parent.query);
+  };
+  /** Goes to a whole-book percentage (0–100), as a jump. */
+  const goToPercent = async (percent: number) => {
+    const view = viewRef.current;
+    if (!view) return;
+    const before = view.lastLocation?.cfi;
+    await view.goToFraction(Math.max(0, Math.min(100, percent)) / 100);
+    if (viewRef.current !== view || view.lastLocation?.cfi === before) return;
+    if (before) navigationHistory.record(before);
+    permitSave.current = true;
+    queuePosition(view);
   };
   const runCommand = (id: ReaderCommandId) => {
     if (id !== "highlight_selection") highlights.invalidateInvocation();
@@ -275,12 +331,12 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
         break;
       }
       case "mark_location": void bookmarkAction("add"); break;
-      case "show_bookmarks": openMenu("marks"); void bookmarkAction("list"); break;
-      case "go_to_chapter": openMenu("toc", commandIndex, Math.max(0, currentToc)); break;
+      case "show_bookmarks": void openMenu("marks"); break;
+      case "go_to_chapter": void openMenu("contents"); break;
       case "history_back": moveThroughHistory("back"); break;
       case "history_forward": moveThroughHistory("forward"); break;
-      case "document_appearance": openMenu("appearance"); break;
-      case "epub_reading_preferences": openMenu("preferences"); break;
+      case "document_appearance": void openMenu("theme"); break;
+      case "epub_reading_preferences": void openMenu("preferences"); break;
       case "paged_layout": setMode("paged"); break;
       case "continuous_layout": setMode("continuous"); break;
       case "search": highlights.invalidateInvocation(); setOverlay("search"); break;
@@ -325,80 +381,187 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   if (matches.length) root.splice(3, 0,
     { id: "next_item", scope: "epub", label: "Next search match", shortcut: "Enter in search" },
     { id: "previous_item", scope: "epub", label: "Previous search match", shortcut: "Shift+Enter in search" });
-  const defaults: ReaderCommand[] = [
-    { ...root.find(c => c.id === "open_document")!, label: "open" },
-    { ...root.find(c => c.id === "search")!, label: "search" },
-    { ...root.find(c => c.id === "go_to_chapter")!, label: "chapter" },
-    { id: mode === "paged" ? "continuous_layout" : "paged_layout", key: "index-layout", scope: "epub", shortcut: "", label: "layout", state: { active: false, text: mode === "paged" ? "Paged" : "Continuous" } },
-    { ...root.find(c => c.id === "document_appearance")!, label: "theme", state: { active: false, text: DOCUMENT_THEMES.find(t => t.id === applied.theme)?.label ?? "Original" } },
-    { ...root.find(c => c.id === "epub_reading_preferences")!, label: "typography" },
-  ];
-  const catalog = index.mode === "command" ? searchableReaderCommands([...root, defaults[3]!, {id:"highlight_selection",scope:"epub",label:"Highlight selection",shortcut:"",disabled:!highlights.ready||highlights.pending}], [themes, preferenceChoices], "*") : menu === "marks" ? bookmarkRows(bookmarkRecords).map(row => ({ id: "select_bookmark" as const, scope: "epub" as const, key: row.key, label: row.label, value: row.cfi, shortcut: row.cfi ? "" : "Unavailable" })) : menu === "toc" ? tocCommands
-    : menu === "appearance" ? themes : menu === "preferences" ? epubPreferenceMenuCommands(preferences, applied, retained)
-    : menu === "preference-field" ? epubPreferenceCommands(preferences, applied, retained, preferenceField)
-    : index.mode === "normal" ? defaults
-    : searchableReaderCommands([...root, defaults[3]!, {id:"highlight_selection",scope:"epub",label:"Highlight selection",shortcut:"",disabled:!highlights.ready||highlights.pending}], [themes, preferenceChoices], "*");
-  const availableCommands = filterReaderCommands("", !!book, "epub", catalog).filter(c => !["back_to_commands", "back_to_preferences"].includes(c.id) && (index.mode !== "filter" || c.key !== "index-layout"));
-  const commands = index.mode === "command" ? commandLineMatches(query, availableCommands) : filterReaderCommands(query, !!book, "epub", availableCommands);
-  const execute = (command: ReaderCommand) => {
-    if (command.disabled) return;
-    if(command.id === "highlight_selection"){void highlights.create().then(saved=>{if(saved)closeOverlay()});return;}
-    highlights.invalidateInvocation();
-    if (command.id === "mark_location") { void bookmarkAction("add"); return; }
-    if (command.id === "show_bookmarks") { openMenu("marks", Math.max(0, commands.indexOf(command))); index.setMode("normal"); void bookmarkAction("list"); return; }
-    if (command.id === "select_bookmark") {
-      const view = viewRef.current;
-      if (!view || !command.value) { setBookmarkFeedback("Bookmark location unavailable; record retained"); return; }
-      const before = view.lastLocation?.cfi;
-      void view.goTo(command.value).then(resolved => {
-        if (view !== viewRef.current) return;
-        if (!resolved) throw Error("Bookmark location could not be resolved");
-        const doc = view.renderer.getContents().find(c => c.index === resolved.index)?.doc;
-        const anchor = doc && resolved.anchor?.(doc);
-        if (!doc || !anchor || !(doc.body ?? doc.documentElement).contains("startContainer" in anchor ? anchor.startContainer : anchor)) throw Error("Bookmark passage unavailable");
-        if (before && view.lastLocation?.cfi !== before) navigationHistory.record(before);
-        permitSave.current = true; queuePosition(view); closeOverlay();
-      }).catch(error => { if (view === viewRef.current) setBookmarkFeedback(String(error)); });
-      return;
+  const palette = overlay === "commands" ? buildPalette() : null;
+  // The Marks list, opened from the root or by `'`: it has its own keys.
+  const markList = menu === "marks" || menu === "root" && parsePaletteQuery(query).kind === "marks";
+  function buildPalette() {
+    const rootStates = getEpubCommandStates(mode);
+    const showHint = (hint?: { id: string; key: string }) => {
+      const text = hint && nextTimeHint(hint.id, hint.key);
+      if (text) setPaletteHint(text);
+    };
+    const hintOf = (key: string, id: string) => firstKey(key) ? { id, key: firstKey(key) } : undefined;
+    /** Runs an ordinary command: the palette closes first. */
+    const runAndClose = (id: ReaderCommandId, hint?: { id: string; key: string }) => {
+      highlights.invalidateInvocation();
+      if (id === "close_document") { setOverlay(null); runCommand(id); return; }
+      closeOverlay(); runCommand(id); showHint(hint);
+    };
+    const stateOf = (command: ReaderCommand) => command.state ?? (menu === "root" || menu === "view" ? rootStates[command.id] : undefined);
+    const commandEntry = (command: ReaderCommand, run: (hint?: { id: string; key: string }) => void, label = command.label ?? command.id): PaletteEntry => {
+      const state = stateOf(command);
+      const hint = hintOf(command.shortcut, command.key ?? command.id);
+      return {
+        row: { key: command.key ?? command.id, label, right: firstKey(command.shortcut) || undefined, disabled: command.disabled,
+          current: !!(command.current || state?.active), description: state?.text },
+        run: () => run(hint), aliases: commandAliases(command), hint,
+      };
+    };
+    /** Applies a choice and keeps the list open. */
+    const apply = (command: ReaderCommand) => {
+      highlights.invalidateInvocation();
+      const theme = commandTheme(command.id);
+      if (theme) { setPreferences({ ...preferences, theme }); return; }
+      const updated = applyEpubPreferenceCommand(preferences, command);
+      if (updated) setPreferences(updated);
+    };
+    const leaf = (command: ReaderCommand, label?: string) => commandEntry(command, () => apply(command), label);
+    const contentsEntries: PaletteEntry[] = tocCommands.map(command => ({
+      row: { key: command.key!, label: command.label ?? "", depth: command.depth, disabled: command.disabled, current: command.current,
+        description: command.current ? "Current section" : undefined },
+      run: () => { closeOverlay(); if (command.targetHref) void navigate(command.targetHref, true); },
+      aliases: command.targetHref ? [command.targetHref] : [],
+    }));
+    const markEntries: PaletteEntry[] = bookmarkRows(bookmarkRecords).map(row => ({
+      row: { key: row.key, label: row.label, right: row.cfi ? undefined : "Unavailable" },
+      run: () => {
+        const view = viewRef.current;
+        if (!view || !row.cfi) { setBookmarkFeedback("Bookmark location unavailable; record retained"); return; }
+        const before = view.lastLocation?.cfi;
+        void view.goTo(row.cfi).then(resolved => {
+          if (view !== viewRef.current) return;
+          if (!resolved) throw Error("Bookmark location could not be resolved");
+          const doc = view.renderer.getContents().find(c => c.index === resolved.index)?.doc;
+          const anchor = doc && resolved.anchor?.(doc);
+          if (!doc || !anchor || !(doc.body ?? doc.documentElement).contains("startContainer" in anchor ? anchor.startContainer : anchor)) throw Error("Bookmark passage unavailable");
+          if (before && view.lastLocation?.cfi !== before) navigationHistory.record(before);
+          permitSave.current = true; queuePosition(view); closeOverlay();
+        }).catch(error => { if (view === viewRef.current) setBookmarkFeedback(String(error)); });
+      },
+    }));
+    const highlightEntries: PaletteEntry[] = highlights.records.filter(isHighlightRecord).flatMap(record => record.anchor.model !== "epub-cfi-range-v1" ? [] : [{
+      row: { key: record.id, label: record.excerpt.replace(/\s+/g, " ").trim() || "Highlight" },
+      run: () => { const cfi = (record.anchor as { cfi: string }).cfi; closeOverlay(); void navigate(cfi, true); },
+    }]);
+    const percentEntry = (percent: number): PaletteEntry => ({
+      row: { key: `percent:${percent}`, label: `Go to ${percent}%`, disabled: percent > 100 },
+      run: () => { closeOverlay(); void goToPercent(percent); },
+    });
+    const chromeEntries: PaletteEntry[] = CHROME_SIZES.map(size => ({
+      row: { key: `chrome:${size}`, label: `Chrome ${size} px`, current: size === chromeSize, description: size === chromeSize ? "Current" : undefined },
+      run: () => { persistChromeSize(size); }, aliases: ["chrome size", `chrome size ${size}`],
+    }));
+    const textSize = epubPreferenceCommands(preferences, applied, retained, "fontScale").filter(command => command.id !== "back_to_preferences");
+    const sizeLabels: Partial<Record<ReaderCommandId, string>> = { epub_text_larger: "Text larger", epub_text_smaller: "Text smaller", epub_size_publisher: "Publisher size" };
+    const sizeEntries = [
+      ...["epub_text_larger", "epub_text_smaller", "epub_size_publisher"].map(id => textSize.find(command => command.id === id)!)
+        .map(command => ({ ...leaf(command, sizeLabels[command.id]), row: { ...leaf(command, sizeLabels[command.id]).row, current: command.id === "epub_size_publisher" && !!command.state?.active } })),
+      ...chromeEntries,
+    ];
+    const layout = (id: "paged_layout" | "continuous_layout") => commandEntry(EPUB_READER_COMMANDS.find(command => command.id === id)!, () => { highlights.invalidateInvocation(); runCommand(id); });
+    const viewEntries = [layout("paged_layout"), layout("continuous_layout")];
+    const themeEntries = themes.filter(command => command.id !== "back_to_commands").map(command => leaf(command));
+    const preferenceEntries = epubPreferenceMenuCommands(preferences, applied, retained).filter(command => command.id !== "back_to_commands").map(command =>
+      command.id === "epub_preference_field"
+        ? commandEntry(command, () => { setPreferenceField(command.value as EpubPreferenceField); void openMenu("preference-field"); })
+        : leaf(command));
+    const fieldEntries = epubPreferenceCommands(preferences, applied, retained, preferenceField).filter(command => command.id !== "back_to_preferences").map(command => leaf(command));
+
+    const rootRun = (entry: RootEntry): (() => void) => {
+      const hint = hintOf(entry.key, entry.id);
+      const runs: Record<RootId, () => void> = {
+        open: () => runAndClose("open_document", hint),
+        search: () => runAndClose("search", hint),
+        page: () => void openMenu("page"),
+        contents: () => void openMenu("contents"),
+        tabs: () => {},
+        marks: () => void openMenu("marks"),
+        add_mark: () => { closeOverlay(); void bookmarkAction("add"); showHint(hint); },
+        highlights: () => void openMenu("highlights"),
+        theme: () => void openMenu("theme"),
+        size: () => void openMenu("size"),
+        view: () => void openMenu("view"),
+        close_tab: () => runAndClose("close_document", hint),
+        reopen_tab: () => {},
+        light_dark: () => runAndClose("toggle_night_mode", hint),
+      };
+      return runs[entry.id];
+    };
+    const covered: Partial<Record<RootId, ReaderCommandId>> = {
+      open: "open_document", search: "search", contents: "go_to_chapter", marks: "show_bookmarks",
+      theme: "document_appearance", close_tab: "close_document", light_dark: "toggle_night_mode",
+    };
+    const rootEntries = paletteRoot("epub").map((entry): PaletteEntry => {
+      const command = covered[entry.id] && root.find(c => c.id === covered[entry.id]);
+      return {
+        // An EPUB window has no tabs: Tabs and Reopen tab stay disabled.
+        row: { key: `root:${entry.id}`, label: entry.label, right: entry.id === "reopen_tab" ? undefined : entry.key || undefined,
+          disabled: entry.id === "tabs" || entry.id === "reopen_tab",
+          description: command ? stateOf(command)?.text : undefined },
+        run: rootRun(entry), aliases: [...entry.aliases, ...(command ? commandAliases(command) : [])],
+      };
+    });
+    const coveredIds = new Set(Object.values(covered));
+    const catalogEntries: PaletteEntry[] = [
+      ...root.filter(command => !coveredIds.has(command.id)).map(command =>
+        command.id === "paged_layout" || command.id === "continuous_layout" ? layout(command.id)
+          : command.id === "epub_reading_preferences" ? commandEntry(command, () => void openMenu("preferences"), "Typography")
+            : commandEntry(command, hint => runAndClose(command.id, hint))),
+      commandEntry({ id: "highlight_selection", scope: "epub", label: "Highlight selection", shortcut: "", disabled: !highlights.ready || highlights.pending },
+        () => { void highlights.create().then(saved => { if (saved) closeOverlay(); }); }),
+      ...themes.filter(command => command.id !== "back_to_commands").map(command => ({ ...leaf(command, `Theme: ${command.label}`), aliases: [...commandAliases(command), `Document theme: ${command.label}`] })),
+      ...preferenceChoices.map(command => leaf(command)),
+      ...chromeEntries,
+    ];
+
+    const parsed = parsePaletteQuery(menu === "root" ? query : "");
+    let entries: PaletteEntry[];
+    let filtered = query.trim().length > 0;
+    let emptyMessage = "No match";
+    let initialFocus = 0;
+    const listKey = `${menu === "preference-field" ? `field:${preferenceField}` : menu}|${query}`;
+    if (menu === "root") {
+      filtered = isFiltering(parsed);
+      if (parsed.kind === "contents") { entries = rankPalette(parsed.text, contentsEntries); if (!parsed.text.trim()) initialFocus = Math.max(0, currentToc); }
+      else if (parsed.kind === "marks") { entries = rankPalette(parsed.text, markEntries); emptyMessage = markEntries.length ? "No match" : "No bookmarks"; }
+      else if (parsed.kind === "tabs") { entries = []; emptyMessage = "No tab list here"; }
+      else if (parsed.kind === "number") entries = [percentEntry(parsed.value)];
+      else entries = parsed.text.trim() ? rankPalette(parsed.text, [...rootEntries, ...catalogEntries]) : rootEntries;
+    } else if (menu === "page") {
+      const percent = /^\s*\d+\s*%?\s*$/.test(query) ? Number.parseInt(query, 10) : null;
+      entries = percent === null ? [] : [percentEntry(percent)];
+      emptyMessage = "Type a percent";
+    } else {
+      const lists: Record<Exclude<EpubPaletteScreen, "root" | "page">, PaletteEntry[]> = {
+        contents: contentsEntries, marks: markEntries, highlights: highlightEntries, theme: themeEntries, size: sizeEntries,
+        view: viewEntries, preferences: preferenceEntries, "preference-field": fieldEntries,
+      };
+      entries = rankPalette(query, lists[menu]);
+      if (menu === "contents" && !query.trim()) initialFocus = Math.max(0, currentToc);
+      if (menu === "marks" && !markEntries.length) emptyMessage = "No bookmarks";
+      if (menu === "highlights" && !highlightEntries.length) emptyMessage = "No highlights";
     }
-    if (command.id === "back_to_commands") { openMenu("root"); return; }
-    if (command.id === "back_to_preferences") { openMenu("preferences"); return; }
-    if (command.id === "epub_preference_field") {
-      setPreferenceField(command.value as EpubPreferenceField);
-      openMenu("preference-field", Math.max(0, commands.indexOf(command))); return;
-    }
-    if (command.key === "index-layout") { runCommand(command.id); return; }
-    const theme = commandTheme(command.id);
-    const updated = applyEpubPreferenceCommand(preferences, command);
-    if (theme) { setPreferences({ ...preferences, theme }); return; }
-    if (updated) { setPreferences(updated); return; }
-    if (["go_to_chapter", "document_appearance", "epub_reading_preferences"].includes(command.id)) {
-      openMenu(command.id === "go_to_chapter" ? "toc" : command.id === "document_appearance" ? "appearance" : "preferences", Math.max(0, commands.indexOf(command)),
-        command.id === "go_to_chapter" ? Math.max(0, currentToc) : 0); return;
-    }
-    if (command.id === "close_document") { setOverlay(null); runCommand(command.id); return; }
-    closeOverlay();
-    if (command.id === "select_chapter" && command.targetHref) void navigate(command.targetHref, true);
-    else runCommand(command.id);
-  };
-  const backIndex = (closeRoot = true) => {
-    setSelectedMarks(new Set());
-    const parent = index.history.current.pop();
-    if (!parent) { if (closeRoot) closeOverlay(); return; }
-    if (parent.screen.startsWith("field:")) { setPreferenceField(parent.screen.slice(6) as EpubPreferenceField); setMenu("preference-field"); }
-    else setMenu(parent.screen as typeof menu);
-    setQuery(parent.query); setCommandIndex(parent.index); index.setMode(parent.mode);
-  };
-  const register = useReaderKeyboard({ readerKind: "epub", documentIdentity: book, overlay, commands, searchReady: !searching, matchCount: matches.length, jumpInput: "", pageCount: 0, commandIndex, epubLayoutMode: mode }, {
-    paletteKey: event => {
-      if (menu === "marks" && bookmarkChooserKey(event, { mode: index.mode, query, commands,
-        index: commandIndex, selected: selectedMarks, setSelected: setSelectedMarks,
-        setIndex: setCommandIndex, action: bookmarkAction, execute })) return;
-      index.key(event, commands, commandIndex, query, setQuery, setCommandIndex, execute, backIndex);
-    },
-    closeOverlay, moveMatch, runSearch: () => void runSearch(), goToPage: () => {}, executePaletteCommand: execute,
+    const names: Record<EpubPaletteScreen, string> = {
+      root: "Reader commands", contents: "Choose a chapter", marks: "Bookmarks", highlights: "Highlights", theme: "Document themes",
+      size: "Size", view: "View", page: "Page", preferences: "Reading preferences", "preference-field": "Reading preferences",
+    };
+    const crumbs: Record<EpubPaletteScreen, string> = {
+      root: "", contents: "contents", marks: "marks", highlights: "highlights", theme: "theme", size: "size", view: "view", page: "page",
+      preferences: "typography", "preference-field": "typography",
+    };
+    const listName = menu === "root" && parsed.kind === "contents" ? "Choose a chapter" : menu === "root" && parsed.kind === "marks" ? "Bookmarks" : names[menu];
+    return { entries, filtered, emptyMessage, initialFocus, listKey, listName, crumb: crumbs[menu] || undefined };
+  }
+  // Marks are listed for the ' prefix too, once per opening.
+  const marksListed = useRef(false);
+  useEffect(() => {
+    if (overlay !== "commands") { marksListed.current = false; return; }
+    if (menu === "root" && query.trimStart().startsWith("'") && !marksListed.current) { marksListed.current = true; void bookmarkAction("list"); }
+  }, [overlay, menu, query]);
+  const register = useReaderKeyboard({ readerKind: "epub", documentIdentity: book, overlay, searchReady: !searching, matchCount: matches.length, jumpInput: "", pageCount: 0, epubLayoutMode: mode }, {
+    closeOverlay, moveMatch, runSearch: () => void runSearch(), goToPage: () => {},
     runCommand, scrollContinuous: (direction, amount, repeat) => { void scrollContinuous(direction, amount, repeat); },
-    setCommandQuery: setQuery, setCommandIndex, setOverlay: next => { if (next === "commands") { void openMenu("root");return; } highlights.invalidateInvocation(); setOverlay(next); },
+    setOverlay: next => { if (next === "commands") { void openMenu("root");return; } highlights.invalidateInvocation(); setOverlay(next); },
   });
   registerRef.current = register;
   useLayoutEffect(() => {
@@ -457,7 +620,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     // The saved position, any snapshot the shell handed over (untrusted) and the
     // global EPUB preferences, requested first so preparation lays out with them.
     const opening = sessionId
-      ? invoke<{ position?: unknown; snapshot?: unknown; preferences?: unknown } | null>("load_epub_session_position", { sessionId })
+      ? invoke<{ position?: unknown; snapshot?: unknown; preferences?: unknown; chrome?: unknown } | null>("load_epub_session_position", { sessionId })
       : null;
     opening?.catch(() => {});
     const open = async () => {
@@ -465,6 +628,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       if (opening) {
         const result = await guard(alive, opening.then(value => value, () => null));
         if (result?.preferences != null) stored = normalizeEpubPreferences(result.preferences);
+        if (result?.chrome != null) adoptChromeSize((result.chrome as { size?: unknown }).size);
       }
       if (stored) { loadedPreferences.current = stored; setPreferences(stored); }
       if (prepared) owned = prepared;
@@ -708,12 +872,18 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
         <span className="epub-status__chapter" aria-hidden="true" title={location}>{location || "EPUB"}</span></span>}
       {(overlay === "search" || matches.length > 0) && <span className="search-status" role="status" aria-live="polite" title={snippet}>{activeMatch + 1}/{matches.length}{searching ? " — searching" : ""}</span>}
       {message && <span className="status-feedback" role="status">{message}</span>}
+      {paletteHint && overlay === null && <span className="status-feedback" role="status">{paletteHint}</span>}
       {overlay === null && <button className="status-commands" aria-label="Open reader commands (:)" onPointerDown={event=>{event.preventDefault();void openMenu("root")}} onClick={event=>{if(!event.detail)void openMenu("root")}}>Commands :</button>}
     </footer>
     {overlay === "search" && snippet && <div className="visually-hidden" role="status">{snippet}</div>}
-    {overlay === "commands" && <ReaderCommandPalette onInputMode={mode => { index.clearSequence(); index.selectedExplicitly.current = false; index.setMode(mode); }} selectedKeys={menu === "marks" ? selectedMarks : undefined} feedback={bookmarkFeedback} mode={index.mode} screen={menu === "preference-field" ? `field:${preferenceField}` : menu} onBack={menu === "root" ? undefined : backIndex} onDismiss={closeOverlay} onVisibleRows={rows => { index.visibleRows.current = rows; }} commands={commands} commandStates={menu === "root" ? { ...getEpubCommandStates(mode), toggle_night_mode: { active: effectiveNightMode, text: effectiveNightMode ? "On" : "Off" } } : undefined}
-      commandIndex={commandIndex} query={query} onQueryChange={query => { setSelectedMarks(new Set()); index.selectedExplicitly.current = false; setQuery(query); }} onCommandIndexChange={setCommandIndex} onExecute={execute}
-      placeholder={menu === "marks" ? "Filter bookmarks" : menu === "toc" ? "Filter chapters" : menu === "preferences" || menu === "preference-field" ? "Filter reading preferences" : menu === "appearance" ? "Filter document themes" : "Filter commands"}
-      ariaLabel={menu === "marks" ? "Bookmarks" : menu === "toc" ? "Choose a chapter" : menu === "preferences" || menu === "preference-field" ? "Reading preferences" : menu === "appearance" ? "Document themes" : "Reader commands"} />}
+    {palette && <ReaderCommandPalette
+      rows={palette.entries.map(entry => entry.row)} listKey={palette.listKey} initialFocus={palette.initialFocus}
+      query={query} onQueryChange={value => { setSelectedMarks(new Set()); setQuery(value); }}
+      crumb={palette.crumb} onBack={menu === "root" ? undefined : menuBack} onClose={closeOverlay}
+      onRun={(_row, index) => palette.entries[index]?.run()} filtered={palette.filtered}
+      ariaLabel={palette.listName} inputLabel={`Filter ${palette.listName.toLowerCase()}`} emptyMessage={palette.emptyMessage}
+      feedback={bookmarkFeedback || paletteHint || undefined}
+      onListKey={(event, row) => markList && bookmarkListKey(event.nativeEvent, row?.key, bookmarkAction)}
+      keys={markList ? MARK_LIST_KEYS : undefined} />}
   </>, mounted.chrome);
 }

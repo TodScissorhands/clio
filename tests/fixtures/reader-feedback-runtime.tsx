@@ -58,13 +58,16 @@ async function command(query: string) {
   await indexFilter();
   await until(() => document.querySelector(".command-filter"), "palette did not open");
   await value(document.querySelector<HTMLInputElement>(".command-filter")!, query);
-  check(document.querySelectorAll('[role="option"]').length === 1, `command query must identify one action: ${query}`);
-  await key("Enter");
+  const rows = [...document.querySelectorAll<HTMLElement>('.command-list [role="option"]')];
+  // Palette v2 ranks fuzzily: the row named or keyed exactly, else the best match.
+  const target = rows.find((row) => row.dataset.key === query || row.querySelector(".command-label")?.textContent === query) ?? rows[0];
+  check(target, `no command for query: ${query}`);
+  target!.click(); await settle();
   if (query.startsWith("theme_")) {
     check(document.activeElement === document.querySelector(".command-filter"), "theme selection lost filter focus");
     await indexClose();
     check(readerFocused(), "theme chooser Escape did not restore reader focus");
-  }
+  } else if (document.querySelector<HTMLInputElement>(".command-filter")?.value === query) await indexClose();
 }
 function page() {
   return Number(document.querySelector(".status-page")!.textContent!.match(/Page (\d+)/)![1]);

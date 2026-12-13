@@ -1,8 +1,4 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
-import type { Dispatch, SetStateAction } from "react";
-import { moveIndex } from "./clioIndex";
-import type { IndexMode } from "./clioIndex";
-import type { ReaderCommand } from "./interactions";
 
 export type BookmarkResult = { records: unknown[]; changed: boolean; warning?: string | null };
 
@@ -36,12 +32,13 @@ export function useBookmarks({ identity, transact, onMessage }: {
     return retire;
   }, [identity, retire]);
   const clearSelection = useCallback(() => setSelected(new Set()), []);
-  const action = useCallback(async (action: string) => {
+  /** `ids` names the records to act on; without it, the selection. */
+  const action = useCallback(async (action: string, ids?: readonly string[]) => {
     if (busy.current) return;
     const owner = generation.current;
     busy.current = true;
     try {
-      const result = await latest.current.transact(action, [...latest.current.selected]);
+      const result = await latest.current.transact(action, ids ? [...ids] : [...latest.current.selected]);
       if (generation.current !== owner || !result) return;
       setRecords(result.records);
       if (action !== "add") setSelected(new Set());
@@ -72,30 +69,18 @@ export function useBookmarks({ identity, transact, onMessage }: {
   return { records, selected, setSelected, feedback, setFeedback, action, clearSelection, retire };
 }
 
-/** Return true only when a bookmark-specific key has been consumed. */
-export function bookmarkChooserKey(event: KeyboardEvent, { mode, query, commands, index, selected, setSelected, setIndex, action, execute }: {
-  mode: IndexMode; query: string; commands: ReaderCommand[]; index: number;
-  selected: ReadonlySet<string>; setSelected: Dispatch<SetStateAction<Set<string>>>;
-  setIndex: Dispatch<SetStateAction<number>>; action: (action: string) => Promise<void>;
-  execute: (command: ReaderCommand) => void;
-}): boolean {
-  if (event.isComposing || event.keyCode === 229 || event.altKey || event.metaKey ||
-    !(mode === "normal" || event.target instanceof HTMLElement && event.target.closest(".command-list"))) return false;
-  const focused = commands[index];
-  if (event.key === "Escape" && selected.size) setSelected(new Set());
-  else if (event.key === " " && !event.ctrlKey && focused?.key) {
-    setSelected(current => { const next = new Set(current); if (next.has(focused.key!)) next.delete(focused.key!); else next.add(focused.key!); return next; });
-    setIndex(moveIndex(commands, index, 1));
-  } else if (event.ctrlKey && event.key.toLowerCase() === "a") {
-    if (mode === "normal" && !query) setSelected(new Set(commands.map(command => command.key!)));
-  } else if (!event.ctrlKey && event.key === "a") void action("add");
-  else if (!event.ctrlKey && event.key === "d") { if (selected.size) void action("delete"); }
-  else if (!event.ctrlKey && event.key === "u") void action("undo");
-  else if (!event.ctrlKey && (event.key === "l" || event.key === "ArrowRight") && focused) execute(focused);
-  else {
-    if (!event.ctrlKey && (event.key === "/" || event.key === ":")) setSelected(new Set());
-    return false;
+/**
+ * Bookmark keys in the palette's Marks list, where plain letters filter:
+ * Delete removes the focused mark, Ctrl+Z undoes the last removal. True when
+ * the key was consumed.
+ */
+export function bookmarkListKey(event: Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey">, focusedKey: string | undefined,
+  action: (action: string, ids?: readonly string[]) => Promise<void>): boolean {
+  if (event.altKey || event.metaKey) return false;
+  if (event.key === "Delete" && !event.ctrlKey && !event.shiftKey) {
+    if (focusedKey && !focusedKey.startsWith("unavailable:")) void action("delete", [focusedKey]);
+    return true;
   }
-  event.preventDefault();
-  return true;
+  if (event.ctrlKey && !event.shiftKey && event.key.toLowerCase() === "z") { void action("undo"); return true; }
+  return false;
 }

@@ -42,11 +42,16 @@ async function command(query:string){
  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(input,query);input.dispatchEvent(new Event('input',{bubbles:true}));await sleep();await key('Enter');await sleep(150);
 }
 async function marks(){
- if(document.querySelector('.command-palette'))await indexClose();viewer().focus();await key(':');await key(':');
+ if(document.querySelector('.command-palette'))await indexClose();viewer().focus();await key(':');
  const input=document.querySelector<HTMLInputElement>('.command-filter')!;
  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(input,'marks');input.dispatchEvent(new Event('input',{bubbles:true}));await sleep();await key('Enter');await sleep(150);
- check(document.querySelector('[aria-multiselectable=true]'),'marks chooser missing');
+ check(document.querySelector('.command-crumb')?.textContent==='marks ›'&&listbox()?.getAttribute('aria-label')==='Bookmarks','marks chooser missing');
 }
+const listbox=()=>document.querySelector<HTMLElement>('.command-list[role=listbox]');
+const options=()=>[...document.querySelectorAll<HTMLElement>('.command-list [role=option]')];
+const focusedKey=()=>document.querySelector<HTMLElement>('.command-row[data-focused="true"]')?.dataset.key;
+/** Moves palette focus to the bookmark with this record id. */
+async function focusMark(id:string){for(let i=0;i<20&&focusedKey()!==id;i++)await key('ArrowDown');check(focusedKey()===id,'bookmark row unreachable')}
 async function run(){
  const bytes=new Uint8Array(await(await fetch('/status.pdf')).arrayBuffer());
  await until(()=>w.__positionApp,'app missing');
@@ -59,31 +64,36 @@ async function run(){
  viewer().scrollTop += page.getBoundingClientRect().top-viewer().getBoundingClientRect().top+page.getBoundingClientRect().height*.2;
  await sleep(200);viewer().focus();await key('m');check(records().length===2,'distinct same-page offset missing');
  const saved=records()[1]!;check(saved.offset>.1&&saved.offset<.4,'normalized offset missing');
- await marks();await key(' ');check(document.querySelectorAll('[aria-selected=true]').length===1,'selection missing');await key('j');check(document.querySelectorAll('[aria-selected=true]').length===1,'focus changed selection');
- await key('Escape');await key('d');check(records().length===2,'deletion without selection');
- await key('a',{ctrlKey:true});failDelete=true;await key('d');check(records().length===2&&document.querySelectorAll('[aria-selected=true]').length===2,'failed delete changed selection');failDelete=false;
- await key('d');check(records().length===0,'delete failed');await key('u');check(records().length===2,'undo failed');
- check(document.querySelector('.command-palette')?.textContent?.includes('Bookmarks restored'),'PDF undo feedback missing from chooser');
+ const both=structuredClone(records());
+ await marks();check(options().length===2,'two marks not listed');
+ check(document.querySelector('.command-keys')?.textContent==='↵ go · del remove · ^z undo','Marks list footer does not name its keys');
+ failDelete=true;await key('Delete');await sleep();check(records().length===2&&options().length===2,'failed delete changed the list');failDelete=false;
+ const firstId=focusedKey()!;await key('Delete');await sleep();check(records().length===1&&!records().some(r=>r.id===firstId),'Delete did not remove the focused mark');
+ await key('z',{ctrlKey:true});await sleep();check(records().length===2,'undo failed');
+ check(document.querySelector('.command-palette')?.textContent?.includes('Bookmarks restored'),'PDF undo feedback missing from the palette');
  await sleep(3150);
- check(!document.querySelector('.command-palette')?.textContent?.includes('Bookmarks restored'),'PDF chooser undo feedback did not expire');
- await key('a',{ctrlKey:true});await key('d');check(records().length===0,'PDF feedback deletion failed');
+ check(!document.querySelector('.command-palette')?.textContent?.includes('Bookmarks restored'),'PDF palette undo feedback did not expire');
+ await key('Delete');await sleep();await key('Delete');await sleep();check(records().length===0,'PDF feedback deletion failed');
  await indexClose();
  check(document.querySelector('.status-feedback')?.textContent==='Bookmarks removed','PDF delete feedback missing from footer');
  await sleep(3150);
  check(!document.querySelector('.status-feedback')?.textContent?.includes('Bookmarks removed'),'PDF footer delete feedback did not expire');
- await marks();await key('u');check(records().length===2,'PDF feedback scenario undo failed');
- await key(' ');await key('/');check(!document.querySelector('[aria-selected=true]'),'filter retained selection');
- const input=document.querySelector<HTMLInputElement>('.command-filter')!;await key('m');check(records().length===2,'typing marked location');await key('Tab');check(document.activeElement?.classList.contains('command-list'),'Tab focus missing');await key('Tab',{shiftKey:true});check(document.activeElement===input,'Shift Tab focus missing');
- await key('Escape');await key('G');await key('Enter');await until(()=>!document.querySelector('.command-palette'),'bookmark navigation failed');await sleep(200);
+ await marks();await key('z',{ctrlKey:true});await sleep();check(records().length===1,'PDF feedback scenario undo failed');
+ // Put both marks back as they were for the navigation checks that follow.
+ await indexClose();store.set('/canonical/A.pdf',structuredClone(both));
+ // Typing in the palette never reaches the reader: `m` is a filter letter here.
+ await marks();const input=document.querySelector<HTMLInputElement>('.command-filter')!;const before=records().length;await key('m');check(records().length===before,'typing marked location');
+ await key('Tab');check(document.activeElement===input,'Tab left the palette filter');
+ await focusMark(saved.id);await key('Enter');await until(()=>!document.querySelector('.command-palette'),'bookmark navigation failed');await sleep(200);
  const actual=(viewer().getBoundingClientRect().top-page.getBoundingClientRect().top)/page.getBoundingClientRect().height;
  check(Math.abs(actual-saved.offset)<.005,`bookmark offset mismatch: ${actual} != ${saved.offset}`);
  check(page.querySelector('.textLayer')?.textContent?.includes('Status PDF page 1'),'destination page missing text');
  // Restore the same stable record after zoom and an actual GTK resize.
- await command('Zoom in');await indexClose();await sleep(200);await marks();await key('G');await key('Enter');await until(()=>!document.querySelector('.command-palette'),'zoomed bookmark navigation failed');await sleep(200);
+ await command('Zoom in');await indexClose();await sleep(200);await marks();await focusMark(saved.id);await key('Enter');await until(()=>!document.querySelector('.command-palette'),'zoomed bookmark navigation failed');await sleep(200);
  let ratio=(viewer().getBoundingClientRect().top-page.getBoundingClientRect().top)/page.getBoundingClientRect().height;
  check(Math.abs(ratio-saved.offset)<.005,'zoom changed bookmark location');
  const oldWidth=viewer().clientWidth;bridge({resize:[900,700],scale:1});await until(()=>viewer().clientWidth!==oldWidth,'native resize missing');await sleep(250);
- await marks();await key('G');await key('Enter');await until(()=>!document.querySelector('.command-palette'),'resized bookmark navigation failed');await sleep(200);
+ await marks();await focusMark(saved.id);await key('Enter');await until(()=>!document.querySelector('.command-palette'),'resized bookmark navigation failed');await sleep(200);
  ratio=(viewer().getBoundingClientRect().top-page.getBoundingClientRect().top)/page.getBoundingClientRect().height;
  check(Math.abs(ratio-saved.offset)<.005,'resize changed bookmark location');
  // Exercise the same manager after real spread and continuous layout changes.

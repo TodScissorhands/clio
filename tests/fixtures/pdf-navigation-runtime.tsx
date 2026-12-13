@@ -102,10 +102,10 @@ async function run() {
   await window.__navApp.open({ kind: "pdf", bytes: files.get("navigation.pdf")!.slice(), name: "A.pdf", path: "/n/navigation.pdf" }, undefined, "replace");
   await shown("A.pdf");
 
-  // The Index root has contents as its fourth of seven entries.
+  // The palette root has Contents as its fourth of fourteen entries.
   viewport().focus(); await press({ key: ":" });
   await until(() => rows().length, () => "Index root missing");
-  check(JSON.stringify(labels()) === JSON.stringify(["open", "search", "page", "contents", "page layout", "theme", "fit width"]), `root: ${labels().join("|")}`);
+  check(JSON.stringify(labels()) === JSON.stringify(["Open", "Search", "Page", "Contents", "Tabs", "Marks", "Add mark", "Highlights", "Theme", "Size", "View", "Close tab", "Reopen tab", "Light/dark"]), `root: ${labels().join("|")}`);
   await indexClose();
   await indexCommand("fit to page width");
   if (document.querySelector(".command-palette")) await indexClose();
@@ -170,14 +170,16 @@ async function run() {
   // Contents: nested rows, current section marked and focused, Enter jumps.
   await contents();
   check(JSON.stringify(labels()) === JSON.stringify(["Part One", "Chapter A", "Chapter B", "Part Two", "Web entry"]), `contents: ${labels().join("|")}`);
-  check(rows()[1]!.style.paddingLeft === "32px" && !rows()[0]!.style.paddingLeft, "contents nesting missing");
-  check(JSON.stringify(rows().map(row => row.querySelector(".command-shortcut")?.textContent)) === JSON.stringify(["1", "2", "4", "5", "Link"]), "contents pages missing");
+  check(parseFloat(getComputedStyle(rows()[1]!).paddingInlineStart) > parseFloat(getComputedStyle(rows()[0]!).paddingInlineStart), "contents nesting missing");
+  // The current section shows its mark in place of its page.
+  check(JSON.stringify(rows().map(row => row.querySelector(".command-shortcut, .command-current")?.textContent)) === JSON.stringify(["•", "2", "4", "5", "Link"]), `contents pages missing: ${rows().map(row => row.textContent).join("|")}`);
   check(rows()[0]!.dataset.applied && rows()[0]!.dataset.focused && rows()[0]!.textContent?.includes("Current section") && !rows()[0]!.textContent?.includes("Applied"), "current section not marked");
-  await press({ key: "j" }); await press({ key: "Enter" });
+  await press({ key: "ArrowDown" }); await press({ key: "Enter" });
   await at(2, 0.5, "contents entry");
   await contents();
   check(rows()[1]!.dataset.applied && rows()[1]!.dataset.focused && !rows()[0]!.dataset.applied, "current section did not follow the page");
-  await press({ key: "G" }); await press({ key: "Enter" });
+  for (let i = 0; i < 6; i++) await press({ key: "ArrowDown" });
+  await press({ key: "Enter" });
   await until(() => opened.length === 3 && opened[2] === "https://example.com/outline", () => `outline link not opened: ${opened.join(",")}`);
   await stays(2, "web entry moved the reader");
   viewport().focus(); await altLeft(); await at(1, 0, "Alt+Left after contents");

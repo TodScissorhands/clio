@@ -43,7 +43,37 @@ export function normalizeHints(input: unknown): InterfaceHints {
   return { commandsSeen: typeof value.commandsSeen === "boolean" ? value.commandsSeen : DEFAULT_HINTS.commandsSeen };
 }
 
-type Cache = { pdfRecolor: PdfRecolorSettings; idle: IdleScreenSettings; hints: InterfaceHints };
+/**
+ * The chrome size (docs/DESIGN.md, Typography): the chrome font's size in px,
+ * one of CHROME_SIZES. 11 is the default and the smallest.
+ */
+export const CHROME_SIZES = [11, 12, 13, 14, 16] as const;
+export type ChromeSize = (typeof CHROME_SIZES)[number];
+export const DEFAULT_CHROME_SIZE: ChromeSize = 11;
+export type ChromeSettings = { size: ChromeSize };
+
+/** Mirrors `normalize_chrome_size` in Rust: a number goes to the nearest step (the smaller on a tie); anything else is 11. */
+export function normalizeChromeSize(input: unknown): ChromeSize {
+  if (typeof input !== "number" || !Number.isFinite(input)) return DEFAULT_CHROME_SIZE;
+  let best: ChromeSize = CHROME_SIZES[0];
+  for (const size of CHROME_SIZES) if (Math.abs(size - input) < Math.abs(best - input)) best = size;
+  return best;
+}
+
+/** Mirrors `normalize_chrome` in Rust. */
+export function normalizeChromeSettings(input: unknown): ChromeSettings {
+  const value = (typeof input === "object" && input !== null && !Array.isArray(input) ? input : {}) as Record<string, unknown>;
+  return { size: normalizeChromeSize(value.size) };
+}
+
+/** One step up (1) or down (-1), clamped at 11 and 16; 0 resets to 11. */
+export function stepChromeSize(size: number, direction: 1 | -1 | 0): ChromeSize {
+  if (direction === 0) return DEFAULT_CHROME_SIZE;
+  const index = CHROME_SIZES.indexOf(normalizeChromeSize(size));
+  return CHROME_SIZES[Math.max(0, Math.min(CHROME_SIZES.length - 1, index + direction))]!;
+}
+
+type Cache = { pdfRecolor: PdfRecolorSettings; idle: IdleScreenSettings; hints: InterfaceHints; chrome: ChromeSettings };
 let cache: Cache | null = null;
 let initialization: Promise<void> | null = null;
 let backend: SettingsBackend | null = null;
@@ -57,6 +87,13 @@ let savingIdle: Promise<void> | null = null;
 // Hints: like the idle screen, session-only outside the app.
 let sessionHints: InterfaceHints = DEFAULT_HINTS;
 let savingHints: Promise<void> | null = null;
+// Chrome size. An EPUB window (no settings backend) starts from its opening and
+// saves its changes through its own session (`setChromeSessionSaver`).
+let sessionChrome: ChromeSettings = { size: DEFAULT_CHROME_SIZE };
+let chromeSessionSaver: ((size: ChromeSize) => Promise<unknown>) | null = null;
+let pendingChrome: ChromeSettings | null = null;
+let savingChrome: Promise<void> | null = null;
+const chromeListeners = new Set<(size: ChromeSize) => void>();
 const idleListeners = new Set<(settings: IdleScreenSettings) => void>();
 const recolorListeners = new Set<() => void>();
 
@@ -93,12 +130,12 @@ export function initGlobalSettings(run: SettingsBackend | null = isTauriRuntime(
       const origin = typeof location === "undefined" ? "unknown" : location.origin;
       await run("migrate_local_settings", { origin, entries: readLocal(localStorageOrUndefined()) })
         .catch((error: unknown) => console.warn("Settings import from localStorage failed; will retry next launch", error));
-      const loaded = await run("load_settings") as { pdfRecolor?: unknown; idle?: unknown; hints?: unknown; warning?: string };
+      const loaded = await run("load_settings") as { pdfRecolor?: unknown; idle?: unknown; hints?: unknown; chrome?: unknown; warning?: string };
       if (loaded.warning) console.warn(loaded.warning);
-      cache = { pdfRecolor: normalizeRecolorSettings(loaded.pdfRecolor), idle: normalizeIdleSettings(loaded.idle), hints: normalizeHints(loaded.hints) };
+      cache = { pdfRecolor: normalizeRecolorSettings(loaded.pdfRecolor), idle: normalizeIdleSettings(loaded.idle), hints: normalizeHints(loaded.hints), chrome: normalizeChromeSettings(loaded.chrome) };
     } catch (error) {
       console.warn("Settings unavailable; using this window's old values for the session", error);
-      cache = { pdfRecolor: loadRecolorSettings(), idle: DEFAULT_IDLE_SETTINGS, hints: DEFAULT_HINTS };
+      cache = { pdfRecolor: loadRecolorSettings(), idle: DEFAULT_IDLE_SETTINGS, hints: DEFAULT_HINTS, chrome: { size: DEFAULT_CHROME_SIZE } };
     }
   })();
   return initialization;
@@ -118,7 +155,7 @@ export function persistRecolorSettings(settings: PdfRecolorSettings): void {
   notifyRecolor();
   if (!backend) { saveRecolorSettings(settings); return; }
   const normalized = normalizeRecolorSettings(settings);
-  cache = { ...(cache ?? { pdfRecolor: normalized, idle: DEFAULT_IDLE_SETTINGS, hints: DEFAULT_HINTS }), pdfRecolor: normalized };
+  cache = { ...(cache ?? { pdfRecolor: normalized, idle: DEFAULT_IDLE_SETTINGS, hints: DEFAULT_HINTS, chrome: { size: DEFAULT_CHROME_SIZE } }), pdfRecolor: normalized };
   pendingRecolor = normalized;
   if (saving) return;
   const run = backend;
@@ -154,7 +191,7 @@ export function subscribeIdleSettings(listener: (settings: IdleScreenSettings) =
  */
 export function persistIdleSettings(settings: unknown): void {
   const normalized = normalizeIdleSettings(settings);
-  if (backend) cache = { ...(cache ?? { pdfRecolor: DEFAULT_RECOLOR_SETTINGS, idle: normalized, hints: DEFAULT_HINTS }), idle: normalized };
+  if (backend) cache = { ...(cache ?? { pdfRecolor: DEFAULT_RECOLOR_SETTINGS, idle: normalized, hints: DEFAULT_HINTS, chrome: { size: DEFAULT_CHROME_SIZE } }), idle: normalized };
   else sessionIdle = normalized;
   for (const listener of [...idleListeners]) listener({ ...normalized });
   if (!backend) return;
@@ -186,16 +223,86 @@ export function markCommandsSeen(): void {
   if (currentHints().commandsSeen) return;
   const hints: InterfaceHints = { commandsSeen: true };
   if (!backend) { sessionHints = hints; return; }
-  cache = { ...(cache ?? { pdfRecolor: DEFAULT_RECOLOR_SETTINGS, idle: DEFAULT_IDLE_SETTINGS, hints }), hints };
+  cache = { ...(cache ?? { pdfRecolor: DEFAULT_RECOLOR_SETTINGS, idle: DEFAULT_IDLE_SETTINGS, hints, chrome: { size: DEFAULT_CHROME_SIZE } }), hints };
   const run = backend;
   savingHints = run("save_settings", { section: "hints", value: hints })
     .then(() => undefined, (error: unknown) => console.warn("The commands hint was not saved; kept for this session", error))
     .finally(() => { savingHints = null; });
 }
 
+/** The chrome size: the Rust store in the shell app, this window's session elsewhere. */
+export function currentChromeSize(): ChromeSize {
+  return (backend ? cache?.chrome ?? { size: DEFAULT_CHROME_SIZE } : sessionChrome).size;
+}
+
+/** Called with the new chrome size whenever it changes; returns an unsubscribe. */
+export function subscribeChromeSize(listener: (size: ChromeSize) => void): () => void {
+  chromeListeners.add(listener);
+  return () => { chromeListeners.delete(listener); };
+}
+
+/**
+ * Takes a chrome size already in the store, without saving it again: an EPUB
+ * window's opening or re-read, or (in the shell) a change an EPUB window saved.
+ * Ignored while this window's own change is still being saved, so a stale read
+ * cannot undo it.
+ */
+export function adoptChromeSize(input: unknown): void {
+  if (savingChrome) return;
+  const size = normalizeChromeSize(input);
+  if (size === currentChromeSize()) return;
+  if (backend) cache = { ...(cache ?? { pdfRecolor: DEFAULT_RECOLOR_SETTINGS, idle: DEFAULT_IDLE_SETTINGS, hints: DEFAULT_HINTS, chrome: { size } }), chrome: { size } };
+  else sessionChrome = { size };
+  for (const listener of [...chromeListeners]) listener(size);
+}
+
+/** How a window without the settings backend (an EPUB reader) saves its chrome-size changes; null to stop. */
+export function setChromeSessionSaver(saver: ((size: ChromeSize) => Promise<unknown>) | null): void {
+  chromeSessionSaver = saver;
+}
+
+/** Sets the chrome size (normalized) and saves it; the session keeps it if the save fails. Never changed automatically. */
+export function persistChromeSize(input: unknown): ChromeSize {
+  const settings: ChromeSettings = { size: normalizeChromeSize(input) };
+  const changed = settings.size !== currentChromeSize();
+  if (backend) cache = { ...(cache ?? { pdfRecolor: DEFAULT_RECOLOR_SETTINGS, idle: DEFAULT_IDLE_SETTINGS, hints: DEFAULT_HINTS, chrome: settings }), chrome: settings };
+  else sessionChrome = settings;
+  if (changed) for (const listener of [...chromeListeners]) listener(settings.size);
+  const run = backend;
+  const saver = chromeSessionSaver;
+  const save = run ? (value: ChromeSettings) => run("save_settings", { section: "chrome", value })
+    : saver ? (value: ChromeSettings) => saver(value.size) : null;
+  if (!save || !changed) return settings.size;
+  pendingChrome = settings;
+  if (savingChrome) return settings.size;
+  savingChrome = (async () => {
+    for (;;) {
+      const value = pendingChrome;
+      if (!value) { savingChrome = null; return; }
+      pendingChrome = null;
+      await save(value)
+        .catch((error: unknown) => console.warn("The chrome size was not saved; kept for this session", error));
+    }
+  })();
+  return settings.size;
+}
+
+/** Steps the chrome size (Ctrl+Alt+= / Ctrl+Alt+- / Ctrl+Alt+0). */
+export function changeChromeSize(direction: 1 | -1 | 0): ChromeSize {
+  return persistChromeSize(stepChromeSize(currentChromeSize(), direction));
+}
+
+/** The chrome tokens on a document root: `--clio-chrome-size` and `--clio-chrome-scale` (size / 11). */
+export function applyChromeSize(size: number, root: HTMLElement | null = typeof document === "undefined" ? null : document.documentElement): void {
+  if (!root) return;
+  const normalized = normalizeChromeSize(size);
+  root.style.setProperty("--clio-chrome-size", `${normalized}px`);
+  root.style.setProperty("--clio-chrome-scale", String(normalized / DEFAULT_CHROME_SIZE));
+}
+
 /** Tests only: settles once every queued save has been sent. */
 export async function settledSettingsSavesForTests(): Promise<void> {
-  while (saving || savingIdle || savingHints) await (saving ?? savingIdle ?? savingHints);
+  while (saving || savingIdle || savingHints || savingChrome) await (saving ?? savingIdle ?? savingHints ?? savingChrome);
 }
 
 /** Tests only: forget the initialized backend and cache. */
@@ -203,4 +310,5 @@ export function resetGlobalSettingsForTests(): void {
   cache = null; initialization = null; backend = null; pendingRecolor = null; saving = null;
   sessionIdle = DEFAULT_IDLE_SETTINGS; pendingIdle = null; savingIdle = null;
   sessionHints = DEFAULT_HINTS; savingHints = null; idleListeners.clear(); recolorListeners.clear();
+  sessionChrome = { size: DEFAULT_CHROME_SIZE }; pendingChrome = null; savingChrome = null; chromeListeners.clear(); chromeSessionSaver = null;
 }

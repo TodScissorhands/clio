@@ -13,7 +13,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { closeWithin, createReaderSession } from "./reader/session";
 import type { ReaderSession } from "./reader/session";
-import { currentRecolorSettings, initGlobalSettings } from "./settings/globalSettings";
+import { adoptChromeSize, applyChromeSize, currentChromeSize, currentRecolorSettings, initGlobalSettings, subscribeChromeSize } from "./settings/globalSettings";
 import { useWorkspaceTabs } from "./workspace/useWorkspaceTabs";
 import { TabPictureCover } from "./workspace/TabPictureCover";
 import { recolorAppearanceKey } from "./workspace/tabPicture";
@@ -44,6 +44,12 @@ function App() {
     let live = true;
     void initGlobalSettings().then(() => { if (live) setSettingsReady(true); });
     return () => { live = false; };
+  }, [settingsReady]);
+  // The chrome size tokens on the document root, from the store once it has loaded.
+  useEffect(() => {
+    if (!settingsReady) return;
+    applyChromeSize(currentChromeSize());
+    return subscribeChromeSize(applyChromeSize);
   }, [settingsReady]);
   const [documentName, setDocumentName] = useState<string | null>(null);
   const mainRef = useRef<HTMLElement>(null);
@@ -333,6 +339,8 @@ function App() {
       }),
       // From an EPUB window a PDF opens in a new tab, never over the active one.
       listen("epub-request-open", () => openDocument(undefined, "new")),
+      // An EPUB window saved a chrome-size change: take it without saving again.
+      listen<unknown>("chrome-size-changed", event => adoptChromeSize(event.payload)),
     ];
     return () => { void Promise.all(subscriptions).then(unlisten => unlisten.forEach(stop => stop())); };
   }, [openDocument, closeCommittedDocument]);
@@ -420,6 +428,8 @@ function App() {
             onOpenFailed={slotCallbacks.openFailed}
             onTitleSlot={slotCallbacks.titleSlot}
             keepDocumentCache={slot.tabId !== null && slot.tabId === recentBackground}
+            canReopenTab={workspace.tabs.closed.length > 0}
+            onReopenTab={workspace.reopenClosed}
           />
           {slot.picture && <TabPictureCover picture={slot.picture} painted={slot.painted} />}
           </div>

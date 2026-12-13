@@ -105,7 +105,8 @@ mod tests {
         assert_eq!(strings(&reader["permissions"]), [
             "allow-read-epub-session", "allow-epub-bookmarks", "allow-epub-highlights",
             "allow-ready-epub-session", "allow-request-epub-open",
-            "allow-load-epub-session-position", "allow-save-epub-session-position", "allow-save-epub-session-preferences", "allow-close-epub-session",
+            "allow-load-epub-session-position", "allow-save-epub-session-position", "allow-save-epub-session-preferences",
+            "allow-save-epub-session-chrome", "allow-load-epub-session-chrome", "allow-close-epub-session",
         ]);
         // The reader pattern must never cover the shell, and vice versa.
         assert_eq!(Caller::from_label(SHELL), Caller::Shell);

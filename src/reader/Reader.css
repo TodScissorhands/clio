@@ -1,7 +1,7 @@
 .reader-layout {
   position: relative;
   width: 100%;
-  height: calc(100% - 24px);
+  height: calc(100% - var(--clio-footer-height));
   min-width: 0;
   min-height: 0;
 }
@@ -230,162 +230,210 @@
   color: #f5f5f5;
 }
 
-.command-dismiss {
+/*
+ * The palette (ReaderCommandPalette.tsx; docs/DESIGN.md, Commands and focus):
+ * a sheet flush bottom-left above the footer and its input bar over the
+ * footer. The chrome font only; geometry scales with --clio-chrome-scale.
+ * Colours are the active metal ramp (--tab-s1 lightest to --tab-s4, set on the
+ * app root; Steel where none is set). No radius, shadow, dimming, scrollbar,
+ * transition or animation.
+ */
+.command-palette {
+  --palette-s1: var(--tab-s1, #D6DEE6);
+  --palette-s2: var(--tab-s2, #8E9CAB);
+  --palette-s3: var(--tab-s3, #4D5A68);
+  --palette-s4: var(--tab-s4, #18202A);
+  --palette-row: calc(22px * var(--clio-chrome-scale));
+  --palette-column: calc(177px * var(--clio-chrome-scale));
+  --palette-gap: calc(8px * var(--clio-chrome-scale));
+  --palette-side: calc(6px * var(--clio-chrome-scale));
+  --palette-pad: calc(3px * var(--clio-chrome-scale));
+  --palette-inset: calc(6px * var(--clio-chrome-scale));
+  --palette-margin: calc(12px * var(--clio-chrome-scale));
   position: fixed;
   inset: 0;
   z-index: 10;
   background: transparent;
-}
-
-.command-palette {
-  position: absolute;
-  top: 9vh;
-  left: 50%;
-  transform: translateX(-50%);
-  width: min(440px, calc(100% - 24px));
-  max-height: 55vh;
-  display: flex;
-  flex-direction: column;
-  padding: 4px;
-  background: #171819;
-  color: #bfc0c1;
-  border: 0;
-  outline: 1px solid #48494a;
-  border-radius: 8px;
-  box-shadow: 0 4px 16px #0002;
+  font-family: var(--clio-chrome-font);
   font-size: var(--clio-chrome-size);
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
-.command-prompt {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 34px;
-  padding: 0 8px;
-  border-bottom: 1px solid #363738;
-  flex: 0 0 auto;
-}
-
-.command-prefix {
-  color: #D8B78B;
-}
-
-.command-context {
-  color: #bfc0c1;
-}
-
-.command-prompt button {
-  background: transparent;
-  color: #D8B78B;
-  border: 0;
-  padding: 2px 4px;
-  cursor: pointer;
-  font: inherit;
-}
-
-.command-filter {
-  width: 100%;
-  min-width: 0;
-  padding: 4px 0;
-  background: transparent;
-  color: #eeeeee;
-  border: 0;
-  outline: 0;
-  font: inherit;
-}
-
-.command-filter::placeholder {
-  color: #a1a2a3;
-  opacity: 1;
-}
-
-.command-list {
-  min-height: 0;
-  overflow: auto;
-  overscroll-behavior: contain;
-  padding: 4px 0;
+.command-palette,
+.command-palette *,
+.status-bar,
+.status-bar * {
   scrollbar-width: none;
-  outline: none;
+  transition: none;
+  animation: none;
 }
 
-.command-list::-webkit-scrollbar {
+.command-palette::-webkit-scrollbar,
+.command-palette *::-webkit-scrollbar,
+.status-bar::-webkit-scrollbar,
+.status-bar *::-webkit-scrollbar {
   display: none;
 }
 
+.command-sheet {
+  position: absolute;
+  left: 0;
+  bottom: var(--clio-footer-height);
+  max-width: calc(100% - var(--palette-margin));
+  max-height: calc(100% - var(--clio-footer-height) - var(--palette-margin));
+  overflow: hidden;
+  padding: 0 var(--palette-side);
+  background: color-mix(in srgb, var(--palette-s4) 30%, #000);
+  border-top: 1px solid color-mix(in srgb, var(--palette-s3) 55%, transparent);
+  border-right: 1px solid color-mix(in srgb, var(--palette-s3) 55%, transparent);
+  color: color-mix(in srgb, var(--palette-s1) 85%, transparent);
+}
+
+.command-hairline {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  height: 1px;
+  background: color-mix(in srgb, var(--palette-s3) 35%, transparent);
+}
+
+.command-hairline i {
+  position: absolute;
+  top: 0;
+  height: 1px;
+  background: var(--palette-s2);
+}
+
+.command-list {
+  display: grid;
+  grid-auto-flow: column;
+  grid-template-rows: repeat(var(--palette-rows), var(--palette-row));
+  grid-template-columns: repeat(var(--palette-cols), minmax(0, var(--palette-column)));
+  column-gap: var(--palette-gap);
+  align-content: start;
+  height: calc(var(--palette-rows) * var(--palette-row) + 2 * var(--palette-pad));
+  padding: var(--palette-pad) 0;
+  overflow: hidden;
+  outline: none;
+}
+
 .command-row {
-  position: relative;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  width: auto;
-  min-height: 32px;
-  gap: 12px;
-  padding: 5px 8px;
-  padding-inline-start: 22px;
-  border-radius: 4px;
+  gap: var(--palette-inset);
+  min-width: 0;
+  height: var(--palette-row);
+  padding: 0 var(--palette-inset);
   cursor: pointer;
 }
 
 .command-row[data-focused="true"] {
-  background: #292b2d;
-}
-
-.command-row[data-focused="true"]::before {
-  content: "\203a";
-  position: absolute;
-  inset-inline-start: 8px;
-  color: #D8B78B;
-}
-
-.command-row[data-applied] .command-label {
-  color: #f3f3f3;
-  font-weight: 500;
+  background: color-mix(in srgb, var(--palette-s3) 45%, transparent);
 }
 
 .command-row[aria-disabled="true"] {
-  opacity: .55;
+  color: var(--palette-s3);
   cursor: default;
 }
 
-.command-content {
-  flex: 1;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
 .command-label {
-  display: block;
-}
-
-.command-shortcut {
   flex: 0 1 auto;
-  max-width: 48%;
-  color: #b8b9ba;
-  text-align: right;
-  overflow-wrap: anywhere;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.command-state {
-  position: absolute;
-  left: 0;
-  top: 0;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
+.command-match {
+  color: var(--palette-s1);
+}
+
+.command-shortcut,
+.command-current {
+  flex: none;
+  margin-left: auto;
+  padding-left: var(--palette-inset);
+  color: var(--palette-s3);
+}
+
+.command-current {
+  color: var(--palette-s2);
 }
 
 .command-empty {
-  margin: 8px;
-  color: #bfc0c1;
+  margin: 0;
+  padding: 0 var(--palette-inset);
+  line-height: var(--palette-row);
+  color: var(--palette-s3);
 }
 
-.command-prompt button:focus-visible {
-  outline: 1px solid #D8B78B;
-  outline-offset: -1px;
+/* The input bar lies over the reader footer: the footer's height and ground. */
+.command-bar {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: calc(2px * var(--clio-chrome-scale));
+  height: var(--clio-footer-height);
+  padding: 0 calc(12px * var(--clio-chrome-scale));
+  background: #000;
+  color: var(--palette-s2);
 }
 
+.command-prefix {
+  flex: none;
+  color: var(--palette-s1);
+}
+
+.command-crumb {
+  flex: none;
+  margin: 0 calc(4px * var(--clio-chrome-scale)) 0 calc(2px * var(--clio-chrome-scale));
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--palette-s2);
+  font: inherit;
+  cursor: pointer;
+}
+
+.command-filter {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  padding: 0 0 0 calc(2px * var(--clio-chrome-scale));
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--palette-s1);
+  caret-color: var(--palette-s1);
+  font: inherit;
+}
+
+.command-filter:focus-visible {
+  outline: none;
+}
+
+.command-filter::placeholder {
+  color: var(--palette-s3);
+  opacity: 1;
+}
+
+.command-feedback {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-right: calc(12px * var(--clio-chrome-scale));
+  color: var(--palette-s1);
+}
+
+.command-keys {
+  flex: none;
+}
 
 .loading-indicator {
   position: fixed;
@@ -452,11 +500,3 @@
     display: none;
   }
 }
-
-.command-selection-count { margin-inline-start: auto; color: #aaa; white-space: nowrap; }
-
-/* Keep the global control focus rule; Index input focus uses its prompt and caret. */
-.command-filter:focus-visible { outline: none; outline-offset: 0; caret-color: #D8B78B; }
-.command-prompt:has(.command-filter:focus-visible) .command-prefix { color: #D8B78B; text-shadow: 0 0 1px currentColor; }
-
-.command-prompt [data-prompt-activation]:focus-visible { outline: none; color: #D8B78B; }
