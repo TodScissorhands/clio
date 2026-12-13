@@ -108,9 +108,10 @@ describe("the root", () => {
     expect(paletteRoot("pdf", false).map(entry => entry.label)).toEqual(order);
     expect(paletteRoot("epub", false).map(entry => entry.label)).toEqual(order);
   });
-  test("keys show only where they work today", () => {
-    expect(paletteRoot("pdf", false).map(entry => entry.key)).toEqual(["Ctrl+O", "/", "g", "", "", "", "m", "", "r", "+ -", "", "Ctrl+W", "Ctrl+Shift+T", "i"]);
-    expect(paletteRoot("epub", false).map(entry => entry.key)).toEqual(["Ctrl+O", "/", "", "", "", "", "m", "", "", "", "", "Ctrl+W", "Ctrl+Shift+T", "i"]);
+  test("every row shows its direct reading key, the same in both formats", () => {
+    const keys = ["Ctrl+O", "/", "g", "t", "b", "M", "m", "", "r", "+ -", "c", "Ctrl+W", "Ctrl+Shift+T", "i"];
+    expect(paletteRoot("pdf", false).map(entry => entry.key)).toEqual(keys);
+    expect(paletteRoot("epub", false).map(entry => entry.key)).toEqual(keys);
     expect(paletteRoot("pdf", true)[0]!.key).toBe("Cmd+O");
   });
   test("the idle palette is Open and Reopen tab", () => {

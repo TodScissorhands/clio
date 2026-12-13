@@ -19,6 +19,7 @@ import type { MetalId } from "../ambient/core/themes";
 import { currentIdleSettings, subscribeIdleSettings } from "../settings/globalSettings";
 import type { TabId, WorkspaceTab } from "./tabs";
 import type { TabSwitcher } from "./useWorkspaceTabs";
+import type { TabThumb } from "./tabPicture";
 import { fullTitle, shortTitle } from "./tabTitles";
 import { planTabList } from "./tabList";
 import type { TabListPlan } from "./tabList";
@@ -228,7 +229,7 @@ export function TabFooter({ target, tabs, activeId, awake, switcher }: FooterPro
 type TilesProps = {
   switcher: TabSwitcher | null;
   awake: readonly TabId[];
-  thumb: (id: TabId) => string | null;
+  thumb: (id: TabId) => TabThumb | null;
 };
 
 /**
@@ -258,7 +259,7 @@ export function TabSwitcherTiles({ switcher, awake, thumb }: TilesProps) {
     <div className="tab-tiles" data-visible={visible ? "true" : "false"} data-overflow={overflow ? "true" : undefined} aria-hidden="true">
       <div className="tab-tiles-row" ref={rowRef}>
         {switcher.order.map(id => {
-          const url = thumb(id);
+          const url = thumb(id)?.url;
           return (
             <div key={id} ref={id === selected ? selectedRef : undefined}
               className={`tab-tile${id === selected ? " is-selected" : ""}${awake.includes(id) ? "" : " is-asleep"}`}>

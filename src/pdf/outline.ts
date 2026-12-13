@@ -89,3 +89,10 @@ export function loadPdfContents(pdf: PdfDocument): Promise<PdfContents> {
   }
   return contents;
 }
+
+/** The pages of the outline's top-level entries that have a destination: the PDF's chapters for `]` and `[`. */
+export function chapterPages(contents: { entries: readonly { depth: number }[]; targets: readonly ({ page: number } | null)[] }): number[] {
+  if (!contents.entries.length) return [];
+  const top = Math.min(...contents.entries.map(entry => entry.depth));
+  return contents.targets.flatMap((target, i) => target && contents.entries[i]!.depth === top ? [target.page] : []);
+}

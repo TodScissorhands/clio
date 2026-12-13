@@ -83,7 +83,7 @@ export function rankEntries<T>(query: string, items: readonly T[], names: (item:
 
 /**
  * What the input asks for at the root: `#` contents, `'` bookmarks, `@` tabs
- * (reserved for the tab switcher), a bare number a page (PDF) or percent
+ * (the tab switcher), a bare number a page (PDF) or percent
  * (EPUB), anything else a command filter.
  */
 export type PaletteQuery =
@@ -205,9 +205,8 @@ export type RootId =
 export type RootEntry = { id: RootId; label: string; key: string; aliases: string[] };
 
 /**
- * The root: exactly these fourteen commands, in this order, in both formats.
- * A key shows only where it works today (t, M, b, c and EPUB r arrive with the
- * direct reader keys).
+ * The root: exactly these fourteen commands, in this order, in both formats,
+ * each with its direct reading key (docs/reader-controls.md).
  */
 export function paletteRoot(kind: ReaderKind, mac = isMac()): RootEntry[] {
   const ctrl = mac ? "Cmd" : "Ctrl";
@@ -215,15 +214,15 @@ export function paletteRoot(kind: ReaderKind, mac = isMac()): RootEntry[] {
   return [
     { id: "open", label: "Open", key: `${ctrl}+O`, aliases: ["open document"] },
     { id: "search", label: "Search", key: "/", aliases: ["search document", "find"] },
-    { id: "page", label: "Page", key: pdf ? "g" : "", aliases: pdf ? ["go to page number"] : ["go to percent"] },
-    { id: "contents", label: "Contents", key: "", aliases: pdf ? ["toc", "contents…"] : ["toc", "chapter", "go to chapter", "go to chapter…"] },
-    { id: "tabs", label: "Tabs", key: "", aliases: [] },
-    { id: "marks", label: "Marks", key: "", aliases: ["bookmarks", "bookmarks…"] },
+    { id: "page", label: "Page", key: "g", aliases: pdf ? ["go to page number"] : ["go to percent"] },
+    { id: "contents", label: "Contents", key: "t", aliases: pdf ? ["toc", "contents…"] : ["toc", "chapter", "go to chapter", "go to chapter…"] },
+    { id: "tabs", label: "Tabs", key: "b", aliases: ["tab switcher", "switch tab"] },
+    { id: "marks", label: "Marks", key: "M", aliases: ["bookmarks", "bookmarks…"] },
     { id: "add_mark", label: "Add mark", key: "m", aliases: ["bookmark here", "mark location"] },
     { id: "highlights", label: "Highlights", key: "", aliases: [] },
-    { id: "theme", label: "Theme", key: pdf ? "r" : "", aliases: ["document theme", "document theme…"] },
-    { id: "size", label: "Size", key: pdf ? "+ -" : "", aliases: pdf ? ["zoom"] : ["text size"] },
-    { id: "view", label: "View", key: "", aliases: pdf ? ["page layout", "layout"] : ["layout", "paged", "continuous"] },
+    { id: "theme", label: "Theme", key: "r", aliases: ["document theme", "document theme…"] },
+    { id: "size", label: "Size", key: "+ -", aliases: pdf ? ["zoom"] : ["text size"] },
+    { id: "view", label: "View", key: "c", aliases: pdf ? ["page layout", "layout"] : ["layout", "paged", "continuous"] },
     { id: "close_tab", label: "Close tab", key: `${ctrl}+W`, aliases: ["close", "close document"] },
     { id: "reopen_tab", label: "Reopen tab", key: `${ctrl}+Shift+T`, aliases: ["reopen closed tab"] },
     { id: "light_dark", label: "Light/dark", key: "i", aliases: ["toggle application appearance", "night mode"] },

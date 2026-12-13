@@ -10,6 +10,8 @@ import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, ReactNode } fr
 import { firstEnabled, fitShape, hairline, moveFocus, roomFor, sheetShape, viewStart } from "./paletteModel";
 import type { Direction, MatchRange } from "./paletteModel";
 import { currentChromeSize, subscribeChromeSize } from "../settings/globalSettings";
+import { PREVIEW_KEY_HINT, SWITCHER_KEYS, useTabSwitcher } from "./TabSwitcher";
+import type { TabSwitcherSource } from "./TabSwitcher";
 
 export type PaletteRow = {
   key: string;
@@ -53,6 +55,12 @@ type ReaderCommandPaletteProps = {
   onListKey?: (event: ReactKeyboardEvent, row: PaletteRow | undefined) => boolean;
   /** The footer's key hint; a list with extra keys names them. */
   keys?: string;
+  /**
+   * The tab switcher, shown in place of the list while it is given (the input
+   * starts with `@`); `switcherFilter` is the text after the `@`.
+   */
+  switcher?: TabSwitcherSource | null;
+  switcherFilter?: string;
 };
 
 /** The footer key hint for a bookmark list (Delete removes, Ctrl+Z undoes). */
@@ -100,7 +108,7 @@ function marked(label: string, ranges: readonly MatchRange[] | undefined): React
 export function ReaderCommandPalette({
   rows, listKey, initialFocus = 0, query, onQueryChange, crumb, onBack, onClose, onRun,
   filtered, idle = false, ariaLabel = "Reader commands", inputLabel = "Filter commands",
-  emptyMessage = "No match", feedback, onListKey, keys = "↵ run · esc",
+  emptyMessage = "No match", feedback, onListKey, keys = "↵ run · esc", switcher = null, switcherFilter = "",
 }: ReaderCommandPaletteProps) {
   const layerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -127,7 +135,8 @@ export function ReaderCommandPalette({
   const first = start * shape.rows;
   const shown = rows.slice(first, first + shape.rows * shape.cols);
   const focusedRow = rows[focus];
-  const activeId = focusedRow && !focusedRow.disabled ? `${listId}-option-${focus}` : undefined;
+  const tabs = useTabSwitcher(switcher, switcherFilter, room, listId);
+  const activeId = tabs.active ? tabs.activeId : focusedRow && !focusedRow.disabled ? `${listId}-option-${focus}` : undefined;
 
   // The palette is modal: the reader behind it is inert and focus stays in the input.
   useLayoutEffect(() => {
@@ -158,7 +167,9 @@ export function ReaderCommandPalette({
 
   const onKeyDown = (event: ReactKeyboardEvent) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-    if (onListKey?.(event, focusedRow)) { event.preventDefault(); return; }
+    if (tabs.onKey(event)) { event.preventDefault(); return; }
+    if (tabs.active && event.key === "Enter") { event.preventDefault(); return; }
+    if (!tabs.active && onListKey?.(event, focusedRow)) { event.preventDefault(); return; }
     const plain = !event.ctrlKey && !event.metaKey && !event.altKey;
     const direction = plain && !event.shiftKey ? ARROWS[event.key] : undefined;
     if (direction) {
@@ -192,7 +203,7 @@ export function ReaderCommandPalette({
       onPointerDown={event => { if (event.target === event.currentTarget) event.preventDefault(); }}
       onClick={event => { if (event.target === event.currentTarget) onClose(); }}
     >
-      <div
+      {tabs.sheet ?? <div
         className="command-sheet"
         data-rows={shape.rows}
         data-cols={shape.cols}
@@ -233,7 +244,7 @@ export function ReaderCommandPalette({
           })}
           {!rows.length && <p className="command-empty" role="status">{emptyMessage}</p>}
         </div>
-      </div>
+      </div>}
       <div className="command-bar">
         <span className="command-prefix" aria-hidden="true">:</span>
         {crumb && <button type="button" className="command-crumb" tabIndex={-1} aria-label="Return to parent chooser"
@@ -254,7 +265,8 @@ export function ReaderCommandPalette({
           onChange={event => onQueryChange(event.currentTarget.value)}
         />
         {feedback && <span className="command-feedback" role="status">{feedback}</span>}
-        <span className="command-keys" aria-hidden="true">{keys}</span>
+        {tabs.active && <span className="command-keys command-keys-extra" aria-hidden="true">{PREVIEW_KEY_HINT}</span>}
+        <span className="command-keys" aria-hidden="true">{tabs.active ? SWITCHER_KEYS : keys}</span>
       </div>
     </div>
   );

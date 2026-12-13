@@ -290,11 +290,14 @@ describe("PDF keyboard navigation", () => {
     expect(resolveContinuousPdfNavigationAction("Home", false)).toBeNull();
   });
 
-  test("continuous scrolling toggle is PDF-only and available for open documents", () => {
+  test("c toggles continuous scrolling in PDF and paged/continuous in EPUB, for open documents", () => {
     const command = filterReaderCommands("", true).find(({ id }) => id === "toggle_continuous_scrolling");
     expect(command?.label).toBe("Toggle continuous scrolling");
+    expect(command?.shortcut).toBe("c");
     expect(filterReaderCommands("", false).some(({ id }) => id === "toggle_continuous_scrolling")).toBe(false);
-    expect(filterReaderCommands("", true, "epub").some(({ id }) => id === "toggle_continuous_scrolling")).toBe(false);
+    const epub = filterReaderCommands("", true, "epub").find(({ id }) => id === "toggle_continuous_scrolling");
+    expect(epub?.label).toBe("Toggle paged and continuous");
+    expect(epub?.shortcut).toBe("c");
   });
 
   test("zoom detection uses rendered page bounds and the usable viewport", () => {

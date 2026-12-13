@@ -6,7 +6,10 @@ import type { ReaderKind, ReaderOverlay } from "../../src/reader/interactions";
 import { paletteRoot, parsePaletteQuery } from "../../src/reader/paletteModel";
 import { rankPalette } from "../../src/reader/paletteEntries";
 import type { PaletteEntry } from "../../src/reader/paletteEntries";
-import { applyChromeSize, currentChromeSize, subscribeChromeSize } from "../../src/settings/globalSettings";
+import { applyChromeSize, currentChromeSize, currentPaletteSettings, setTabPreview, subscribeChromeSize } from "../../src/settings/globalSettings";
+import type { TabSwitcherSource } from "../../src/reader/TabSwitcher";
+import { drawTabThumb } from "../../src/workspace/tabPicture";
+import type { TabThumb } from "../../src/workspace/tabPicture";
 
 // The real palette component and keyboard router in WebKitGTK, not a DOM mock:
 // placement, size, filtering, keys, pointer, fonts, scrollbars, animation,
@@ -21,6 +24,21 @@ let updateReader: (kind: ReaderKind) => void;
 let updateContinuous: (continuous: boolean) => void;
 let updateOverlay: (overlay: ReaderOverlay) => void;
 let updateIdle: (idle: boolean) => void;
+let updateTabs: (count: number) => void;
+let updateJump: (value: string) => void;
+/**
+ * The preview's page picture, drawn by the real drawTabThumb from a 1600 px
+ * page canvas (as PDF.js renders one), once per chrome size as the shell
+ * redraws it on its next capture.
+ */
+let thumbPage: { slot: HTMLElement; viewport: HTMLElement } | null = null;
+const thumbs = new Map<number, TabThumb | null>();
+function pageThumb(): TabThumb | null {
+  if (!thumbPage) return null;
+  const size = currentChromeSize();
+  if (!thumbs.has(size)) thumbs.set(size, drawTabThumb(thumbPage.slot, thumbPage.viewport, size / 11));
+  return thumbs.get(size) ?? null;
+}
 const routed: string[] = [];
 const ran: string[] = [];
 const THEMES = ["Original", "Light", "Dark", "Sepia", "Zathura Dark", "Gruvbox Dark", "Solarized Dark", "Rose Pine Dawn"];
@@ -34,6 +52,11 @@ function TestReader() {
   const [screen, setScreen] = useState<Screen>("root");
   const [query, setQuery] = useState("");
   const [theme, setTheme] = useState("Original");
+  const [tabCount, setTabCount] = useState(15);
+  const [jump, setJump] = useState("");
+  const [preview, setPreview] = useState(false);
+  updateTabs = setTabCount;
+  updateJump = setJump;
   updateReader = setKind;
   updateContinuous = setContinuous;
   updateOverlay = setOverlay;
@@ -45,22 +68,26 @@ function TestReader() {
   };
   const open = (next: Screen) => { setScreen(next); setQuery(""); };
   useReaderKeyboard({
-    readerKind: kind, overlay, searchReady: false, matchCount: 0, jumpInput: "", pageCount: 120,
+    readerKind: kind, overlay, searchReady: false, matchCount: 0, jumpInput: jump, pageCount: 120,
     epubLayoutMode: continuous ? "continuous" : "paged", continuousScrolling: continuous,
   }, {
     closeOverlay,
     moveMatch: () => {}, runSearch: () => {}, goToPage: () => {},
-    runCommand: (command) => { routed.push(command); },
+    runCommand: (command) => {
+      routed.push(command);
+      if (command === "show_tabs") { setScreen("root"); setQuery("@"); setPreview(currentPaletteSettings().tabPreview); setOverlay("commands"); }
+    },
     getPdfZoomOverflow: () => ({ horizontal: true, vertical: true }),
     panPdf: (direction) => { routed.push(`pan:${direction}`); return true; },
     scrollPdfContinuous: (direction) => { routed.push(`scroll:${direction}`); },
     navigatePageWithBoundary: (direction) => { routed.push(direction > 0 ? "next_page" : "previous_page"); },
-    setOverlay: next => { if (next === "commands") { setScreen("root"); setQuery(""); } setOverlay(next); },
+    setOverlay: next => { if (next === "commands") { setScreen("root"); setQuery(""); setPreview(currentPaletteSettings().tabPreview); } setOverlay(next); },
   });
   const root: PaletteEntry[] = (idle ? paletteRoot("pdf").filter(e => e.id === "open" || e.id === "reopen_tab") : paletteRoot("pdf")).map(entry => ({
-    row: { key: entry.id, label: entry.label, right: entry.key || undefined, disabled: entry.id === "tabs" || (idle && entry.id === "reopen_tab") },
+    row: { key: entry.id, label: entry.label, right: entry.key || undefined, disabled: idle && entry.id === "reopen_tab" },
     aliases: entry.aliases,
-    run: entry.id === "theme" ? () => open("theme") : entry.id === "contents" ? () => open("contents") : () => { ran.push(entry.id); closeOverlay(); },
+    run: entry.id === "theme" ? () => open("theme") : entry.id === "contents" ? () => open("contents") : entry.id === "tabs" ? () => setQuery("@")
+      : () => { ran.push(entry.id); closeOverlay(); },
   }));
   // Searchable beyond the root: "zed" matches 3, "alpha" 10.
   const extra: PaletteEntry[] = [
@@ -72,8 +99,23 @@ function TestReader() {
     row: { key: `s${i}`, label: `Section ${i + 1}`, right: String(1 + i * 9) }, run: () => { ran.push(`section${i + 1}`); closeOverlay(); },
   }));
   const parsed = parsePaletteQuery(screen === "root" ? query : "");
+  // Tab 8 is shown, 7 was used before it; tabs 1–4 and 7–9 are awake.
+  const titles = ["Bringhurst", "Simplified Technical English", "Envisioning Information", "Structure and Interpretation", "Middlemarch", "Typographie", "Gödel, Escher, Bach", "Ulysses", "Bauhaus", "Mrs Dalloway"];
+  const switcher: TabSwitcherSource | null = screen === "root" && parsed.kind === "tabs" ? {
+    input: {
+      tabs: Array.from({ length: tabCount }, (_, i) => ({ id: 100 + i, name: `${titles[i % titles.length]}${i >= titles.length ? ` ${Math.floor(i / titles.length) + 1}` : ""}.pdf`,
+        awake: i < 4 || (i >= 6 && i <= 8), page: 10 + i })),
+      activeId: 100 + Math.min(7, tabCount - 1), previousId: 100 + Math.min(6, tabCount - 2),
+      recent: [100 + Math.min(6, tabCount - 2), 100 + Math.min(8, tabCount - 1), 102, 100],
+    },
+    thumb: () => pageThumb(),
+    preview,
+    onPreviewChange: on => { setPreview(on); setTabPreview(on); },
+    onSwitch: id => { ran.push(`tab:${id}`); closeOverlay(); },
+  } : null;
   const entries = screen === "theme" ? rankPalette(query, themes) : screen === "contents" ? rankPalette(query, contents)
     : parsed.kind === "contents" ? rankPalette(parsed.text, contents)
+    : parsed.kind === "tabs" ? []
     : query.trim() ? rankPalette(query, [...root, ...extra]) : root;
   const filtered = screen === "root" ? parsed.kind === "contents" ? parsed.text.trim().length > 0 : query.trim().length > 0 : query.trim().length > 0;
   return <main className="clio-app">
@@ -87,6 +129,7 @@ function TestReader() {
       crumb={screen === "root" ? undefined : screen} onBack={screen === "root" ? undefined : () => open("root")}
       onClose={closeOverlay} onRun={(_row, index) => entries[index]?.run()} filtered={filtered} idle={idle}
       ariaLabel={screen === "contents" ? "Contents" : screen === "theme" ? "Document themes" : "Reader commands"}
+      switcher={switcher} switcherFilter={parsed.kind === "tabs" ? parsed.text : ""}
     />}
   </main>;
 }
@@ -208,9 +251,8 @@ async function checkModifierRouting() {
       for (const caps of [false, true]) {
         for (const shiftKey of [false, true]) {
           const key = caps !== shiftKey ? "N" : "n";
-          const command = kind === "epub"
-            ? shiftKey ? "previous_chapter" : "next_chapter"
-            : shiftKey ? "previous_item" : "next_item";
+          // n and Shift+N are search matches in both readers (Caps Lock alone keeps n).
+          const command = shiftKey ? "previous_item" : "next_item";
           await expectRoute({ key, code: "KeyN", shiftKey }, [command]);
           results.push({ kind, continuous, caps, shiftKey, key, command });
           if (kind === "pdf") {
@@ -226,6 +268,46 @@ async function checkModifierRouting() {
           await expectRoute({ key, code: key, ctrlKey: true }, [command!]);
           await expectRoute({ key: "Unidentified", code: key, ctrlKey: true }, [command!]);
         }
+      }
+      // The direct reader keys: letter case comes from Shift, never Caps Lock alone.
+      for (const caps of [false, true]) {
+        for (const shiftKey of [false, true]) {
+          const letter = (l: string): KeyboardEventInit => ({ key: caps !== shiftKey ? l.toUpperCase() : l, code: `Key${l.toUpperCase()}`, shiftKey });
+          const panLeft = kind === "pdf" ? [continuous ? "scroll:left" : "pan:left"] : [];
+          await expectRoute(letter("h"), shiftKey ? ["highlight_selection"] : panLeft);
+          await expectRoute(letter("m"), [shiftKey ? "show_bookmarks" : "mark_location"]);
+          await expectRoute(letter("g"), [shiftKey ? "goto_end" : kind === "pdf" ? "goto_page_with_page_number" : "goto_percent"]);
+          await expectRoute(letter("t"), shiftKey ? [] : ["go_to_contents"]);
+          await expectRoute(letter("c"), shiftKey ? [] : ["toggle_continuous_scrolling"]);
+          await expectRoute(letter("r"), shiftKey ? [] : ["toggle_recolor"]);
+          // An accidental o opens nothing; Ctrl+O still opens.
+          await expectRoute(letter("o"), []);
+          await expectRoute(letter("b"), shiftKey ? [] : ["show_tabs"]);
+          if (document.querySelector(".command-palette")) { updateOverlay(null); await settle(); reading(); }
+          results.push({ kind, continuous, caps, shiftKey, direct: true });
+        }
+      }
+      await expectRoute({ key: "o", code: "KeyO", ctrlKey: true }, ["open_document"]);
+      await expectRoute({ key: "]", code: "BracketRight" }, ["next_chapter"]);
+      await expectRoute({ key: "[", code: "BracketLeft" }, ["previous_chapter"]);
+      await expectRoute({ key: "Home", code: "Home" }, ["goto_beginning"]);
+      await expectRoute({ key: "End", code: "End" }, ["goto_end"]);
+      const [larger, smaller] = kind === "epub" ? ["epub_text_larger", "epub_text_smaller"] : ["zoom_in", "zoom_out"];
+      await expectRoute({ key: "+", code: "Equal", shiftKey: true }, [larger]);
+      await expectRoute({ key: "-", code: "Minus" }, [smaller]);
+      await expectRoute({ key: "=", code: "Equal", ctrlKey: true }, [larger]);
+      await expectRoute({ key: "-", code: "Minus", ctrlKey: true }, [smaller]);
+      // Ctrl+Alt with = and - stay chrome size, in both readers.
+      await expectRoute({ key: "=", code: "Equal", ctrlKey: true, altKey: true }, []);
+      await expectRoute({ key: "-", code: "Minus", ctrlKey: true, altKey: true }, []);
+      if (kind === "pdf") {
+        // g in the empty page editor (g g) goes to the beginning; with digits typed it does not.
+        updateJump(""); updateOverlay("jump"); await settle(); reading();
+        await expectRoute({ key: "g", code: "KeyG" }, ["goto_beginning"]);
+        check(!document.querySelector(".command-palette"), "g g left an overlay open");
+        updateJump("4"); updateOverlay("jump"); await settle(); reading();
+        await expectRoute({ key: "g", code: "KeyG" }, []);
+        updateOverlay(null); updateJump(""); await settle(); reading();
       }
       await expectRoute({ key: "N", code: "KeyN", isComposing: true }, []);
       await expectRoute({ key: "N", code: "KeyN", keyCode: 229 }, []);
@@ -304,8 +386,7 @@ async function run() {
   await type("");
 
   // Arrows flow down a column into the next; right and left jump a column.
-  // Tabs (disabled until the tab switcher) is stepped over.
-  for (let i = 0; i < 5; i++) await key("ArrowDown");
+  for (let i = 0; i < 6; i++) await key("ArrowDown");
   check(focused() === "Add mark", `down x5 focused ${focused()}`);
   await key("ArrowDown");
   check(focused() === "Highlights", `down past the column focused ${focused()}`);
@@ -407,6 +488,173 @@ async function run() {
   checkPlacement("idle");
   await key("Escape");
   updateIdle(false); await settle();
+
+  // The tab switcher (docs/DESIGN.md, Document tabs): `b`, the Tabs row and `:@` open it.
+  {
+    // A reader slot as the shell has it: an appearance key and a rendered page canvas, out of view.
+    const slot = document.createElement("div");
+    slot.style.cssText = "position:fixed;left:-5000px;top:0;width:400px;height:560px";
+    const layout = document.createElement("section");
+    layout.className = "reader-layout"; layout.dataset.appearance = "plain";
+    const viewport = document.createElement("div");
+    viewport.style.cssText = "width:400px;height:560px;overflow:hidden";
+    const page = document.createElement("div");
+    page.className = "page";
+    const canvas = document.createElement("canvas");
+    canvas.width = 1600; canvas.height = 2200; canvas.style.cssText = "display:block;width:400px;height:550px";
+    const g = canvas.getContext("2d")!;
+    g.fillStyle = "#fff"; g.fillRect(0, 0, 1600, 2200); g.fillStyle = "#111"; g.font = "28px serif";
+    for (let y = 120; y < 2150; y += 40) g.fillText("The quick brown fox jumps over the lazy dog, again and again and again.", 100, y);
+    page.append(canvas); viewport.append(page); layout.append(viewport); slot.append(layout); document.body.append(slot);
+    thumbPage = { slot, viewport };
+  }
+  const switcherSheet = () => document.querySelector<HTMLElement>(".tab-switcher");
+  const tabRows = () => [...document.querySelectorAll<HTMLElement>(".switcher-row")];
+  const tabFocused = () => document.querySelector<HTMLElement>('.tab-switcher [data-focused="true"]')?.dataset.key;
+  const openTabs = async () => {
+    document.getElementById("reading-area")!.focus();
+    await key("b", { code: "KeyB" });
+    check(switcherSheet() && filter().value === "@" && document.activeElement === filter(), "b did not open the tab switcher");
+  };
+  updateTabs(15); await settle();
+  await openTabs();
+  const at15 = box(switcherSheet()!);
+  check(near(at15.height, rootBox.height, .5) && near(at15.width, rootBox.width, .5), `15-tab switcher ${JSON.stringify(at15)} differs from the root ${JSON.stringify(rootBox)}`);
+  check(shape() === "2x6" && tabRows().length === 12, `15 tabs: ${shape()}, ${tabRows().length} rows`);
+  check(document.querySelector(".switcher-recent-label")?.textContent === "Recent", "the Recent line is missing");
+  check(JSON.stringify([...document.querySelectorAll<HTMLElement>(".switcher-recent-item")].map(item => item.dataset.key)) === JSON.stringify(["tab:106", "tab:108", "tab:102", "tab:100"]), `Recent is not the four recent tabs: ${[...document.querySelectorAll<HTMLElement>(".switcher-recent > *")].map(item => `${item.dataset.key ?? item.className}@${item.offsetLeft},${item.offsetTop}+${item.offsetWidth}`).join(" ")} in ${document.querySelector<HTMLElement>(".switcher-recent")!.clientWidth}`);
+  check(near(box(document.querySelector(".switcher-recent")!).height, 22, .5), "the Recent line is not one row high");
+  check(tabFocused() === "tab:106", `focus does not start on the previous tab: ${tabFocused()}`);
+  const rowOf = (id: number) => document.querySelector<HTMLElement>(`.switcher-row[data-key="tab:${id}"]`)!;
+  check(rowOf(107).querySelector(".switcher-flag")?.textContent === "*" && rowOf(106).querySelector(".switcher-flag")?.textContent === "-", "the * and - flags are missing");
+  check(rowOf(104).dataset.asleep === "true" && !rowOf(101).dataset.asleep, "asleep tabs are not marked");
+  check(rowOf(100).querySelector(".switcher-number")?.textContent === "1" && rowOf(100).textContent?.includes("Bringhurst") && !rowOf(100).textContent?.includes(".pdf"), "an entry is not its number and full title");
+  check(document.querySelector(".switcher-hairline"), "15 tabs show no hairline");
+  check(document.querySelector(".command-keys-extra")?.textContent === "⇥ preview" && [...document.querySelectorAll(".command-keys")].at(-1)?.textContent === "↵ switch · esc", "the switcher's footer keys are wrong");
+  check(!document.querySelector(".switcher-preview"), "the preview is on by default");
+  checkPlacement("switcher"); checkNoScrollbars("switcher"); checkNoAnimation("switcher open"); checkFont();
+  // Recent: ← → move along it; ↓ goes to the grid, ↑ from the first entry back.
+  await key("ArrowRight");
+  check(tabFocused() === "tab:108", `right in Recent: ${tabFocused()}`);
+  await key("ArrowLeft"); await key("ArrowDown");
+  check(tabFocused() === "tab:100", `down from Recent: ${tabFocused()}`);
+  await key("ArrowUp");
+  check(tabFocused() === "tab:106", `up from the first entry: ${tabFocused()}`);
+  await key("ArrowDown");
+  for (let i = 0; i < 6; i++) await key("ArrowDown");
+  check(tabFocused() === "tab:106", `down flows into the next column: ${tabFocused()}`);
+  await key("ArrowRight");
+  check(tabFocused() === "tab:112" && tabRows()[0]!.dataset.key === "tab:106", `right slides the view by one column: ${tabFocused()}, first ${tabRows()[0]!.dataset.key}`);
+  checkNoAnimation("switcher slide");
+  await key("ArrowRight");
+  check(tabFocused() === "tab:112", "right past the last column wrapped");
+  await key("h", { code: "KeyH", ctrlKey: true });
+  check(tabFocused() === "tab:106", `Ctrl+h: ${tabFocused()}`);
+  await key("k", { code: "KeyK", ctrlKey: true });
+  check(tabFocused() === "tab:105" && filter().value === "@", `Ctrl+k: ${tabFocused()}`);
+  await key("j", { code: "KeyJ", ctrlKey: true }); await key("l", { code: "KeyL", ctrlKey: true });
+  check(tabFocused() === "tab:112", `Ctrl+j, Ctrl+l: ${tabFocused()}`);
+  await key("Enter");
+  check(!document.querySelector(".command-palette") && ran.at(-1) === "tab:112", `Enter did not switch: ${ran.at(-1)}`);
+
+  // `:@` opens it; typing filters by title or number prefix, and the sheet shrinks.
+  await openPalette(); await type("@");
+  check(switcherSheet() && tabRows().length === 12, "`:@` did not open the tab switcher");
+  await type("@middlemarch");
+  check(shape() === "1x2" && tabRows()[0]!.dataset.key === "tab:104" && tabRows()[1]!.dataset.key === "tab:114" && document.querySelector(".switcher-recent-label")?.textContent === "2 of 15 tabs", `title filter: ${shape()} ${document.querySelector(".switcher-recent")?.textContent}`);
+  check(document.querySelector(".switcher-row .command-match")?.textContent?.toLowerCase() === "middlemarch", "matched letters are not marked");
+  check(tabFocused() === "tab:104", "the first match is not focused");
+  await type("@1");
+  check(JSON.stringify(tabRows().map(row => row.querySelector(".switcher-number")!.textContent)) === JSON.stringify(["1", "10", "11", "12", "13", "14", "15"]) && shape() === "2x6", `number filter: ${tabRows().map(row => row.textContent)}`);
+  await type("@ulyss"); await key("Enter");
+  check(!document.querySelector(".command-palette") && ran.at(-1) === "tab:107", `filtered Enter: ${ran.at(-1)}`);
+  await openPalette(); await type("@"); await type("");
+  check(!switcherSheet() && labels()[0] === "Open", "deleting @ did not return to the commands");
+  // The Tabs row opens it; a click switches.
+  await type("tabs"); await key("Enter");
+  check(switcherSheet() && filter().value === "@", "the Tabs row did not open the switcher");
+  tabRows()[2]!.click(); await settle();
+  check(!document.querySelector(".command-palette") && ran.at(-1) === "tab:102", `click did not switch: ${ran.at(-1)}`);
+
+  // Five tabs: the same sheet, one column filled, no hairline.
+  updateTabs(5); await settle();
+  await openTabs();
+  check(JSON.stringify(box(switcherSheet()!)) === JSON.stringify(at15), `5-tab sheet ${JSON.stringify(box(switcherSheet()!))} differs from 15 tabs`);
+  check(tabRows().length === 5 && !document.querySelector(".switcher-hairline"), "5 tabs: wrong rows or a hairline");
+  await key("Escape");
+  check(!document.querySelector(".command-palette"), "Esc did not close the switcher");
+  updateTabs(15); await settle();
+
+  // Preview: Tab turns it on and saves the choice; the picture fills the panel's width.
+  await openTabs();
+  await key("Tab", { code: "Tab" });
+  const panel = document.querySelector<HTMLElement>(".switcher-preview");
+  check(panel && currentPaletteSettings().tabPreview === true, "Tab did not turn the preview on and save it");
+  check(near(box(switcherSheet()!).width, at15.width + 180, 1) && near(box(switcherSheet()!).height, at15.height, .5), `preview sheet ${JSON.stringify(box(switcherSheet()!))}`);
+  check(near(box(panel!).width, 180, .5), `preview panel is ${box(panel!).width} wide`);
+  const picture = panel!.querySelector("img");
+  check(picture && near(box(picture).width, 180 - 12, .5) && near(box(picture).left, box(panel!).left + 6, .5) && box(picture.parentElement!).bottom <= box(panel!).bottom + .5, `the picture does not fill the panel width: ${picture && JSON.stringify(box(picture))}`);
+  const sharp = async (where: string) => {
+    const image = document.querySelector<HTMLImageElement>(".switcher-picture img")!;
+    for (let attempt = 0; !image.complete || !image.naturalWidth; attempt++) { check(attempt < 120, `${where}: picture did not load`); await settle(); }
+    const css = image.getBoundingClientRect();
+    const inner = box(document.querySelector(".switcher-preview")!).width - 12 * currentChromeSize() / 11;
+    check(image.naturalWidth >= Math.floor(css.width * devicePixelRatio) && image.naturalHeight >= Math.floor(css.height * devicePixelRatio),
+      `${where}: the picture is stretched: ${image.naturalWidth}×${image.naturalHeight} shown at ${css.width}×${css.height} (density ${devicePixelRatio})`);
+    check(near(css.width, inner, 1), `${where}: the picture is ${css.width} px wide in a ${inner} px panel`);
+    check(getComputedStyle(image).imageRendering !== "pixelated", `${where}: pixelated`);
+    return { natural: [image.naturalWidth, image.naturalHeight], css: [css.width, css.height], bytes: image.src.length };
+  };
+  const sharp11 = await sharp("chrome 11");
+  check(panel!.querySelector(".switcher-preview-title")?.textContent === "Gödel, Escher, Bach" && panel!.querySelector(".switcher-preview-meta")?.textContent === "7 · p. 16 · awake", `preview caption: ${panel!.textContent}`);
+  await key("ArrowDown");
+  check(panel!.querySelector(".switcher-preview-meta")?.textContent === "1 · p. 10 · awake", "the preview does not follow focus");
+  checkNoAnimation("preview"); checkFont(); checkNoScrollbars("preview");
+  // At 14 px chrome the panel is wider; the picture is redrawn for it, still never stretched.
+  await chrome("up", 3);
+  const sharp14 = await sharp("chrome 14");
+  await chrome("reset");
+  // Picture bytes (memory only) at 1× and 2× pixel density, chrome 11, for this text-dense page.
+  const bytesAt = (density: number) => {
+    const real = Object.getOwnPropertyDescriptor(window, "devicePixelRatio");
+    Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: density });
+    try {
+      const drawn = drawTabThumb(thumbPage!.slot, thumbPage!.viewport, 1)!;
+      return { size: [drawn.width, drawn.height], bytes: Math.round((drawn.url.length - drawn.url.indexOf(",") - 1) * 3 / 4), url: drawn.url };
+    } finally {
+      if (real) Object.defineProperty(window, "devicePixelRatio", real); else delete (window as { devicePixelRatio?: number }).devicePixelRatio;
+    }
+  };
+  const measured = { x1: bytesAt(1), x2: bytesAt(2) };
+  // The same pixels as JPEG 0.92, for comparison only.
+  const encoded = async (url: string, type: string, quality?: number) => {
+    const image = new Image(); image.src = url; await image.decode();
+    const canvas = document.createElement("canvas"); canvas.width = image.naturalWidth; canvas.height = image.naturalHeight;
+    canvas.getContext("2d")!.drawImage(image, 0, 0);
+    const out = canvas.toDataURL(type, quality);
+    return Math.round((out.length - out.indexOf(",") - 1) * 3 / 4);
+  };
+  const bytes = {
+    x1: { size: measured.x1.size, kept: measured.x1.url.slice(5, 15), keptBytes: measured.x1.bytes, png: await encoded(measured.x1.url, "image/png"), jpeg92: await encoded(measured.x1.url, "image/jpeg", .92) },
+    x2: { size: measured.x2.size, kept: measured.x2.url.slice(5, 15), keptBytes: measured.x2.bytes, png: await encoded(measured.x2.url, "image/png"), jpeg92: await encoded(measured.x2.url, "image/jpeg", .92) },
+  };
+  check(bytes.x1.size[0] === 168 && bytes.x2.size[0] === 336, `picture sizes ${JSON.stringify(bytes)}`);
+  results.picture = { sharp11, sharp14, density: devicePixelRatio, bytes };
+  await key("Tab", { code: "Tab" });
+  check(!document.querySelector(".switcher-preview") && currentPaletteSettings().tabPreview === false, "Tab did not turn the preview off");
+  await key("Escape");
+  // On through the setting: it opens with the preview; a narrow window hides it and drops to one column.
+  setTabPreview(true);
+  await openTabs();
+  check(document.querySelector(".switcher-preview"), "the saved setting did not turn the preview on");
+  await resize(380, 300);
+  check(!document.querySelector(".switcher-preview") && sheet().dataset.cols === "1" && Number(sheet().dataset.rows) >= 3, `narrow window: ${shape()}, preview ${!!document.querySelector(".switcher-preview")}`);
+  checkPlacement("narrow switcher"); checkNoScrollbars("narrow switcher");
+  await resize(1000, 700);
+  check(document.querySelector(".switcher-preview"), "the preview did not come back with room");
+  setTabPreview(false);
+  await key("Escape");
+  results.switcher = { at15, preview: true };
 
   // Clicking outside the sheet closes; the background is inert while open.
   await openPalette();

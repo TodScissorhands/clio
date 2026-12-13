@@ -2,8 +2,9 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { DEFAULT_RECOLOR_SETTINGS } from "../src/pdf/recolor";
 import type { PdfRecolorSettings } from "../src/pdf/recolor";
 import {
-  currentHints, currentIdleSettings, currentRecolorSettings, DEFAULT_HINTS, DEFAULT_IDLE_SETTINGS, initGlobalSettings, markCommandsSeen,
-  normalizeHints, normalizeIdleSettings, persistIdleSettings,
+  currentHints, currentIdleSettings, currentPaletteSettings, currentRecolorSettings, DEFAULT_HINTS, DEFAULT_IDLE_SETTINGS,
+  DEFAULT_PALETTE_SETTINGS, initGlobalSettings, markCommandsSeen, normalizeHints, normalizeIdleSettings, normalizePaletteSettings,
+  persistIdleSettings, setTabPreview,
   persistRecolorSettings, resetGlobalSettingsForTests, settledSettingsSavesForTests, subscribeIdleSettings,
 } from "../src/settings/globalSettings";
 
@@ -249,6 +250,40 @@ describe("interface hints", () => {
     const before = new Map(local.data);
     markCommandsSeen();
     expect(currentHints()).toEqual({ commandsSeen: true });
+    expect(local.data).toEqual(before);
+  });
+});
+
+describe("palette settings (palette.tabPreview)", () => {
+  test("the tab preview is off by default; read as unknown", () => {
+    expect(DEFAULT_PALETTE_SETTINGS).toEqual({ tabPreview: false });
+    for (const junk of [undefined, null, 3, [], { tabPreview: "yes" }]) expect(normalizePaletteSettings(junk)).toEqual(DEFAULT_PALETTE_SETTINGS);
+    expect(normalizePaletteSettings({ tabPreview: true, extra: 1 })).toEqual({ tabPreview: true });
+  });
+
+  test("loads from the store and saves the palette section; a failed save is kept for the session", async () => {
+    const saves: unknown[] = [];
+    const { backend } = fakeBackend({
+      migrate_local_settings: () => ({ imported: [] }),
+      load_settings: () => ({ revision: 0, pdfRecolor: stored, palette: { tabPreview: "junk" } }),
+      save_settings: args => { saves.push(args); throw new Error("read-only"); },
+    });
+    await initGlobalSettings(backend);
+    expect(currentPaletteSettings()).toEqual({ tabPreview: false });
+    setTabPreview(true);
+    await settledSettingsSavesForTests();
+    expect(saves).toEqual([{ section: "palette", value: { tabPreview: true } }]);
+    expect(currentPaletteSettings()).toEqual({ tabPreview: true });
+    resetGlobalSettingsForTests();
+    await initGlobalSettings(fakeBackend({ migrate_local_settings: () => ({}), load_settings: () => ({ revision: 1, palette: { tabPreview: true } }) }).backend);
+    expect(currentPaletteSettings()).toEqual({ tabPreview: true });
+  });
+
+  test("outside the app it lasts for the session and never touches localStorage", async () => {
+    await initGlobalSettings(null);
+    const before = new Map(local.data);
+    setTabPreview(true);
+    expect(currentPaletteSettings()).toEqual({ tabPreview: true });
     expect(local.data).toEqual(before);
   });
 });

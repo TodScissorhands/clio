@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { resolveTabKey } from "../src/reader/interactions";
+import { resolveDirectReaderKey, resolveTabKey } from "../src/reader/interactions";
 
 const key = (key: string, modifiers: Partial<{ ctrl: boolean; alt: boolean; shift: boolean; meta: boolean }> = {}, code = "") => ({
   key, code, ctrlKey: !!modifiers.ctrl, altKey: !!modifiers.alt, shiftKey: !!modifiers.shift, metaKey: !!modifiers.meta,
@@ -50,4 +50,72 @@ test("Ctrl+Shift+PageUp and Ctrl+Shift+PageDown move the active tab", () => {
   // Shift alone keeps ordinary page-key behaviour, and Alt is not a tab chord.
   expect(resolveTabKey(key("PageDown", { shift: true }, "PageDown"))).toBeNull();
   expect(resolveTabKey(key("PageDown", { ctrl: true, shift: true, alt: true }, "PageDown"))).toBeNull();
+});
+
+// The direct reader keys (docs/reader-controls.md). Letter case comes from
+// Shift: Caps Lock alone ("B" without shiftKey) keeps the plain meaning, and
+// Shift with Caps Lock on ("b" with shiftKey) is still Shift.
+const letter = (l: string, shift: boolean, caps: boolean) => key(caps !== shift ? l.toUpperCase() : l, { shift }, `Key${l.toUpperCase()}`);
+
+test("plain direct keys work in both readers, with or without Caps Lock", () => {
+  const plain: [string, string][] = [["b", "show_tabs"], ["t", "go_to_contents"], ["c", "toggle_continuous_scrolling"]];
+  for (const kind of ["pdf", "epub"] as const) {
+    for (const caps of [false, true]) {
+      for (const [l, command] of plain) {
+        expect(resolveDirectReaderKey(letter(l, false, caps), kind)).toBe(command as never);
+        expect(resolveDirectReaderKey(letter(l, true, caps), kind)).toBeNull();
+      }
+      expect(resolveDirectReaderKey(letter("h", true, caps), kind)).toBe("highlight_selection");
+      expect(resolveDirectReaderKey(letter("m", true, caps), kind)).toBe("show_bookmarks");
+      expect(resolveDirectReaderKey(letter("g", true, caps), kind)).toBe("goto_end");
+      // Plain h, m and g keep their meanings: pan, add a bookmark, the page or percent editor.
+      expect(resolveDirectReaderKey(letter("h", false, caps), kind)).toBeNull();
+      expect(resolveDirectReaderKey(letter("m", false, caps), kind)).toBeNull();
+    }
+    expect(resolveDirectReaderKey(key("]", {}, "BracketRight"), kind)).toBe("next_chapter");
+    expect(resolveDirectReaderKey(key("[", {}, "BracketLeft"), kind)).toBe("previous_chapter");
+    expect(resolveDirectReaderKey(key("b", { alt: true }, "KeyB"), kind)).toBeNull();
+    expect(resolveDirectReaderKey(key("b", { meta: true }, "KeyB"), kind)).toBeNull();
+    expect(resolveDirectReaderKey(key("b", { ctrl: true }, "KeyB"), kind)).toBeNull();
+  }
+});
+
+test("EPUB: n and Shift+N are search matches, g the percent editor, r the theme, Home and End the edges", () => {
+  for (const caps of [false, true]) {
+    expect(resolveDirectReaderKey(letter("n", false, caps), "epub")).toBe("next_item");
+    expect(resolveDirectReaderKey(letter("n", true, caps), "epub")).toBe("previous_item");
+    expect(resolveDirectReaderKey(letter("g", false, caps), "epub")).toBe("goto_percent");
+    expect(resolveDirectReaderKey(letter("r", false, caps), "epub")).toBe("toggle_recolor");
+    // o no longer opens a file in an EPUB; Ctrl+O is routed elsewhere.
+    expect(resolveDirectReaderKey(letter("o", false, caps), "epub")).toBeNull();
+  }
+  expect(resolveDirectReaderKey(key("Home", {}, "Home"), "epub")).toBe("goto_beginning");
+  expect(resolveDirectReaderKey(key("End", {}, "End"), "epub")).toBe("goto_end");
+  // PDF keeps its own n, g, r, Home and End handling in the router.
+  for (const l of ["n", "g", "r"]) expect(resolveDirectReaderKey(letter(l, false, false), "pdf")).toBeNull();
+  expect(resolveDirectReaderKey(key("Home", {}, "Home"), "pdf")).toBeNull();
+});
+
+test("EPUB text size: + and -, Ctrl+= and Ctrl+-; PDF zoom keys are left alone; Ctrl+Alt is chrome size", () => {
+  expect(resolveDirectReaderKey(key("+", { shift: true }, "Equal"), "epub")).toBe("epub_text_larger");
+  expect(resolveDirectReaderKey(key("-", {}, "Minus"), "epub")).toBe("epub_text_smaller");
+  expect(resolveDirectReaderKey(key("+", {}, "NumpadAdd"), "epub")).toBe("epub_text_larger");
+  expect(resolveDirectReaderKey(key("=", { ctrl: true }, "Equal"), "epub")).toBe("epub_text_larger");
+  expect(resolveDirectReaderKey(key("+", { ctrl: true, shift: true }, "Equal"), "epub")).toBe("epub_text_larger");
+  expect(resolveDirectReaderKey(key("-", { ctrl: true }, "Minus"), "epub")).toBe("epub_text_smaller");
+  expect(resolveDirectReaderKey(key("=", { ctrl: true, alt: true }, "Equal"), "epub")).toBeNull();
+  expect(resolveDirectReaderKey(key("-", { ctrl: true, alt: true }, "Minus"), "epub")).toBeNull();
+  for (const [k, mods, code] of [["+", { shift: true }, "Equal"], ["-", {}, "Minus"], ["=", { ctrl: true }, "Equal"], ["-", { ctrl: true }, "Minus"]] as const) {
+    expect(resolveDirectReaderKey(key(k, mods, code), "pdf")).toBeNull();
+  }
+});
+
+test("no direct key is a tab key, and no tab key is a direct key", () => {
+  for (const kind of ["pdf", "epub"] as const) {
+    for (const l of ["b", "t", "c", "h", "m", "g", "n", "r"]) {
+      for (const shift of [false, true]) expect(resolveTabKey(letter(l, shift, false))).toBeNull();
+    }
+    expect(resolveDirectReaderKey(key("t", { ctrl: true }, "KeyT"), kind)).toBeNull();
+    expect(resolveDirectReaderKey(key("1", { alt: true }, "Digit1"), kind)).toBeNull();
+  }
 });

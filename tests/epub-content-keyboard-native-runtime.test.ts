@@ -65,11 +65,13 @@ test.skipIf(!probe || probe.exitCode !== 0)("native click on EPUB text, then key
       "paged: click text, ':' opens the Index",
       "paged: click text, PageDown moves the reader",
       "paged: click text, j moves the reader",
-      "paged: click text, n changes chapter and ':' still works",
+      "paged: click text, ] and [ change chapter and ':' still works",
+      "paged: click text, n is a search-match key and does nothing without a search",
       "continuous: click text, ':' opens the Index",
       "continuous: click text, PageDown moves the reader",
       "continuous: click text, j moves the reader",
-      "continuous: click text, n changes chapter and ':' still works",
+      "continuous: click text, ] and [ change chapter and ':' still works",
+      "continuous: click text, n is a search-match key and does nothing without a search",
     ]);
     console.info("WebKit EPUB content-keyboard results:", JSON.stringify(result));
   } finally {

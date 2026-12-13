@@ -69,6 +69,8 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   // The value last loaded, never written back: opening must not save.
   const loadedPreferences = useRef<EpubPreferences>(preferences);
   const [mode, setMode] = useState<"paged" | "continuous">("paged");
+  // `r`: Original shown in place of the saved theme, for this window only (the saved theme is kept).
+  const [originalShown, setOriginalShown] = useState(false);
   const [overlay, setOverlay] = useState<ReaderOverlay>(null);
   // The palette's list: the root, or a sub-list opened from it (parents kept for Back).
   const [menu, setMenu] = useState<EpubPaletteScreen>("root");
@@ -280,10 +282,10 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     restoreHostFocus.current = true;
   };
   /** Opens the palette at its root, or a sub-list (inside the open palette, its parent is kept for Back). */
-  const openMenu = async (next: EpubPaletteScreen) => {
+  const openMenu = async (next: EpubPaletteScreen, typed = "") => {
     if (next === "root") {
       if (overlay !== "commands" && !await highlights.prepare()) return;
-      menuParents.current = []; setMenu("root"); setQuery(""); setOverlay("commands");
+      menuParents.current = []; setMenu("root"); setQuery(typed); setOverlay("commands");
       return;
     }
     setSelectedMarks(new Set());
@@ -332,7 +334,22 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       }
       case "mark_location": void bookmarkAction("add"); break;
       case "show_bookmarks": void openMenu("marks"); break;
-      case "go_to_chapter": void openMenu("contents"); break;
+      case "go_to_chapter": case "go_to_contents": void openMenu("contents"); break;
+      // An EPUB window has no tabs: the switcher says so.
+      case "show_tabs": void openMenu("root", "@"); break;
+      case "goto_percent": void openMenu("page"); break;
+      case "goto_beginning": void goToPercent(0); break;
+      case "goto_end": void goToPercent(100); break;
+      case "toggle_continuous_scrolling": setMode(current => current === "paged" ? "continuous" : "paged"); break;
+      case "toggle_recolor":
+        if (preferences.theme === "original") setPaletteHint("The saved theme is Original");
+        else setOriginalShown(current => !current);
+        break;
+      case "epub_text_larger": case "epub_text_smaller": {
+        const updated = applyEpubPreferenceCommand(preferences, { id, scope: "epub", shortcut: "" });
+        if (updated) setPreferences(updated);
+        break;
+      }
       case "history_back": moveThroughHistory("back"); break;
       case "history_forward": moveThroughHistory("forward"); break;
       case "document_appearance": void openMenu("theme"); break;
@@ -370,7 +387,8 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   if (currentToc < 0 && readingTocItem?.href) currentToc = tocItems.findIndex(item => item.href === readingTocItem.href);
   if (currentToc >= 0) tocCommands[currentToc] = { ...tocCommands[currentToc]!, current: true, state: { active: true, text: "Current section" } };
   const retained = viewRef.current ? foliatePreferenceRetention(viewRef.current) : "";
-  const applied = retained ? DEFAULT_EPUB_PREFERENCES : preferences;
+  const shownPreferences = originalShown ? { ...preferences, theme: "original" as const } : preferences;
+  const applied = retained ? DEFAULT_EPUB_PREFERENCES : shownPreferences;
   const themes = themeCommands("epub", applied.theme, preferences.theme, retained ? `Saved — ${retained.toLowerCase()} retained` : undefined);
   const preferenceChoices = epubPreferenceCommands(preferences, applied, retained);
   const root: ReaderCommand[] = EPUB_READER_COMMANDS.map(command => mode === "continuous" && (command.id === "next_page" || command.id === "previous_page")
@@ -378,9 +396,6 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     : command.id === "history_back" ? { ...command, disabled: !navigationHistory.canGoBack }
     : command.id === "history_forward" ? { ...command, disabled: !navigationHistory.canGoForward } : command);
   root.splice(2, 0, { id: "search", scope: "epub", label: "Search document", shortcut: "/ · Ctrl+F" });
-  if (matches.length) root.splice(3, 0,
-    { id: "next_item", scope: "epub", label: "Next search match", shortcut: "Enter in search" },
-    { id: "previous_item", scope: "epub", label: "Previous search match", shortcut: "Shift+Enter in search" });
   const palette = overlay === "commands" ? buildPalette() : null;
   // The Marks list, opened from the root or by `'`: it has its own keys.
   const markList = menu === "marks" || menu === "root" && parsePaletteQuery(query).kind === "marks";
@@ -411,7 +426,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     const apply = (command: ReaderCommand) => {
       highlights.invalidateInvocation();
       const theme = commandTheme(command.id);
-      if (theme) { setPreferences({ ...preferences, theme }); return; }
+      if (theme) { setOriginalShown(false); setPreferences({ ...preferences, theme }); return; }
       const updated = applyEpubPreferenceCommand(preferences, command);
       if (updated) setPreferences(updated);
     };
@@ -488,7 +503,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       return runs[entry.id];
     };
     const covered: Partial<Record<RootId, ReaderCommandId>> = {
-      open: "open_document", search: "search", contents: "go_to_chapter", marks: "show_bookmarks",
+      open: "open_document", search: "search", page: "goto_percent", contents: "go_to_chapter", tabs: "show_tabs", marks: "show_bookmarks",
       theme: "document_appearance", close_tab: "close_document", light_dark: "toggle_night_mode",
     };
     const rootEntries = paletteRoot("epub").map((entry): PaletteEntry => {
@@ -524,7 +539,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       filtered = isFiltering(parsed);
       if (parsed.kind === "contents") { entries = rankPalette(parsed.text, contentsEntries); if (!parsed.text.trim()) initialFocus = Math.max(0, currentToc); }
       else if (parsed.kind === "marks") { entries = rankPalette(parsed.text, markEntries); emptyMessage = markEntries.length ? "No match" : "No bookmarks"; }
-      else if (parsed.kind === "tabs") { entries = []; emptyMessage = "No tab list here"; }
+      else if (parsed.kind === "tabs") { entries = []; emptyMessage = "No tabs in this window"; }
       else if (parsed.kind === "number") entries = [percentEntry(parsed.value)];
       else entries = parsed.text.trim() ? rankPalette(parsed.text, [...rootEntries, ...catalogEntries]) : rootEntries;
     } else if (menu === "page") {
@@ -838,8 +853,8 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       loadedPreferences.current = preferences;
       persistSessionPreferences(sessionId, preferences);
     }
-    applyFoliatePreferences(view, preferences, mode);
-  }, [preferences, mode, book, sessionId]);
+    applyFoliatePreferences(view, originalShown ? { ...preferences, theme: "original" } : preferences, mode);
+  }, [preferences, mode, book, sessionId, originalShown]);
 
   const excerpt = matches[activeMatch]?.excerpt;
   const snippet = excerpt ? `${excerpt.pre}${excerpt.match}${excerpt.post}` : "";
@@ -883,7 +898,13 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       onRun={(_row, index) => palette.entries[index]?.run()} filtered={palette.filtered}
       ariaLabel={palette.listName} inputLabel={`Filter ${palette.listName.toLowerCase()}`} emptyMessage={palette.emptyMessage}
       feedback={bookmarkFeedback || paletteHint || undefined}
-      onListKey={(event, row) => markList && bookmarkListKey(event.nativeEvent, row?.key, bookmarkAction)}
+      onListKey={(event, row) => {
+        // g in the empty percent editor (g g) goes to the beginning.
+        if (menu === "page" && !query && event.key.toLowerCase() === "g" && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey) {
+          closeOverlay(); void goToPercent(0); return true;
+        }
+        return markList && bookmarkListKey(event.nativeEvent, row?.key, bookmarkAction);
+      }}
       keys={markList ? MARK_LIST_KEYS : undefined} />}
   </>, mounted.chrome);
 }
