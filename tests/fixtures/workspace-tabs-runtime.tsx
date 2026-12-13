@@ -294,11 +294,11 @@ async function run() {
   check(tiles.length === 5, `previews: ${tiles.length}`);
   together("C", 2);
   const box = tiles[0].getBoundingClientRect();
-  check(Math.round(box.width) === 72 && Math.round(box.height) === 100, `tile size ${box.width}×${box.height}`);
-  check(Math.round(tiles[1].getBoundingClientRect().left - box.right) === 16, "tile gap");
+  check(Math.round(box.width) === 96 && Math.round(box.height) === 132, `tile size ${box.width}×${box.height}`);
+  check(Math.round(tiles[1].getBoundingClientRect().left - box.right) === 18, "tile gap");
   // Thumbnails are drawn at twice the tile size, not scaled up.
   const thumbImage = tiles.map(tile => tile.querySelector("img")).find(Boolean);
-  await until(() => thumbImage?.complete && thumbImage.naturalWidth === 144 && thumbImage.naturalHeight === 200,
+  await until(() => thumbImage?.complete && thumbImage.naturalWidth === 192 && thumbImage.naturalHeight === 264,
     () => `thumbnail drawn at ${thumbImage?.naturalWidth}×${thumbImage?.naturalHeight}`);
   check(tiles.filter(tile => tile.querySelector("img")).length >= 3, "the previews of awake tabs have no picture");
   await holdCtrlTab([-1]);

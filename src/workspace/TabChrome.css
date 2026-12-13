@@ -106,7 +106,7 @@
 
 .tab-tiles-row {
   display: flex;
-  gap: 16px;
+  gap: 18px;
   /* Room for the selected outline (3 px out, 1 px wide). */
   padding: 4px;
   overflow: hidden;
@@ -119,8 +119,8 @@
 .tab-tile {
   flex: none;
   /* THUMB_WIDTH × THUMB_HEIGHT (tabPicture.ts), drawn at 2×. */
-  width: 72px;
-  height: 100px;
+  width: 96px;
+  height: 132px;
   outline: 1px solid transparent;
   outline-offset: 3px;
   transition: outline-color 120ms linear;
