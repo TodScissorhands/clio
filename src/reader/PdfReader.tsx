@@ -14,7 +14,7 @@ import { preparePdfDocument, pdfErrorMessage } from "../pdf/engine";
 import type { PdfDocument, PdfLoadingTask, PdfPageGeometry, PdfReaderOpenRequest } from "../pdf/engine";
 import { PdfViewerSurface } from "../pdf/PdfViewerSurface";
 import type { PdfLinkHandlers, PdfViewerHandle } from "../pdf/PdfViewerSurface";
-import { currentContentsIndex, loadPdfContents, resolvePdfDestination } from "../pdf/outline";
+import { chapterPages, currentContentsIndex, loadPdfContents, resolvePdfDestination } from "../pdf/outline";
 import type { PdfContents, PdfDestinationTarget } from "../pdf/outline";
 import { openExternalLink } from "../platform/externalLinks";
 import { useNavigationHistory } from "./navigationHistory";
@@ -1665,12 +1665,14 @@ function PdfReaderView({
   const switcherReadRef = useRef<SwitcherInput | null>(null);
   /** `]` and `[`: the next or previous top-level contents entry (a chapter), by page. */
   function moveChapter(direction: 1 | -1) {
-    if (!loadedContents) return;
-    const top = Math.min(...loadedContents.entries.map(entry => entry.depth));
-    const pages = loadedContents.targets.flatMap((target, i) => target && loadedContents.entries[i]!.depth === top ? [target.page] : []);
+    if (!document) return;
+    const pages = loadedContents ? chapterPages(loadedContents) : [];
+    // A short footer hint instead of silence: no outline, or no chapter that way.
+    if (!pages.length) { setPaletteHint("No contents"); return; }
     const current = pageNumberRef.current;
     const page = direction > 0 ? pages.filter(p => p > current).sort((a, b) => a - b)[0] : pages.filter(p => p < current).sort((a, b) => b - a)[0];
-    if (page !== undefined) goToPage(page);
+    if (page === undefined) setPaletteHint(direction > 0 ? "Last chapter" : "First chapter");
+    else goToPage(page);
   }
   const palette = overlay === "commands" ? buildPalette() : null;
   // The Marks list, opened from the root or by `'`: it has its own keys.

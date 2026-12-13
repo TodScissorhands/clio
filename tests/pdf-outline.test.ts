@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { currentContentsIndex, flattenPdfOutline, loadPdfContents, resolvePdfDestination, safeExternalUrl } from "../src/pdf/outline";
+import { chapterPages, currentContentsIndex, flattenPdfOutline, loadPdfContents, resolvePdfDestination, safeExternalUrl } from "../src/pdf/outline";
 import type { PdfDocument } from "../src/pdf/engine";
 
 test("only absolute http, https and mailto links may leave Clio", () => {
@@ -73,4 +73,13 @@ test("contents are read once per document with every entry resolved", async () =
   expect(await loadPdfContents(pdf)).toBe(contents);
   expect(reads).toBe(1);
   expect((await loadPdfContents(fakePdf(null))).entries).toEqual([]);
+});
+
+test("] and [ chapters: the top-level entries with a destination, by page; none without an outline", () => {
+  const entry = (depth: number) => ({ title: "x", depth, dest: null, url: null });
+  const at = (page: number) => ({ page, offset: 0 });
+  expect(chapterPages({ entries: [], targets: [] })).toEqual([]);
+  expect(chapterPages({ entries: [entry(0), entry(1), entry(0), entry(0), entry(1)], targets: [at(1), at(3), null, at(9), at(12)] })).toEqual([1, 9]);
+  // An outline whose shallowest level is nested still has chapters.
+  expect(chapterPages({ entries: [entry(1), entry(2), entry(1)], targets: [at(2), at(4), at(7)] })).toEqual([2, 7]);
 });

@@ -16,7 +16,7 @@ type NativeBridge = {
   __nativeClicked: () => string;
   webkit: { messageHandlers: { test: { postMessage: (value: string) => void } } };
 };
-type PublicationKey = { key: string; trusted: boolean; clicked: boolean };
+type PublicationKey = { key: string; trusted: boolean; clicked: boolean; prevented: boolean };
 const w = window as unknown as NativeBridge;
 const cases: string[] = [];
 const errors: string[] = [];
@@ -61,7 +61,8 @@ function observe(doc: Document) {
   if (observed.has(doc) || !doc.defaultView) return;
   observed.add(doc);
   doc.defaultView.addEventListener("keydown", event => {
-    publicationKeys.push({ key: event.key, trusted: event.isTrusted, clicked: doc === clickTarget });
+    // The router's capture listener runs first: a routed key is already default-prevented here.
+    publicationKeys.push({ key: event.key, trusted: event.isTrusted, clicked: doc === clickTarget, prevented: event.defaultPrevented });
   }, true);
 }
 w.__nativeClickPoint = () => {
@@ -114,7 +115,7 @@ async function assertContentFocused(label: string, key: string) {
     `${label}: native click did not focus the clicked publication Document ${JSON.stringify(clicked)}`);
   check(clicked.collapsed, `${label}: plain click unexpectedly created a selection`);
   // The router's capture listener was registered at section load, before this observer.
-  // A key whose command synchronously retires the clicked section (e.g. `n`) detaches
+  // A key whose command synchronously retires the clicked section (e.g. `]`) detaches
   // the frame mid-dispatch, so later listeners there never run. Then require that the
   // host saw no such key; the caller's outcome check proves the router handled it.
   const seenInClicked = () => publicationKeys.some(entry => entry.key === key && entry.trusted && entry.clicked);
@@ -197,17 +198,36 @@ async function modeCases(mode: "paged" | "continuous") {
     cases.push(`${mode}: click text, ${label} moves the reader`);
   }
 
-  // 4. Click text, 'n' changes chapter; ':' still works afterwards without a new click.
+  // 4. Click text, ']' changes chapter and '[' comes back; ':' still works afterwards without a new click.
   await ready();
   const section = reader().renderer.primaryIndex;
-  await native(["n"]);
-  await assertContentFocused(`${mode} n`, "n");
-  await until(() => reader().renderer.primaryIndex !== section, `${mode}: native n after a text click did not change chapter`);
+  await native(["bracketright"]);
+  await assertContentFocused(`${mode} ]`, "]");
+  await until(() => reader().renderer.primaryIndex !== section, `${mode}: native ] after a text click did not change chapter`);
   await ready();
   await native(["colon"], false);
   await until(paletteOpen, `${mode}: native ':' after a chapter change did not open the Index`);
-  await closeIndexNatively(`${mode} after n`);
-  cases.push(`${mode}: click text, n changes chapter and ':' still works`);
+  await closeIndexNatively(`${mode} after ]`);
+  await ready();
+  const later = reader().renderer.primaryIndex;
+  await native(["bracketleft"]);
+  await assertContentFocused(`${mode} [`, "[");
+  await until(() => reader().renderer.primaryIndex !== later, `${mode}: native [ after a text click did not go back a chapter`);
+  cases.push(`${mode}: click text, ] and [ change chapter and ':' still works`);
+
+  // 5. Click text, 'n' is the next search match: routed (default-prevented), and with
+  // no search active it changes nothing and throws nothing.
+  await ready();
+  const still = position(reader());
+  const errorCount = errors.length;
+  await native(["n"]);
+  await assertContentFocused(`${mode} n`, "n");
+  check(publicationKeys.some(entry => entry.key === "n" && entry.trusted && entry.clicked && entry.prevented),
+    `${mode}: native n was not routed as a reader key ${JSON.stringify(publicationKeys)}`);
+  for (let i = 0; i < 10; i++) await settle();
+  check(position(reader()) === still, `${mode}: n with no search moved the reader (${still} → ${position(reader())})`);
+  check(errors.length === errorCount, `${mode}: n with no search threw: ${errors.slice(errorCount).join("; ")}`);
+  cases.push(`${mode}: click text, n is a search-match key and does nothing without a search`);
 }
 
 async function run() {

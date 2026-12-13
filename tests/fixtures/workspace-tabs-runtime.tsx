@@ -321,10 +321,12 @@ async function run() {
   const box = tiles[0].getBoundingClientRect();
   check(Math.round(box.width) === 96 && Math.round(box.height) === 132, `tile size ${box.width}×${box.height}`);
   check(Math.round(tiles[1].getBoundingClientRect().left - box.right) === 18, "tile gap");
-  // Thumbnails are drawn at twice the tile size, not scaled up.
+  // Pictures are drawn for the preview panel's width at this density, so a tile only ever shrinks them.
   const thumbImage = tiles.map(tile => tile.querySelector("img")).find(Boolean);
-  await until(() => thumbImage?.complete && thumbImage.naturalWidth === 192 && thumbImage.naturalHeight === 264,
+  await until(() => thumbImage?.complete && thumbImage.naturalWidth >= Math.round(168 * devicePixelRatio)
+    && thumbImage.naturalWidth >= 96 * devicePixelRatio && thumbImage.naturalHeight >= 132 * devicePixelRatio,
     () => `thumbnail drawn at ${thumbImage?.naturalWidth}×${thumbImage?.naturalHeight}`);
+  check(getComputedStyle(thumbImage!).imageRendering !== "pixelated", "tile pictures are pixelated");
   check(tiles.filter(tile => tile.querySelector("img")).length >= 3, "the previews of awake tabs have no picture");
   await holdCtrlTab([-1]);
   together("b", 1);

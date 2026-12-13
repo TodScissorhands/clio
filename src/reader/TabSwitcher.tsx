@@ -15,20 +15,21 @@ import {
 import type { SwitcherEntry, SwitcherInput } from "./tabSwitcherModel";
 import { viewStart } from "./paletteModel";
 import { fullTitle } from "../workspace/tabTitles";
+import type { TabThumb } from "../workspace/tabPicture";
 
 /** The shell's tabs as a reader sees them (App.tsx; stable for the reader's life). */
 export type ShellTabs = {
   /** The tabs now, with fresh thumbnails of the live ones. */
   read: () => SwitcherInput;
-  thumb: (id: number) => string | null;
+  thumb: (id: number) => TabThumb | null;
   activate: (id: number) => void;
 };
 
 /** What a reader hands the palette to show its window's tabs. */
 export type TabSwitcherSource = {
   input: SwitcherInput;
-  /** A tab's last-seen page picture (the Ctrl+Tab thumbnail), if one was drawn. */
-  thumb: (id: number) => string | null;
+  /** A tab's last-seen page picture (shared with the Ctrl+Tab tiles), if one was drawn. */
+  thumb: (id: number) => TabThumb | null;
   /** The preview panel is on (palette.tabPreview). */
   preview: boolean;
   onPreviewChange: (on: boolean) => void;
@@ -190,7 +191,9 @@ export function useTabSwitcher(source: TabSwitcherSource | null, filter: string,
           {!entries.length && <p className="command-empty" role="status">No tab matches</p>}
         </div>
         {showPreview && <div className="switcher-preview" aria-hidden="true">
-          <div className="switcher-picture">{thumb ? <img src={thumb} alt="" draggable={false} /> : null}</div>
+          <div className="switcher-picture">{thumb ? <img src={thumb.url} alt="" draggable={false}
+            // Its natural CSS size (drawn for this panel at this density), so it is never stretched.
+            style={{ width: thumb.width / thumb.density, height: thumb.height / thumb.density }} /> : null}</div>
           {focused && <>
             <span className="switcher-preview-title">{focused.name}</span>
             <span className="switcher-preview-meta">{[String(focused.number), previewed?.page != null ? `p. ${previewed.page}` : null, previewState(focused)].filter(Boolean).join(" · ")}</span>

@@ -8,6 +8,8 @@ import { rankPalette } from "../../src/reader/paletteEntries";
 import type { PaletteEntry } from "../../src/reader/paletteEntries";
 import { applyChromeSize, currentChromeSize, currentPaletteSettings, setTabPreview, subscribeChromeSize } from "../../src/settings/globalSettings";
 import type { TabSwitcherSource } from "../../src/reader/TabSwitcher";
+import { drawTabThumb } from "../../src/workspace/tabPicture";
+import type { TabThumb } from "../../src/workspace/tabPicture";
 
 // The real palette component and keyboard router in WebKitGTK, not a DOM mock:
 // placement, size, filtering, keys, pointer, fonts, scrollbars, animation,
@@ -24,8 +26,19 @@ let updateOverlay: (overlay: ReaderOverlay) => void;
 let updateIdle: (idle: boolean) => void;
 let updateTabs: (count: number) => void;
 let updateJump: (value: string) => void;
-/** A page picture for the preview panel: 96 × 132 like the Ctrl+Tab thumbnails. */
-let thumbUrl = "";
+/**
+ * The preview's page picture, drawn by the real drawTabThumb from a 1600 px
+ * page canvas (as PDF.js renders one), once per chrome size as the shell
+ * redraws it on its next capture.
+ */
+let thumbPage: { slot: HTMLElement; viewport: HTMLElement } | null = null;
+const thumbs = new Map<number, TabThumb | null>();
+function pageThumb(): TabThumb | null {
+  if (!thumbPage) return null;
+  const size = currentChromeSize();
+  if (!thumbs.has(size)) thumbs.set(size, drawTabThumb(thumbPage.slot, thumbPage.viewport, size / 11));
+  return thumbs.get(size) ?? null;
+}
 const routed: string[] = [];
 const ran: string[] = [];
 const THEMES = ["Original", "Light", "Dark", "Sepia", "Zathura Dark", "Gruvbox Dark", "Solarized Dark", "Rose Pine Dawn"];
@@ -95,7 +108,7 @@ function TestReader() {
       activeId: 100 + Math.min(7, tabCount - 1), previousId: 100 + Math.min(6, tabCount - 2),
       recent: [100 + Math.min(6, tabCount - 2), 100 + Math.min(8, tabCount - 1), 102, 100],
     },
-    thumb: () => thumbUrl || null,
+    thumb: () => pageThumb(),
     preview,
     onPreviewChange: on => { setPreview(on); setTabPreview(on); },
     onSwitch: id => { ran.push(`tab:${id}`); closeOverlay(); },
@@ -478,12 +491,22 @@ async function run() {
 
   // The tab switcher (docs/DESIGN.md, Document tabs): `b`, the Tabs row and `:@` open it.
   {
+    // A reader slot as the shell has it: an appearance key and a rendered page canvas, out of view.
+    const slot = document.createElement("div");
+    slot.style.cssText = "position:fixed;left:-5000px;top:0;width:400px;height:560px";
+    const layout = document.createElement("section");
+    layout.className = "reader-layout"; layout.dataset.appearance = "plain";
+    const viewport = document.createElement("div");
+    viewport.style.cssText = "width:400px;height:560px;overflow:hidden";
+    const page = document.createElement("div");
+    page.className = "page";
     const canvas = document.createElement("canvas");
-    canvas.width = 192; canvas.height = 264;
+    canvas.width = 1600; canvas.height = 2200; canvas.style.cssText = "display:block;width:400px;height:550px";
     const g = canvas.getContext("2d")!;
-    g.fillStyle = "#ddd"; g.fillRect(0, 0, 192, 264); g.fillStyle = "#333";
-    for (let y = 20; y < 260; y += 14) g.fillRect(16, y, 150, 4);
-    thumbUrl = canvas.toDataURL("image/png");
+    g.fillStyle = "#fff"; g.fillRect(0, 0, 1600, 2200); g.fillStyle = "#111"; g.font = "28px serif";
+    for (let y = 120; y < 2150; y += 40) g.fillText("The quick brown fox jumps over the lazy dog, again and again and again.", 100, y);
+    page.append(canvas); viewport.append(page); layout.append(viewport); slot.append(layout); document.body.append(slot);
+    thumbPage = { slot, viewport };
   }
   const switcherSheet = () => document.querySelector<HTMLElement>(".tab-switcher");
   const tabRows = () => [...document.querySelectorAll<HTMLElement>(".switcher-row")];
@@ -571,10 +594,52 @@ async function run() {
   check(near(box(panel!).width, 180, .5), `preview panel is ${box(panel!).width} wide`);
   const picture = panel!.querySelector("img");
   check(picture && near(box(picture).width, 180 - 12, .5) && near(box(picture).left, box(panel!).left + 6, .5) && box(picture.parentElement!).bottom <= box(panel!).bottom + .5, `the picture does not fill the panel width: ${picture && JSON.stringify(box(picture))}`);
+  const sharp = async (where: string) => {
+    const image = document.querySelector<HTMLImageElement>(".switcher-picture img")!;
+    for (let attempt = 0; !image.complete || !image.naturalWidth; attempt++) { check(attempt < 120, `${where}: picture did not load`); await settle(); }
+    const css = image.getBoundingClientRect();
+    const inner = box(document.querySelector(".switcher-preview")!).width - 12 * currentChromeSize() / 11;
+    check(image.naturalWidth >= Math.floor(css.width * devicePixelRatio) && image.naturalHeight >= Math.floor(css.height * devicePixelRatio),
+      `${where}: the picture is stretched: ${image.naturalWidth}×${image.naturalHeight} shown at ${css.width}×${css.height} (density ${devicePixelRatio})`);
+    check(near(css.width, inner, 1), `${where}: the picture is ${css.width} px wide in a ${inner} px panel`);
+    check(getComputedStyle(image).imageRendering !== "pixelated", `${where}: pixelated`);
+    return { natural: [image.naturalWidth, image.naturalHeight], css: [css.width, css.height], bytes: image.src.length };
+  };
+  const sharp11 = await sharp("chrome 11");
   check(panel!.querySelector(".switcher-preview-title")?.textContent === "Gödel, Escher, Bach" && panel!.querySelector(".switcher-preview-meta")?.textContent === "7 · p. 16 · awake", `preview caption: ${panel!.textContent}`);
   await key("ArrowDown");
   check(panel!.querySelector(".switcher-preview-meta")?.textContent === "1 · p. 10 · awake", "the preview does not follow focus");
   checkNoAnimation("preview"); checkFont(); checkNoScrollbars("preview");
+  // At 14 px chrome the panel is wider; the picture is redrawn for it, still never stretched.
+  await chrome("up", 3);
+  const sharp14 = await sharp("chrome 14");
+  await chrome("reset");
+  // Picture bytes (memory only) at 1× and 2× pixel density, chrome 11, for this text-dense page.
+  const bytesAt = (density: number) => {
+    const real = Object.getOwnPropertyDescriptor(window, "devicePixelRatio");
+    Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: density });
+    try {
+      const drawn = drawTabThumb(thumbPage!.slot, thumbPage!.viewport, 1)!;
+      return { size: [drawn.width, drawn.height], bytes: Math.round((drawn.url.length - drawn.url.indexOf(",") - 1) * 3 / 4), url: drawn.url };
+    } finally {
+      if (real) Object.defineProperty(window, "devicePixelRatio", real); else delete (window as { devicePixelRatio?: number }).devicePixelRatio;
+    }
+  };
+  const measured = { x1: bytesAt(1), x2: bytesAt(2) };
+  // The same pixels as JPEG 0.92, for comparison only.
+  const encoded = async (url: string, type: string, quality?: number) => {
+    const image = new Image(); image.src = url; await image.decode();
+    const canvas = document.createElement("canvas"); canvas.width = image.naturalWidth; canvas.height = image.naturalHeight;
+    canvas.getContext("2d")!.drawImage(image, 0, 0);
+    const out = canvas.toDataURL(type, quality);
+    return Math.round((out.length - out.indexOf(",") - 1) * 3 / 4);
+  };
+  const bytes = {
+    x1: { size: measured.x1.size, kept: measured.x1.url.slice(5, 15), keptBytes: measured.x1.bytes, png: await encoded(measured.x1.url, "image/png"), jpeg92: await encoded(measured.x1.url, "image/jpeg", .92) },
+    x2: { size: measured.x2.size, kept: measured.x2.url.slice(5, 15), keptBytes: measured.x2.bytes, png: await encoded(measured.x2.url, "image/png"), jpeg92: await encoded(measured.x2.url, "image/jpeg", .92) },
+  };
+  check(bytes.x1.size[0] === 168 && bytes.x2.size[0] === 336, `picture sizes ${JSON.stringify(bytes)}`);
+  results.picture = { sharp11, sharp14, density: devicePixelRatio, bytes };
   await key("Tab", { code: "Tab" });
   check(!document.querySelector(".switcher-preview") && currentPaletteSettings().tabPreview === false, "Tab did not turn the preview off");
   await key("Escape");

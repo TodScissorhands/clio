@@ -542,11 +542,13 @@
   overflow: hidden;
 }
 
-/* Scaled to the panel's full width, cropped at the bottom. */
+/*
+ * At its natural CSS size (TabSwitcher.tsx sets it: drawn for the panel's
+ * width at this pixel density), so never stretched; cropped at the bottom.
+ */
 .switcher-picture img {
   display: block;
-  width: 100%;
-  height: auto;
+  max-width: none;
 }
 
 .switcher-preview-title,

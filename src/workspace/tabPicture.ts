@@ -144,16 +144,99 @@ export function pictureFits(picture: TabPicture, appearance: string | null): boo
   return appearance === picture.appearance && Math.abs(picture.windowWidth - window.innerWidth) <= 1 && Math.abs(picture.windowHeight - window.innerHeight) <= 1;
 }
 
-/** Switcher thumbnail size in CSS pixels (docs/DESIGN.md, Ctrl+Tab previews); drawn at twice that. */
+/** Ctrl+Tab tile size in CSS pixels at the 11 px chrome size (docs/DESIGN.md, Ctrl+Tab previews). */
 export const THUMB_WIDTH = 96, THUMB_HEIGHT = 132;
+/** The palette tab switcher's preview picture width at 11 px chrome: the 180 px panel less its 6 px padding each side. */
+export const PREVIEW_PICTURE_WIDTH = 180 - 12;
 
 /**
- * A small picture of the page most visible in `viewport` for the Ctrl+Tab
- * switcher, as a JPEG data URL (a few kilobytes), drawn from the same page
- * canvases as the wake picture, with the SVG recolor matrix baked in. The
- * page covers the thumbnail, anchored at its top. Null when nothing is drawn.
+ * A tab's page picture, shared by the Ctrl+Tab tiles and the palette's
+ * preview panel: drawn at the larger shown size (the preview's width) times
+ * the screen's pixel density, so neither ever stretches it up.
  */
-export function drawTabThumb(slot: HTMLElement, viewport: HTMLElement): string | null {
+export type TabThumb = {
+  /** A PNG data URL, or JPEG 0.92 at 2× density and above (see encodeThumb). */
+  url: string;
+  /** Size in image pixels. */
+  width: number; height: number;
+  /** devicePixelRatio when drawn: the CSS size is width / density. */
+  density: number;
+};
+
+/**
+ * The picture size in image pixels for a page of `aspect` (height / width):
+ * the preview panel's width, and at least the tile's height (so a landscape
+ * page still covers a tile), at chrome `scale` and pixel `density`.
+ */
+export function thumbSize(aspect: number, scale: number, density: number): { width: number; height: number } {
+  const safe = Number.isFinite(aspect) && aspect > 0 ? aspect : THUMB_HEIGHT / THUMB_WIDTH;
+  const css = Math.max(PREVIEW_PICTURE_WIDTH * scale, THUMB_HEIGHT * scale / safe, THUMB_WIDTH * scale);
+  const width = Math.max(1, Math.round(css * density));
+  return { width, height: Math.max(1, Math.round(width * safe)) };
+}
+
+/**
+ * The widths to draw through when shrinking `from` px to `to` px: halving,
+ * never more than 2× per step, with the step before the last at twice the
+ * target (1600 → 800 → 400 → 336 → 168). A single step when `to` is at least
+ * half of `from` (or larger).
+ */
+export function shrinkSteps(from: number, to: number): number[] {
+  const steps: number[] = [];
+  let width = from;
+  while (width > 2 * to) {
+    width = Math.max(Math.round(width / 2), 2 * to);
+    steps.push(width);
+  }
+  steps.push(to);
+  return steps;
+}
+
+/**
+ * Draws `source` into a new canvas of `width` × `height` in halving steps
+ * (each at most 2×), with high-quality smoothing on every step: a one-step
+ * shrink by 8× or more skips most source pixels and breaks text into noise,
+ * and WebKitGTK may ignore the quality flag.
+ */
+function shrinkInSteps(source: CanvasImageSource & { width: number; height: number }, width: number, height: number): HTMLCanvasElement | null {
+  let current: CanvasImageSource & { width: number; height: number } = source;
+  let scratch: HTMLCanvasElement | null = null;
+  const steps = shrinkSteps(source.width, width);
+  for (const [index, stepWidth] of steps.entries()) {
+    const last = index === steps.length - 1;
+    const canvas = document.createElement("canvas");
+    canvas.width = stepWidth;
+    canvas.height = last ? height : Math.max(1, Math.round(source.height * stepWidth / source.width));
+    const context = canvas.getContext("2d");
+    if (!context) return null;
+    context.imageSmoothingEnabled = true;
+    context.imageSmoothingQuality = "high";
+    context.drawImage(current, 0, 0, canvas.width, canvas.height);
+    if (scratch) { scratch.width = 0; scratch.height = 0; }
+    scratch = last ? null : canvas;
+    current = canvas;
+  }
+  return current as HTMLCanvasElement;
+}
+
+/**
+ * How a picture is kept: PNG (lossless letter edges) below 2× density; JPEG at
+ * 0.92 from 2× up, where PNG of a text page grows past 130 KB (measured in
+ * WebKitGTK on a dense text page: 168 × 231 at 1×, PNG 6.6 KB and JPEG 13.5 KB;
+ * 336 × 462 at 2×, PNG 134–174 KB and JPEG 62 KB), so 64 tabs stay near 4 MB.
+ */
+export function thumbEncoding(density: number): ["image/png"] | ["image/jpeg", number] {
+  return density >= 2 ? ["image/jpeg", 0.92] : ["image/png"];
+}
+
+/**
+ * The page most visible in `viewport`, drawn whole at thumbSize for the
+ * current chrome `scale` and pixel density, as a data URL (thumbEncoding), from the same
+ * page canvases as the wake picture, with the SVG recolor matrix baked in
+ * after the last shrink. The shown boxes crop it at the bottom. Null when
+ * nothing is drawn.
+ */
+export function drawTabThumb(slot: HTMLElement, viewport: HTMLElement, scale = 1): TabThumb | null {
   const appearance = readAppearance(slot);
   if (!appearance) return null;
   const bounds = viewport.getBoundingClientRect();
@@ -167,17 +250,20 @@ export function drawTabThumb(slot: HTMLElement, viewport: HTMLElement): string |
     if (area > (best?.area ?? 0)) best = { canvas, area };
   }
   if (!best) return null;
-  const work = document.createElement("canvas");
-  work.width = THUMB_WIDTH * 2; work.height = THUMB_HEIGHT * 2;
+  const density = window.devicePixelRatio || 1;
+  const source = best.canvas;
+  const size = thumbSize(source.height / source.width, scale, density);
+  let work: HTMLCanvasElement | null;
+  try {
+    work = shrinkInSteps(source, size.width, size.height);
+  } catch { return null; }
+  if (!work) return null;
   const context = work.getContext("2d");
   if (!context) return null;
-  const source = best.canvas;
-  const scale = Math.max(work.width / source.width, work.height / source.height);
-  try {
-    context.drawImage(source, (work.width - source.width * scale) / 2, 0, source.width * scale, source.height * scale);
-  } catch { return null; }
   if (appearance.filterMatrix) applyColorMatrix(context, work.width, work.height, appearance.filterMatrix);
-  const url = work.toDataURL("image/jpeg", 0.8);
+  const [type, quality] = thumbEncoding(density);
+  const url = work.toDataURL(type, quality);
+  const thumb = { url, width: work.width, height: work.height, density };
   work.width = 0; work.height = 0;
-  return url;
+  return thumb;
 }

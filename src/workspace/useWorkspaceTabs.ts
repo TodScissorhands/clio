@@ -29,6 +29,8 @@ import {
 import type { TabId, TabsState } from "./tabs";
 import { beginSwitch, markPainted, markShown } from "./switchTiming";
 import { drawTabPicture, drawTabThumb, encodeTabPicture, pictureFits, releaseTabPicture } from "./tabPicture";
+import type { TabThumb } from "./tabPicture";
+import { currentChromeSize, DEFAULT_CHROME_SIZE } from "../settings/globalSettings";
 import type { TabPicture } from "./tabPicture";
 
 type PdfSource = PdfReaderOpenRequest["source"];
@@ -139,8 +141,8 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
   const prewakeTimer = useRef<{ timeout?: number; idle?: number }>({});
   // Each tab's last view, taken when it stops being shown; memory only.
   const pictures = useRef(new Map<TabId, TabPicture>());
-  // Each tab's switcher thumbnail (a small JPEG data URL), memory only.
-  const thumbs = useRef(new Map<TabId, string>());
+  // Each tab's page picture for the Ctrl+Tab tiles and the palette preview (a PNG data URL), memory only.
+  const thumbs = useRef(new Map<TabId, TabThumb>());
   /** The previously active tab (flag "-" in the palette's tab switcher). */
   const previousId = useRef<TabId | null>(null);
   // Promotes the shown tab in the recent order (tabs.ts promoteRecent) once
@@ -207,7 +209,7 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
     const id = slot?.tabId;
     if (!slot?.committed || !slot.painted || id == null) return;
     const elements = optionsRef.current.slotElements(slot.key);
-    const thumb = elements && drawTabThumb(elements.slot, elements.viewport);
+    const thumb = elements && drawTabThumb(elements.slot, elements.viewport, currentChromeSize() / DEFAULT_CHROME_SIZE);
     if (thumb) thumbs.current.set(id, thumb);
     const picture = elements && drawTabPicture(elements.slot, elements.viewport);
     if (!picture) return;
@@ -222,7 +224,7 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
     const slot = modelRef.current.slots.find(other => other.role === "tab" && other.tabId === id);
     if (!slot?.committed || !slot.painted) return;
     const elements = optionsRef.current.slotElements(slot.key);
-    const thumb = elements && drawTabThumb(elements.slot, elements.viewport);
+    const thumb = elements && drawTabThumb(elements.slot, elements.viewport, currentChromeSize() / DEFAULT_CHROME_SIZE);
     if (thumb) thumbs.current.set(id, thumb);
   };
   /** Tab `id` was read: it moves to the front of the recent order, which may change the awake set. */
