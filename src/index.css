@@ -1,5 +1,13 @@
 :root {
-  font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  /*
+   * The chrome font (docs/DESIGN.md, Typography): every piece of app chrome
+   * (footer, palette and Index, footer inputs, banners) uses these two tokens
+   * and never declares its own font-family. Book content (PDF pages, EPUB
+   * text in its own document) is not chrome and keeps its own fonts.
+   */
+  --clio-chrome-font: ui-monospace, "DejaVu Sans Mono", "Liberation Mono", monospace;
+  --clio-chrome-size: 11px;
+  font-family: var(--clio-chrome-font);
   color-scheme: light;
   font-synthesis: none;
   text-rendering: optimizeLegibility;

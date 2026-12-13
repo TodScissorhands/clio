@@ -11,6 +11,10 @@
 - Stop every process you start; leave no Xvfb, compositor or app instance behind. Do not touch processes or displays owned by other sessions.
 - Throwaway probes and evidence go in the session scratchpad, never in the repository.
 
+## Typography
+
+- All app chrome uses the chrome font tokens `--clio-chrome-font` and `--clio-chrome-size` (`src/index.css`; [DESIGN.md](docs/DESIGN.md#typography)). Never add a new `font-family` or chrome font size. Book content (PDF pages, EPUB text) keeps its own fonts.
+
 ## Approval gates
 
 - No commit, push, pull request or merge without explicit approval in the current task. Merging is the owner's decision.
