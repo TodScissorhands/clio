@@ -29,10 +29,3 @@ export function shortTitle(name: string): string {
   short = short.replace(/[\s,;:–—-]+$/, "");
   return short || `${full.slice(0, SHORT_TITLE_LIMIT - 1)}…`;
 }
-
-/** Two initials for a tab when the Alt list runs out of room. */
-export function titleInitials(name: string): string {
-  const words = fullTitle(name).split(/[\s-]+/).filter(word => /[\p{L}\p{N}]/u.test(word));
-  const letters = words.length > 1 ? words[0][0] + words[1][0] : (words[0] ?? name).slice(0, 2);
-  return letters.toUpperCase();
-}

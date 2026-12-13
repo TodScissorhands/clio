@@ -199,7 +199,7 @@
   outline: 0;
   background: transparent;
   color: #f5f5f5;
-  font-size: 12px;
+  font-size: var(--clio-chrome-size);
 }
 
 .status-input:focus-visible {
@@ -253,7 +253,7 @@
   outline: 1px solid #48494a;
   border-radius: 8px;
   box-shadow: 0 4px 16px #0002;
-  font-size: 13px;
+  font-size: var(--clio-chrome-size);
 }
 
 .command-prompt {
@@ -268,7 +268,6 @@
 
 .command-prefix {
   color: #D8B78B;
-  font-family: monospace;
 }
 
 .command-context {
@@ -362,7 +361,6 @@
   flex: 0 1 auto;
   max-width: 48%;
   color: #b8b9ba;
-  font: 11px monospace;
   text-align: right;
   overflow-wrap: anywhere;
 }
@@ -422,7 +420,7 @@
   padding: 8px 12px;
   background: var(--danger-bg);
   color: var(--danger-text);
-  font-size: 12px;
+  font-size: var(--clio-chrome-size);
 }
 
 .error-banner > span {
@@ -455,7 +453,7 @@
   }
 }
 
-.command-selection-count { margin-inline-start: auto; font-size: 11px; color: #aaa; white-space: nowrap; }
+.command-selection-count { margin-inline-start: auto; color: #aaa; white-space: nowrap; }
 
 /* Keep the global control focus rule; Index input focus uses its prompt and caret. */
 .command-filter:focus-visible { outline: none; outline-offset: 0; caret-color: #D8B78B; }

@@ -4,10 +4,11 @@
  *
  * - TabFooter is one shell element laid over the shown reader's (empty)
  *   footer title element, so switching never remounts it: the current tab's
- *   short title at rest; every tab in tab order, numbered for Alt+1–9, while
- *   Alt is held or the pointer is on the footer; the full title for about a
- *   second after a switch made with no list showing (the whisper); and, once
- *   the switcher's previews show, the same list with the selection lit.
+ *   short title at rest; a terminal-style window list of the tabs in tab
+ *   order (tabList.ts, always one line) while Alt is held or the pointer is
+ *   on the footer; the full title for about a second after a switch made with
+ *   no list showing (the whisper); and, once the switcher's previews show,
+ *   the same list with the selection lit.
  * - TabSwitcherTiles floats the previews above the footer.
  *
  * Colours come from the active metal ramp (useMetalRamp, set on the app root).
@@ -16,16 +17,38 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { METAL_RAMPS } from "../ambient/core/themes";
 import type { MetalId } from "../ambient/core/themes";
 import { currentIdleSettings, subscribeIdleSettings } from "../settings/globalSettings";
-import { tabNumber } from "./tabs";
 import type { TabId, WorkspaceTab } from "./tabs";
 import type { TabSwitcher } from "./useWorkspaceTabs";
-import { fullTitle, shortTitle, titleInitials } from "./tabTitles";
+import { fullTitle, shortTitle } from "./tabTitles";
+import { planTabList } from "./tabList";
+import type { TabListPlan } from "./tabList";
 import "./TabChrome.css";
 
 /** How long the whisper keeps the full title after a switch before it fades back. */
 export const WHISPER_MS = 1000;
-/** Width of the fade on a clipped edge of the footer list (TabChrome.css). */
-const LIST_FADE_PX = 24;
+
+let measureContext: CanvasRenderingContext2D | null | undefined;
+let measureFont = "";
+const measureCache = new Map<string, number>();
+/**
+ * Text widths in `font`, from one shared canvas context (cached per text,
+ * cleared when the font changes); null where there is no 2D canvas.
+ */
+function textMeasure(font: string): ((text: string) => number) | null {
+  if (measureContext === undefined) measureContext = document.createElement("canvas").getContext("2d");
+  const context = measureContext;
+  if (!context) return null;
+  if (font !== measureFont) { measureFont = font; measureCache.clear(); }
+  return text => {
+    let width = measureCache.get(text);
+    if (width === undefined) {
+      context.font = font;
+      width = context.measureText(text).width;
+      measureCache.set(text, width);
+    }
+    return width;
+  };
+}
 
 /** The active metal ramp's stops (light to dark) as CSS variables; "mono" uses Graphite. */
 export function useMetalRamp(): Record<string, string> {
@@ -113,11 +136,14 @@ export function TabFooter({ target, tabs, activeId, awake, switcher }: FooterPro
   const alt = useAltHeld();
   const [hover, setHover] = useState(false);
   const [whisper, setWhisper] = useState<TabId | null>(null);
-  const [compact, setCompact] = useState(false);
-  const [edges, setEdges] = useState<"start" | "end" | "both" | undefined>(undefined);
+  // The planned list, with the tab ids it was planned for.
+  const [planned, setPlanned] = useState<{ plan: TabListPlan; ids: TabId[] } | null>(null);
   const listRef = useRef<HTMLSpanElement>(null);
-  const litRef = useRef<HTMLSpanElement>(null);
   const previous = useRef(activeId);
+  // The previously active tab (flag "-"), updated in the render that switches.
+  const [history, setHistory] = useState<{ active: TabId; previous: TabId | null }>({ active: activeId, previous: null });
+  if (history.active !== activeId) setHistory({ active: activeId, previous: history.active });
+  const previousId = history.active === activeId ? history.previous : history.active;
   const { box, hidden } = useTitleBox(target);
 
   // Hovering anywhere on the shown footer opens the tab list (this element
@@ -156,33 +182,20 @@ export function TabFooter({ target, tabs, activeId, awake, switcher }: FooterPro
     return () => window.clearTimeout(timer);
   }, [activeId]);
 
-  // A list that does not fit shows the other tabs as initials (the lit one
-  // keeps its name). Measured whether or not the list shows: it is laid out
-  // while transparent.
-  useLayoutEffect(() => { setCompact(false); }, [tabOrder, width]);
+  // The list is planned to fit the footer on one line, measured in its font,
+  // whether or not it shows (it is laid out while transparent). A switch
+  // re-plans it before the next paint, with no transition.
+  const ids = tabs.map(tab => tab.id);
   useLayoutEffect(() => {
     const list = listRef.current;
-    if (list && !compact && list.scrollWidth > list.clientWidth + 1) setCompact(true);
-  }, [compact, tabOrder, width]);
-
-  // When even the initials do not fit, the list scrolls to keep the lit name
-  // in view and fades its clipped edge or edges.
-  useLayoutEffect(() => {
-    const list = listRef.current, lit = litRef.current;
-    if (!list) return;
-    if (list.scrollWidth <= list.clientWidth + 1) { list.scrollLeft = 0; setEdges(undefined); return; }
-    if (lit) {
-      // Keep the lit name clear of the fade.
-      const margin = Math.min(LIST_FADE_PX, Math.max(0, (list.clientWidth - lit.offsetWidth) / 2));
-      const left = lit.offsetLeft; // .tab-list is positioned: offsets are within it.
-      if (left - margin < list.scrollLeft) list.scrollLeft = Math.max(0, left - margin);
-      else if (left + lit.offsetWidth + margin > list.scrollLeft + list.clientWidth) {
-        list.scrollLeft = left + lit.offsetWidth + margin - list.clientWidth;
-      }
-    }
-    const start = list.scrollLeft > 1, end = list.scrollLeft + list.clientWidth < list.scrollWidth - 1;
-    setEdges(start && end ? "both" : start ? "start" : end ? "end" : undefined);
-  }, [compact, tabOrder, selected, width]);
+    if (!list || width <= 0) return;
+    const style = getComputedStyle(list);
+    const measure = textMeasure(`${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`);
+    if (!measure) return;
+    // One pixel spare for rounding between the canvas and the laid-out text.
+    setPlanned({ ids, plan: planTabList({ names: tabs.map(tab => tab.name), lit: ids.indexOf(selected), active: ids.indexOf(activeId),
+      previous: previousId === null ? -1 : ids.indexOf(previousId) }, measure, Math.floor(width) - 1) });
+  }, [width, tabOrder, activeId, previousId, selected]);
 
   const tone = (id: TabId, lit: boolean) => lit ? "tab-name is-lit" : awake.includes(id) ? "tab-name" : "tab-name is-asleep";
   const name = (id: TabId) => tabs.find(tab => tab.id === id)?.name ?? "";
@@ -194,17 +207,19 @@ export function TabFooter({ target, tabs, activeId, awake, switcher }: FooterPro
       <span className="tab-layer tab-title-layer">
         <span className="tab-name is-lit tab-title">{title}</span>
       </span>
-      <span ref={listRef} className="tab-layer tab-list" data-edges={edges}>
-        {tabs.map(({ id }, index) => {
-          const lit = id === selected;
-          const n = tabNumber(index, tabs.length);
+      <span ref={listRef} className="tab-layer tab-list">
+        {planned?.plan.start && <span className="tab-range">{planned.plan.start.text}</span>}
+        {planned?.plan.tabs.map(tab => {
+          const id = planned.ids[tab.index];
           return (
-            <span key={id} ref={lit ? litRef : undefined} className={tone(id, lit)}>
-              {n !== null && <sup className="tab-number">{n}</sup>}
-              {compact && !lit ? titleInitials(name(id)) : shortTitle(name(id))}
+            <span key={id} className={tone(id, tab.lit)}>
+              <span className="tab-index">{tab.number}</span>
+              <span className="tab-label">{tab.name}</span>
+              {tab.flag && <span className="tab-flag">{tab.flag}</span>}
             </span>
           );
         })}
+        {planned?.plan.end && <span className="tab-range">{planned.plan.end.text}</span>}
       </span>
     </div>
   );
