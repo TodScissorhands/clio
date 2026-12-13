@@ -23,7 +23,7 @@ import { resolveTabKey } from "../reader/interactions";
 import type { PdfReaderOpenRequest } from "../pdf/engine";
 import type { ReaderSnapshot } from "../reader/snapshot";
 import {
-  activateByNumber, activateRelative, activateTab, activeTab, closeTab, createTabs, moveTab, openTab, promoteRecent, recentOrder, reopenClosedTab,
+  activateByNumber, activateRelative, activateTab, activeTab, closeTab, createTabs, moveTab, openTab, promoteRecent, reopenClosedTab,
   replaceTab, setTabBusy, storeSnapshot, tabForPath,
 } from "./tabs";
 import type { TabId, TabsState } from "./tabs";
@@ -61,13 +61,14 @@ export type SlotCallbacks = {
   firstPaint: () => void;
   /** The reader's open of its request failed (it shows the error). */
   openFailed: () => void;
-  /** The reader's footer element that holds the tab title (null while a footer input is open). */
+  /** The reader's empty footer title element, which the shell's tab footer covers (null while a footer input is open). */
   titleSlot: (element: HTMLElement | null) => void;
 };
 
 /**
- * The Ctrl+Tab switcher while Ctrl is held: every tab in recent order (the
- * active tab first), the selected place, and whether the previews show yet.
+ * The Ctrl+Tab switcher while Ctrl is held: every tab in tab order (as the
+ * footer list and Ctrl+1..9), the selected place, and whether the previews
+ * and the footer list show yet.
  */
 export type TabSwitcher = { order: readonly TabId[]; index: number; visible: boolean };
 
@@ -80,7 +81,7 @@ const SLEEP_FLUSH_LIMIT_MS = 2000;
 const PREWAKE_DELAY_MS = 300;
 /** The Ctrl+Tab previews show this long after the first press; a quicker release just flips. */
 export const SWITCHER_DELAY_MS = 150;
-/** A tab moves to the front of the recent order (switcher and awake set) after being shown this long, or on interaction. */
+/** A tab counts as read (front of the recent order, for the awake set) after being shown this long, or on interaction. */
 export const RECENT_DWELL_MS = 750;
 
 export type WorkspaceTabsOptions = {
@@ -529,8 +530,9 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
   };
   /**
    * Ctrl+Tab (+1) or Ctrl+Shift+Tab (-1). The first press opens the switcher
-   * on the next (or last) tab in recent order, with the previews after
-   * SWITCHER_DELAY_MS; further presses move the selection and show them at once.
+   * on the next (or previous) tab in tab order, wrapping, with the previews
+   * after SWITCHER_DELAY_MS; further presses move the selection one step and
+   * show them at once.
    */
   const stepSwitcher = (direction: 1 | -1) => {
     const current = switcherRef.current;
@@ -540,11 +542,13 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
       setSwitcher({ ...current, index: (current.index + direction + length) % length, visible: true });
       return;
     }
-    const order = recentOrder(modelRef.current.tabs);
+    const { tabs, activeId } = modelRef.current.tabs;
+    const order = tabs.map(tab => tab.id);
     if (order.length < 2) return;
     // Fresh thumbnails of every live tab, the shown one at its current page.
     for (const slot of modelRef.current.slots) if (slot.role === "tab" && slot.tabId !== null) captureThumb(slot.tabId);
-    setSwitcher({ order, index: direction > 0 ? 1 : order.length - 1, visible: false });
+    const active = Math.max(0, order.indexOf(activeId ?? -1));
+    setSwitcher({ order, index: (active + direction + order.length) % order.length, visible: false });
     switcherTimer.current = window.setTimeout(() => {
       const open = switcherRef.current;
       if (open && !open.visible) setSwitcher({ ...open, visible: true });
@@ -558,14 +562,8 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
     setSwitcher(null);
     const id = current.order[current.index];
     if (cancel || id === undefined || id === modelRef.current.tabs.activeId) return;
-    // Choosing a tab in the switcher is using it: it joins the recent order now,
-    // with the tab it left right behind it, so the next tap flips back.
-    const before = modelRef.current.tabs;
-    let tabs = activateTab(before, id);
-    if (before.activeId !== null) tabs = promoteRecent(tabs, before.activeId);
-    switchTo(promoteRecent(tabs, id));
-    window.clearTimeout(dwellTimer.current);
-    dwellTimer.current = undefined;
+    // Like any switch, the chosen tab counts as read after the dwell.
+    switchTo(activateTab(modelRef.current.tabs, id));
   };
   /** Scrolling, clicking or typing in the shown tab: it joins the front of the recent order now. */
   const noteInteraction = useCallback(() => {

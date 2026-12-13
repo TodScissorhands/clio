@@ -135,8 +135,9 @@ function PdfReaderView({
   /** An open of this reader's initial source failed; the reader shows the error. */
   onOpenFailed?: () => void;
   /**
-   * Receives the footer element where the shell shows the tab title (and
-   * null when it goes, while a footer input is open). The reader leaves it empty.
+   * Receives the footer element whose box the shell's tab footer covers (and
+   * null when it goes, while a footer input is open). The reader leaves it
+   * empty: it only reserves the space.
    */
   onTitleSlot?: (element: HTMLElement | null) => void;
   /**

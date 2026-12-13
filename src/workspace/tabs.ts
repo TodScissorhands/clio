@@ -6,8 +6,9 @@
  * and which to retire.
  *
  * Awake and asleep: up to `awakeLimit` tabs are awake (their reader stays
- * mounted): the first tabs of `recentOrder`, the order the Ctrl+Tab switcher
- * also uses, so going back to the last book always lands on a live reader.
+ * mounted): the active tab, its next and previous tab in tab order (where
+ * Ctrl+Tab and Ctrl+Shift+Tab go), then the most recently read others, so
+ * stepping through tabs and going back to the last book land on a live reader.
  * Every other tab sleeps: it keeps only its identity and the
  * ReaderSnapshot its reader handed over when it was retired, and wakes by
  * reopening from that snapshot. A sleeping tab without a snapshot reopens at
@@ -35,17 +36,18 @@ export type ClosedTab = { id: TabId; path: string | null; name: string; snapshot
 export type TabsState = {
   /**
    * Tab order: the order the books were opened, since a new tab always goes
-   * last. Ctrl+Tab, Ctrl+1..9 and Alt+1..9 follow it.
+   * last (moveTab changes it). Ctrl+Tab, Ctrl+1..9, Alt+1..9, the footer list
+   * and the switcher previews all follow it.
    */
   tabs: readonly WorkspaceTab[];
   activeId: TabId | null;
-  /** Awake tabs in wake order: the first `awakeLimit` of `recentOrder`, plus busy tabs. */
+  /** Awake tabs in wake order (see awakeSet), plus busy tabs past the limit. */
   awake: readonly TabId[];
   /**
-   * Read tabs, most recently read first. A tab joins the front only through
-   * `promoteRecent` (the shell calls it once a tab was shown long enough, used,
-   * or chosen in the switcher), so glancing at a tab does not reorder it.
-   * Tabs not read yet are not in it.
+   * Read tabs, most recently read first, for the awake set. A tab joins the
+   * front only through `promoteRecent` (the shell calls it once a tab was
+   * shown long enough or used), so glancing at a tab does not count. Tabs not
+   * read yet are not in it.
    */
   recent: readonly TabId[];
   /**
@@ -82,26 +84,24 @@ export const tabForPath = (state: TabsState, path: string | null): WorkspaceTab 
   path === null ? null : state.tabs.find(tab => tab.path === path) ?? null;
 
 /**
- * The one recent order, shared by the awake set and the Ctrl+Tab switcher:
- * the active tab, then read tabs, most recently read first, then tabs not read
- * yet in tab order.
- */
-export function recentOrder(state: TabsState): TabId[] {
-  const open = new Set(state.tabs.map(tab => tab.id));
-  const order: TabId[] = [];
-  const add = (id: TabId | null) => { if (id !== null && open.has(id) && !order.includes(id)) order.push(id); };
-  add(state.activeId);
-  for (const id of state.recent) add(id);
-  for (const tab of state.tabs) add(tab.id);
-  return order;
-}
-
-/**
- * The awake set: the first `awakeLimit` tabs of `recentOrder`; a busy tab
- * stays awake past it. Returns `state.awake` itself when nothing changed.
+ * The awake set: the active tab, its next and previous tab in tab order
+ * (wrapping, as Ctrl+Tab does), then read tabs, most recently read first, then
+ * unread tabs in tab order, up to `awakeLimit`; a busy tab stays awake past
+ * it. Returns `state.awake` itself when nothing changed.
  */
 function awakeSet(state: TabsState): readonly TabId[] {
-  const order = recentOrder(state);
+  const open = new Set(state.tabs.map(tab => tab.id));
+  const order: TabId[] = [];
+  const add = (id: TabId | undefined) => { if (id !== undefined && open.has(id) && !order.includes(id)) order.push(id); };
+  const index = state.tabs.findIndex(tab => tab.id === state.activeId);
+  if (index >= 0) {
+    const length = state.tabs.length;
+    add(state.tabs[index].id);
+    add(state.tabs[(index + 1) % length].id);
+    add(state.tabs[(index - 1 + length) % length].id);
+  }
+  for (const id of state.recent) add(id);
+  for (const tab of state.tabs) add(tab.id);
   const awake = order.filter((id, position) => position < state.awakeLimit || state.busy.includes(id));
   return awake.length === state.awake.length && awake.every((id, position) => id === state.awake[position]) ? state.awake : awake;
 }
@@ -119,7 +119,7 @@ function touch(state: TabsState, id: TabId): TabsState {
 
 /**
  * Puts tab `id` at the front of the recent order: it was read (shown long
- * enough or used) or chosen in the switcher. This may change the awake set.
+ * enough or used). This may change the awake set.
  */
 export function promoteRecent(state: TabsState, id: TabId): TabsState {
   if (state.recent[0] === id || !state.tabs.some(tab => tab.id === id)) return state;
@@ -203,7 +203,7 @@ export function tabNumber(index: number, count: number): number | null {
 /**
  * Ctrl+Shift+PageDown (+1) and Ctrl+Shift+PageUp (-1): moves tab `id` one
  * place later or earlier in tab order (and so in Alt+1–9), without wrapping.
- * Moving changes neither the active tab nor which tabs are awake.
+ * The active tab stays; its new neighbours join the awake set.
  */
 export function moveTab(state: TabsState, id: TabId, delta: 1 | -1): TabsState {
   const index = state.tabs.findIndex(tab => tab.id === id);
@@ -211,7 +211,7 @@ export function moveTab(state: TabsState, id: TabId, delta: 1 | -1): TabsState {
   if (index < 0 || target < 0 || target >= state.tabs.length) return state;
   const tabs = [...state.tabs];
   [tabs[index], tabs[target]] = [tabs[target], tabs[index]];
-  return { ...state, tabs };
+  return settle({ ...state, tabs });
 }
 
 /** Adds `tab` to the closed list, one entry per path; `openPath` is now open, so it leaves the list. */
@@ -234,7 +234,7 @@ export function closeTab(state: TabsState, id: TabId): TabsState {
   const busy = state.busy.filter(other => other !== id);
   const closed = rememberClosed(state.closed, state.tabs[index]);
   const next = { ...state, tabs, recent, busy, closed };
-  // Closing a background tab frees an awake place.
+  // Closing a background tab can give the active tab a new neighbour.
   if (state.activeId !== id) return settle(next);
   const neighbour = tabs[Math.min(index, tabs.length - 1)];
   return neighbour ? touch(next, neighbour.id) : { ...next, activeId: null, awake: [] };

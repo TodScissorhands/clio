@@ -27,7 +27,7 @@
   flex: 0 0 auto;
 }
 
-/* The left side the shell fills with the tab title; it pushes the page number right. */
+/* The left side, left empty: the shell's tab footer (TabChrome) lies over it. It pushes the page number right. */
 .status-title {
   display: flex;
   flex: 1 1 auto;

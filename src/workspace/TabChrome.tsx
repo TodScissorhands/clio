@@ -2,17 +2,17 @@
  * The tab interface (docs/DESIGN.md, Document tabs): no tab bar, only the
  * footer and, while Ctrl+Tab is held, a row of page previews.
  *
- * - TabFooter renders inside the shown reader's footer title element: the
- *   current tab's short title at rest; every tab, numbered for Alt+1–9, while
+ * - TabFooter is one shell element laid over the shown reader's (empty)
+ *   footer title element, so switching never remounts it: the current tab's
+ *   short title at rest; every tab in tab order, numbered for Alt+1–9, while
  *   Alt is held or the pointer is on the footer; the full title for about a
- *   second after a switch (the whisper); and, once the switcher's previews
- *   show, the same tab-order list with the switcher's selection lit.
+ *   second after a switch made with no list showing (the whisper); and, once
+ *   the switcher's previews show, the same list with the selection lit.
  * - TabSwitcherTiles floats the previews above the footer.
  *
  * Colours come from the active metal ramp (useMetalRamp, set on the app root).
  */
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
 import { METAL_RAMPS } from "../ambient/core/themes";
 import type { MetalId } from "../ambient/core/themes";
 import { currentIdleSettings, subscribeIdleSettings } from "../settings/globalSettings";
@@ -55,7 +55,10 @@ function useAltHeld(): boolean {
 }
 
 type FooterProps = {
-  /** The shown reader's footer title element; null while it has none (a waking tab). */
+  /**
+   * The shown reader's empty footer title element, whose box the tab footer
+   * covers; null while it has none (a waking tab, or a footer input is open).
+   */
   target: HTMLElement | null;
   tabs: readonly WorkspaceTab[];
   activeId: TabId;
@@ -63,7 +66,44 @@ type FooterProps = {
   switcher: TabSwitcher | null;
 };
 
-/** The footer's tab title, portalled into the shown reader's footer. */
+type Box = { left: number; top: number; width: number; height: number };
+
+/**
+ * Follows the box of the shown reader's footer title element. While there is
+ * none, it keeps the last box (a waking tab's footer comes back in the same
+ * place), unless the shown footer has an input open: then it reports hidden.
+ */
+function useTitleBox(target: HTMLElement | null): { box: Box | null; hidden: boolean } {
+  const [box, setBox] = useState<Box | null>(null);
+  const [hidden, setHidden] = useState(false);
+  useLayoutEffect(() => {
+    if (!target) {
+      const footer = document.querySelector<HTMLElement>('.workspace-slot[data-shown="true"] .status-bar');
+      setHidden(!!footer?.dataset.overlay);
+      return;
+    }
+    setHidden(false);
+    const measure = () => {
+      const rect = target.getBoundingClientRect();
+      setBox(current => current && current.left === rect.left && current.top === rect.top && current.width === rect.width && current.height === rect.height
+        ? current : { left: rect.left, top: rect.top, width: rect.width, height: rect.height });
+    };
+    measure();
+    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(measure) : null;
+    observer?.observe(target);
+    window.addEventListener("resize", measure);
+    return () => { observer?.disconnect(); window.removeEventListener("resize", measure); };
+  }, [target]);
+  return { box, hidden };
+}
+
+/**
+ * The footer's tab title: one element owned by the shell, laid over the shown
+ * reader's footer title element, so a switch never remounts it. It holds two
+ * layers that are always mounted: the title (short at rest, full during the
+ * whisper) and the tab list. Only a mode change (rest and list) crossfades
+ * them; a switch changes only text and the lit class.
+ */
 export function TabFooter({ target, tabs, activeId, awake, switcher }: FooterProps) {
   const alt = useAltHeld();
   const [hover, setHover] = useState(false);
@@ -73,8 +113,10 @@ export function TabFooter({ target, tabs, activeId, awake, switcher }: FooterPro
   const listRef = useRef<HTMLSpanElement>(null);
   const litRef = useRef<HTMLSpanElement>(null);
   const previous = useRef(activeId);
+  const { box, hidden } = useTitleBox(target);
 
-  // Hovering anywhere on the footer opens the tab list.
+  // Hovering anywhere on the shown footer opens the tab list (this element
+  // lets the pointer through to it).
   useEffect(() => {
     const footer = target?.closest(".status-bar");
     if (!footer) return;
@@ -85,48 +127,44 @@ export function TabFooter({ target, tabs, activeId, awake, switcher }: FooterPro
     return () => { footer.removeEventListener("pointerenter", enter); footer.removeEventListener("pointerleave", leave); };
   }, [target]);
 
-  // The whisper: the new tab's full title for about a second after a switch.
+  // The switcher's list shows only with its previews, so a quick tap never
+  // shows it. It is the same tab-order list as the Alt list.
+  const switching = !!switcher?.visible;
+  const listed = switching || alt || hover;
+  const mode = switching ? "switcher" : alt || hover ? "list" : whisper === activeId ? "whisper" : "rest";
+  const selected = switching ? switcher.order[switcher.index] : activeId;
+  const tabOrder = tabs.map(tab => `${tab.id}:${tab.name}`).join("|");
+  const width = box?.width ?? 0;
+
+  // Whether the list showed before this render: a switch made from the list
+  // (Alt+number, the switcher, a hovered footer) gets no whisper, since the
+  // lit name was just seen; other switches whisper the full title.
+  const listedAtCommit = useRef(false);
+  const listedBefore = listedAtCommit.current;
+  useLayoutEffect(() => { listedAtCommit.current = listed; });
   useEffect(() => {
     if (previous.current === activeId) return;
     previous.current = activeId;
+    if (listedBefore || listed) { setWhisper(null); return; }
     setWhisper(activeId);
     const timer = window.setTimeout(() => setWhisper(null), WHISPER_MS);
     return () => window.clearTimeout(timer);
   }, [activeId]);
 
-  const tone = (id: TabId, lit: boolean) => lit ? "tab-name is-lit" : awake.includes(id) ? "tab-name" : "tab-name is-asleep";
-  const name = (id: TabId) => tabs.find(tab => tab.id === id)?.name ?? "";
-
-  // The switcher's list shows only with its previews, so a quick tap never
-  // shows it. It is the same tab-order list as the Alt list and keeps one key,
-  // so it mounts once; each press only moves the lit class.
-  const switching = !!switcher?.visible;
-  const mode = switching ? "switcher" : alt || hover ? "list" : whisper === activeId ? "whisper" : "rest";
-  const listed = mode === "list" || mode === "switcher";
-  const selected = switching ? switcher.order[switcher.index] : activeId;
-  const tabOrder = tabs.map(tab => tab.id).join();
-
-  // The rest title fades in only when it replaces the list; after the whisper
-  // (which ends fully shown) it stays, so the title never dips.
-  const lastMode = useRef(mode);
-  const restFade = useRef(false);
-  if (lastMode.current !== mode) {
-    restFade.current = mode === "rest" && (lastMode.current === "list" || lastMode.current === "switcher");
-    lastMode.current = mode;
-  }
-
-  // A list that does not fit shows the other tabs as initials (the lit one keeps its name).
+  // A list that does not fit shows the other tabs as initials (the lit one
+  // keeps its name). Measured whether or not the list shows: it is laid out
+  // while transparent.
+  useLayoutEffect(() => { setCompact(false); }, [tabOrder, width]);
   useLayoutEffect(() => {
-    if (!listed) { setCompact(false); return; }
     const list = listRef.current;
     if (list && !compact && list.scrollWidth > list.clientWidth + 1) setCompact(true);
-  }, [listed, compact, tabOrder]);
+  }, [compact, tabOrder, width]);
 
   // When even the initials do not fit, the list scrolls to keep the lit name
   // in view and fades its clipped edge or edges.
   useLayoutEffect(() => {
     const list = listRef.current, lit = litRef.current;
-    if (!listed || !list) { setEdges(undefined); return; }
+    if (!list) return;
     if (list.scrollWidth <= list.clientWidth + 1) { list.scrollLeft = 0; setEdges(undefined); return; }
     if (lit) {
       // Keep the lit name clear of the fade.
@@ -139,16 +177,19 @@ export function TabFooter({ target, tabs, activeId, awake, switcher }: FooterPro
     }
     const start = list.scrollLeft > 1, end = list.scrollLeft + list.clientWidth < list.scrollWidth - 1;
     setEdges(start && end ? "both" : start ? "start" : end ? "end" : undefined);
-  }, [listed, compact, tabOrder, selected]);
+  }, [compact, tabOrder, selected, width]);
 
-  let content;
-  if (mode === "rest") {
-    content = <span className={`tab-name is-lit tab-title${restFade.current ? " tab-title-fade" : ""}`}>{shortTitle(name(activeId))}</span>;
-  } else if (mode === "whisper") {
-    content = <span className="tab-name is-lit tab-title tab-whisper" title={fullTitle(name(activeId))}>{fullTitle(name(activeId))}</span>;
-  } else {
-    content = (
-      <span ref={listRef} className="tab-list" key="list" data-edges={edges}>
+  const tone = (id: TabId, lit: boolean) => lit ? "tab-name is-lit" : awake.includes(id) ? "tab-name" : "tab-name is-asleep";
+  const name = (id: TabId) => tabs.find(tab => tab.id === id)?.name ?? "";
+  const title = mode === "whisper" ? fullTitle(name(activeId)) : shortTitle(name(activeId));
+  const style = box ? { left: box.left, top: box.top, width: box.width, height: box.height } : undefined;
+
+  return (
+    <div className="tab-footer" data-mode={mode} style={style} hidden={!box || hidden} aria-hidden="true">
+      <span className="tab-layer tab-title-layer">
+        <span className="tab-name is-lit tab-title">{title}</span>
+      </span>
+      <span ref={listRef} className="tab-layer tab-list" data-edges={edges}>
         {tabs.map(({ id }, index) => {
           const lit = id === selected;
           const n = tabNumber(index, tabs.length);
@@ -160,11 +201,8 @@ export function TabFooter({ target, tabs, activeId, awake, switcher }: FooterPro
           );
         })}
       </span>
-    );
-  }
-  // Stays mounted while the shown reader has no title element, so a switch to
-  // a waking tab still gets its whisper once the footer appears.
-  return target && createPortal(<span className="tab-footer" data-mode={mode}>{content}</span>, target);
+    </div>
+  );
 }
 
 type TilesProps = {
@@ -174,7 +212,7 @@ type TilesProps = {
 };
 
 /**
- * The Ctrl+Tab previews: one floating page per tab, in the switcher's order,
+ * The Ctrl+Tab previews: one floating page per tab, in tab order (as the footer list),
  * with no box or ground; the selected one has a thin light outline, the others
  * are a little darker (asleep ones darker still). Past the window width the
  * row scrolls to keep the selected page in view, its far end fading out.

@@ -4,13 +4,43 @@
  * --tab-s4, set on the app root.
  */
 
-.tab-footer,
-.tab-list {
+/*
+ * One shell element over the shown reader's footer title box (its left side),
+ * above every slot's status bar (2, later in the page). The pointer passes
+ * through to the footer, whose hover opens the list. It never remounts on a
+ * switch and never fades itself: only its two layers crossfade, and only when
+ * the mode changes between the title and the list.
+ */
+.tab-footer {
+  position: fixed;
+  z-index: 2;
+  overflow: hidden;
+  pointer-events: none;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.tab-footer[hidden] {
+  display: none;
+}
+
+.tab-layer {
+  position: absolute;
+  inset: 0;
   display: flex;
   align-items: center;
   gap: 14px;
   min-width: 0;
   overflow: hidden;
+  transition: opacity 150ms ease;
+}
+
+.tab-footer[data-mode="list"] .tab-title-layer,
+.tab-footer[data-mode="switcher"] .tab-title-layer,
+.tab-footer[data-mode="rest"] .tab-list,
+.tab-footer[data-mode="whisper"] .tab-list {
+  opacity: 0;
 }
 
 .tab-name {
@@ -27,15 +57,11 @@
   color: var(--tab-s1, currentColor);
 }
 
+/* The title (short at rest, full in the whisper): a switch changes only its text. */
 .tab-title {
   overflow: hidden;
   text-overflow: ellipsis;
   flex: 0 1 auto;
-}
-
-/* The rest title fades in when it replaces the list (not after the whisper). */
-.tab-footer[data-mode="rest"] .tab-title-fade {
-  animation: tab-fade-in 200ms ease;
 }
 
 .tab-number {
@@ -43,12 +69,6 @@
   color: var(--tab-s3, currentColor);
   font-size: 9px;
   vertical-align: 0;
-}
-
-/* The list (Alt held, footer hover, switcher) fades in once when it appears. */
-.tab-list {
-  position: relative;
-  animation: tab-fade-in 150ms ease;
 }
 
 /* A list wider than the footer scrolls to the lit name; clipped edges fade (24 px, LIST_FADE_PX). */
@@ -65,22 +85,6 @@
 .tab-list[data-edges="both"] {
   -webkit-mask-image: linear-gradient(90deg, transparent, #000 24px, #000 calc(100% - 24px), transparent);
   mask-image: linear-gradient(90deg, transparent, #000 24px, #000 calc(100% - 24px), transparent);
-}
-
-/* The whisper: the full title for about a second, ending fully shown so the short title takes over without a dip. */
-.tab-whisper {
-  animation: tab-whisper 1000ms ease forwards;
-}
-
-@keyframes tab-fade-in {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
-
-@keyframes tab-whisper {
-  0% { opacity: 0; }
-  15% { opacity: 1; }
-  100% { opacity: 1; }
 }
 
 /* Ctrl+Tab previews: floating pages, 12 px above the footer, from its left padding. */
@@ -149,17 +153,12 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .tab-layer,
   .tab-name,
   .tab-tiles,
   .tab-tile,
   .tab-tile img,
   .tab-tile-blank {
     transition: none;
-  }
-
-  .tab-list,
-  .tab-whisper,
-  .tab-footer[data-mode="rest"] .tab-title-fade {
-    animation: none;
   }
 }
