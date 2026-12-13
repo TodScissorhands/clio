@@ -27,6 +27,25 @@
   flex: 0 0 auto;
 }
 
+/* The left side the shell fills with the tab title; it pushes the page number right. */
+.status-title {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  min-width: 0;
+  overflow: hidden;
+}
+
+/* The commands entry is a bare ":"; the word shows on hover or until the palette was first opened. */
+.status-commands-word {
+  display: none;
+}
+
+.status-bar:hover .status-commands-word,
+.status-bar[data-commands-hint="true"] .status-commands-word {
+  display: inline;
+}
+
 .status-commands {
   flex: 0 0 auto;
   height: 24px;

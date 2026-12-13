@@ -16,7 +16,7 @@ use tauri::{AppHandle, Manager, State, WebviewWindow};
 
 const VERSION: u64 = 1;
 const FILE_NAME: &str = "settings.json";
-pub(crate) const SECTIONS: [&str; 3] = ["epub", "pdfRecolor", "idle"];
+pub(crate) const SECTIONS: [&str; 4] = ["epub", "pdfRecolor", "idle", "hints"];
 
 /// Serializes every read-modify-write of `settings.json`.
 #[derive(Clone, Default)]
@@ -43,8 +43,16 @@ fn default_idle() -> Value {
     json!({"enabled":true,"style":"contours","theme":"steel"})
 }
 
+/// One-time interface hints: the footer shows the word Commands until the palette has been opened once.
+fn default_hints() -> Value {
+    json!({"commandsSeen":false})
+}
+
 pub(crate) fn default_section(section: &str) -> Option<Value> {
-    match section { "epub" => Some(default_epub()), "pdfRecolor" => Some(default_pdf_recolor()), "idle" => Some(default_idle()), _ => None }
+    match section {
+        "epub" => Some(default_epub()), "pdfRecolor" => Some(default_pdf_recolor()), "idle" => Some(default_idle()),
+        "hints" => Some(default_hints()), _ => None,
+    }
 }
 
 fn choice(value: Option<&Value>, choices: &[&str], fallback: &Value) -> Value {
@@ -117,11 +125,19 @@ pub(crate) fn normalize_idle(input: &Value) -> Value {
     })
 }
 
+/// Mirrors `normalizeHints` in `src/settings/globalSettings.ts`.
+pub(crate) fn normalize_hints(input: &Value) -> Value {
+    let defaults = default_hints();
+    let Some(value) = input.as_object() else { return defaults };
+    json!({ "commandsSeen": boolean(value.get("commandsSeen"), &defaults["commandsSeen"]) })
+}
+
 pub(crate) fn normalize_section(section: &str, value: &Value) -> Result<Value, String> {
     match section {
         "epub" => Ok(normalize_epub(value)),
         "pdfRecolor" => Ok(normalize_pdf_recolor(value)),
         "idle" => Ok(normalize_idle(value)),
+        "hints" => Ok(normalize_hints(value)),
         _ => Err(format!("Unknown settings section: {section}")),
     }
 }
@@ -411,6 +427,7 @@ mod tests {
         assert_eq!(loaded["epub"], default_epub());
         assert_eq!(loaded["pdfRecolor"], default_pdf_recolor());
         assert_eq!(loaded["idle"], json!({"enabled":true,"style":"contours","theme":"steel"}));
+        assert_eq!(loaded["hints"], json!({"commandsSeen":false}));
         assert!(loaded.get("warning").is_none());
         assert!(!path.exists(), "loading never creates the file");
     }
@@ -591,5 +608,18 @@ mod tests {
         // A stored invalid idle section loads field by field.
         fs::write(&older, br#"{"version":1,"idle":{"enabled":false,"theme":"neon"}}"#).unwrap();
         assert_eq!(load(&older).unwrap()["idle"], json!({"enabled":false,"style":"contours","theme":"steel"}));
+    }
+
+    #[test]
+    fn hints_save_and_fall_back() {
+        assert_eq!(normalize_hints(&json!({"commandsSeen":true,"extra":1})), json!({"commandsSeen":true}));
+        for junk in [json!(null), json!(7), json!({"commandsSeen":"yes"}), json!([])] { assert_eq!(normalize_hints(&junk), default_hints()); }
+        let path = temp_store();
+        save(&path, "idle", &json!({"enabled":false})).unwrap();
+        let saved = save(&path, "hints", &json!({"commandsSeen":true})).unwrap();
+        assert_eq!(saved["value"], json!({"commandsSeen":true}));
+        let loaded = load(&path).unwrap();
+        assert_eq!(loaded["hints"], json!({"commandsSeen":true}));
+        assert_eq!(loaded["idle"]["enabled"], false);
     }
 }

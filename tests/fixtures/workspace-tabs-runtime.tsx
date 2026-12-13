@@ -40,7 +40,21 @@ async function press(init: KeyboardEventInit, release = true) {
   if (release) target.dispatchEvent(new KeyboardEvent("keyup", { bubbles: true, ...init }));
   await sleep(30);
 }
-const ctrlTab = async (shift = false) => { await press({ key: "Tab", code: "Tab", ctrlKey: true, shiftKey: shift }); };
+/** Holds Ctrl and presses Tab (1) or Shift+Tab (-1) for each step, without releasing Ctrl. */
+async function holdCtrlTab(steps: readonly (1 | -1)[]) {
+  for (const step of steps) await press({ key: "Tab", code: "Tab", ctrlKey: true, shiftKey: step < 0 }, false);
+}
+async function releaseCtrl() {
+  (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keyup", { bubbles: true, key: "Control", code: "ControlLeft" }));
+  await sleep(30);
+}
+const ctrlTab = async (...steps: (1 | -1)[]) => { await holdCtrlTab(steps); await releaseCtrl(); };
+/** Longer than RECENT_DWELL_MS: the shown tab joins the front of the recent order. */
+const dwell = () => sleep(900);
+const footer = () => shownSlot()?.querySelector<HTMLElement>(".tab-footer");
+/** The footer's tab names (without their numbers) and the lit one. */
+const footerNames = () => [...footer()?.querySelectorAll(".tab-name") ?? []].map(name => name.lastChild?.textContent ?? "");
+const litName = () => footer()?.querySelector(".tab-name.is-lit")?.lastChild?.textContent ?? "";
 const digit = (n: number, modifier: "ctrl" | "alt") => press({ key: String(n), code: `Digit${n}`, ctrlKey: modifier === "ctrl", altKey: modifier === "alt" });
 
 /** Waits until `name` is the shown, painted tab, optionally on `page`. */
@@ -98,9 +112,8 @@ async function run() {
   await until(() => status().includes("Page 3 /") && title() === "A.pdf — Clio", () => `Ctrl+PageDown did not turn the page: ${describe()}`);
   await sleep(900);
 
-  // Ctrl+T: new tabs go last. Four stay awake: the active tab, its tab-order
-  // neighbours and the most recent other. From C, A is none of these: it
-  // sleeps after saving its place.
+  // Ctrl+T: new tabs go last. Four stay awake: the active tab and the three
+  // most recently used. From C, A is the oldest: it sleeps after saving its place.
   await openTab("/t/B.pdf", "new");
   await openTab("/t/C.pdf", "new");
   await openTab("/t/D.pdf", "new");
@@ -124,7 +137,7 @@ async function run() {
   await press({ key: "Escape" });
 
   // Alt+1 wakes A at its place, showing the picture of its last view until
-  // its first page renders; D, now outside the awake set, sleeps.
+  // its first page renders; B, now the least recently used, sleeps.
   pictureSeen = false;
   await digit(1, "alt");
   await shown("A.pdf", 3);
@@ -134,7 +147,7 @@ async function run() {
   await until(() => slots().length === 4, () => `waking did not put a tab outside the awake set to sleep: ${describe()}`);
 
   // A picture taken before the document colours changed is stale: with saved
-  // colours (r) now on, D wakes without its plain picture, then they go off.
+  // colours (r) now on, B wakes without its plain picture, then they go off.
   const recolored = () => shownSlot()?.querySelector<HTMLElement>(".reader-layout")?.dataset.recolor === "true";
   // A just-woken reader may still be settling its focus: press again until it takes the key.
   const toggleColours = async (on: boolean) => {
@@ -147,21 +160,68 @@ async function run() {
   };
   await toggleColours(true);
   pictureSeen = false;
-  await digit(4, "alt");
-  await shown("D.pdf");
-  check(!pictureSeen, "D showed a picture taken before the colours changed");
+  await digit(2, "alt");
+  await shown("B.pdf");
+  check(!pictureSeen, "B showed a picture taken before the colours changed");
   await toggleColours(false);
   await digit(1, "alt");
   await shown("A.pdf", 3);
 
-  // Ctrl+Tab and Ctrl+Shift+Tab follow tab order (A B C D E) and wrap.
-  await ctrlTab(); await shown("B.pdf");
-  await ctrlTab(); await shown("C.pdf");
-  await ctrlTab(true); await shown("B.pdf");
-  await ctrlTab(true); await shown("A.pdf");
-  await ctrlTab(true); await shown("E.pdf");
-  await ctrlTab(); await shown("A.pdf");
-  evidence.tabOrder = "A→B→C, C→B→A→E (wrap), E→A (wrap)";
+  // At rest the footer shows the short title; holding Alt lists every tab,
+  // numbered, in tab order; releasing it settles back.
+  await until(() => footer()?.dataset.mode === "rest" && litName() === "A", () => `footer not at rest on A: ${footer()?.outerHTML}`);
+  await press({ key: "Alt", code: "AltLeft", altKey: true }, false);
+  await until(() => footer()?.dataset.mode === "list", () => `holding Alt did not list the tabs: ${footer()?.outerHTML}`);
+  check(footerNames().join() === "A,B,C,D,E" && litName() === "A", `Alt list: ${footerNames().join()} lit ${litName()}`);
+  check([...footer()!.querySelectorAll(".tab-number")].map(n => n.textContent).join() === "1,2,3,4,5", "Alt list numbers");
+  await press({ key: "Alt", code: "AltLeft" });
+  await until(() => footer()?.dataset.mode === "rest", () => `releasing Alt did not settle: ${footer()?.outerHTML}`);
+
+  // After a switch the full title whispers for about a second, then settles.
+  await digit(2, "alt"); await shown("B.pdf");
+  check(footer()?.dataset.mode === "whisper", `no whisper after a switch: ${footer()?.outerHTML}`);
+  await until(() => footer()?.dataset.mode === "rest", () => `the whisper did not settle: ${footer()?.outerHTML}`);
+  await dwell();
+  await digit(3, "alt"); await shown("C.pdf"); await dwell();
+  await digit(1, "alt"); await shown("A.pdf"); await dwell();
+
+  // Ctrl+Tab walks the tabs in recent order (A C B ...): a tap flips to the
+  // last book and back, and the book left behind is next in line.
+  await ctrlTab(1); await shown("C.pdf");
+  await ctrlTab(1); await shown("A.pdf");
+
+  // Held Ctrl: the previews appear, one per tab, and the footer lists every
+  // tab in recent order once; each press only moves the lit name.
+  await holdCtrlTab([1]);
+  await until(() => footer()?.dataset.mode === "switcher", () => `the switcher did not open: ${footer()?.outerHTML}`);
+  const list = footer()!.querySelector(".tab-list");
+  check(footerNames().join() === "A,C,B,D,E" || footerNames().join() === "A,C,B,E,D", `switcher order: ${footerNames().join()}`);
+  check(litName() === "C", `first press lit ${litName()}`);
+  await holdCtrlTab([1]);
+  await until(() => document.querySelector('.tab-tiles[data-visible="true"]'), () => "the previews did not show");
+  const tiles = [...document.querySelectorAll(".tab-tile")];
+  check(tiles.length === 5 && tiles[2].classList.contains("is-selected"), `previews: ${tiles.length}, selected ${tiles.findIndex(t => t.classList.contains("is-selected"))}`);
+  check(tiles.filter(tile => tile.querySelector("img")).length >= 3, "the previews of awake tabs have no picture");
+  check(footer()!.querySelector(".tab-list") === list && litName() === "B", `the footer list re-rendered or lit ${litName()}`);
+  check(title() === "A.pdf — Clio", "the switcher changed tabs before Ctrl was released");
+  await releaseCtrl(); await shown("B.pdf");
+  check(!document.querySelector(".tab-tiles"), "the previews stayed after release");
+  // Shift+Tab steps back; Escape cancels.
+  await ctrlTab(1, 1, -1); await shown("A.pdf");
+  await holdCtrlTab([1]);
+  await press({ key: "Escape", code: "Escape", ctrlKey: true });
+  await releaseCtrl(); await sleep(200);
+  check(title() === "A.pdf — Clio" && !document.querySelector(".tab-tiles"), `Escape did not cancel: ${describe()}`);
+  evidence.switcher = "tap A→C→A, held A→(C)→B, Tab Tab Shift+Tab →A, Escape stays";
+
+  // Ctrl+Shift+PageDown and PageUp move the active tab in tab order.
+  await press({ key: "PageDown", code: "PageDown", ctrlKey: true, shiftKey: true });
+  await digit(2, "ctrl"); await shown("A.pdf");
+  await digit(1, "ctrl"); await shown("B.pdf");
+  await digit(2, "ctrl"); await shown("A.pdf");
+  await press({ key: "PageUp", code: "PageUp", ctrlKey: true, shiftKey: true });
+  await digit(2, "ctrl"); await shown("B.pdf");
+  await digit(1, "ctrl"); await shown("A.pdf");
 
   // Ctrl+9 is the last tab in opening order.
   await digit(9, "ctrl");
@@ -200,16 +260,15 @@ async function run() {
   bridge({ nativeHost: true });
   await until(() => window.__snapshotDone, () => "native host window missing");
   await sleep(300);
-  await nativeKeys("alt+1"); await shown("A.pdf");
+  await nativeKeys("alt+2"); await shown("B.pdf"); await dwell();
+  await nativeKeys("alt+1"); await shown("A.pdf"); await dwell();
   await nativeKeys("ctrl+Tab"); await shown("B.pdf");
-  await nativeKeys("ctrl+shift+Tab"); await shown("A.pdf");
-  await nativeKeys("ctrl+shift+Tab"); await shown("F.pdf");
   await nativeKeys("ctrl+Tab"); await shown("A.pdf");
   // Ctrl+W goes to the tab on the right.
   await nativeKeys("ctrl+2"); await shown("B.pdf");
   await nativeKeys("ctrl+w"); await shown("C.pdf");
   await nativeKeys("ctrl+shift+t"); await shown("B.pdf");
-  evidence.nativeKeys = "alt+1, ctrl+Tab, ctrl+shift+Tab (wrap), ctrl+Tab (wrap), ctrl+2, ctrl+w (right), ctrl+shift+t";
+  evidence.nativeKeys = "alt+1, ctrl+Tab flips A↔B, ctrl+2, ctrl+w (right), ctrl+shift+t";
 
   // Closing every tab leaves the idle reader; the app stays.
   for (let left = 10; left > 0 && title() !== "Clio"; left--) {
@@ -245,13 +304,13 @@ async function run() {
   check(flips.every(flip => flip.endsWith(":focused")), `focus did not follow the shown tab: ${flips.join(" ")}`);
   evidence.nativeTapReleaseTap = flips.join(" ");
 
-  // Three tabs (X Y Z): native Ctrl+Tab wraps from last to first and on.
+  // Three tabs (X Y Z): a native tap flips to the last book and back, even
+  // straight after opening; Shift goes to the oldest.
   await openTab("/t/Z.pdf", "new");
-  await nativeKeys("ctrl+Tab"); await shown("X.pdf");
   await nativeKeys("ctrl+Tab"); await shown("Y.pdf");
   await nativeKeys("ctrl+Tab"); await shown("Z.pdf");
-  await nativeKeys("ctrl+shift+Tab"); await shown("Y.pdf");
-  evidence.nativeThreeTabs = "Z→X (wrap)→Y→Z, Z→Y backward";
+  await nativeKeys("ctrl+shift+Tab"); await shown("X.pdf");
+  evidence.nativeThreeTabs = "Z→Y→Z, Shift Z→X";
 }
 createRoot(document.getElementById("root")!).render(<StrictMode><App /></StrictMode>);
 void until(() => window.__tabsApp, () => "App not mounted").then(run)

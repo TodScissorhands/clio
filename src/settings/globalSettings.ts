@@ -33,7 +33,17 @@ export function normalizeIdleSettings(input: unknown): IdleScreenSettings {
   };
 }
 
-type Cache = { pdfRecolor: PdfRecolorSettings; idle: IdleScreenSettings };
+/** One-time interface hints (the footer's Commands word until the palette has been opened). */
+export type InterfaceHints = { commandsSeen: boolean };
+export const DEFAULT_HINTS: InterfaceHints = { commandsSeen: false };
+
+/** Mirrors `normalize_hints` in Rust. */
+export function normalizeHints(input: unknown): InterfaceHints {
+  const value = (typeof input === "object" && input !== null && !Array.isArray(input) ? input : {}) as Record<string, unknown>;
+  return { commandsSeen: typeof value.commandsSeen === "boolean" ? value.commandsSeen : DEFAULT_HINTS.commandsSeen };
+}
+
+type Cache = { pdfRecolor: PdfRecolorSettings; idle: IdleScreenSettings; hints: InterfaceHints };
 let cache: Cache | null = null;
 let initialization: Promise<void> | null = null;
 let backend: SettingsBackend | null = null;
@@ -44,6 +54,9 @@ let saving: Promise<void> | null = null;
 let sessionIdle: IdleScreenSettings = DEFAULT_IDLE_SETTINGS;
 let pendingIdle: IdleScreenSettings | null = null;
 let savingIdle: Promise<void> | null = null;
+// Hints: like the idle screen, session-only outside the app.
+let sessionHints: InterfaceHints = DEFAULT_HINTS;
+let savingHints: Promise<void> | null = null;
 const idleListeners = new Set<(settings: IdleScreenSettings) => void>();
 const recolorListeners = new Set<() => void>();
 
@@ -80,12 +93,12 @@ export function initGlobalSettings(run: SettingsBackend | null = isTauriRuntime(
       const origin = typeof location === "undefined" ? "unknown" : location.origin;
       await run("migrate_local_settings", { origin, entries: readLocal(localStorageOrUndefined()) })
         .catch((error: unknown) => console.warn("Settings import from localStorage failed; will retry next launch", error));
-      const loaded = await run("load_settings") as { pdfRecolor?: unknown; idle?: unknown; warning?: string };
+      const loaded = await run("load_settings") as { pdfRecolor?: unknown; idle?: unknown; hints?: unknown; warning?: string };
       if (loaded.warning) console.warn(loaded.warning);
-      cache = { pdfRecolor: normalizeRecolorSettings(loaded.pdfRecolor), idle: normalizeIdleSettings(loaded.idle) };
+      cache = { pdfRecolor: normalizeRecolorSettings(loaded.pdfRecolor), idle: normalizeIdleSettings(loaded.idle), hints: normalizeHints(loaded.hints) };
     } catch (error) {
       console.warn("Settings unavailable; using this window's old values for the session", error);
-      cache = { pdfRecolor: loadRecolorSettings(), idle: DEFAULT_IDLE_SETTINGS };
+      cache = { pdfRecolor: loadRecolorSettings(), idle: DEFAULT_IDLE_SETTINGS, hints: DEFAULT_HINTS };
     }
   })();
   return initialization;
@@ -105,7 +118,7 @@ export function persistRecolorSettings(settings: PdfRecolorSettings): void {
   notifyRecolor();
   if (!backend) { saveRecolorSettings(settings); return; }
   const normalized = normalizeRecolorSettings(settings);
-  cache = { ...(cache ?? { pdfRecolor: normalized, idle: DEFAULT_IDLE_SETTINGS }), pdfRecolor: normalized };
+  cache = { ...(cache ?? { pdfRecolor: normalized, idle: DEFAULT_IDLE_SETTINGS, hints: DEFAULT_HINTS }), pdfRecolor: normalized };
   pendingRecolor = normalized;
   if (saving) return;
   const run = backend;
@@ -141,7 +154,7 @@ export function subscribeIdleSettings(listener: (settings: IdleScreenSettings) =
  */
 export function persistIdleSettings(settings: unknown): void {
   const normalized = normalizeIdleSettings(settings);
-  if (backend) cache = { ...(cache ?? { pdfRecolor: DEFAULT_RECOLOR_SETTINGS, idle: normalized }), idle: normalized };
+  if (backend) cache = { ...(cache ?? { pdfRecolor: DEFAULT_RECOLOR_SETTINGS, idle: normalized, hints: DEFAULT_HINTS }), idle: normalized };
   else sessionIdle = normalized;
   for (const listener of [...idleListeners]) listener({ ...normalized });
   if (!backend) return;
@@ -160,13 +173,34 @@ export function persistIdleSettings(settings: unknown): void {
   })();
 }
 
+/** The one-time interface hints: the Rust store in the app, the session's elsewhere. */
+export function currentHints(): InterfaceHints {
+  return { ...(backend ? cache?.hints ?? DEFAULT_HINTS : sessionHints) };
+}
+
+/**
+ * Records that the command palette has been opened, so the footer stops
+ * showing the word Commands. Saved once; a failed save keeps it for the session.
+ */
+export function markCommandsSeen(): void {
+  if (currentHints().commandsSeen) return;
+  const hints: InterfaceHints = { commandsSeen: true };
+  if (!backend) { sessionHints = hints; return; }
+  cache = { ...(cache ?? { pdfRecolor: DEFAULT_RECOLOR_SETTINGS, idle: DEFAULT_IDLE_SETTINGS, hints }), hints };
+  const run = backend;
+  savingHints = run("save_settings", { section: "hints", value: hints })
+    .then(() => undefined, (error: unknown) => console.warn("The commands hint was not saved; kept for this session", error))
+    .finally(() => { savingHints = null; });
+}
+
 /** Tests only: settles once every queued save has been sent. */
 export async function settledSettingsSavesForTests(): Promise<void> {
-  while (saving || savingIdle) await (saving ?? savingIdle);
+  while (saving || savingIdle || savingHints) await (saving ?? savingIdle ?? savingHints);
 }
 
 /** Tests only: forget the initialized backend and cache. */
 export function resetGlobalSettingsForTests(): void {
   cache = null; initialization = null; backend = null; pendingRecolor = null; saving = null;
-  sessionIdle = DEFAULT_IDLE_SETTINGS; pendingIdle = null; savingIdle = null; idleListeners.clear(); recolorListeners.clear();
+  sessionIdle = DEFAULT_IDLE_SETTINGS; pendingIdle = null; savingIdle = null;
+  sessionHints = DEFAULT_HINTS; savingHints = null; idleListeners.clear(); recolorListeners.clear();
 }

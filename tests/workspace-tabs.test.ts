@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   MAX_CLOSED_TABS, MAX_TABS, activateByNumber, activateTab, activeTab, awakeChanges, closeTab, createTabs,
-  activateRelative, isAwake, openTab, reopenClosedTab, replaceTab, setTabBusy, storeSnapshot, tabForPath,
+  activateRelative, isAwake, moveTab, openTab, reopenClosedTab, replaceTab, setTabBusy, storeSnapshot, tabForPath,
 } from "../src/workspace/tabs";
 import type { TabsState } from "../src/workspace/tabs";
 import type { ReaderSnapshot } from "../src/reader/snapshot";
@@ -61,20 +61,21 @@ test("pathless documents always get their own tab", () => {
   expect(tabForPath(state, null)).toBeNull();
 });
 
-test("the active tab, its tab-order neighbours and then the most recent tabs stay awake", () => {
+test("the active tab and then the most recently used tabs stay awake", () => {
   let state = openAll(6);
-  // 6 is active; 1 is its next tab (wrapping), 5 its previous, 4 the most recent other.
-  expect(awakeNames(state)).toEqual(["6.pdf", "1.pdf", "5.pdf", "4.pdf"]);
+  // 6 is active; 5, 4 and 3 were opened most recently before it.
+  expect(awakeNames(state)).toEqual(["6.pdf", "5.pdf", "4.pdf", "3.pdf"]);
   expect(isAwake(state, state.tabs[1].id)).toBe(false);
-  const previous = state;
+  // Switching to an awake tab wakes and retires nothing.
+  let previous = state;
   state = activateByNumber(state, 3);
-  expect(awakeNames(state)).toEqual(["3.pdf", "4.pdf", "2.pdf", "6.pdf"]);
-  expect(awakeChanges(previous, state)).toEqual({ wake: [3, 2], sleep: [1, 5] });
-  // With no more tabs than the limit, switching wakes and retires nothing.
-  const four = openAll(4);
-  const switched = activateByNumber(four, 2);
-  expect(awakeChanges(four, switched)).toEqual({ wake: [], sleep: [] });
-  expect(awakeNames(switched)).toEqual(["2.pdf", "3.pdf", "1.pdf", "4.pdf"]);
+  expect(awakeNames(state)).toEqual(["3.pdf", "6.pdf", "5.pdf", "4.pdf"]);
+  expect(awakeChanges(previous, state)).toEqual({ wake: [], sleep: [] });
+  // Switching to a sleeping tab wakes it and retires the least recently used.
+  previous = state;
+  state = activateByNumber(state, 1);
+  expect(awakeNames(state)).toEqual(["1.pdf", "3.pdf", "6.pdf", "5.pdf"]);
+  expect(awakeChanges(previous, state)).toEqual({ wake: [1], sleep: [4] });
 });
 
 test("with an awake limit of 1 only the active tab is awake", () => {
@@ -85,27 +86,39 @@ test("with an awake limit of 1 only the active tab is awake", () => {
 });
 
 for (const count of [3, 5, 6, 9]) {
-  for (const direction of [1, -1] as const) {
-    test(`${count} tabs: walking ${direction > 0 ? "forward" : "backward"} ten times always reaches an awake tab`, () => {
-      let state = activateByNumber(openAll(count), 2);
-      for (let step = 0; step < 10; step++) {
-        const before = state;
-        state = activateRelative(state, direction);
-        expect(isAwake(before, state.activeId!)).toBe(true);
-        // At most one tab has to wake per step, in the background.
-        expect(awakeChanges(before, state).wake.length).toBeLessThanOrEqual(1);
-        expect(state.awake.length).toBe(Math.min(count, state.awakeLimit));
-      }
-    });
-  }
+  test(`${count} tabs: going back to the previous book always finds it awake`, () => {
+    let state = activateByNumber(openAll(count), 2);
+    for (let n = 1; n <= count; n++) {
+      const previousId = state.activeId!;
+      state = activateByNumber(state, n);
+      const back = activateTab(state, previousId);
+      expect(isAwake(state, previousId)).toBe(true);
+      expect(awakeChanges(state, back).wake).toEqual([]);
+      expect(state.awake.length).toBe(Math.min(count, state.awakeLimit));
+    }
+  });
 }
 
-test("closing a background tab gives the active tab its new neighbour", () => {
-  let state = activateByNumber(openAll(6), 3); // awake 3, 4, 2, 6
+test("closing a background tab wakes the next most recent tab", () => {
+  let state = activateByNumber(openAll(6), 3); // awake 3, 6, 5, 4
   const previous = state;
-  state = closeTab(state, state.tabs[3].id); // close 4: 5 is the next tab now
-  expect(awakeNames(state)).toEqual(["3.pdf", "5.pdf", "2.pdf", "6.pdf"]);
-  expect(awakeChanges(previous, state).wake).toEqual([5]);
+  state = closeTab(state, state.tabs[3].id); // close 4: 2 is the next most recent
+  expect(awakeNames(state)).toEqual(["3.pdf", "6.pdf", "5.pdf", "2.pdf"]);
+  expect(awakeChanges(previous, state).wake).toEqual([2]);
+});
+
+test("moving a tab swaps it with its neighbour and stops at either end", () => {
+  let state = activateByNumber(openAll(3), 2);
+  const awake = state.awake;
+  state = moveTab(state, state.activeId!, 1);
+  expect(names(state)).toEqual(["1.pdf", "3.pdf", "2.pdf"]);
+  expect(activeName(state)).toBe("2.pdf");
+  expect(state.awake).toEqual(awake);
+  expect(moveTab(state, state.activeId!, 1)).toBe(state);
+  state = moveTab(moveTab(state, state.activeId!, -1), state.activeId!, -1);
+  expect(names(state)).toEqual(["2.pdf", "1.pdf", "3.pdf"]);
+  expect(moveTab(state, state.activeId!, -1)).toBe(state);
+  expect(moveTab(state, 999, 1)).toBe(state);
 });
 
 test("activating the active tab returns the same state", () => {
@@ -263,10 +276,10 @@ test("a busy tab never goes to sleep and sleeps once released", () => {
   state = setTabBusy(state, draft, true);
   expect(setTabBusy(state, draft, true)).toBe(state);
   for (let n = 4; n <= 7; n++) state = openTab(state, doc(n));
-  expect(awakeNames(state)).toEqual(["7.pdf", "1.pdf", "6.pdf", "5.pdf", "2.pdf"]);
+  expect(awakeNames(state)).toEqual(["7.pdf", "6.pdf", "5.pdf", "4.pdf", "2.pdf"]);
   const previous = state;
   state = setTabBusy(state, draft, false);
-  expect(awakeNames(state)).toEqual(["7.pdf", "1.pdf", "6.pdf", "5.pdf"]);
+  expect(awakeNames(state)).toEqual(["7.pdf", "6.pdf", "5.pdf", "4.pdf"]);
   expect(awakeChanges(previous, state)).toEqual({ wake: [], sleep: [draft] });
 });
 

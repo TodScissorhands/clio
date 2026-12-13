@@ -19,6 +19,7 @@ import { TabPictureCover } from "./workspace/TabPictureCover";
 import { recolorAppearanceKey } from "./workspace/tabPicture";
 import type { OpenMode } from "./workspace/useWorkspaceTabs";
 import { IdleScreen } from "./workspace/IdleScreen";
+import { TabFooter, TabSwitcherTiles, useMetalRamp } from "./workspace/TabChrome";
 
 type EpubSource = Extract<ReaderFileSource, { kind: "epub" }>;
 /**
@@ -337,9 +338,11 @@ function App() {
   }, [openDocument, closeCommittedDocument]);
 
   const epubInWindow = Boolean(activeEpub?.session);
+  const metalRamp = useMetalRamp();
+  const titleSlot = workspace.shownKey === null ? undefined : workspace.titleSlots.get(workspace.shownKey);
 
   return (
-    <main ref={mainRef} className="clio-app" data-night-mode={nightMode ? "true" : "false"}>
+    <main ref={mainRef} className="clio-app" data-night-mode={nightMode ? "true" : "false"} style={metalRamp}>
       <input
         ref={fileInputRef}
         className="visually-hidden"
@@ -397,7 +400,10 @@ function App() {
         const registerPdfPositionFlush = slotCallbacks.registerFlush;
         return (
           <div key={slot.key} className="workspace-slot" data-slot-key={slot.key} data-shown={shown ? "true" : "false"}
-            data-picture={slot.picture && !slot.painted ? "true" : undefined} inert={!shown} aria-hidden={shown ? undefined : true}>
+            data-picture={slot.picture && !slot.painted ? "true" : undefined} inert={!shown} aria-hidden={shown ? undefined : true}
+            onWheelCapture={shown ? workspace.noteInteraction : undefined}
+            onPointerDownCapture={shown ? workspace.noteInteraction : undefined}
+            onKeyDownCapture={shown ? (event) => { if (!event.ctrlKey && !event.altKey && !event.metaKey) workspace.noteInteraction(); } : undefined}>
           <PdfReader
             active={shown}
             nightMode={nightMode}
@@ -412,12 +418,16 @@ function App() {
             onRegisterPositionFlush={registerPdfPositionFlush}
             onFirstPagePainted={slotCallbacks.firstPaint}
             onOpenFailed={slotCallbacks.openFailed}
+            onTitleSlot={slotCallbacks.titleSlot}
             keepDocumentCache={slot.tabId !== null && slot.tabId === recentBackground}
           />
           {slot.picture && <TabPictureCover picture={slot.picture} painted={slot.painted} />}
           </div>
         );
       })}
+      {!epubInWindow && workspace.tabs.activeId !== null && <TabFooter target={titleSlot ?? null}
+        tabs={workspace.tabs.tabs} activeId={workspace.tabs.activeId} awake={workspace.tabs.awake} switcher={workspace.switcher} />}
+      {!epubInWindow && <TabSwitcherTiles switcher={workspace.switcher} awake={workspace.tabs.awake} thumb={workspace.thumb} />}
       <IdleScreen bookOpen={epubInWindow || workspace.activeName !== null} ready={settingsReady} paintSignal={firstPaint}
         readerColor={readerColor} readerKey={`${nightMode}|${workspace.shownKey}|${activeEpub?.generation ?? ""}`} />
     </main>

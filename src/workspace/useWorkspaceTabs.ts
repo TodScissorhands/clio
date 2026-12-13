@@ -23,12 +23,12 @@ import { resolveTabKey } from "../reader/interactions";
 import type { PdfReaderOpenRequest } from "../pdf/engine";
 import type { ReaderSnapshot } from "../reader/snapshot";
 import {
-  activateByNumber, activateRelative, activateTab, activeTab, closeTab, createTabs, openTab, reopenClosedTab, replaceTab, setTabBusy,
+  activateByNumber, activateRelative, activateTab, activeTab, closeTab, createTabs, moveTab, openTab, reopenClosedTab, replaceTab, setTabBusy,
   storeSnapshot, tabForPath,
 } from "./tabs";
 import type { TabId, TabsState } from "./tabs";
 import { beginSwitch, markPainted, markShown } from "./switchTiming";
-import { drawTabPicture, encodeTabPicture, pictureFits, releaseTabPicture } from "./tabPicture";
+import { drawTabPicture, drawTabThumb, encodeTabPicture, pictureFits, releaseTabPicture } from "./tabPicture";
 import type { TabPicture } from "./tabPicture";
 
 type PdfSource = PdfReaderOpenRequest["source"];
@@ -61,7 +61,15 @@ export type SlotCallbacks = {
   firstPaint: () => void;
   /** The reader's open of its request failed (it shows the error). */
   openFailed: () => void;
+  /** The reader's footer element that holds the tab title (null while a footer input is open). */
+  titleSlot: (element: HTMLElement | null) => void;
 };
+
+/**
+ * The Ctrl+Tab switcher while Ctrl is held: every tab in recent order (the
+ * active tab first), the selected place, and whether the previews show yet.
+ */
+export type TabSwitcher = { order: readonly TabId[]; index: number; visible: boolean };
 
 type Model = { tabs: TabsState; slots: readonly ReaderSlot[]; nextKey: number };
 type Intent = { mode: OpenMode | "wake"; slotKey: number };
@@ -70,6 +78,10 @@ type Intent = { mode: OpenMode | "wake"; slotKey: number };
 const SLEEP_FLUSH_LIMIT_MS = 2000;
 /** Quiet time after a switch, open or commit before a background tab wakes. */
 const PREWAKE_DELAY_MS = 300;
+/** The Ctrl+Tab previews show this long after the first press; a quicker release just flips. */
+export const SWITCHER_DELAY_MS = 150;
+/** A tab moves to the front of the switcher's recent order after being shown this long, or on interaction. */
+export const RECENT_DWELL_MS = 750;
 
 export type WorkspaceTabsOptions = {
   /** Starts a new acquisition (App's beginOpenRequest) and returns its generation. */
@@ -126,6 +138,16 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
   const prewakeTimer = useRef<{ timeout?: number; idle?: number }>({});
   // Each tab's last view, taken when it stops being shown; memory only.
   const pictures = useRef(new Map<TabId, TabPicture>());
+  // Each tab's switcher thumbnail (a small JPEG data URL), memory only.
+  const thumbs = useRef(new Map<TabId, string>());
+  // The switcher's recent order: a tab joins the front only after it was
+  // shown for RECENT_DWELL_MS or used, so glancing at a tab does not reorder it.
+  const recentRef = useRef<TabId[]>([]);
+  const dwellTimer = useRef<number | undefined>(undefined);
+  const [switcher, setSwitcherState] = useState<TabSwitcher | null>(null);
+  const switcherRef = useRef<TabSwitcher | null>(null);
+  const switcherTimer = useRef<number | undefined>(undefined);
+  const [titleSlots, setTitleSlots] = useState<ReadonlyMap<number, HTMLElement>>(new Map());
 
   const commit = (next: Model) => {
     modelRef.current = next;
@@ -164,6 +186,10 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
     }
     for (const id of prewakeFailed.current) if (!open.has(id)) prewakeFailed.current.delete(id);
     dropPictures(tabs);
+    const leaving = base.tabs.activeId;
+    if (leaving !== null && leaving !== tabs.activeId) captureThumb(leaving);
+    recentRef.current = recentRef.current.filter(id => open.has(id));
+    if (tabs.activeId !== base.tabs.activeId) scheduleDwell(tabs.activeId);
     commit({ tabs, slots, nextKey });
     for (const key of startSleeping) void sleep(key);
     ensureActiveReader();
@@ -180,6 +206,8 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
     const id = slot?.tabId;
     if (!slot?.committed || !slot.painted || id == null) return;
     const elements = optionsRef.current.slotElements(slot.key);
+    const thumb = elements && drawTabThumb(elements.slot, elements.viewport);
+    if (thumb) thumbs.current.set(id, thumb);
     const picture = elements && drawTabPicture(elements.slot, elements.viewport);
     if (!picture) return;
     const previous = pictures.current.get(id);
@@ -188,8 +216,28 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
     if (previous) releaseTabPicture(previous);
     schedulePrewake();
   };
+  /** Draws tab `id`'s switcher thumbnail from its mounted reader, if it has painted pages. */
+  const captureThumb = (id: TabId) => {
+    const slot = modelRef.current.slots.find(other => other.role === "tab" && other.tabId === id);
+    if (!slot?.committed || !slot.painted) return;
+    const elements = optionsRef.current.slotElements(slot.key);
+    const thumb = elements && drawTabThumb(elements.slot, elements.viewport);
+    if (thumb) thumbs.current.set(id, thumb);
+  };
+  /** Moves `id` to the front of the switcher's recent order. */
+  const promoteRecent = (id: TabId | null) => {
+    window.clearTimeout(dwellTimer.current);
+    dwellTimer.current = undefined;
+    if (id === null || recentRef.current[0] === id) return;
+    recentRef.current = [id, ...recentRef.current.filter(other => other !== id)];
+  };
+  const scheduleDwell = (id: TabId | null) => {
+    window.clearTimeout(dwellTimer.current);
+    dwellTimer.current = id === null ? undefined : window.setTimeout(() => promoteRecent(id), RECENT_DWELL_MS);
+  };
   /** Drops the pictures of closed tabs. */
   const dropPictures = (tabs: TabsState) => {
+    for (const id of thumbs.current.keys()) if (!tabs.tabs.some(tab => tab.id === id)) thumbs.current.delete(id);
     for (const [id, picture] of pictures.current) {
       if (tabs.tabs.some(tab => tab.id === id)) continue;
       pictures.current.delete(id);
@@ -450,6 +498,12 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
         // would look like a frozen page) and no longer counts as opening.
         commit({ ...current, slots: withSlot(current.slots, key, { picture: null, request: null, wakeGeneration: null }) });
       },
+      titleSlot: element => setTitleSlots(current => {
+        if ((current.get(key) ?? null) === element) return current;
+        const next = new Map(current);
+        if (element) next.set(key, element); else next.delete(key);
+        return next;
+      }),
       busyChange: busy => {
         const slot = modelRef.current.slots.find(other => other.key === key);
         if (slot?.tabId != null) apply(setTabBusy(modelRef.current.tabs, slot.tabId, busy));
@@ -471,6 +525,69 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
   };
   const activateNumber = useCallback((digit: number) => switchTo(activateByNumber(modelRef.current.tabs, digit)), []);
   const activateNext = useCallback((direction: 1 | -1) => switchTo(activateRelative(modelRef.current.tabs, direction)), []);
+
+  const setSwitcher = (next: TabSwitcher | null) => {
+    switcherRef.current = next;
+    setSwitcherState(next);
+  };
+  /** The switcher's order: the active tab, then recently used tabs, then the rest in tab order. */
+  const switcherOrder = (): TabId[] => {
+    const { tabs, activeId } = modelRef.current.tabs;
+    const open = tabs.map(tab => tab.id);
+    const order: TabId[] = activeId === null ? [] : [activeId];
+    for (const id of [...recentRef.current, ...open]) if (open.includes(id) && !order.includes(id)) order.push(id);
+    return order;
+  };
+  /**
+   * Ctrl+Tab (+1) or Ctrl+Shift+Tab (-1). The first press opens the switcher
+   * on the next (or last) tab in recent order, with the previews after
+   * SWITCHER_DELAY_MS; further presses move the selection and show them at once.
+   */
+  const stepSwitcher = (direction: 1 | -1) => {
+    const current = switcherRef.current;
+    window.clearTimeout(switcherTimer.current);
+    if (current) {
+      const length = current.order.length;
+      setSwitcher({ ...current, index: (current.index + direction + length) % length, visible: true });
+      return;
+    }
+    const order = switcherOrder();
+    if (order.length < 2) return;
+    // Fresh thumbnails of every live tab, the shown one at its current page.
+    for (const slot of modelRef.current.slots) if (slot.role === "tab" && slot.tabId !== null) captureThumb(slot.tabId);
+    setSwitcher({ order, index: direction > 0 ? 1 : order.length - 1, visible: false });
+    switcherTimer.current = window.setTimeout(() => {
+      const open = switcherRef.current;
+      if (open && !open.visible) setSwitcher({ ...open, visible: true });
+    }, SWITCHER_DELAY_MS);
+  };
+  /** Releasing Ctrl opens the selected tab; `cancel` (Escape, focus loss) keeps the current one. */
+  const closeSwitcher = (cancel: boolean) => {
+    const current = switcherRef.current;
+    if (!current) return;
+    window.clearTimeout(switcherTimer.current);
+    setSwitcher(null);
+    const id = current.order[current.index];
+    if (cancel || id === undefined || id === modelRef.current.tabs.activeId) return;
+    // Choosing a tab in the switcher is using it: it joins the recent order now,
+    // with the tab it left right behind it, so the next tap flips back.
+    const leaving = modelRef.current.tabs.activeId;
+    switchTo(activateTab(modelRef.current.tabs, id));
+    promoteRecent(leaving);
+    promoteRecent(id);
+  };
+  /** Scrolling, clicking or typing in the shown tab: it joins the front of the recent order now. */
+  const noteInteraction = useCallback(() => {
+    if (dwellTimer.current !== undefined) promoteRecent(modelRef.current.tabs.activeId);
+  }, []);
+  const moveActive = (direction: 1 | -1) => {
+    const tabs = modelRef.current.tabs;
+    if (tabs.activeId !== null) apply(moveTab(tabs, tabs.activeId, direction));
+  };
+  useEffect(() => () => {
+    window.clearTimeout(dwellTimer.current);
+    window.clearTimeout(switcherTimer.current);
+  }, []);
   const reopenClosed = useCallback(() => {
     const before = modelRef.current.tabs;
     const entry = before.closed[0];
@@ -491,21 +608,42 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.isComposing || event.keyCode === 229) return;
+      if (switcherRef.current) {
+        if (event.key === "Escape") {
+          event.preventDefault(); event.stopImmediatePropagation();
+          closeSwitcher(true);
+          return;
+        }
+        // Ctrl was released without a keyup reaching us.
+        if (!event.ctrlKey && event.key !== "Control") closeSwitcher(false);
+      }
       if (!optionsRef.current.tabKeysEnabled()) return;
       const command = resolveTabKey(event);
       if (!command) return;
       event.preventDefault();
-      if (event.repeat) return;
+      // Held Tab keeps stepping the switcher; other tab keys act once per press.
+      if (event.repeat && command.kind !== "relative") return;
       switch (command.kind) {
         case "new_tab": optionsRef.current.onNewTab(); return;
         case "reopen_closed_tab": reopenClosed(); return;
-        case "relative": activateNext(command.direction); return;
+        case "relative": stepSwitcher(command.direction); return;
         case "number": activateNumber(command.digit); return;
+        case "move": moveActive(command.direction); return;
       }
     };
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (switcherRef.current && (event.key === "Control" || !event.ctrlKey)) closeSwitcher(false);
+    };
+    const onBlur = () => closeSwitcher(true);
     window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [reopenClosed, activateNext, activateNumber]);
+    window.addEventListener("keyup", onKeyUp, true);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("keyup", onKeyUp, true);
+      window.removeEventListener("blur", onBlur);
+    };
+  }, [reopenClosed, activateNumber]);
 
   /** Saves every reader's position now (another document is about to take the window). */
   const flushAll = useCallback(async () => {
@@ -545,5 +683,12 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
     open, keepPathless, showPath, hasTabs, discardCandidates, callbacks,
     /** Retries the active tab's wake if a newer acquisition superseded it and opened nothing. */
     retryActive, flushAll, closeAll, activateNumber, activateNext, reopenClosed,
+    /** The Ctrl+Tab switcher while it is open. */
+    switcher,
+    /** Tab `id`'s switcher thumbnail, if one was drawn. */
+    thumb: (id: TabId) => thumbs.current.get(id) ?? null,
+    /** The footer title element of each slot, by slot key. */
+    titleSlots,
+    noteInteraction,
   };
 }
