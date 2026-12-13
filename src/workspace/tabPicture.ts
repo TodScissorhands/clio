@@ -145,7 +145,7 @@ export function pictureFits(picture: TabPicture, appearance: string | null): boo
 }
 
 /** Switcher thumbnail size in CSS pixels (docs/DESIGN.md, Ctrl+Tab previews); drawn at twice that. */
-export const THUMB_WIDTH = 44, THUMB_HEIGHT = 60;
+export const THUMB_WIDTH = 72, THUMB_HEIGHT = 100;
 
 /**
  * A small picture of the page most visible in `viewport` for the Ctrl+Tab

@@ -63,10 +63,10 @@ PDFs open as tabs in the main window; there is no tab bar ([design](DESIGN.md#do
 | Ctrl+W | Close the tab and go to the tab on its right (on its left if it was last); the last tab leaves the empty reader |
 | Ctrl+1–8 / Alt+1–8 | Go to that tab, in the order the books were opened |
 | Ctrl+9 / Alt+9 | Go to the last tab |
-| Ctrl+Tab | Tap: back to the last book you read. Hold Ctrl and press Tab again to step through the books in recent order with page previews; release Ctrl to open the selected one, Escape to stay |
+| Ctrl+Tab | Tap: back to the last book you read. Hold Ctrl and press Tab again to step through the books in recent order with page previews (the footer lists the tabs in tab order, the selected one lit); release Ctrl to open the selected one, Escape to stay |
 | Ctrl+Shift+Tab | The same switcher, stepping backward |
 | Ctrl+Shift+PageDown / PageUp | Move the active tab one place right / left |
-| Alt (held) | Show every tab, numbered, in the footer (hovering the footer does the same) |
+| Alt (held) | Show every tab in the footer, numbered 1–8 and 9 on the last tab (hovering the footer does the same) |
 | Ctrl+Shift+T | Reopen the last closed tab at its place (up to 10, until the app quits) |
 
 Ctrl+PageUp/PageDown stay page turns. Tab titles come from the file names. Tabs are not restored after a restart.

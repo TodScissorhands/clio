@@ -113,13 +113,14 @@ async function run() {
   await sleep(900);
 
   // Ctrl+T: new tabs go last. Four stay awake: the active tab and the three
-  // most recently used. From C, A is the oldest: it sleeps after saving its place.
-  await openTab("/t/B.pdf", "new");
-  await openTab("/t/C.pdf", "new");
-  await openTab("/t/D.pdf", "new");
-  await openTab("/t/E.pdf", "new");
+  // most recently read. Each is read (shown past the dwell); from C, A is the
+  // oldest: it sleeps after saving its place.
+  await openTab("/t/B.pdf", "new"); await dwell();
+  await openTab("/t/C.pdf", "new"); await dwell();
+  await openTab("/t/D.pdf", "new"); await dwell();
+  await openTab("/t/E.pdf", "new"); await dwell();
   await digit(3, "alt");
-  await shown("C.pdf");
+  await shown("C.pdf"); await dwell();
   await until(() => slots().length === 4, () => `the tab outside the awake set did not sleep: ${describe()}`);
   check(records.get("/t/A.pdf")?.page === 3, `sleeping tab lost its saved page: ${JSON.stringify(records.get("/t/A.pdf"))}`);
   check(slots().filter(slot => slot.dataset.shown === "false").every(slot => slot.inert && slot.getAttribute("aria-hidden") === "true"),
@@ -186,23 +187,44 @@ async function run() {
   await digit(1, "alt"); await shown("A.pdf"); await dwell();
 
   // Ctrl+Tab walks the tabs in recent order (A C B ...): a tap flips to the
-  // last book and back, and the book left behind is next in line.
+  // last book and back, and the book left behind is next in line. A tap
+  // shorter than the preview delay never shows the footer list.
+  let tapList = false;
+  const tapWatch = new MutationObserver(records => {
+    if (records.some(record => [...record.addedNodes].some(node => node instanceof Element && (node.matches(".tab-list") || node.querySelector(".tab-list"))))) tapList = true;
+  });
+  check(!document.querySelector(".tab-list"), "a tab list showed before the tap");
+  tapWatch.observe(document.body, { childList: true, subtree: true });
   await ctrlTab(1); await shown("C.pdf");
   await ctrlTab(1); await shown("A.pdf");
+  tapWatch.disconnect();
+  check(!tapList, "a quick Ctrl+Tab tap showed the footer list");
 
-  // Held Ctrl: the previews appear, one per tab, and the footer lists every
-  // tab in recent order once; each press only moves the lit name.
+  // Held Ctrl: the previews appear in recent order, one per tab, and the
+  // footer lists every tab in tab order once (as the Alt list); each press
+  // only moves the lit name.
   await holdCtrlTab([1]);
   await until(() => footer()?.dataset.mode === "switcher", () => `the switcher did not open: ${footer()?.outerHTML}`);
   const list = footer()!.querySelector(".tab-list");
-  check(footerNames().join() === "A,C,B,D,E" || footerNames().join() === "A,C,B,E,D", `switcher order: ${footerNames().join()}`);
+  check(footerNames().join() === "A,B,C,D,E", `switcher footer order: ${footerNames().join()}`);
+  check([...footer()!.querySelectorAll(".tab-number")].map(n => n.textContent).join() === "1,2,3,4,5", "switcher footer numbers");
   check(litName() === "C", `first press lit ${litName()}`);
+  const tileOrder = () => [...document.querySelectorAll<HTMLElement>(".tab-tile")].findIndex(tile => tile.classList.contains("is-selected"));
+  check(tileOrder() === 1, `first press selected tile ${tileOrder()}`);
   await holdCtrlTab([1]);
   await until(() => document.querySelector('.tab-tiles[data-visible="true"]'), () => "the previews did not show");
-  const tiles = [...document.querySelectorAll(".tab-tile")];
-  check(tiles.length === 5 && tiles[2].classList.contains("is-selected"), `previews: ${tiles.length}, selected ${tiles.findIndex(t => t.classList.contains("is-selected"))}`);
+  const tiles = [...document.querySelectorAll<HTMLElement>(".tab-tile")];
+  check(tiles.length === 5 && tiles[2].classList.contains("is-selected"), `previews: ${tiles.length}, selected ${tileOrder()}`);
+  const box = tiles[0].getBoundingClientRect();
+  check(Math.round(box.width) === 72 && Math.round(box.height) === 100, `tile size ${box.width}×${box.height}`);
+  check(Math.round(tiles[1].getBoundingClientRect().left - box.right) === 16, "tile gap");
+  // Thumbnails are drawn at twice the tile size, not scaled up.
+  const thumbImage = tiles.map(tile => tile.querySelector("img")).find(Boolean);
+  await until(() => thumbImage?.complete && thumbImage.naturalWidth === 144 && thumbImage.naturalHeight === 200,
+    () => `thumbnail drawn at ${thumbImage?.naturalWidth}×${thumbImage?.naturalHeight}`);
   check(tiles.filter(tile => tile.querySelector("img")).length >= 3, "the previews of awake tabs have no picture");
   check(footer()!.querySelector(".tab-list") === list && litName() === "B", `the footer list re-rendered or lit ${litName()}`);
+  check(footerNames().join() === "A,B,C,D,E", `the footer list reordered: ${footerNames().join()}`);
   check(title() === "A.pdf — Clio", "the switcher changed tabs before Ctrl was released");
   await releaseCtrl(); await shown("B.pdf");
   check(!document.querySelector(".tab-tiles"), "the previews stayed after release");
@@ -212,6 +234,12 @@ async function run() {
   await press({ key: "Escape", code: "Escape", ctrlKey: true });
   await releaseCtrl(); await sleep(200);
   check(title() === "A.pdf — Clio" && !document.querySelector(".tab-tiles"), `Escape did not cancel: ${describe()}`);
+  // Another tab key while Ctrl+Tab is held closes the switcher first.
+  await holdCtrlTab([1]);
+  await digit(1, "ctrl");
+  check(!document.querySelector(".tab-tiles"), "Ctrl+1 left the switcher open");
+  await releaseCtrl(); await sleep(200);
+  check(title() === "A.pdf — Clio", `Ctrl+1 during the switcher: ${describe()}`);
   evidence.switcher = "tap A→C→A, held A→(C)→B, Tab Tab Shift+Tab →A, Escape stays";
 
   // Ctrl+Shift+PageDown and PageUp move the active tab in tab order.

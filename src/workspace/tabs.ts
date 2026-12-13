@@ -6,9 +6,9 @@
  * and which to retire.
  *
  * Awake and asleep: up to `awakeLimit` tabs are awake (their reader stays
- * mounted): the active tab, then the most recently used others, which are
- * where the Ctrl+Tab switcher (most recently read order) goes first. Every
- * other tab sleeps: it keeps only its identity and the
+ * mounted): the first tabs of `recentOrder`, the order the Ctrl+Tab switcher
+ * also uses, so going back to the last book always lands on a live reader.
+ * Every other tab sleeps: it keeps only its identity and the
  * ReaderSnapshot its reader handed over when it was retired, and wakes by
  * reopening from that snapshot. A sleeping tab without a snapshot reopens at
  * its durable saved position.
@@ -39,9 +39,14 @@ export type TabsState = {
    */
   tabs: readonly WorkspaceTab[];
   activeId: TabId | null;
-  /** Awake tabs in wake order: the active tab, then the most recently used others. */
+  /** Awake tabs in wake order: the first `awakeLimit` of `recentOrder`, plus busy tabs. */
   awake: readonly TabId[];
-  /** Every open tab, most recently used first. */
+  /**
+   * Read tabs, most recently read first. A tab joins the front only through
+   * `promoteRecent` (the shell calls it once a tab was shown long enough, used,
+   * or chosen in the switcher), so glancing at a tab does not reorder it.
+   * Tabs not read yet are not in it.
+   */
   recent: readonly TabId[];
   /**
    * Tabs that must not be put to sleep (an unfinished highlight draft, a
@@ -77,15 +82,26 @@ export const tabForPath = (state: TabsState, path: string | null): WorkspaceTab 
   path === null ? null : state.tabs.find(tab => tab.path === path) ?? null;
 
 /**
- * The awake set for `state`'s active tab and recent order: the active tab,
- * then the most recently used others, up to `awakeLimit`; a busy tab stays
- * awake past it. Returns `state.awake` itself when nothing changed.
+ * The one recent order, shared by the awake set and the Ctrl+Tab switcher:
+ * the active tab, then read tabs, most recently read first, then tabs not read
+ * yet in tab order.
+ */
+export function recentOrder(state: TabsState): TabId[] {
+  const open = new Set(state.tabs.map(tab => tab.id));
+  const order: TabId[] = [];
+  const add = (id: TabId | null) => { if (id !== null && open.has(id) && !order.includes(id)) order.push(id); };
+  add(state.activeId);
+  for (const id of state.recent) add(id);
+  for (const tab of state.tabs) add(tab.id);
+  return order;
+}
+
+/**
+ * The awake set: the first `awakeLimit` tabs of `recentOrder`; a busy tab
+ * stays awake past it. Returns `state.awake` itself when nothing changed.
  */
 function awakeSet(state: TabsState): readonly TabId[] {
-  const order: TabId[] = [];
-  const add = (id: TabId | null | undefined) => { if (id != null && !order.includes(id)) order.push(id); };
-  if (state.tabs.some(tab => tab.id === state.activeId)) add(state.activeId);
-  for (const id of state.recent) add(id);
+  const order = recentOrder(state);
   const awake = order.filter((id, position) => position < state.awakeLimit || state.busy.includes(id));
   return awake.length === state.awake.length && awake.every((id, position) => id === state.awake[position]) ? state.awake : awake;
 }
@@ -96,10 +112,18 @@ function settle(state: TabsState): TabsState {
   return awake === state.awake ? state : { ...state, awake };
 }
 
-/** Makes `id` the active, most recently used tab. */
+/** Makes `id` the active tab. It joins the recent order only through promoteRecent. */
 function touch(state: TabsState, id: TabId): TabsState {
-  if (state.activeId === id && state.recent[0] === id) return settle(state);
-  return settle({ ...state, activeId: id, recent: [id, ...state.recent.filter(other => other !== id)] });
+  return settle(state.activeId === id ? state : { ...state, activeId: id });
+}
+
+/**
+ * Puts tab `id` at the front of the recent order: it was read (shown long
+ * enough or used) or chosen in the switcher. This may change the awake set.
+ */
+export function promoteRecent(state: TabsState, id: TabId): TabsState {
+  if (state.recent[0] === id || !state.tabs.some(tab => tab.id === id)) return state;
+  return settle({ ...state, recent: [id, ...state.recent.filter(other => other !== id)] });
 }
 
 /**
@@ -163,6 +187,17 @@ export function activateByNumber(state: TabsState, digit: number): TabsState {
   if (!Number.isInteger(digit) || digit < 1 || digit > 9 || !state.tabs.length) return state;
   const tab = digit === 9 ? state.tabs[state.tabs.length - 1] : state.tabs[digit - 1];
   return tab ? touch(state, tab.id) : state;
+}
+
+/**
+ * The number shown on the tab at `index` (0-based) of `count` in the footer
+ * list, matching activateByNumber: 1–8 on the first eight tabs and 9 on the
+ * last one; with more than nine tabs the ones between them have none (null).
+ */
+export function tabNumber(index: number, count: number): number | null {
+  if (index < 0 || index >= count) return null;
+  if (index === count - 1) return Math.min(count, 9);
+  return index < 8 ? index + 1 : null;
 }
 
 /**

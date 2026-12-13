@@ -5,8 +5,8 @@
  * - TabFooter renders inside the shown reader's footer title element: the
  *   current tab's short title at rest; every tab, numbered for Alt+1–9, while
  *   Alt is held or the pointer is on the footer; the full title for about a
- *   second after a switch (the whisper); and, while the switcher is open, every
- *   tab in recent order with the selected one lit.
+ *   second after a switch (the whisper); and, once the switcher's previews
+ *   show, the same tab-order list with the switcher's selection lit.
  * - TabSwitcherTiles floats the previews above the footer.
  *
  * Colours come from the active metal ramp (useMetalRamp, set on the app root).
@@ -16,6 +16,7 @@ import { createPortal } from "react-dom";
 import { METAL_RAMPS } from "../ambient/core/themes";
 import type { MetalId } from "../ambient/core/themes";
 import { currentIdleSettings, subscribeIdleSettings } from "../settings/globalSettings";
+import { tabNumber } from "./tabs";
 import type { TabId, WorkspaceTab } from "./tabs";
 import type { TabSwitcher } from "./useWorkspaceTabs";
 import { fullTitle, shortTitle, titleInitials } from "./tabTitles";
@@ -23,6 +24,8 @@ import "./TabChrome.css";
 
 /** How long the whisper keeps the full title after a switch before it fades back. */
 export const WHISPER_MS = 1000;
+/** Width of the fade on a clipped edge of the footer list (TabChrome.css). */
+const LIST_FADE_PX = 24;
 
 /** The active metal ramp's stops (light to dark) as CSS variables; "mono" uses Graphite. */
 export function useMetalRamp(): Record<string, string> {
@@ -66,7 +69,9 @@ export function TabFooter({ target, tabs, activeId, awake, switcher }: FooterPro
   const [hover, setHover] = useState(false);
   const [whisper, setWhisper] = useState<TabId | null>(null);
   const [compact, setCompact] = useState(false);
+  const [edges, setEdges] = useState<"start" | "end" | "both" | undefined>(undefined);
   const listRef = useRef<HTMLSpanElement>(null);
+  const litRef = useRef<HTMLSpanElement>(null);
   const previous = useRef(activeId);
 
   // Hovering anywhere on the footer opens the tab list.
@@ -89,37 +94,67 @@ export function TabFooter({ target, tabs, activeId, awake, switcher }: FooterPro
     return () => window.clearTimeout(timer);
   }, [activeId]);
 
-  const number = (id: TabId) => tabs.findIndex(tab => tab.id === id) + 1;
   const tone = (id: TabId, lit: boolean) => lit ? "tab-name is-lit" : awake.includes(id) ? "tab-name" : "tab-name is-asleep";
   const name = (id: TabId) => tabs.find(tab => tab.id === id)?.name ?? "";
 
-  // The switcher list is keyed by the switcher session (its order), so it
-  // mounts once when switching starts; each press only moves the lit class.
-  const mode = switcher ? "switcher" : alt || hover ? "list" : whisper === activeId ? "whisper" : "rest";
-  const listOrder = switcher ? switcher.order : tabs.map(tab => tab.id);
-  const selected = switcher ? switcher.order[switcher.index] : activeId;
+  // The switcher's list shows only with its previews, so a quick tap never
+  // shows it. It is the same tab-order list as the Alt list and keeps one key,
+  // so it mounts once; each press only moves the lit class.
+  const switching = !!switcher?.visible;
+  const mode = switching ? "switcher" : alt || hover ? "list" : whisper === activeId ? "whisper" : "rest";
+  const listed = mode === "list" || mode === "switcher";
+  const selected = switching ? switcher.order[switcher.index] : activeId;
+  const tabOrder = tabs.map(tab => tab.id).join();
+
+  // The rest title fades in only when it replaces the list; after the whisper
+  // (which ends fully shown) it stays, so the title never dips.
+  const lastMode = useRef(mode);
+  const restFade = useRef(false);
+  if (lastMode.current !== mode) {
+    restFade.current = mode === "rest" && (lastMode.current === "list" || lastMode.current === "switcher");
+    lastMode.current = mode;
+  }
 
   // A list that does not fit shows the other tabs as initials (the lit one keeps its name).
   useLayoutEffect(() => {
-    if (mode !== "list" && mode !== "switcher") { setCompact(false); return; }
+    if (!listed) { setCompact(false); return; }
     const list = listRef.current;
     if (list && !compact && list.scrollWidth > list.clientWidth + 1) setCompact(true);
-  }, [mode, compact, tabs, listOrder.join()]);
+  }, [listed, compact, tabOrder]);
+
+  // When even the initials do not fit, the list scrolls to keep the lit name
+  // in view and fades its clipped edge or edges.
+  useLayoutEffect(() => {
+    const list = listRef.current, lit = litRef.current;
+    if (!listed || !list) { setEdges(undefined); return; }
+    if (list.scrollWidth <= list.clientWidth + 1) { list.scrollLeft = 0; setEdges(undefined); return; }
+    if (lit) {
+      // Keep the lit name clear of the fade.
+      const margin = Math.min(LIST_FADE_PX, Math.max(0, (list.clientWidth - lit.offsetWidth) / 2));
+      const left = lit.offsetLeft; // .tab-list is positioned: offsets are within it.
+      if (left - margin < list.scrollLeft) list.scrollLeft = Math.max(0, left - margin);
+      else if (left + lit.offsetWidth + margin > list.scrollLeft + list.clientWidth) {
+        list.scrollLeft = left + lit.offsetWidth + margin - list.clientWidth;
+      }
+    }
+    const start = list.scrollLeft > 1, end = list.scrollLeft + list.clientWidth < list.scrollWidth - 1;
+    setEdges(start && end ? "both" : start ? "start" : end ? "end" : undefined);
+  }, [listed, compact, tabOrder, selected]);
 
   let content;
   if (mode === "rest") {
-    content = <span className="tab-name is-lit tab-title">{shortTitle(name(activeId))}</span>;
+    content = <span className={`tab-name is-lit tab-title${restFade.current ? " tab-title-fade" : ""}`}>{shortTitle(name(activeId))}</span>;
   } else if (mode === "whisper") {
     content = <span className="tab-name is-lit tab-title tab-whisper" title={fullTitle(name(activeId))}>{fullTitle(name(activeId))}</span>;
   } else {
     content = (
-      <span ref={listRef} className="tab-list" key={switcher ? `switcher:${switcher.order.join()}` : "list"}>
-        {listOrder.map(id => {
+      <span ref={listRef} className="tab-list" key="list" data-edges={edges}>
+        {tabs.map(({ id }, index) => {
           const lit = id === selected;
-          const n = number(id);
+          const n = tabNumber(index, tabs.length);
           return (
-            <span key={id} className={tone(id, lit)}>
-              {n >= 1 && n <= 9 && <sup className="tab-number">{n}</sup>}
+            <span key={id} ref={lit ? litRef : undefined} className={tone(id, lit)}>
+              {n !== null && <sup className="tab-number">{n}</sup>}
               {compact && !lit ? titleInitials(name(id)) : shortTitle(name(id))}
             </span>
           );
