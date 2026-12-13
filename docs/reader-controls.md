@@ -1,30 +1,32 @@
 # Reader controls
 
-Shortcuts apply when the reader receives keyboard input and no editor owns it. Ctrl/Cmd means either Control or Meta for shared commands; PDF Control navigation and zoom specifically require Control. Shift shortcuts require Shift, not Caps Lock. Content-focused EPUB keyboard delivery reaches the router in native X11 and headless-sway tests ([PR #13](https://github.com/TodScissorhands/clio/pull/13)); niri, physical input and IME remain untested; the footer **Commands :** button provides an explicit entry point. See [native input evidence](epub-keyboard-focus.md).
+Shortcuts apply when the reader receives keyboard input and no editor owns it. Ctrl/Cmd means either Control or Meta for shared commands; PDF Control navigation and zoom specifically require Control. Shift shortcuts require Shift, not Caps Lock. Content-focused EPUB keyboard delivery reaches the router in native X11 and headless-sway tests ([PR #13](https://github.com/TodScissorhands/clio/pull/13)); niri, physical input and IME remain untested; the footer `:` button provides an explicit entry point. See [native input evidence](epub-keyboard-focus.md).
 
-## Clio Index
+## Clio Index (the palette)
 
-Press `:` or click **Commands :** to open the floating Index in **Normal** mode. The contextual root has seven PDF entries, open/search/page/contents/page layout/theme/fit width, and six EPUB entries, open/search/chapter/layout/theme/typography. Advanced actions remain searchable. EPUB layout toggles Paged/Continuous in place; PDF page layout opens a chooser.
+Press `:` (or click the footer's `:`) to open the palette: a small sheet bottom-left above the footer, with its input in the footer, focused. Type straight away to filter; Enter runs the focused entry ([design](DESIGN.md#commands-and-focus)). With no book open it offers only Open and Reopen tab.
 
-| Mode | Entry and behavior |
+The root has 14 commands, the key to use next time dim on the right: Open (Ctrl+O), Search (/), Page (g), Contents, Tabs, Marks, Add mark (m), Highlights, Theme (r), Size (+ -), View, Close tab (Ctrl+W), Reopen tab (Ctrl+Shift+T), Light/dark (i). Tabs is disabled until the tab switcher arrives. Everything else is found by typing: `back`, `forward`, `highlight`, `fit width`, `typography`, `sepia`, `chrome size` and so on. `:marks`, `:contents`, `:toc`, `:back`, `:forward` and `:highlight` still work: type the name after `:`.
+
+| Input | Shows |
 | --- | --- |
-| Normal | Navigate commands without a text input. `:` enters Command; `/` enters Filter. |
-| Command | Type aliases such as `marks`, `chapter`, `theme` or `fit width`. Exact aliases take precedence over prefix matches; `bookmarks` also resolves to `marks`. Enter executes a unique result or one explicitly selected with navigation. |
-| Filter | Search the root catalog by labels, identifiers and shortcut text; inside a chooser, filter its entries. Chapter filtering uses titles and destinations. |
+| text | Commands, ranked: exact name, then prefix, then contains, then letters in order |
+| `#` text | Contents (EPUB: chapters), title left, page right |
+| `'` text | Bookmarks |
+| a number | PDF: Go to page *n*; EPUB: Go to *n* % |
+| `@` | Reserved for the tab switcher |
 
-Click the **Clio Index** label to enter Filter mode, or the `:` prompt to enter Command mode. These controls also accept Enter/Space when focused. Once an input is active, clicking the prompt focuses it. Drag the header to reposition the panel, including starting over the label or prompt; dragging does not activate them. Position is clamped to the viewport, retained between choosers and reset when reopened.
-
-| Keys | Index behavior |
+| Keys | Palette behavior |
 | --- | --- |
-| `j` / `k`, Down / Up | Next/previous enabled entry in Normal mode or with results focused; wraps at ends |
-| `gg` / `G` | First/last enabled entry in Normal mode or results |
-| `Ctrl+D` / `Ctrl+U` | Move by half the visible list in Normal mode or results |
-| Enter | Execute focused entry |
-| `l` / Right | Open a focused chooser; ordinary actions use Enter |
-| `h` / Left | Return to parent; at root, stay in the Index |
-| Escape | Input mode → Normal with query cleared; chooser → parent; root → reader |
+| Up / Down | Move; from the bottom of a column to the top of the next |
+| Left / Right | Jump a column; past the last column in view the view slides one column, stopping at the ends |
+| Enter, click | Run the focused entry |
+| Escape | Close; inside a sub-list with an empty filter, back first |
+| Backspace (empty filter) | Back from a sub-list |
+| Delete / Ctrl+Z (Marks list) | Remove the focused bookmark / undo the last removal |
+| Ctrl+Shift+= / Ctrl+Shift+- / Ctrl+Shift+0 | Chrome size up / down / back to 11 px (also outside the palette) |
 
-In Command/Filter inputs, letters edit the query. Up/Down and Ctrl+P/N select results without leaving the input; Shift-modified variants retain text selection. Tab moves from input to results, where Vim navigation applies; Shift+Tab returns to input. Further Tab presses cycle the available back/prompt controls within the dialog. In Normal mode, focus starts on results. Pointer movement focuses a row; clicking executes it. Applied-setting descriptions are separate from keyboard focus. Escape returns to the host reader, without forcing publication focus.
+Theme, Size, View, typography and colour choices apply at once and keep their list open, the current value marked `•`. Every list is the same 2 × 7 grid; a filter shrinks the sheet to its results. A thin line at the top shows where you are in a list longer than the grid. After a command with a key runs from the palette, the footer shows "Next time: *key*" once per session.
 
 ## Shared reader controls
 
@@ -35,13 +37,15 @@ In Command/Filter inputs, letters edit the query. Up/Down and Ctrl+P/N select re
 | Enter / Shift+Enter in search | Submit query, then next/previous match with wrapping |
 | Escape in an editor | Close editor; PDF search results remain available |
 | `i` | Toggle Light/Dark application chrome independently of document theme |
-| `:` | Open Index |
+| `:` | Open the palette |
+| Ctrl+Shift+= / Ctrl+Shift+- | Chrome size (footer and palette) up / down: 11, 12, 13, 14, 16 px |
+| Ctrl+Shift+0 | Chrome size back to 11 px |
 | `m` | Save a bookmark at the current location (native PDF/EPUB) |
 | Alt+Left / Alt+Right | Back to where you were before a jump / forward again ([back/forward](#contents-links-and-backforward)) |
 
 ## Contents, links and back/forward
 
-Open the contents from the Index: `contents` in the PDF root, `chapter` in the EPUB root, or `:contents` / `:toc` in either. Rows are nested; the section being read is marked **Current section** and has focus when the list opens. Use the ordinary Index keys: `j`/`k` to move, `/` to filter by title, Enter to jump, Escape or `h` to go back. A PDF without an outline shows "This PDF has no table of contents".
+Open the contents from the palette: Contents in the root, `#` in the input, or type `contents` / `toc`. Rows are nested; the section being read is marked **Current section** and has focus when the list opens. Type to filter by title, use the arrows to move, Enter to jump, Escape or Backspace (empty filter) to go back. A PDF without an outline shows "This PDF has no table of contents".
 
 Click a link in a PDF to follow it. Links inside the document jump there and keep the current zoom and layout. Web and mail links (`http`, `https`, `mailto`) open in the system browser, never inside Clio; other kinds of link do nothing. EPUB in-book links jump inside the book; EPUB external links stay inert.
 
@@ -50,7 +54,7 @@ Click a link in a PDF to follow it. Links inside the document jump there and kee
 | Alt+Left | Back to where you were before the last jump |
 | Alt+Right | Forward again |
 
-Jumps are: following a link, a contents entry, a bookmark, a search (one entry for the whole search, the place you searched from), go to page (`g`), and Home/End, Ctrl+Home/End and Go to beginning/end. Page turns, scrolling, zoom and EPUB chapter turns (`n`/Shift+N) are not jumps. A new jump clears Forward. Each tab remembers up to 50 places each way while it is awake; a sleeping tab forgets them, and opening, replacing or closing a document clears them. In the Index, `:back` and `:forward` do the same and are disabled when there is nowhere to go. Real Alt+Left/Alt+Right delivery is tested on X11 under Xvfb (PDF, and EPUB with focus in the publication); other platforms, compositors and physical keyboards are not.
+Jumps are: following a link, a contents entry, a bookmark, a search (one entry for the whole search, the place you searched from), go to page (`g`), and Home/End, Ctrl+Home/End and Go to beginning/end. Page turns, scrolling, zoom and EPUB chapter turns (`n`/Shift+N) are not jumps. A new jump clears Forward. Each tab remembers up to 50 places each way while it is awake; a sleeping tab forgets them, and opening, replacing or closing a document clears them. In the palette, `back` and `forward` do the same and are disabled when there is nowhere to go. Real Alt+Left/Alt+Right delivery is tested on X11 under Xvfb (PDF, and EPUB with focus in the publication); other platforms, compositors and physical keyboards are not.
 
 ## PDF tabs
 
@@ -69,7 +73,7 @@ PDFs open as tabs in the main window; there is no tab bar ([design](DESIGN.md#do
 | Alt (held) | Show the tab list in the footer, each tab as `n:name` by position, `*` on the active tab and `-` on the previous one; past nine tabs the far ones fold into ranges such as `‹1-31` (hovering the footer does the same) |
 | Ctrl+Shift+T | Reopen the last closed tab at its place (up to 10, until the app quits) |
 
-Ctrl+PageUp/PageDown stay page turns. Tab titles come from the file names. Tabs are not restored after a restart.
+Ctrl+PageUp/PageDown stay page turns. Tab titles come from the file names. Tabs are not restored after a restart. The palette's Close tab and Reopen tab do the same as Ctrl+W and Ctrl+Shift+T.
 
 ## PDF
 
@@ -87,7 +91,7 @@ Ctrl+PageUp/PageDown stay page turns. Tab titles come from the file names. Tabs 
 | `r` | Toggle saved document recoloring |
 | `n` / Shift+N | Next/previous search match |
 
-Groups are single pages or spreads paired 1–2, 3–4, etc.; narrow windows fall back to single pages and navigation clamps at document ends. Shift+PageUp/PageDown retain ordinary page-key behavior. Keyboard zoom preserves the fit basis, limits and viewport-center anchor. Use the Index for view grouping, continuous scrolling, document themes and advanced PDF colors.
+Groups are single pages or spreads paired 1–2, 3–4, etc.; narrow windows fall back to single pages and navigation clamps at document ends. Shift+PageUp/PageDown retain ordinary page-key behavior. Keyboard zoom preserves the fit basis, limits and viewport-center anchor. Ctrl+Shift+= is chrome size, not zoom. Use the palette for view grouping and continuous scrolling (View), document themes and advanced PDF colors (Theme).
 
 ## EPUB
 
@@ -104,22 +108,20 @@ Continuous line motion uses 40 CSS pixels initially and 160 on accepted native r
 
 ### Bookmarks
 
-From the Index press `:`, type `marks`, then Enter (`:marks`); bookmarks are outside the six-entry root. Bookmarks require a native document session in either format. In the bookmark chooser, use Normal mode or focus results for these controls:
+Press `m` (or run Add mark) to save a bookmark at the current location. Open the list with Marks in the palette root, `'` in the input, or by typing `marks` or `bookmarks`. Bookmarks require a native document session in either format.
 
 | Keys | Action |
 | --- | --- |
-| `a` | Add current reading location |
-| Space | Toggle focused mark selection and advance |
-| `j` / `k`, arrows | Move focus |
-| Ctrl+A | Select all only in unfiltered Normal mode |
-| `d` | Delete selected marks; focus alone is not selection |
-| `u` | Undo last successful removal in the active session |
-| Enter / `l` / Right | Navigate to focused bookmark |
-| Escape | Clear selection first, then ordinary Index back/close behavior |
+| typing | Filter the bookmarks |
+| Up / Down, Left / Right | Move focus |
+| Enter, click | Go to the focused bookmark |
+| Delete | Remove the focused bookmark |
+| Ctrl+Z | Undo the last successful removal in the active session |
+| Escape | Back to the root (empty filter), then close |
 
 Successful save, duplicate, delete and undo feedback expires after about three seconds; repeating an action restarts that lifetime. Errors and durability warnings remain until replaced or the document closes.
 
-Entering filtering/command mode or changing the query clears selection. Unavailable bookmark locations remain listed and are retained. Undo is session-scoped, not durable across closing/reopening. PDF bookmarks store a one-based page and normalized vertical offset, independent of zoom and window size. Navigation retains the current zoom/layout and aligns as far as scroll bounds permit; a fitted page can show the whole page rather than placing the offset at the viewport top. Horizontal position is not stored.
+Unavailable bookmark locations remain listed and are retained. Undo is session-scoped, not durable across closing/reopening. PDF bookmarks store a one-based page and normalized vertical offset, independent of zoom and window size. Navigation retains the current zoom/layout and aligns as far as scroll bounds permit; a fitted page can show the whole page rather than placing the offset at the viewport top. Horizontal position is not stored.
 
 Bookmarks persist separately from reading positions; see [storage](reading-position-storage.md#epub-bookmarks).
 
@@ -140,6 +142,6 @@ Bookmarks persist separately from reading positions; see [storage](reading-posit
 
 ## Persistent highlights
 
-Select text, open **Commands :**, press `:` to enter command mode, type `highlight`, then Enter. From the reading surface, the first `:` opens the Index; use another `:` for command mode. The six-command root is unchanged, and there is no additional shortcut. For a native EPUB selection, the footer Commands button also works where content-focused keyboard delivery is unverified.
+Select text, press `:` (or click the footer's `:`), type `highlight`, then Enter. There is no additional shortcut. For a native EPUB selection, the footer `:` button also works where content-focused keyboard delivery is unverified. The root's Highlights lists saved highlights (excerpt, and page in a PDF); Enter goes to one.
 
-Selection alone never saves. Commands captures a validated, session-owned draft before focus moves. Dismissing the Index discards an unused draft. Highlight is disabled without a valid selection; failed saving retains the draft for an explicit retry. Saved highlights return after reopening and do not intercept selection or copying. Management, removal, notes and multiple colors are deferred. See [rendering and acceptance](highlight-rendering.md).
+Selection alone never saves. Opening the palette captures a validated, session-owned draft before focus moves. Dismissing the palette discards an unused draft. Highlight is disabled without a valid selection; failed saving retains the draft for an explicit retry. Saved highlights return after reopening and do not intercept selection or copying. Management, removal, notes and multiple colors are deferred. See [rendering and acceptance](highlight-rendering.md).

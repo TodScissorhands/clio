@@ -26,6 +26,7 @@ declare module "foliate-js/view.js" {
     init(options: { lastLocation?: string; showTextStart?: boolean }): Promise<void>;
     resolveNavigation(target: string | number): { index: number; anchor?: (doc: Document) => Range | Element | number | null | undefined } | null | undefined;
     goTo(target: string | number): Promise<{ index: number; anchor?: (doc: Document) => Range | Element } | undefined>;
+    goToFraction(fraction: number): Promise<void>;
     getCFI(index: number, range?: Range): string;
     resolveCFI(cfi: string): { index: number; anchor: (doc: Document) => Range };
     getCFIProgress(cfi: string): Promise<{ fraction: number } | null>;

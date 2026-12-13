@@ -1,4 +1,4 @@
-import { indexFilter, indexClose } from "./index-driver";
+import { paletteCommand } from "./index-driver";
 import { useRef } from "react";
 import { createRoot } from "react-dom/client";
 import App from "../../src/App";
@@ -8,8 +8,6 @@ import { createPdfLoadingTask } from "../../src/pdf/engine";
 import type { PdfDocument, PdfLoadingTask } from "../../src/pdf/engine";
 import { DEFAULT_RECOLOR_SETTINGS } from "../../src/pdf/recolor";
 import type { PdfRecolorSettings } from "../../src/pdf/recolor";
-import { READER_COMMANDS } from "../../src/reader/interactions";
-import { pdfAdvancedAppearanceCommands } from "../../src/reader/appearanceCommands";
 import type { ReaderCommandId } from "../../src/reader/interactions";
 import "../../src/index.css";
 
@@ -130,27 +128,8 @@ function pristineAndCanvas(page = configuration.pageNumber) {
 function dispatchRendered(source: object, pageNumber: number) {
   viewer().eventBus.dispatch("pagerendered", { source, pageNumber, cssTransform: false, timestamp: performance.now(), error: null });
 }
-async function key(key: string, init: KeyboardEventInit = {}) {
-  const target = document.activeElement ?? document.body;
-  target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init }));
-  target.dispatchEvent(new KeyboardEvent("keyup", { key, bubbles: true, ...init }));
-  await settle();
-}
 async function command(id: ReaderCommandId) {
-  await key(":", { shiftKey: true, code: "Semicolon" });
-  await until(() => document.querySelector(".command-palette"), "Index did not open");
-  await indexFilter();
-  await until(() => document.querySelector(".command-filter"), "production palette did not open");
-  const input = document.querySelector<HTMLInputElement>(".command-filter")!;
-  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, id);
-  input.dispatchEvent(new Event("input", { bubbles: true }));
-  await settle();
-  const label = [...READER_COMMANDS, ...pdfAdvancedAppearanceCommands()].find((entry) => entry.id === id)!.label;
-  const option = [...document.querySelectorAll<HTMLElement>('.command-list [role="option"]')]
-    .find((entry) => entry.querySelector(".command-label")?.textContent === label);
-  check(option, `production command unavailable: ${id}`);
-  option.click();
-  if (id === "toggle_recolor" || id.startsWith("recolor_toggle_")) await indexClose();
+  await paletteCommand(id);
   await until(() => !document.querySelector(".command-palette"), `${id} did not execute`);
 }
 async function openFile(name: string) {

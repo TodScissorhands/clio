@@ -1,4 +1,4 @@
-import { indexFilter, indexClose } from "./index-driver";
+import { indexClose, indexFilter, paletteRow } from "./index-driver";
 import { createRoot } from "react-dom/client";
 import App from "../../src/App";
 import type { ReaderCommandId } from "../../src/reader/interactions";
@@ -171,9 +171,12 @@ async function command(id: ReaderCommandId) {
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(filter, id);
   filter.dispatchEvent(new Event("input", { bubbles: true }));
   await settle();
-  const rows = document.querySelectorAll<HTMLElement>('.command-list [role="option"]');
-  check(rows.length === 1, `missing or ambiguous production command: ${id}`);
-  rows[0]!.click();
+  const row = paletteRow(id);
+  check(row, `missing or ambiguous production command: ${id}`);
+  row!.click();
+  await settle();
+  // View choices apply in place and keep the palette open.
+  if (document.querySelector<HTMLInputElement>(".command-filter")?.value === id) await indexClose();
   await until(() => !document.querySelector(".command-palette"), `${id} did not close the palette`);
 }
 async function appCases(bytes: Uint8Array) {

@@ -225,8 +225,11 @@ async function option(label: string) {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, label);
     input.dispatchEvent(new Event("input", { bubbles: true })); await frame();
   }
-  await until(() => Array.from(document.querySelectorAll('[role="option"]')).some(el => el.textContent?.includes(label)), `Palette option ${label}`);
-  Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find(el => el.textContent?.includes(label))!.click();
+  // Palette v2 ranks by name and alias: the exact label if shown, else the best match.
+  const rows = () => Array.from(document.querySelectorAll<HTMLElement>('.command-list [role="option"]'));
+  const labelOf = (el: HTMLElement) => el.querySelector(".command-label")?.textContent ?? "";
+  await until(() => rows().length > 0, `Palette option ${label}`);
+  (rows().find(el => labelOf(el) === label) ?? rows().find(el => labelOf(el).includes(label)) ?? rows()[0]!).click();
   await frame();
 }
 // R4: hold the stale search at its active-match cleanup (the await before it

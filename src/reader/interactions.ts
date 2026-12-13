@@ -1,6 +1,6 @@
 import { flushSync } from "react-dom";
+import { changeChromeSize } from "../settings/globalSettings";
 import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
-import type { Dispatch, SetStateAction } from "react";
 
 export type ReaderOverlay = "search" | "jump" | "commands" | "recolor-color" | null;
 export type ReaderKind = "pdf" | "epub";
@@ -172,24 +172,22 @@ type ReaderKeyboardState = {
   shellTabKeys?: boolean;
   documentIdentity?: unknown;
   overlay: ReaderOverlay;
-  commands: ReaderCommand[];
   searchReady: boolean;
   matchCount: number;
   jumpInput: string;
   pageCount: number;
-  commandIndex: number;
   epubLayoutMode?: "paged" | "continuous";
   continuousScrolling?: boolean;
 };
 
 type ReaderKeyboardActions = {
+  /** Sees each key while the palette is open (it handles its own keys). */
   paletteKey?: (event: KeyboardEvent) => void;
   closeOverlay: () => void;
   moveMatch: (direction: number) => void;
   runSearch: () => void;
   goToPage: (page: number) => void;
   reportInvalidPage?: (message: string) => void;
-  executePaletteCommand: (command: ReaderCommand) => void;
   runCommand: (command: ReaderCommandId) => void;
   scrollContinuous?: (direction: -1 | 1, amount: "page" | "line", repeat: boolean) => void;
   scrollPdfContinuous?: (direction: PdfPanDirection) => void;
@@ -199,8 +197,6 @@ type ReaderKeyboardActions = {
   panPdfPage?: (direction: -1 | 1) => boolean;
   navigatePageWithBoundary?: (direction: -1 | 1) => void;
   scrollPdfToPageEdge?: (edge: "top" | "bottom") => void;
-  setCommandQuery: (query: string) => void;
-  setCommandIndex: Dispatch<SetStateAction<number>>;
   setOverlay: (overlay: ReaderOverlay) => void;
 };
 
@@ -273,10 +269,27 @@ export function resolveContinuousPdfNavigationAction(
   return direction ? { kind: "scroll", direction } : null;
 }
 
+/**
+ * Chrome size keys: Ctrl+Shift+= one step up, Ctrl+Shift+- one step down,
+ * Ctrl+Shift+0 back to 11 px. Read from `code` too, so the shifted characters
+ * (+, _, )) of a layout do not matter. Ctrl+= and Ctrl+- without Shift stay
+ * book zoom.
+ */
+export function resolveChromeSizeKey(
+  event: Pick<KeyboardEvent, "key" | "code" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey">,
+): 1 | -1 | 0 | null {
+  if (!event.ctrlKey || !event.shiftKey || event.metaKey || event.altKey) return null;
+  if (event.code === "Equal" || (!event.code && (event.key === "+" || event.key === "="))) return 1;
+  if (event.code === "Minus" || (!event.code && (event.key === "_" || event.key === "-"))) return -1;
+  if (event.code === "Digit0" || (!event.code && (event.key === ")" || event.key === "0"))) return 0;
+  return null;
+}
+
 export function resolvePdfControlCommand(
   event: Pick<KeyboardEvent, "key" | "code" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey">,
 ): ReaderCommandId | null {
   if (!event.ctrlKey || event.metaKey || event.altKey) return null;
+  if (resolveChromeSizeKey(event) !== null) return null;
   const key = !event.key || event.key === "Unidentified" ? event.code : event.key;
   // Prefer the character; numpad codes also cover legacy Add/Subtract key names.
   if (key === "+" || key === "=" || key === "Add" || key === "Equal" || event.code === "NumpadAdd") {
@@ -467,16 +480,24 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
       // close, an open) would reach the newly active one too: route it once.
       if (routedKeyEvents.has(event)) return;
       routedKeyEvents.add(event);
-      const { readerKind, overlay, commands, searchReady, matchCount, jumpInput, pageCount, commandIndex } = current.state;
-      const { closeOverlay, moveMatch, runSearch, goToPage, executePaletteCommand, runCommand, scrollContinuous, setCommandQuery, setCommandIndex, setOverlay } = current.actions;
+      const { readerKind, overlay, searchReady, matchCount, jumpInput, pageCount } = current.state;
+      const { closeOverlay, moveMatch, runSearch, goToPage, runCommand, scrollContinuous, setOverlay } = current.actions;
       const typing = isInteractiveTarget(event.target);
       if (typing || overlay) cancelNavigation();
 
       const modifier = event.ctrlKey || event.metaKey;
       const unmodified = !modifier && !event.altKey;
 
-      if (overlay === "commands" && current.actions.paletteKey) {
-        current.actions.paletteKey(event);
+      // Chrome size works everywhere, the palette and footer inputs included.
+      const chromeStep = resolveChromeSizeKey(event);
+      if (chromeStep !== null) {
+        event.preventDefault();
+        if (!event.repeat) changeChromeSize(chromeStep);
+        return;
+      }
+      // The palette owns every other key while it is open (ReaderCommandPalette).
+      if (overlay === "commands") {
+        current.actions.paletteKey?.(event);
         return;
       }
       if (event.key === "Escape" && overlay) {
@@ -510,20 +531,6 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
       if (overlay === "recolor-color") {
         return;
       }
-      if (overlay === "commands") {
-        if (event.key === "ArrowDown" && commands.length) {
-          event.preventDefault();
-          setCommandIndex((index) => Math.min(clampCommandIndex(index, commands.length) + 1, commands.length - 1));
-        } else if (event.key === "ArrowUp" && commands.length) {
-          event.preventDefault();
-          setCommandIndex((index) => Math.max(clampCommandIndex(index, commands.length) - 1, 0));
-        } else if (event.key === "Enter") {
-          event.preventDefault();
-          const command = commands[clampCommandIndex(commandIndex, commands.length)];
-          if (command && !command.disabled) executePaletteCommand(command);
-        }
-        return;
-      }
       if (typing || overlay) return;
       const historyCommand = resolveHistoryKey(event);
       if (historyCommand) {
@@ -550,8 +557,6 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
         }
         if (!typing && unmodified && (event.key === ":" || (event.code === "Semicolon" && event.shiftKey))) {
           event.preventDefault();
-          setCommandQuery("");
-          setCommandIndex(0);
           setOverlay("commands");
           return;
         }
@@ -704,8 +709,6 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
         runCommand(event.shiftKey ? "previous_item" : "next_item");
       } else if (unmodified && (event.key === ":" || (event.code === "Semicolon" && event.shiftKey))) {
         event.preventDefault();
-        setCommandQuery("");
-        setCommandIndex(0);
         setOverlay("commands");
       }
     }

@@ -85,9 +85,9 @@
 .tab-tiles {
   position: fixed;
   z-index: 3;
-  right: 12px;
-  bottom: 36px;
-  left: 12px;
+  right: calc(12px * var(--clio-chrome-scale));
+  bottom: calc(36px * var(--clio-chrome-scale));
+  left: calc(12px * var(--clio-chrome-scale));
   pointer-events: none;
   opacity: 0;
   transition: opacity 120ms linear;
@@ -99,7 +99,7 @@
 
 .tab-tiles-row {
   display: flex;
-  gap: 18px;
+  gap: calc(18px * var(--clio-chrome-scale));
   /* Room for the selected outline (3 px out, 1 px wide). */
   padding: 4px;
   overflow: hidden;
@@ -112,8 +112,8 @@
 .tab-tile {
   flex: none;
   /* THUMB_WIDTH × THUMB_HEIGHT (tabPicture.ts), drawn at 2×. */
-  width: 96px;
-  height: 132px;
+  width: calc(96px * var(--clio-chrome-scale));
+  height: calc(132px * var(--clio-chrome-scale));
   outline: 1px solid transparent;
   outline-offset: 3px;
   transition: outline-color 120ms linear;

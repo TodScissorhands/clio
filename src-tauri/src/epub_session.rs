@@ -285,14 +285,19 @@ pub fn read_epub_session(window: WebviewWindow, sessions: State<'_, Sessions>, s
 /// The reader's opening state: its saved position and any snapshot the shell
 /// handed over with the session.
 #[derive(serde::Serialize)]
-pub struct EpubSessionOpening { position: Option<super::EpubReadingPosition>, snapshot: Option<serde_json::Value>, preferences: serde_json::Value }
+pub struct EpubSessionOpening { position: Option<super::EpubReadingPosition>, snapshot: Option<serde_json::Value>, preferences: serde_json::Value, chrome: serde_json::Value }
 
 /// The global EPUB preferences for a reader's opening. They never block it: an
 /// unavailable store opens with defaults (the store reports why to the shell).
 fn opening_preferences(path: &std::path::Path, lock: &Mutex<()>) -> serde_json::Value {
+    opening_section(path, lock, "epub")
+}
+
+/// A stored section for a reader's opening (read-only there), or its default.
+fn opening_section(path: &std::path::Path, lock: &Mutex<()>, section: &str) -> serde_json::Value {
     super::settings::with_lock(lock, || super::settings::load(path))
-        .map(|settings| settings["epub"].clone())
-        .unwrap_or_else(|_| super::settings::default_section("epub").unwrap())
+        .map(|settings| settings[section].clone())
+        .unwrap_or_else(|_| super::settings::default_section(section).unwrap())
 }
 
 #[tauri::command]
@@ -311,8 +316,11 @@ pub async fn load_epub_session_position(app: AppHandle, window: WebviewWindow, s
             Ok(positions.remove(&session.path).and_then(super::StoredPosition::into_epub))
         })?;
         drop(state);
-        let preferences = opening_preferences(&super::settings::settings_file(&app)?, &settings_lock.0);
-        Ok(EpubSessionOpening { position, snapshot, preferences })
+        let store = super::settings::settings_file(&app)?;
+        let preferences = opening_preferences(&store, &settings_lock.0);
+        // The chrome size, so the reader window's footer and palette match the shell's.
+        let chrome = opening_section(&store, &settings_lock.0, "chrome");
+        Ok(EpubSessionOpening { position, snapshot, preferences, chrome })
     }).await
 }
 
@@ -379,6 +387,7 @@ mod tests {
         assert_eq!(opening_preferences(&destination, &lock)["theme"], "sepia");
         std::fs::write(&destination, br#"{"version":9}"#).unwrap();
         assert_eq!(opening_preferences(&destination, &lock), super::super::settings::default_section("epub").unwrap(), "a newer store opens with defaults");
+        assert_eq!(opening_section(&destination, &lock, "chrome"), serde_json::json!({"size":11}), "the chrome size opens with its default too");
         std::fs::remove_dir_all(directory).unwrap();
     }
 

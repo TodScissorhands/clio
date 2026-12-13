@@ -1,116 +1,95 @@
-import { useClioIndex } from "../../src/reader/clioIndex";
-import { StrictMode, useState } from "react";
+import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ReaderCommandPalette } from "../../src/reader/ReaderCommandPalette";
-import { filterReaderCommands, useReaderKeyboard } from "../../src/reader/interactions";
-import type { ReaderCommand, ReaderKind, ReaderOverlay } from "../../src/reader/interactions";
-import { epubPreferenceCommands, searchableReaderCommands, themeCommands } from "../../src/reader/appearanceCommands";
-import { DEFAULT_EPUB_PREFERENCES } from "../../src/epub/preferences";
-import { EPUB_READER_COMMANDS } from "../../src/reader/interactions";
+import { useReaderKeyboard } from "../../src/reader/interactions";
+import type { ReaderKind, ReaderOverlay } from "../../src/reader/interactions";
+import { paletteRoot, parsePaletteQuery } from "../../src/reader/paletteModel";
+import { rankPalette } from "../../src/reader/paletteEntries";
+import type { PaletteEntry } from "../../src/reader/paletteEntries";
+import { applyChromeSize, currentChromeSize, subscribeChromeSize } from "../../src/settings/globalSettings";
 
-// Exercise the real shared component and keyboard hook in WebKit, not a DOM mock.
+// The real palette component and keyboard router in WebKitGTK, not a DOM mock:
+// placement, size, filtering, keys, pointer, fonts, scrollbars, animation,
+// chrome size and window fitting (docs/DESIGN.md, Commands and focus).
 
 declare global {
   interface Window {
     webkit: { messageHandlers: { test: { postMessage: (value: string) => void } } };
   }
 }
-const chapters: ReaderCommand[] = Array.from({ length: 36 }, (_, index) => ({
-  id: "select_chapter",
-  scope: "epub",
-  key: `chapter-${index}`,
-  label: index === 1 ? "A nested chapter with an unusually long readable name ".repeat(7)
-    : index === 2 ? "An oversized chapter heading ".repeat(600) : `Destination ${index + 1}`,
-  targetHref: `chapter-${index + 1}.xhtml`,
-  depth: index === 1 ? 1 : 0,
-  shortcut: "",
-}));
-const preferenceChoices = epubPreferenceCommands(
-  { ...DEFAULT_EPUB_PREFERENCES, fontFamily: "serif", fontScale: 200 },
-  DEFAULT_EPUB_PREFERENCES,
-);
-const themes = themeCommands("epub", "original");
-let enableIndex: (enabled: boolean) => void;
 let updateReader: (kind: ReaderKind) => void;
-let replaceQuery: (query: string) => void;
-let replaceIndex: (index: number) => void;
-let updateAppearance: (dark: boolean) => void;
 let updateContinuous: (continuous: boolean) => void;
 let updateOverlay: (overlay: ReaderOverlay) => void;
+let updateIdle: (idle: boolean) => void;
 const routed: string[] = [];
+const ran: string[] = [];
+const THEMES = ["Original", "Light", "Dark", "Sepia", "Zathura Dark", "Gruvbox Dark", "Solarized Dark", "Rose Pine Dawn"];
+type Screen = "root" | "theme" | "contents";
 
 function TestReader() {
-  const clio = useClioIndex();
-  const [indexEnabled, setIndexEnabled] = useState(false);
-  enableIndex = setIndexEnabled;
   const [kind, setKind] = useState<ReaderKind>("pdf");
-  const [dark, setDark] = useState(false);
   const [continuous, setContinuous] = useState(false);
   const [overlay, setOverlay] = useState<ReaderOverlay>(null);
-  const [mode, setMode] = useState<"commands" | "chapters" | "themes" | "preferences">("commands");
+  const [idle, setIdle] = useState(false);
+  const [screen, setScreen] = useState<Screen>("root");
   const [query, setQuery] = useState("");
-  const [index, setIndex] = useState(0);
-  const [destination, setDestination] = useState("");
+  const [theme, setTheme] = useState("Original");
   updateReader = setKind;
-  replaceQuery = setQuery;
-  replaceIndex = setIndex;
-  updateAppearance = setDark;
   updateContinuous = setContinuous;
   updateOverlay = setOverlay;
-  const commandSet = mode === "chapters" ? chapters : mode === "themes" ? themes
-    : mode === "preferences" ? preferenceChoices
-      : kind === "epub" ? searchableReaderCommands(EPUB_READER_COMMANDS, [themes, preferenceChoices], query) : undefined;
-  const commands = filterReaderCommands(query, true, kind, commandSet);
+  updateIdle = setIdle;
+  useEffect(() => { applyChromeSize(currentChromeSize()); return subscribeChromeSize(applyChromeSize); }, []);
   const closeOverlay = () => {
-    setOverlay(null);
-    setMode("commands");
+    setOverlay(null); setScreen("root"); setQuery("");
     requestAnimationFrame(() => document.getElementById("reading-area")?.focus());
   };
-  const execute = (command: ReaderCommand) => {
-    if (command.id === "go_to_chapter" || command.id === "document_appearance" ||
-      command.id === "epub_reading_preferences" || command.id === "back_to_commands") {
-      setMode(command.id === "go_to_chapter" ? "chapters" : command.id === "document_appearance" ? "themes"
-        : command.id === "epub_reading_preferences" ? "preferences" : "commands");
-      setQuery("");
-      setIndex(0);
-    } else {
-      setDestination(command.targetHref ?? command.id);
-      closeOverlay();
-    }
-  };
+  const open = (next: Screen) => { setScreen(next); setQuery(""); };
   useReaderKeyboard({
-    readerKind: kind, overlay, commands, commandIndex: index,
-    searchReady: false, matchCount: 0, jumpInput: "", pageCount: 120,
+    readerKind: kind, overlay, searchReady: false, matchCount: 0, jumpInput: "", pageCount: 120,
     epubLayoutMode: continuous ? "continuous" : "paged", continuousScrolling: continuous,
   }, {
-    paletteKey: indexEnabled ? event => clio.key(event, commands, index, query, setQuery, setIndex, execute, closeOverlay) : undefined,
-    closeOverlay, executePaletteCommand: execute,
+    closeOverlay,
     moveMatch: () => {}, runSearch: () => {}, goToPage: () => {},
     runCommand: (command) => { routed.push(command); },
     getPdfZoomOverflow: () => ({ horizontal: true, vertical: true }),
     panPdf: (direction) => { routed.push(`pan:${direction}`); return true; },
     scrollPdfContinuous: (direction) => { routed.push(`scroll:${direction}`); },
     navigatePageWithBoundary: (direction) => { routed.push(direction > 0 ? "next_page" : "previous_page"); },
-    setCommandQuery: setQuery, setCommandIndex: setIndex, setOverlay,
+    setOverlay: next => { if (next === "commands") { setScreen("root"); setQuery(""); } setOverlay(next); },
   });
-  return <main className="clio-app" data-night-mode={String(dark)}>
-    <input id="background-file" className="visually-hidden" type="file" aria-label="Open fixture" />
+  const root: PaletteEntry[] = (idle ? paletteRoot("pdf").filter(e => e.id === "open" || e.id === "reopen_tab") : paletteRoot("pdf")).map(entry => ({
+    row: { key: entry.id, label: entry.label, right: entry.key || undefined, disabled: entry.id === "tabs" || (idle && entry.id === "reopen_tab") },
+    aliases: entry.aliases,
+    run: entry.id === "theme" ? () => open("theme") : entry.id === "contents" ? () => open("contents") : () => { ran.push(entry.id); closeOverlay(); },
+  }));
+  // Searchable beyond the root: "zed" matches 3, "alpha" 10.
+  const extra: PaletteEntry[] = [
+    ...["Zed one", "Zed two", "Zed three"].map(label => ({ row: { key: label, label }, run: () => { ran.push(label); closeOverlay(); } })),
+    ...Array.from({ length: 10 }, (_, i) => ({ row: { key: `alpha${i}`, label: `Alpha ${i + 1}` }, run: () => { ran.push(`alpha${i + 1}`); closeOverlay(); } })),
+  ];
+  const themes: PaletteEntry[] = THEMES.map(label => ({ row: { key: label, label, current: label === theme }, run: () => setTheme(label) }));
+  const contents: PaletteEntry[] = Array.from({ length: 48 }, (_, i) => ({
+    row: { key: `s${i}`, label: `Section ${i + 1}`, right: String(1 + i * 9) }, run: () => { ran.push(`section${i + 1}`); closeOverlay(); },
+  }));
+  const parsed = parsePaletteQuery(screen === "root" ? query : "");
+  const entries = screen === "theme" ? rankPalette(query, themes) : screen === "contents" ? rankPalette(query, contents)
+    : parsed.kind === "contents" ? rankPalette(parsed.text, contents)
+    : query.trim() ? rankPalette(query, [...root, ...extra]) : root;
+  const filtered = screen === "root" ? parsed.kind === "contents" ? parsed.text.trim().length > 0 : query.trim().length > 0 : query.trim().length > 0;
+  return <main className="clio-app">
     <button id="background-button">Background action</button>
     <div id="reading-area" tabIndex={-1}>Reading area</div>
     <input id="ordinary-input" aria-label="Ordinary input" />
     <textarea id="ordinary-textarea" aria-label="Ordinary textarea" />
-    <output id="destination">{destination}</output>
+    <footer className="status-bar" aria-label="Reading status"><span className="status-page">12 / 120</span></footer>
     {overlay === "commands" && <ReaderCommandPalette
-      onInputMode={clio.setMode} mode={indexEnabled ? clio.mode : "filter"} onDismiss={closeOverlay} onVisibleRows={rows => { clio.visibleRows.current = rows; }}
-      commands={commands} commandIndex={index} query={query}
-      placeholder={mode === "chapters" ? "Filter chapters" : mode === "themes" ? "Filter document themes"
-        : mode === "preferences" ? "Filter reading preferences" : "Filter commands"}
-      emptyMessage={mode === "chapters" ? "No matching chapters" : "No commands"}
-      onQueryChange={setQuery} onCommandIndexChange={setIndex} onExecute={execute}
+      rows={entries.map(entry => entry.row)} listKey={`${screen}|${query}`} query={query} onQueryChange={setQuery}
+      crumb={screen === "root" ? undefined : screen} onBack={screen === "root" ? undefined : () => open("root")}
+      onClose={closeOverlay} onRun={(_row, index) => entries[index]?.run()} filtered={filtered} idle={idle}
+      ariaLabel={screen === "contents" ? "Contents" : screen === "theme" ? "Document themes" : "Reader commands"}
     />}
   </main>;
 }
-
 
 const bridge = (message: object) => {
   window.webkit.messageHandlers.test.postMessage(JSON.stringify(message));
@@ -126,81 +105,82 @@ const check = (condition: unknown, message: string) => {
   if (!condition) throw new Error(message);
 };
 const filter = () => document.querySelector<HTMLInputElement>(".command-filter")!;
-const selected = () => document.querySelector<HTMLElement>('.command-row[aria-selected="true"]')!;
-async function key(key: string, modifiers: boolean | KeyboardEventInit = false) {
-  const init = typeof modifiers === "boolean" ? { shiftKey: modifiers } : modifiers;
+const sheet = () => document.querySelector<HTMLElement>(".command-sheet")!;
+const footer = () => document.querySelector<HTMLElement>(".status-bar")!;
+const rows = () => [...document.querySelectorAll<HTMLElement>(".command-row")];
+const labels = () => rows().map(row => row.querySelector(".command-label")!.textContent);
+const focused = () => document.querySelector<HTMLElement>('.command-row[data-focused="true"]')?.querySelector(".command-label")?.textContent;
+const shape = () => `${sheet().dataset.cols}x${sheet().dataset.rows}`;
+const box = (element: Element) => { const r = element.getBoundingClientRect(); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height }; };
+const near = (a: number, b: number, tolerance = 1.5) => Math.abs(a - b) <= tolerance;
+async function key(key: string, init: KeyboardEventInit = {}) {
   const event = new KeyboardEvent("keydown", { key, ...init, bubbles: true, cancelable: true });
   document.activeElement!.dispatchEvent(event);
   document.activeElement!.dispatchEvent(new KeyboardEvent("keyup", { key, ...init, bubbles: true }));
   await settle();
   return event;
 }
-async function query(value: string) {
+async function type(value: string) {
   const input = filter();
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
   input.dispatchEvent(new Event("input", { bubbles: true }));
   await settle();
 }
-async function open(value = "") {
-  await key(":", true);
-  if (filter()) { await query(value); check(document.activeElement === filter(), "palette entry must focus the filter"); }
-  else check(document.activeElement?.classList.contains("command-list"), "Normal entry must focus list");
+async function openPalette() {
+  document.getElementById("reading-area")!.focus();
+  await key(":", { shiftKey: true, code: "Semicolon" });
+  check(document.querySelector(".command-palette"), "`:` did not open the palette");
+  check(document.activeElement === filter(), "the filter does not have focus after `:`");
 }
-function checkActive(owner: Element | null = filter()) {
-  const input = filter();
-  check(input.getAttribute("role") === "combobox", "filter must expose a combobox");
-  const list = document.getElementById(input.getAttribute("aria-controls")!);
-  check(list?.getAttribute("role") === "listbox", "combobox must control its listbox");
-  const option = selected();
-  if ([...document.querySelectorAll('[role="option"]')].every(row => row.getAttribute("aria-disabled") === "true")) {
-    check(!option && !input.hasAttribute("aria-activedescendant"), "disabled-only results acquired selection");
-    check(document.activeElement === input, "disabled-only results lost filter focus");
-    return;
-  }
-  check(option && input.getAttribute("aria-activedescendant") === option.id, "active descendant must match selection");
-  check(option.getAttribute("role") === "option", "selected row must expose an option");
-  check(document.activeElement === owner, "option navigation changed the expected focus owner");
+async function chrome(step: "up" | "down" | "reset", times = 1) {
+  const init = step === "up" ? { key: "+", code: "Equal" } : step === "down" ? { key: "_", code: "Minus" } : { key: ")", code: "Digit0" };
+  for (let i = 0; i < times; i++) await key(init.key, { ...init, ctrlKey: true, shiftKey: true });
 }
-function checkVisible() {
-  const list = document.querySelector<HTMLElement>(".command-list")!;
-  const row = selected().getBoundingClientRect();
-  const bounds = list.getBoundingClientRect();
-  check(row.top >= bounds.top - 1 && row.bottom <= bounds.top + list.clientHeight + 1,
-    `selected option is outside its list: ${row.top}..${row.bottom}, list ${bounds.top}..${bounds.bottom}`);
-}
-function checkShortcutClearance() {
-  const list = document.querySelector<HTMLElement>(".command-list")!;
-  const bounds = list.getBoundingClientRect();
-  check(list.scrollWidth <= list.clientWidth, `palette shortcuts create horizontal overflow: ${list.scrollWidth}/${list.clientWidth}; ${JSON.stringify([...list.children].map(e => ({w:e.getBoundingClientRect().width, s:e.scrollWidth, t:e.textContent}))) }`);
-  for (const shortcut of list.querySelectorAll<HTMLElement>(".command-shortcut")) {
-    const rect = shortcut.getBoundingClientRect();
-    const y = (rect.top + rect.bottom) / 2;
-    if (!rect.width || y <= bounds.top || y >= bounds.bottom) continue;
-    for (const x of [rect.left + .5, rect.right - .5]) {
-      check(document.elementFromPoint(x, y) === shortcut,
-        `shortcut obscured or clipped in ${document.documentElement.dir}: ${shortcut.textContent}`);
-    }
-  }
-}
-function ratio(foreground: string, background: string) {
-  const luminance = (color: string) => {
-    const values = color.match(/[\d.]+/g)!.slice(0, 3).map(Number).map((v) => {
-      const channel = v / 255;
-      return channel <= .04045 ? channel / 12.92 : ((channel + .055) / 1.055) ** 2.4;
-    });
-    return values[0]! * .2126 + values[1]! * .7152 + values[2]! * .0722;
-  };
-  const values = [luminance(foreground), luminance(background)].sort((a, b) => a - b);
-  return (values[1]! + .05) / (values[0]! + .05);
-}
-
 async function resize(width: number, height: number) {
   bridge({ resize: [width, height], scale: devicePixelRatio });
   for (let attempt = 0; innerWidth !== width || innerHeight !== height; attempt++) {
-    check(attempt < 120, `native viewport ${innerWidth}x${innerHeight} at DPR ${devicePixelRatio} did not resize to ${width}x${height}`);
+    check(attempt < 120, `native viewport ${innerWidth}x${innerHeight} did not resize to ${width}x${height}`);
     await settle();
   }
   await settle();
+}
+/** The sheet sits flush bottom-left on the footer, inside the window, never over the footer. */
+function checkPlacement(where: string) {
+  const s = box(sheet()), f = box(footer());
+  check(near(s.left, 0, .5), `${where}: sheet is not flush left (${s.left})`);
+  check(near(s.bottom, f.top, .5), `${where}: sheet does not sit on the footer (${s.bottom} vs ${f.top})`);
+  check(s.bottom <= f.top + .5, `${where}: sheet overlaps the footer`);
+  check(s.top >= 0 && s.right <= innerWidth + .5, `${where}: sheet leaves the window ${JSON.stringify(s)} in ${innerWidth}x${innerHeight}`);
+}
+/** No visible scrollbar on any palette or footer element. */
+function checkNoScrollbars(where: string) {
+  for (const element of [footer(), ...footer().querySelectorAll<HTMLElement>("*"), ...document.querySelectorAll<HTMLElement>(".command-palette, .command-palette *")]) {
+    const style = getComputedStyle(element);
+    check(style.scrollbarWidth === "none", `${where}: scrollbar-width is ${style.scrollbarWidth} on ${element.className || element.tagName}`);
+    const borders = parseFloat(style.borderLeftWidth) + parseFloat(style.borderRightWidth);
+    if (style.display !== "inline") check(near(element.offsetWidth - borders, element.clientWidth, .5), `${where}: scrollbar space on ${element.className || element.tagName}: ${element.offsetWidth}/${element.clientWidth}`);
+  }
+}
+function checkNoAnimation(where: string) {
+  const running = document.getAnimations();
+  check(running.length === 0, `${where}: ${running.length} animations or transitions running`);
+  for (const element of document.querySelectorAll<HTMLElement>(".command-palette, .command-palette *")) {
+    const style = getComputedStyle(element);
+    check(style.transitionDuration.split(",").every(value => parseFloat(value) === 0) && style.animationName === "none", `${where}: ${element.className} animates`);
+  }
+}
+function checkFont() {
+  const probe = document.createElement("span");
+  probe.style.fontFamily = "var(--clio-chrome-font)";
+  document.body.append(probe);
+  const expected = getComputedStyle(probe).fontFamily;
+  probe.remove();
+  check(/monospace/.test(expected), `chrome font is not the system monospace: ${expected}`);
+  for (const element of document.querySelectorAll<HTMLElement>(".command-palette, .command-palette *")) {
+    const style = getComputedStyle(element);
+    check(style.fontFamily === expected, `${element.className || element.tagName} uses ${style.fontFamily}, not the chrome font`);
+    check(style.fontSize === getComputedStyle(document.documentElement).getPropertyValue("--clio-chrome-size").trim(), `${element.className || element.tagName} is ${style.fontSize}`);
+  }
 }
 
 async function checkModifierRouting() {
@@ -293,312 +273,146 @@ async function run() {
   }
   document.getElementById("reading-area")!.focus();
   const modifierResults = await checkModifierRouting();
-  const results: object[] = [];
-  for (const [width, height] of [[1000, 700], [420, 600], [1440, 800]]) {
-    await resize(width!, height!);
-    updateReader("pdf");
-    await settle();
-    await open("zoom in");
-    check(selected().textContent!.includes("Zoom in"), "natural command query must select Zoom in");
-    checkActive();
-    await key("Tab");
-    await key("Tab", true);
-    checkActive();
-    check((await key("Tab")).defaultPrevented, "Tab must be contained");
-    document.getElementById("background-file")!.focus();
-    document.getElementById("background-button")!.focus();
-    checkActive(document.querySelector(".command-list"));
-    await key("Enter");
-    check(document.getElementById("destination")!.textContent === "zoom_in", "Enter executed a contradictory command");
-    check(document.activeElement?.id === "reading-area", "execution must restore reader focus");
+  updateReader("pdf"); updateContinuous(false); await settle();
+  const results: Record<string, unknown> = {};
 
-    await open();
-    for (const zoom of [1, 1.5]) {
-      document.documentElement.style.zoom = String(zoom);
-      for (const direction of ["ltr", "rtl"]) {
-        document.documentElement.dir = direction;
-        await settle();
-        checkShortcutClearance();
-      }
-    }
-    document.documentElement.style.zoom = "";
-    document.documentElement.dir = "ltr";
-    await settle();
-    const count = document.querySelectorAll(".command-row").length;
-    for (let n = 0; n < count; n++) await key("ArrowDown");
-    check(selected().id.endsWith(`option-${count - 1}`), "last PDF command is unreachable");
-    checkActive(); checkVisible();
-    const stationaryRow = document.querySelectorAll(".command-row")[2]!;
-    stationaryRow.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
-    stationaryRow.dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
-    await settle();
-    check(selected().id.endsWith(`option-${count - 1}`), "stationary pointer overrode keyboard selection");
-    const list = document.querySelector<HTMLElement>(".command-list")!;
-    const scroll = list.scrollTop;
-    await key("ArrowDown");
-    check(list.scrollTop === scroll, "an already visible option scrolled unnecessarily");
-    await resize(width!, height! - 80);
-    checkVisible();
-    await resize(width!, height!);
-    checkVisible();
-    await query("fit to page");
-    checkActive(); checkVisible();
-    await key("ArrowDown");
-    await key("Tab");
-    const expected = selected().textContent;
-    check(expected!.includes("Fit to page"), "filtered selection is incorrect");
-    await key("Enter");
-    check(document.getElementById("destination")!.textContent === "fit_to_page", "Tab changed Enter's destination");
+  // Root: the fourteen commands in a 2 × 7 sheet, flush bottom-left on the footer.
+  await openPalette();
+  check(JSON.stringify(labels()) === JSON.stringify(["Open", "Search", "Page", "Contents", "Tabs", "Marks", "Add mark", "Highlights", "Theme", "Size", "View", "Close tab", "Reopen tab", "Light/dark"]), `root: ${labels()}`);
+  check(shape() === "2x7", `root shape ${shape()}`);
+  checkPlacement("root"); checkNoScrollbars("root"); checkNoAnimation("open"); checkFont();
+  const rootBox = box(sheet());
+  check(near(rootBox.width, 374 + 1) && near(rootBox.height, 7 * 22 + 6 + 1), `root sheet is ${rootBox.width}x${rootBox.height}`);
+  check(!document.querySelector(".command-hairline"), "a 14-entry list shows a hairline");
+  check(rows()[0]!.dataset.focused === "true", "focus does not start on Open");
+  check(document.querySelector(".command-keys")?.textContent === "↵ run · esc", "footer keys missing");
+  results.root = rootBox;
 
-    await open();
-    replaceIndex(999);
-    replaceQuery("zoom in"); // List replacement can happen without the filter's index reset.
-    await settle();
-    checkActive(); checkVisible();
-    await query("zzzz absent");
-    check(!filter().hasAttribute("aria-activedescendant"), "empty results retain a stale active option");
-    check(document.querySelectorAll('[role="option"]').length === 0, "empty command results contain options");
-    await key("Enter");
-    check(!!filter(), "Enter on empty results must not execute");
-    await key("Escape");
-    check(document.activeElement?.id === "reading-area", "Escape must restore reader focus");
-    check(!document.querySelector<HTMLElement>("#background-file")!.inert, "background inertness leaked after closing");
+  // Typing filters at once; the sheet shrinks to the results.
+  await type("zed");
+  check(JSON.stringify(labels()) === JSON.stringify(["Zed one", "Zed two", "Zed three"]), `zed: ${labels()}`);
+  check(shape() === "1x3", `3 matches shape ${shape()}`);
+  check(near(box(sheet()).height, 3 * 22 + 6 + 1) && near(box(sheet()).width, 177 + 12 + 1), `3-match sheet ${JSON.stringify(box(sheet()))}`);
+  checkPlacement("3 matches");
+  check(document.querySelector(".command-match")?.textContent?.toLowerCase() === "zed", "matched letters are not marked");
+  await type("alpha");
+  check(rows().length === 10 && shape() === "2x7", `10 matches: ${rows().length} rows, ${shape()}`);
+  await type("the");
+  check(labels()[0] === "Theme", `prefix ranking: ${labels()}`);
+  await type("bookmarks");
+  check(labels()[0] === "Marks", `alias ranking: ${labels()}`);
+  await type("");
 
-    await open("fit_to_page");
-    const rows = document.querySelectorAll<HTMLElement>(".command-row");
-    rows[1]!.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, movementY: 1 }));
-    await settle();
-    check(selected() === rows[1], "pointer hover must update the active option");
-    const press = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
-    rows[1]!.dispatchEvent(press);
-    check(press.defaultPrevented, "pointer press must preserve filter focus");
-    rows[1]!.click();
-    await settle();
-    check(document.getElementById("destination")!.textContent === "fit_to_page", "click executed a different row");
-    check(document.activeElement?.id === "reading-area", "click must restore reader focus");
+  // Arrows flow down a column into the next; right and left jump a column.
+  // Tabs (disabled until the tab switcher) is stepped over.
+  for (let i = 0; i < 5; i++) await key("ArrowDown");
+  check(focused() === "Add mark", `down x5 focused ${focused()}`);
+  await key("ArrowDown");
+  check(focused() === "Highlights", `down past the column focused ${focused()}`);
+  await key("ArrowLeft");
+  check(focused() === "Open", `left focused ${focused()}`);
+  await key("ArrowRight"); await key("ArrowRight");
+  check(focused() === "Highlights", `right stops at the last column, focused ${focused()}`);
+  await key("ArrowUp"); await key("ArrowUp");
+  check(focused() === "Marks", `up focused ${focused()}`);
+  // A moving pointer takes focus; a click runs.
+  const searchRow = rows()[1]!;
+  searchRow.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, movementX: 2, movementY: 1, clientX: 20, clientY: 20 }));
+  await settle();
+  check(focused() === "Search", `hover focused ${focused()}`);
+  searchRow.click(); await settle();
+  check(!document.querySelector(".command-palette") && ran.at(-1) === "search", `click did not run Search: ${ran}`);
+  checkNoAnimation("close");
 
-    updateReader("epub"); await settle();
-    await open("reading preferences"); await key("Enter");
-    checkActive();
-    await query("Font: Serif");
-    const pending = selected();
-    const pendingDescription = document.getElementById(pending.getAttribute("aria-describedby")!);
-    check(pendingDescription && /requested/i.test(pendingDescription.textContent!) &&
-      /waiting/i.test(pendingDescription.textContent!), "requested preference lacks its accessible pending description");
-    check(!pending.querySelector('.command-state [aria-hidden="true"]'), "pending preference is falsely marked applied");
-    check(pending.getAttribute("aria-selected") === "true" && !pending.hasAttribute("aria-checked"),
-      "keyboard selection was conflated with applied preference state");
-    await query("Font: Publisher");
-    check(selected().hasAttribute("data-applied") && selected().querySelector(".command-state")?.textContent?.startsWith("Applied."), "applied preference lacks distinct applied semantics");
-    await query("epub_text_larger");
-    checkActive();
-    const disabled = document.querySelector<HTMLElement>('[role="option"][aria-disabled="true"]')!;
-    check(disabled.getAttribute("aria-disabled") === "true", "bounded text-size action lacks disabled option semantics");
-    const description = document.getElementById(disabled.getAttribute("aria-describedby")!);
-    check(description?.textContent?.includes("200%"), "disabled size action does not describe the saved size");
-    const beforeDisabled = document.getElementById("destination")!.textContent;
-    const disabledPress = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
-    disabled.dispatchEvent(disabledPress);
-    check(disabledPress.defaultPrevented && document.activeElement === filter(), "disabled pointer press stole filter focus");
-    disabled.click();
-    await settle();
-    check(!!filter() && document.getElementById("destination")!.textContent === beforeDisabled,
-      "disabled option executed through the pointer");
-    await key("Enter");
-    check(!!filter() && document.getElementById("destination")!.textContent === beforeDisabled,
-      "disabled option executed through Enter");
-    checkActive();
-    await query("epub_text_smaller");
-    check(selected().getAttribute("aria-disabled") !== "true", "enabled neighboring option remained disabled");
-    await key("Enter");
-    check(document.getElementById("destination")!.textContent === "epub_text_smaller",
-      "disabled-option rejection blocked a subsequent enabled command");
-    check(document.activeElement?.id === "reading-area", "enabled execution did not restore reader focus");
-    await open("go to chapter"); await key("Enter");
-    check(filter().placeholder === "Filter chapters", "chapter mode did not replace the command list");
-    checkActive();
-    const chapterRows = document.querySelectorAll<HTMLElement>(".command-row");
-    check(chapterRows[1]!.getBoundingClientRect().height > chapterRows[0]!.getBoundingClientRect().height,
-      "long chapter fixture must exercise variable-height rows");
-    check(chapterRows[1]!.style.paddingLeft !== "", "nested chapter indentation was lost");
-    await key("ArrowDown"); checkVisible();
-    await key("ArrowDown");
-    const chapterList = document.querySelector<HTMLElement>(".command-list")!;
-    check(selected().getBoundingClientRect().height > chapterList.clientHeight, "oversized fixture must exceed the list height");
-    const tallScroll = chapterList.scrollTop;
-    updateAppearance(true); await settle();
-    updateAppearance(false); await settle();
-    check(chapterList.scrollTop === tallScroll, `oversized row oscillated between its edges on rerender: ${tallScroll} -> ${chapterList.scrollTop}, row ${JSON.stringify(selected().getBoundingClientRect())}, list ${JSON.stringify(chapterList.getBoundingClientRect())}`);
-    const tall = selected().getBoundingClientRect();
-    const chapterBounds = chapterList.getBoundingClientRect();
-    check(tall.top <= chapterBounds.top + 1 && tall.bottom >= chapterBounds.bottom - 1,
-      "oversized active row must retain its visible portion");
-    chapterList.scrollTop = 10;
-    const pointerScroll = chapterList.scrollTop;
-    check(pointerScroll > 0, "chapter fixture must exercise an actually scrolled list");
-    chapterList.children[1]!.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, movementY: 1 }));
-    await settle();
-    check(selected() === chapterList.children[1], "pointer movement did not select its hovered chapter");
-    check(chapterList.scrollTop === pointerScroll, "pointer selection overrode ordinary list scrolling");
-    for (let n = 0; n < chapters.length; n++) await key("ArrowDown");
-    check(selected().textContent!.includes("Destination 36"), "last chapter is unreachable");
-    checkVisible(); checkActive();
-    await query("select");
-    check(document.querySelectorAll('[role="option"]').length === 0, "chapters matched their internal action ID");
-    check(document.querySelector('[role="status"]')?.textContent === "No matching chapters", "chapter no-match feedback is inaccurate");
-    check(!filter().hasAttribute("aria-activedescendant"), "chapter no-match state retains a stale option");
-    await query("Destination 36"); checkActive(); checkVisible();
-    await key("Enter");
-    check(document.getElementById("destination")!.textContent === "chapter-36.xhtml", "chapter selection executed another destination");
+  // Enter runs the focused entry.
+  await openPalette();
+  await type("page"); await key("Enter");
+  check(!document.querySelector(".command-palette") && ran.at(-1) === "page", `Enter did not run Page: ${ran}`);
 
-    updateReader("pdf"); await settle();
-    for (const dark of [false, true]) {
-      updateAppearance(dark); await settle(); await open();
-      const palette = getComputedStyle(document.querySelector(".command-palette")!);
-      const active = getComputedStyle(selected());
-      const activeShortcut = getComputedStyle(selected().querySelector(".command-shortcut")!);
-      const normalShortcut = document.querySelectorAll(".command-shortcut")[1]!;
-      const normalRatio = ratio(getComputedStyle(normalShortcut).color, palette.backgroundColor);
-      const selectedRatio = ratio(activeShortcut.color, active.backgroundColor);
-      check(normalRatio >= 4.5 && selectedRatio >= 4.5, "shortcut text fails WCAG AA contrast");
-      check(ratio(palette.color, palette.backgroundColor) >= 4.5 && ratio(palette.color, active.backgroundColor) >= 4.5,
-        "command label text fails WCAG AA contrast");
-      const marker = getComputedStyle(selected(), "::before");
-      check(marker.content.includes("›"), "active option relies on fill alone");
-      const indicator = marker.color;
-      check(ratio(indicator, active.backgroundColor) >= 3, "active-state indicator fails non-text contrast");
-      results.push({ width, height, dark, normalRatio, selectedRatio });
-      await key("Escape");
-    }
-    for (let n = 0; n < 5; n++) {
-      await open(); await key("ArrowDown");
-      check(selected().id.endsWith("option-1"), "duplicate key listeners advanced selection more than once");
-      await key("Escape");
-      check(document.activeElement?.id === "reading-area", "repeated close left stale focus");
-    }
-  }
-  enableIndex(true); updateReader("pdf"); await settle(); await open();
-  check(document.activeElement?.classList.contains("command-list"), "Normal mode lacks genuine list focus");
-  await key("k"); check(selected().id.endsWith(`option-${document.querySelectorAll(".command-row").length - 1}`), "Normal mode did not wrap backwards");
-  await key("g"); await key("g"); check(selected().id.endsWith("option-0"), "gg failed");
-  (window as unknown as { __snapshotDone: boolean }).__snapshotDone = false;
-  bridge({ nativeKey: "j" });
-  for (let n = 0; !(window as unknown as { __snapshotDone: boolean }).__snapshotDone; n++) { check(n < 240, "native input timed out"); await settle(); }
-  check(selected().id.endsWith("option-1"), "native XTEST j did not reach the focused Index");
-  await key("G"); checkVisible();
-  await key("u", { ctrlKey: true }); checkVisible();
-  await key("d", { ctrlKey: true }); checkVisible();
-  await key("/"); check(document.activeElement === filter(), "filter mode did not focus the input");
-  await query("jkh l"); check(filter().value === "jkh l", "input letters were consumed as navigation");
-  await key("Escape"); check(!document.querySelector(".command-filter"), "input Escape did not return to Normal");
-  await key(":"); check(document.activeElement === filter(), "command mode did not focus input");
-  const evidence = async (snapshot: string) => {
-    (window as any).__snapshotDone = false; bridge({ snapshot });
-    for (let n = 0; !(window as any).__snapshotDone; n++) { check(n < 240, "snapshot timeout"); await settle(); }
-  };
-  const native = async (nativeKey: string) => {
-    (window as any).__snapshotDone = false; bridge({ nativeKey });
-    for (let n = 0; !(window as any).__snapshotDone; n++) { check(n < 240, "native focus transition timeout"); await settle(); }
-    await settle(); await settle();
-  };
-  check(getComputedStyle(filter()).outlineStyle === "none", "Index input inherited global focus outline");
-  await query("page"); await evidence("correct-command.png");
-  await query(""); check(document.querySelectorAll(".command-row").length > 12, "native navigation needs a long catalog");
-  for (let pass = 0; pass < 3; pass++) {
-    const count = document.querySelectorAll(".command-row").length;
-    const before = selected().id;
-    await native("Down"); check(document.activeElement === filter(), "Down stole input focus");
-    check(count < 2 || selected().id !== before, "native Down did not change result");
-    await native("ctrl+n"); check(document.activeElement === filter(), "Ctrl+N stole input focus");
-    await native("Tab"); check(document.activeElement?.classList.contains("command-list"), "Tab failed to focus results");
-    check(filter().value === "" && document.querySelectorAll(".command-row").length === count, "Tab altered query/catalog");
-    await native("G"); checkVisible(); await native("g"); await native("g"); checkVisible();
-    await native("shift+Tab"); check(document.activeElement === filter() && filter().value === "", "Shift+Tab lost input/query");
-  }
-  await key("Escape"); await evidence("correct-normal.png");
-  await key("/"); await query("page"); await native("Tab"); await evidence("correct-filter-results.png");
+  // A sub-list opens in the same sheet, at the same size; picks stay open and mark the current value.
+  await openPalette();
+  await type("theme"); await key("Enter");
+  check(document.querySelector(".command-crumb")?.textContent === "theme ›", "the footer does not show where you are");
+  check(JSON.stringify(box(sheet())) === JSON.stringify(rootBox), `theme sheet ${JSON.stringify(box(sheet()))} differs from root ${JSON.stringify(rootBox)}`);
+  checkNoAnimation("sub-list");
+  check(document.querySelector('.command-row[data-applied="true"]')?.textContent?.includes("Original") && document.querySelector(".command-current")?.textContent === "•", "current theme is not marked");
+  await key("ArrowDown"); await key("ArrowDown"); await key("ArrowDown"); await key("Enter");
+  check(document.querySelector(".command-palette") && document.querySelector('.command-row[data-applied="true"]')?.textContent?.includes("Sepia"), "a theme pick closed the list or was not marked");
+  // Esc with an empty filter goes back; at the root it closes.
+  await key("Escape");
+  check(document.querySelector(".command-palette") && !document.querySelector(".command-crumb") && labels()[0] === "Open", "Esc in a sub-list did not go back to the root");
+  await type("theme"); await key("Enter"); await type("so");
+  await key("Backspace", {}); // the filter is not empty: an ordinary edit
+  check(document.querySelector(".command-crumb"), "Backspace with text left the sub-list");
+  await type(""); await key("Backspace");
+  check(!document.querySelector(".command-crumb") && labels()[0] === "Open", "Backspace on an empty filter did not go back");
+  await key("Escape");
+  check(!document.querySelector(".command-palette"), "Esc at the root did not close");
 
+  // A 48-entry list keeps the 2 × 7 view; the view slides with a hairline.
+  await openPalette();
+  await type("contents"); await key("Enter");
+  check(JSON.stringify(box(sheet())) === JSON.stringify(rootBox), `contents sheet ${JSON.stringify(box(sheet()))} differs from root`);
+  check(rows().length === 14 && labels()[0] === "Section 1", `contents first view ${labels()}`);
+  const line = document.querySelector<HTMLElement>(".command-hairline i");
+  check(line && near(line.getBoundingClientRect().left, sheet().getBoundingClientRect().left, 1), "the hairline is missing or not at the start");
+  await key("ArrowRight"); await key("ArrowRight");
+  check(focused() === "Section 15" && labels()[0] === "Section 8", `slide right: focused ${focused()}, first ${labels()[0]}`);
+  check(line!.getBoundingClientRect().left > sheet().getBoundingClientRect().left + 5, "the hairline segment did not move");
+  for (let i = 0; i < 10; i++) await key("ArrowRight");
+  check(focused() === "Section 43" && labels()[0] === "Section 36", `slide stops at the end: focused ${focused()}, first ${labels()[0]}`);
+  checkNoScrollbars("contents");
   await key("Escape"); await key("Escape");
-  await open();
-  for (const [width, height] of [[420, 600], [1000, 700], [1440, 800]]) {
-    await resize(width!, height!);
-    for (const dark of [false, true]) {
-      updateAppearance(dark); await settle();
-      const panel = document.querySelector(".command-palette")!.getBoundingClientRect();
-      check(panel.width <= 441 && panel.height <= height! * .55 + 1, "Index exceeds compact bounds");
-      (window as unknown as { __snapshotDone: boolean }).__snapshotDone = false;
-      bridge({ snapshot: `index-${width}-${height}-${dark ? "dark" : "light"}.png` });
-      for (let n = 0; !(window as unknown as { __snapshotDone: boolean }).__snapshotDone; n++) { check(n < 240, "native snapshot timed out"); await settle(); }
-    }
-  }
-  document.querySelector(".command-dismiss")!.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true }));
-  document.querySelector(".command-dismiss")!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-  await settle(); check(!document.querySelector(".command-palette"), "outside pointer failed to dismiss");
 
-  await open();
-  const promptPointer = async (target: string | undefined, click: boolean) => {
-    (window as any).__snapshotDone = false; bridge({ nativeDrag: true, promptTarget: target, promptClick: click });
-    for (let n = 0; !(window as any).__snapshotDone; n++) { check(n < 240, "native prompt pointer timed out"); await settle(); }
-    await settle(); await settle();
-  };
-  await promptPointer(".command-context", true);
-  check(filter() && document.activeElement === filter() && document.querySelector(".command-prefix")?.textContent === "/", "native context click failed to enter filter input");
-  await native("j"); check(filter().value === "j", "clicked prompt input did not accept native typing");
-  await promptPointer(".command-prefix", true);
-  check(document.activeElement === filter() && filter().value === "j" && document.querySelector(".command-prefix")?.textContent === "/", "editing prompt click changed query or mode");
-  await native("Tab"); await promptPointer(undefined, true);
-  check(document.activeElement === filter() && filter().value === "j", "blank editing prompt click did not preserve/focus input");
+  // # opens contents from the root input.
+  await openPalette();
+  await type("#sec 4");
+  check(labels()[0] === "Section 4" && rows().length > 1, `# prefix: ${labels()}`);
   await key("Escape");
-  await promptPointer(".command-prefix", true);
-  check(filter() && document.activeElement === filter() && document.querySelector(".command-prefix")?.textContent === ":", "native prefix click failed to enter command input");
+
+  // Chrome size: Ctrl+Shift+= steps up; at 14 px the footer and sheet scale, the grid keeps 2 × 7.
+  await openPalette();
+  await chrome("up", 3);
+  check(getComputedStyle(document.documentElement).getPropertyValue("--clio-chrome-size").trim() === "14px", "Ctrl+Shift+= did not reach 14 px");
+  const scale = 14 / 11;
+  check(near(box(footer()).height, 24 * scale, 1), `footer at 14 px is ${box(footer()).height}`);
+  check(shape() === "2x7" && near(rows()[0]!.getBoundingClientRect().height, 22 * scale, 1), `14 px grid ${shape()}, row ${rows()[0]!.getBoundingClientRect().height}`);
+  check(near(box(sheet()).width, 374 * scale + 1, 2) && near(box(sheet()).height, (7 * 22 + 6) * scale + 1, 2), `14 px sheet ${JSON.stringify(box(sheet()))}`);
+  checkPlacement("14 px"); checkFont();
+  results.chrome14 = box(sheet());
+
+  // A small window at 16 px: one column, at least 3 rows, inside the window, no scrollbar.
+  await chrome("up", 4);
+  await resize(420, 300);
+  check(sheet().dataset.cols === "1" && Number(sheet().dataset.rows) >= 3, `420x300 at 16 px: ${shape()}`);
+  checkPlacement("420x300"); checkNoScrollbars("420x300");
+  check(box(sheet()).top >= 12 * 16 / 11 - 1 && box(sheet()).right <= innerWidth - 12 * 16 / 11 + 1, `margin kept: ${JSON.stringify(box(sheet()))}`);
+  for (let i = 0; i < 13; i++) await key("ArrowDown");
+  check(focused() === "Light/dark" && document.querySelector(".command-hairline"), `one column slides with a hairline: ${focused()}`);
+  results.small = { shape: shape(), sheet: box(sheet()) };
+  await resize(1000, 700);
+  check(shape() === "2x7", `widening did not restore 2 x 7: ${shape()}`);
+  check(focused() === "Light/dark", "the focused entry left the view on resize");
+  await chrome("reset");
+  check(getComputedStyle(document.documentElement).getPropertyValue("--clio-chrome-size").trim() === "11px", "Ctrl+Shift+0 did not reset");
+  await chrome("down");
+  check(getComputedStyle(document.documentElement).getPropertyValue("--clio-chrome-size").trim() === "11px", "chrome size went below 11");
   await key("Escape");
-  await promptPointer(".command-context", false);
-  check(!filter() && document.activeElement?.classList.contains("command-list"), "native label drag activated input");
-  const labelDrag = (window as any).__nativeDragResult;
-  check(labelDrag.delta > 0 && Math.abs(labelDrag.after - labelDrag.before - labelDrag.delta) < 2, "label drag did not move palette");
-  await key("Escape"); await open();
-  const panel = () => document.querySelector<HTMLElement>(".command-palette")!;
-  const header = () => document.querySelector<HTMLElement>(".command-prompt")!;
-  const rect = () => panel().getBoundingClientRect();
-  const drag = (dx: number, dy: number, target: HTMLElement = header()) => {
-    const r = rect(), x = r.right - 6, y = r.top + 12;
-    const init = { bubbles: true, cancelable: true, pointerId: 7, isPrimary: true, button: 0, clientX: x, clientY: y };
-    // Synthetic events cannot acquire native capture; real capture is verified by the native drag probe.
-    const capture = header().setPointerCapture;
-    header().setPointerCapture = () => {};
-    target.dispatchEvent(new PointerEvent("pointerdown", init));
-    header().dispatchEvent(new PointerEvent("pointermove", { ...init, clientX: x + dx, clientY: y + dy }));
-    header().dispatchEvent(new PointerEvent("pointerup", init));
-    header().setPointerCapture = capture;
-  };
-  const focusBeforeDrag = document.activeElement;
-  const initial = rect();
-  drag(-50, 70); await settle();
-  check(Math.abs(rect().left - initial.left + 50) < 1 && Math.abs(rect().top - initial.top - 70) < 1, "prompt drag failed");
-  check(document.activeElement === focusBeforeDrag, "drag stole keyboard focus");
-  const moved = rect();
-  await key(":"); await settle();
-  check(Math.abs(rect().left - moved.left) < 1 && Math.abs(rect().top - moved.top) < 1, "mode transition reset drag position");
-  drag(60, 60, filter()); await settle();
-  check(Math.abs(rect().left - moved.left) < 1, "input became a drag handle");
-  await query("document_appearance"); await key("Enter");
-  check(Math.abs(rect().left - moved.left) < 1 && Math.abs(rect().top - moved.top) < 1, "chooser transition reset drag position");
-  await query("back_to_commands"); await key("Enter"); await key("Escape");
-  drag(5000, 5000); await settle();
-  check(rect().right <= innerWidth - 3 && rect().bottom <= innerHeight - 3, "drag exceeded viewport");
-  await resize(420, 600);
-  check(rect().right <= innerWidth - 3 && rect().bottom <= innerHeight - 3, "resize did not clamp drag position");
-  drag(-5000, -5000); await settle();
-  check(Math.abs(rect().left - 4) < 1 && Math.abs(rect().top - 4) < 1, "leading edge clamp failed");
-  await key("Escape"); await open();
-  check(Math.abs(rect().left - (innerWidth - rect().width) / 2) < 1 && Math.abs(rect().top - innerHeight * .09) < 1, "reopening did not reset drag position");
-  (window as unknown as { __snapshotDone: boolean }).__snapshotDone = false;
-  bridge({ nativeDrag: true });
-  for (let n = 0; !(window as unknown as { __snapshotDone: boolean }).__snapshotDone; n++) { check(n < 240, "native drag timed out"); await settle(); }
-  const nativeDrag = (window as unknown as { __nativeDragResult: { before: number; after: number; focus: string; delta: number } }).__nativeDragResult;
-  check(nativeDrag.delta > 0 && Math.abs(nativeDrag.after - nativeDrag.before - nativeDrag.delta) < 2, `native pointer drag/capture did not move Index: ${JSON.stringify(nativeDrag)}`);
-  check(document.activeElement?.classList.contains("command-list"), "native drag lost list focus");
+
+  // The idle palette: one column of Open and Reopen tab.
+  updateIdle(true); await settle();
+  await openPalette();
+  check(shape() === "1x2" && JSON.stringify(labels()) === JSON.stringify(["Open", "Reopen tab"]), `idle: ${shape()} ${labels()}`);
+  check(rows()[1]!.getAttribute("aria-disabled") === "true", "Reopen tab is not disabled with nothing closed");
+  checkPlacement("idle");
   await key("Escape");
+  updateIdle(false); await settle();
+
+  // Clicking outside the sheet closes; the background is inert while open.
+  await openPalette();
+  check((document.getElementById("background-button") as HTMLButtonElement).inert || document.getElementById("background-button")!.closest("[inert]"), "the reader behind the palette is not inert");
+  document.querySelector<HTMLElement>(".command-palette")!.click(); await settle();
+  check(!document.querySelector(".command-palette"), "clicking outside did not close");
   bridge({ passed: true, results, modifierResults });
 }
 void run().catch((error: unknown) => bridge({

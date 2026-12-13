@@ -1,6 +1,6 @@
 # Current state
 
-**As of 2026-12-09**, `master` after PR #15. Update this file in every PR that changes what works, what is known broken or where a phase stands.
+**As of 2026-12-13**, `master` after PR #42, with Palette v2. Update this file in every PR that changes what works, what is known broken or where a phase stands.
 
 Stable orientation: [PROJECT.md](PROJECT.md). Planning detail: [docs/ROADMAP.md](docs/ROADMAP.md).
 
@@ -8,7 +8,7 @@ Stable orientation: [PROJECT.md](PROJECT.md). Planning detail: [docs/ROADMAP.md]
 
 - PDF reading with PDF.js: page layout, fit, zoom, spreads, appearance/recoloring, text search.
 - EPUB reading with Foliate: paged and continuous layouts, themes and typography preferences, whole-book search, table of contents, whole-book progress in the status bar.
-- The Clio Index command palette and the single keyboard router ([reader controls](docs/reader-controls.md)).
+- The palette (Clio Index, Palette v2, this PR) and the single keyboard router ([reader controls](docs/reader-controls.md), [design](docs/DESIGN.md#commands-and-focus)). `:` opens a small sheet flush bottom-left above the footer with its input in the footer, focused: typing filters at once (exact name, then prefix, then contains, then letters in order). Every list is one fixed 2 × 7 grid in the chrome font, filled by column, that slides one column at a time (no wrap) with a 1 px hairline only past 14 entries; a filter shrinks the sheet to its results (up to 7 matches one column, then 2 × 7). The root is exactly 14 commands with their keys (Open, Search, Page, Contents, Tabs, Marks, Add mark, Highlights, Theme, Size, View, Close tab, Reopen tab, Light/dark); everything else is found by typing, old aliases included. Theme, Size, View and EPUB typography open as sub-lists that keep the current value marked and stay open after a pick; `#` lists contents, `'` bookmarks, a bare number goes to a page (PDF) or a percent (EPUB); Highlights lists saved highlights. Arrows move and flow between columns, Enter or a click runs, Esc and Backspace go back, then Esc closes. No animation, no scrollbar, no drag; the sheet fits any window (one column, fewer rows down to 3, a margin from the top and right edges) and is recomputed at once on resize. "Next time: *key*" shows once per session after a command with a key ran from the palette. With no book open the palette has only Open and Reopen tab. Chrome size: Ctrl+Shift+= / Ctrl+Shift+- step all chrome through 11, 12, 13, 14 and 16 px, Ctrl+Shift+0 resets (also Size › Chrome *n* px); it scales the footer, palette and Ctrl+Tab thumbnails, is stored as `chrome.size` in `settings.json` (validated to the nearest step in Rust and TypeScript), and Ctrl+= / Ctrl+- stay book zoom. Tested in WebKitGTK under Xvfb (placement, sizes, keys, pointer, fonts, scrollbars, animations, chrome size, a 420 × 300 window); not yet tried by hand on a desktop.
 - Reading positions per canonical path; PDF and EPUB bookmarks.
 - Persistent highlights: explicit creation with `:highlight`, repainted on reopen (`7e779d4`).
 - In-book EPUB links (TOC, footnotes, cross-references, SVG links) navigate inside the reader (PR #14, #15).
@@ -25,6 +25,7 @@ Stable orientation: [PROJECT.md](PROJECT.md). Planning detail: [docs/ROADMAP.md]
 - External links in EPUB publications stay inert by design; opening them is a separate, undecided feature. PDF external links open in the system browser.
 - An EPUB viewport-sizing oscillation seen once at 1000×700 is unresolved ([record](docs/ROADMAP.md#foliate-migration-history-condensed)).
 - No notes, highlight management or highlight colours.
+- Palette: the Tabs row and `@` stay inactive until the tab switcher (next PR), which also brings the t, M, b, c and EPUB r keys shown on the root. Bookmark multi-selection is gone (Delete removes the focused mark, Ctrl+Z undoes). An EPUB window reads the chrome size when it opens, but a change made there is not saved and other windows do not follow it live. The EPUB Highlights list shows no position. EPUB text size has no key.
 - Navigation history is in memory only: a sleeping tab forgets it, and it is not restored after a restart. Opening a PDF link in the real app (opener plugin, navigation guard) has not been tried by hand on a desktop; the tests answer the opener's call instead.
 - No OCR: image-only PDF pages are not searchable.
 - Physical input, screen-reader and cross-platform acceptance have not been done.

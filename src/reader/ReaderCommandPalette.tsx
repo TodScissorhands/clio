@@ -1,67 +1,136 @@
-import { usePaletteDrag } from "./usePaletteDrag";
-import type { IndexMode } from "./clioIndex";
-import { useId, useLayoutEffect, useRef } from "react";
-import { clampCommandIndex } from "./interactions";
-import type { ReaderCommand } from "./interactions";
-import type { ReaderCommandStates } from "./commandState";
+/**
+ * The palette (docs/DESIGN.md, Commands and focus): a small sheet anchored
+ * bottom-left directly above the footer, with its input in the footer after
+ * the `:`. Every list is the same fixed two-column grid, filled top to bottom
+ * and sliding one column at a time; the rules live in paletteModel.ts. No
+ * animation: everything appears, moves and disappears at once.
+ */
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
+import { firstEnabled, fitShape, hairline, moveFocus, roomFor, sheetShape, viewStart } from "./paletteModel";
+import type { Direction, MatchRange } from "./paletteModel";
+import { currentChromeSize, subscribeChromeSize } from "../settings/globalSettings";
 
-type ReaderCommandPaletteProps = {
-  selectedKeys?: ReadonlySet<string>;
-  feedback?: string;
-  onInputMode?: (mode: "filter" | "command") => void;
-  mode?: IndexMode;
-  screen?: string;
-  onBack?: () => void;
-  onDismiss?: () => void;
-  onVisibleRows?: (rows: number) => void;
-  commands: ReaderCommand[];
-  commandStates?: ReaderCommandStates;
-  commandIndex: number;
-  query: string;
-  placeholder?: string;
-  ariaLabel?: string;
-  emptyMessage?: string;
-  onQueryChange: (query: string) => void;
-  onCommandIndexChange: (index: number) => void;
-  onExecute: (command: ReaderCommand) => void;
+export type PaletteRow = {
+  key: string;
+  label: string;
+  /** Dim on the right: a direct key, a page number or a value. */
+  right?: string;
+  /** The current value of a setting or the section being read: marked • at the right. */
+  current?: boolean;
+  disabled?: boolean;
+  /** Contents nesting. */
+  depth?: number;
+  /** The letters the filter matched in `label`. */
+  ranges?: readonly MatchRange[];
+  /** Read to assistive technology only. */
+  description?: string;
 };
 
+type ReaderCommandPaletteProps = {
+  rows: PaletteRow[];
+  /** Focus and the view reset whenever this changes (a new list or filter). */
+  listKey: string;
+  initialFocus?: number;
+  query: string;
+  onQueryChange: (query: string) => void;
+  /** Where a sub-list is, shown dim before the input (`theme ›`); clicking it goes back. */
+  crumb?: string;
+  /** Present inside a sub-list. */
+  onBack?: () => void;
+  onClose: () => void;
+  onRun: (row: PaletteRow, index: number) => void;
+  /** The query narrows the list: the sheet shrinks to the results. */
+  filtered: boolean;
+  /** The idle-screen palette: one column of its entries. */
+  idle?: boolean;
+  ariaLabel?: string;
+  /** The input's accessible name. */
+  inputLabel?: string;
+  emptyMessage?: string;
+  feedback?: string;
+  /** List-specific keys (bookmark removal); true when consumed. */
+  onListKey?: (event: ReactKeyboardEvent, row: PaletteRow | undefined) => boolean;
+};
+
+const ARROWS: Record<string, Direction> = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right" };
+
+/** The chrome size in px, current on every change. */
+export function useChromeSize(): number {
+  const [size, setSize] = useState<number>(currentChromeSize);
+  useEffect(() => { setSize(currentChromeSize()); return subscribeChromeSize(setSize); }, []);
+  return size;
+}
+
+/** The window size and chrome size, current on every resize and chrome change. */
+function useRoom() {
+  const read = () => ({ width: window.innerWidth, height: window.innerHeight, size: currentChromeSize() });
+  const [room, setRoom] = useState(read);
+  useEffect(() => {
+    const update = () => setRoom(previous => {
+      const next = read();
+      return next.width === previous.width && next.height === previous.height && next.size === previous.size ? previous : next;
+    });
+    window.addEventListener("resize", update);
+    const unsubscribe = subscribeChromeSize(update);
+    update();
+    return () => { window.removeEventListener("resize", update); unsubscribe(); };
+  }, []);
+  return room;
+}
+
+function marked(label: string, ranges: readonly MatchRange[] | undefined): ReactNode {
+  if (!ranges?.length) return label;
+  const parts: ReactNode[] = [];
+  let at = 0;
+  ranges.forEach(([start, end], i) => {
+    if (start > at) parts.push(label.slice(at, start));
+    parts.push(<span key={i} className="command-match">{label.slice(start, end)}</span>);
+    at = end;
+  });
+  if (at < label.length) parts.push(label.slice(at));
+  return parts;
+}
+
 export function ReaderCommandPalette({
-  selectedKeys, feedback, onInputMode,
-  mode = "filter", screen = "root", onBack, onDismiss, onVisibleRows,
-  commands,
-  commandStates,
-  commandIndex,
-  query,
-  placeholder = "Filter commands",
-  ariaLabel = "Reader commands",
-  emptyMessage = "No commands",
-  onQueryChange,
-  onCommandIndexChange,
-  onExecute,
+  rows, listKey, initialFocus = 0, query, onQueryChange, crumb, onBack, onClose, onRun,
+  filtered, idle = false, ariaLabel = "Reader commands", inputLabel = "Filter commands",
+  emptyMessage = "No match", feedback, onListKey,
 }: ReaderCommandPaletteProps) {
+  const layerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-  const dialogRef = useRef<HTMLDivElement>(null);
-  const drag = usePaletteDrag(dialogRef, target => activateInput(target.dataset.promptActivation === "command" ? "command" : "filter"));
-  const listRef = useRef<HTMLDivElement>(null);
-  const pointerSelectionRef = useRef(false);
-  const chooserRef = useRef(placeholder);
   const listId = useId();
-  const scrollPositions = useRef(new Map<string, number>());
-  const boundedIndex = clampCommandIndex(commandIndex, commands.length);
-  const activeIndex = commands[boundedIndex]?.disabled ? Math.max(0, commands.findIndex(command => !command.disabled)) : boundedIndex;
-  const activeId = commands[activeIndex] && !commands[activeIndex].disabled ? `${listId}-option-${activeIndex}` : undefined;
+  const room = useRoom();
+  const scale = room.size / 11;
+  const disabled = (i: number) => !!rows[i]?.disabled;
 
-  useLayoutEffect(() => {
-    if (commandIndex !== activeIndex) onCommandIndexChange(activeIndex);
-  }, [activeIndex, commandIndex, onCommandIndexChange]);
+  const shape = fitShape(sheetShape({ count: rows.length, filtered, idle }), roomFor({ width: room.width, height: room.height, scale }));
+  // Focus and view belong to one list; a new list (or filter) starts them over.
+  const [view, setView] = useState({ key: listKey, focus: firstEnabled(initialFocus, rows.length, disabled), start: 0 });
+  const current = view.key === listKey ? view : { key: listKey, focus: firstEnabled(initialFocus, rows.length, disabled), start: 0 };
+  const focus = Math.max(0, Math.min(current.focus, rows.length - 1));
+  const start = viewStart(focus, current.start, rows.length, shape);
+  // Repeated keys can arrive before a render: moves read the latest focus, not this render's.
+  const latest = useRef({ key: listKey, focus, start });
+  if (latest.current.key !== listKey || latest.current.focus !== focus) latest.current = { key: listKey, focus, start };
+  const setFocus = (next: number) => {
+    const from = latest.current.key === listKey ? latest.current.start : start;
+    latest.current = { key: listKey, focus: next, start: viewStart(next, from, rows.length, shape) };
+    setView(latest.current);
+  };
+  const line = hairline(rows.length, shape, start);
+  const first = start * shape.rows;
+  const shown = rows.slice(first, first + shape.rows * shape.cols);
+  const focusedRow = rows[focus];
+  const activeId = focusedRow && !focusedRow.disabled ? `${listId}-option-${focus}` : undefined;
 
+  // The palette is modal: the reader behind it is inert and focus stays in the input.
   useLayoutEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
+    const layer = layerRef.current;
+    if (!layer) return;
     // Inert sibling branches, not ancestors: the palette can live inside either reader.
     const background: { element: HTMLElement; inert: boolean }[] = [];
-    for (let branch: HTMLElement = dialog; branch.parentElement; branch = branch.parentElement) {
+    for (let branch: HTMLElement = layer; branch.parentElement; branch = branch.parentElement) {
       for (const sibling of branch.parentElement.children) {
         if (sibling instanceof HTMLElement && sibling !== branch) {
           background.push({ element: sibling, inert: sibling.inert });
@@ -70,149 +139,118 @@ export function ReaderCommandPalette({
       }
       if (branch.parentElement === document.body) break;
     }
-    const keepFilterFocus = (event: FocusEvent) => {
-      if (!dialog.contains(event.target as Node)) (inputRef.current ?? listRef.current)?.focus({ preventScroll: true });
+    const keepFocus = (event: FocusEvent) => {
+      if (!layer.contains(event.target as Node) || event.target !== inputRef.current) inputRef.current?.focus({ preventScroll: true });
     };
-    document.addEventListener("focusin", keepFilterFocus, true);
+    document.addEventListener("focusin", keepFocus, true);
     return () => {
-      document.removeEventListener("focusin", keepFilterFocus, true);
+      document.removeEventListener("focusin", keepFocus, true);
       for (const { element, inert } of background) element.inert = inert;
     };
   }, []);
 
-  useLayoutEffect(() => { (inputRef.current ?? listRef.current)?.focus({ preventScroll: true }); }, [mode, screen]);
+  useLayoutEffect(() => { inputRef.current?.focus({ preventScroll: true }); }, [crumb]);
 
-  useLayoutEffect(() => {
-    const list = listRef.current;
-    if (!list) return;
-    list.scrollTop = scrollPositions.current.get(screen) ?? 0;
-  }, [screen]);
-
-  useLayoutEffect(() => {
-    const list = listRef.current;
-    if (!list) return;
-    onVisibleRows?.(Math.max(1, Math.floor(list.clientHeight / 32)));
-    if (chooserRef.current !== placeholder) {
-      chooserRef.current = placeholder;
-      pointerSelectionRef.current = false;
+  const onKeyDown = (event: ReactKeyboardEvent) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (onListKey?.(event, focusedRow)) { event.preventDefault(); return; }
+    const plain = !event.ctrlKey && !event.metaKey && !event.altKey;
+    const direction = plain && !event.shiftKey ? ARROWS[event.key] : undefined;
+    if (direction) {
+      event.preventDefault();
+      const from = latest.current.key === listKey ? latest.current.focus : focus;
+      setFocus(moveFocus(from, direction, rows.length, shape.rows, disabled));
+    } else if (event.key === "Enter" && plain) {
+      event.preventDefault();
+      if (focusedRow && !focusedRow.disabled) onRun(focusedRow, focus);
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      if (onBack && !query) onBack();
+      else onClose();
+    } else if (event.key === "Backspace" && !query && onBack && plain) {
+      event.preventDefault();
+      onBack();
+    } else if (event.key === "Tab") {
+      // Focus stays in the input.
+      event.preventDefault();
     }
-    const revealActiveOption = () => {
-      const option = list.querySelector<HTMLElement>('[data-focused="true"]');
-      if (!option) return;
-      const row = option.getBoundingClientRect();
-      const top = list.getBoundingClientRect().top + list.clientTop;
-      const bottom = top + list.clientHeight;
-      // An oversized wrapped row cannot fit; avoid oscillating between its edges.
-      if (row.height > list.clientHeight) {
-        if (row.top > top + 1) list.scrollTop += Math.ceil(row.top - top);
-        else if (row.bottom < bottom - 1) list.scrollTop += Math.floor(row.bottom - bottom);
-      } else if (row.top < top) list.scrollTop -= Math.ceil(top - row.top);
-      else if (row.bottom > bottom) list.scrollTop += Math.ceil(row.bottom - bottom);
-    };
-    if (!pointerSelectionRef.current) revealActiveOption();
-    let width = list.clientWidth;
-    let height = list.clientHeight;
-    const observer = new ResizeObserver(() => {
-      if (width === list.clientWidth && height === list.clientHeight) return;
-      width = list.clientWidth;
-      height = list.clientHeight;
-      revealActiveOption();
-    });
-    observer.observe(list);
-    return () => observer.disconnect();
-  }, [activeIndex, commands, placeholder]);
+  };
 
-  const activateInput = (next: "filter" | "command") => {
-    if (mode === "normal") { onQueryChange(""); onCommandIndexChange(0); onInputMode?.(next); }
-    else inputRef.current?.focus({ preventScroll: true });
-  };
-  const promptKey = (event: React.KeyboardEvent, next: "filter" | "command") => {
-    if (event.key === "Enter" || event.key === " ") { event.preventDefault(); activateInput(next); }
-  };
   return (
-    <div className="command-dismiss" onPointerDown={(event) => { if (event.target === event.currentTarget) { event.preventDefault(); event.stopPropagation(); } }} onClick={(event) => { if (event.target === event.currentTarget) { event.preventDefault(); event.stopPropagation(); onDismiss?.(); } }}>
     <div
-      ref={dialogRef}
+      ref={layerRef}
       className="command-palette"
       role="dialog"
       aria-modal="true"
       aria-label={ariaLabel}
-      onKeyDownCapture={(event) => {
-        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-        if (event.key === "Tab") {
-          event.preventDefault();
-          const controls = [inputRef.current, listRef.current, ...Array.from(dialogRef.current?.querySelectorAll<HTMLElement>('[data-prompt-activation][tabindex="0"], button') ?? [])].filter((node): node is HTMLElement => !!node);
-          const current = controls.indexOf(document.activeElement as HTMLInputElement);
-          const target = controls[(current + (event.shiftKey ? -1 : 1) + controls.length) % controls.length];
-          (target ?? inputRef.current ?? listRef.current)?.focus({ preventScroll: true });
-        } else if (["ArrowDown", "ArrowUp"].includes(event.key) || (event.target === listRef.current || mode === "normal") && ["j", "k", "g", "G", "d", "u"].includes(event.key) || event.ctrlKey && ["n", "p"].includes(event.key.toLowerCase())) {
-          pointerSelectionRef.current = false;
-        }
-      }}
+      onKeyDown={onKeyDown}
+      onPointerDown={event => { if (event.target === event.currentTarget) event.preventDefault(); }}
+      onClick={event => { if (event.target === event.currentTarget) onClose(); }}
     >
-      <div className="command-prompt" {...drag} onClick={event => { if (mode !== "normal" && event.target === event.currentTarget) inputRef.current?.focus({ preventScroll: true }); }}>
-      {onBack && <button type="button" aria-label="Return to parent chooser" onClick={onBack}>‹</button>}
-      <span className="command-prefix" data-prompt-activation="command" role="button" tabIndex={mode === "normal" ? 0 : -1} aria-label={mode === "normal" ? "Enter command mode" : "Focus command input"} onClick={() => activateInput("command")} onKeyDown={event => promptKey(event, "command")}>{mode === "filter" ? "/" : ":"}</span>
-      {mode === "normal" ? <span className="command-context" data-prompt-activation="filter" role="button" tabIndex={0} aria-label="Filter reader commands" onClick={() => activateInput("filter")} onKeyDown={event => promptKey(event, "filter")}>{feedback || (screen === "root" || screen === "commands" ? "Clio Index" : ariaLabel)}</span> : <input
-        ref={inputRef}
-        className="command-filter"
-        role="combobox"
-        aria-label={placeholder}
-        aria-autocomplete="list"
-        aria-expanded="true"
-        aria-controls={listId}
-        aria-activedescendant={activeId}
-        placeholder={placeholder}
-        value={query}
-        onChange={(event) => {
-          pointerSelectionRef.current = false;
-          onQueryChange(event.currentTarget.value);
-          onCommandIndexChange(0);
-        }}
-      />}
-      {selectedKeys && selectedKeys.size > 0 && <span className="command-selection-count" role="status">{selectedKeys.size} selected</span>}
-      {feedback && <span className="visually-hidden" role="status">{feedback}</span>}
+      <div
+        className="command-sheet"
+        data-rows={shape.rows}
+        data-cols={shape.cols}
+        style={{ "--palette-rows": shape.rows, "--palette-cols": shape.cols } as CSSProperties}
+      >
+        {line && <div className="command-hairline" aria-hidden="true"><i style={{ left: `${line.left * 100}%`, width: `${line.width * 100}%` }} /></div>}
+        <div id={listId} className="command-list" role="listbox" aria-label={ariaLabel} aria-activedescendant={activeId}>
+          {shown.map((row, offset) => {
+            const index = first + offset;
+            const rowId = `${listId}-option-${index}`;
+            const focused = index === focus && !row.disabled;
+            return <div
+              key={row.key}
+              id={rowId}
+              role="option"
+              className="command-row"
+              data-key={row.key}
+              aria-selected={focused}
+              aria-disabled={row.disabled || undefined}
+              aria-current={row.current || undefined}
+              aria-labelledby={`${rowId}-label`}
+              aria-describedby={row.description ? `${rowId}-state` : undefined}
+              data-focused={focused || undefined}
+              data-applied={row.current || undefined}
+              style={row.depth ? { paddingInlineStart: `calc(var(--palette-inset) * ${1 + Math.min(row.depth, 4)})` } : undefined}
+              onMouseMove={event => {
+                // Only a moving pointer takes focus from the keyboard.
+                if ((event.movementX || event.movementY) && index !== focus && !row.disabled) setFocus(index);
+              }}
+              onMouseDown={event => event.preventDefault()}
+              onClick={() => { if (!row.disabled) { setFocus(index); onRun(row, index); } }}
+            >
+              <span id={`${rowId}-label`} className="command-label">{marked(row.label, row.ranges)}</span>
+              {row.description && <span id={`${rowId}-state`} className="command-state visually-hidden">{row.description}</span>}
+              {row.current ? <span className="command-current" aria-hidden="true">•</span>
+                : row.right ? <span className="command-shortcut">{row.right}</span> : null}
+            </div>;
+          })}
+          {!rows.length && <p className="command-empty" role="status">{emptyMessage}</p>}
+        </div>
       </div>
-      <div ref={listRef} id={listId} className="command-list" onScroll={event => { scrollPositions.current.set(screen, event.currentTarget.scrollTop); }} role="listbox" aria-multiselectable={selectedKeys ? true : undefined} tabIndex={0} aria-activedescendant={activeId} aria-label={ariaLabel}>
-        {commands.map((command, index) => {
-          const state = command.state ?? commandStates?.[command.id];
-          const rowId = `${listId}-option-${index}`;
-          return <div
-          key={command.key ?? command.id}
-          id={rowId}
-          role="option"
-          aria-selected={selectedKeys ? selectedKeys.has(command.key ?? command.id) : activeIndex === index && !command.disabled}
-          data-focused={activeIndex === index && !command.disabled || undefined}
-          aria-disabled={command.disabled || undefined}
-          aria-labelledby={`${rowId}-label ${rowId}-shortcut`}
-          aria-describedby={state ? `${rowId}-state` : undefined}
-          className="command-row"
-          data-applied={state?.active || undefined}
-          style={command.depth ? { paddingLeft: 22 + Math.min(command.depth, 4) * 10 } : undefined}
-          onMouseMove={(event) => {
-            // Scrolling/reflow can put another row under a stationary pointer.
-            // Only actual pointer movement should override keyboard selection.
-            if (!event.movementX && !event.movementY) return;
-            pointerSelectionRef.current = true;
-            if (!command.disabled) onCommandIndexChange(index);
-          }}
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={() => {
-            if (command.disabled) return;
-            onCommandIndexChange(index);
-            onExecute(command);
-          }}
-        >
-          <span className="command-content">
-            <span id={`${rowId}-label`} className="command-label">{selectedKeys?.has(command.key ?? command.id) && <span aria-hidden="true">✓ </span>}{command.label ?? command.id}</span>
-            {state && <span id={`${rowId}-state`} className="command-state">{state.active && !command.current ? "Applied. " : ""}<span className="command-state-text">{state.text}</span></span>}
-          </span>
-          <span id={`${rowId}-shortcut`} className="command-shortcut">{state && !/^(Current|Not current)/.test(state.text) ? state.text.split(" — ")[0] : command.shortcut}</span>
-        </div>;
-        })}
+      <div className="command-bar">
+        <span className="command-prefix" aria-hidden="true">:</span>
+        {crumb && <button type="button" className="command-crumb" tabIndex={-1} aria-label="Return to parent chooser"
+          onMouseDown={event => event.preventDefault()} onClick={onBack}>{crumb} ›</button>}
+        <input
+          ref={inputRef}
+          className="command-filter"
+          role="combobox"
+          aria-label={inputLabel}
+          aria-autocomplete="list"
+          aria-expanded="true"
+          aria-controls={listId}
+          aria-activedescendant={activeId}
+          placeholder="type to filter"
+          autoComplete="off"
+          spellCheck={false}
+          value={query}
+          onChange={event => onQueryChange(event.currentTarget.value)}
+        />
+        {feedback && <span className="command-feedback" role="status">{feedback}</span>}
+        <span className="command-keys" aria-hidden="true">↵ run · esc</span>
       </div>
-      {!commands.length && <p className="command-empty" role="status">{emptyMessage}</p>}
-    </div>
     </div>
   );
 }

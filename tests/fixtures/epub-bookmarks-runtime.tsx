@@ -25,11 +25,13 @@ w.__TAURI_INTERNALS__={transformCallback:(callback:(value:unknown)=>void)=>{cons
  if(args.action==="undo"&&undo.length){records.push(...undo);undo=[];changed=true}
  return {records:structuredClone(records),changed,warning:null};
 }};
+// Palette v2: `:` opens the root with its filter focused; Enter runs the best match.
 async function command(name:string){
  if(!document.querySelector('.command-palette')){document.querySelector<HTMLElement>('[aria-label="EPUB reading area"]')!.focus();await key(':')}
- await key(':');const input=document.querySelector<HTMLInputElement>('.command-filter')!;
+ const input=document.querySelector<HTMLInputElement>('.command-filter')!;
  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(input,name);input.dispatchEvent(new Event('input',{bubbles:true}));await sleep();await key('Enter');await sleep(150);
 }
+const options=()=>[...document.querySelectorAll<HTMLElement>('.command-list [role="option"]')];
 (async()=>{
  const bytes=await(await fetch('/book.epub')).arrayBuffer();
  const prepared=await prepareFoliateSession(new File([bytes],'book.epub'));
@@ -39,27 +41,29 @@ async function command(name:string){
  // The native runner temporarily resizes the view; test deduplication after its reflow settles.
  records=[];await sleep(250);await key('m');await sleep(150);
  document.querySelector<HTMLElement>('.foliate-publication')!.focus();await key('m');await sleep(150);check(records.length===1,"duplicate CFI");
- await command('layout');await key('Escape');await key('Escape');await sleep(200);check(prepared.view.renderer.getAttribute('flow')==='scrolled','continuous layout');
+ await command('continuous_layout');await key('Escape');await sleep(200);check(prepared.view.renderer.getAttribute('flow')==='scrolled','continuous layout');
+ check(!document.querySelector('.command-palette'),'Escape did not close the palette after an in-place choice');
  await prepared.view.goTo(2);await sleep(150);document.querySelector<HTMLElement>('.foliate-publication')!.focus();await key('m');await sleep(150);check(records.length===2,"multiple marks");
- await command('marks');await key('a');await sleep(150);check(document.querySelector('[aria-multiselectable="true"]'),"multiselect missing");
- await key(' ');check(document.querySelectorAll('[aria-selected="true"]').length===1,'selection missing');
- await key('j');check(document.querySelectorAll('[aria-selected="true"]').length===1,'focus changed selection');
- await key('Escape');check(!document.querySelector('[aria-selected="true"]'),'Escape selection');
- await key('d');check(records.length===2,'unguarded deletion');
- await key('a',{ctrlKey:true});failDelete=true;await key('d');await sleep();check(records.length===2 && document.querySelectorAll('[aria-selected="true"]').length===2,'failed deletion lost bookmarks or selection');failDelete=false;await key('d');await sleep();check(records.length===0,'bulk deletion');
- await key('u');await sleep();check(records.length===2,'undo');
- check(document.querySelector('.command-palette')?.textContent?.includes('Bookmarks restored'),'EPUB undo feedback missing from chooser');
- check(document.querySelector('.status-feedback')?.textContent==='Bookmarks restored','EPUB undo feedback missing from footer');
+ await command('marks');await until(()=>options().length===2);
+ check(document.querySelector('.command-crumb')?.textContent==='marks ›','Marks did not open its list');
+ failDelete=true;await key('Delete');await sleep();check(records.length===2 && options().length===2,'failed deletion lost bookmarks');failDelete=false;
+ const focused=()=>document.querySelector<HTMLElement>('.command-row[data-focused="true"]')?.dataset.key;
+ const first=focused();await key('Delete');await sleep();check(records.length===1 && !records.some(r=>r.id===first),'Delete did not remove the focused bookmark');
+ await until(()=>options().length===1);
+ await key('z',{ctrlKey:true});await sleep();check(records.length===2,'undo');
+ check(document.querySelector('.command-palette')?.textContent?.includes('Bookmarks restored'),'EPUB undo feedback missing from the palette');
  await sleep(3150);
- check(!document.querySelector('.command-palette')?.textContent?.includes('Bookmarks restored'),'EPUB chooser undo feedback did not expire');
- check(!document.querySelector('.status-feedback')?.textContent?.includes('Bookmarks restored'),'EPUB footer undo feedback did not expire');
- await key(' ');await key('/');check(!document.querySelector('[aria-selected="true"]'),'filter selection');await key('Escape');
+ check(!document.querySelector('.command-palette')?.textContent?.includes('Bookmarks restored'),'EPUB palette undo feedback did not expire');
+ await key('Escape');check(!document.querySelector('.command-crumb') && document.querySelector('.command-palette'),'Escape did not go back from Marks');
+ const input=document.querySelector<HTMLInputElement>('.command-filter')!;
+ Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(input,"'");input.dispatchEvent(new Event('input',{bubbles:true}));await sleep();
+ await until(()=>options().length===2);
  w.__snapshotDone=false;bridge({snapshot:'epub-bookmarks.png'});await until(()=>w.__snapshotDone);
  await key('Enter');await until(()=>!document.querySelector('.command-palette'));
  check(prepared.view.lastLocation?.cfi,'bookmark navigation');
  const count=records.length;
- await command('epub text larger');await key('Escape');await key('Escape');
+ await command('epub_text_larger');await key('Escape');await sleep();check(!document.querySelector('.command-palette'),'palette stayed open');
  check(records.length===count,'appearance changed bookmarks');
 
- bridge({passed:true,cases:['creation-without-position-write','deduplication','multiple','selection-focus','escape','guarded-delete','bulk-undo','filter-clears','navigation'],errors:[]});
+ bridge({passed:true,cases:['creation-without-position-write','deduplication','multiple','guarded-delete','delete-focused','undo','prefix-list','navigation'],errors:[]});
 })().catch(e=>bridge({passed:false,error:String(e)}));

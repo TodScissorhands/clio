@@ -3,12 +3,11 @@ import { mountPdfHighlights } from "./highlightRendering";
 import { createHighlightSession } from "./highlightSession";
 import type { ReaderHighlightSession } from "./highlightSession";
 import { capturePdfSelection, resolvePdfAnchor } from "../pdf/selectionAnchors";
-import { unavailable } from "./highlightAnchors";
+import { isHighlightRecord, unavailable } from "./highlightAnchors";
 import { flushBookmarkRetirements, retireBookmarkSession } from "./pdfBookmarkSessions";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { useBookmarks, bookmarkChooserKey } from "./useBookmarks";
+import { useBookmarks, bookmarkListKey } from "./useBookmarks";
 import { capturePdfBookmark, restorePdfBookmark } from "./pdfBookmarks";
-import { commandLineMatches, useClioIndex } from "./clioIndex";
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { recolorAppearanceKey } from "../workspace/tabPicture";
 import { preparePdfDocument, pdfErrorMessage } from "../pdf/engine";
@@ -29,11 +28,11 @@ import {
   isValidHexColor,
   normalizeHexColor,
 } from "../pdf/recolor";
-import { currentHints, currentRecolorSettings, markCommandsSeen, persistRecolorSettings } from "../settings/globalSettings";
+import { CHROME_SIZES, currentHints, currentRecolorSettings, markCommandsSeen, persistChromeSize, persistRecolorSettings } from "../settings/globalSettings";
 import type { PdfRecolorSettings } from "../pdf/recolor";
 import { applyPdfTheme, getPdfSearchAppearance, getPdfThemeState } from "../pdf/appearance";
 import { DOCUMENT_THEMES } from "./appearance";
-import { commandTheme, pdfAdvancedAppearanceCommands, searchableReaderCommands, themeCommands } from "./appearanceCommands";
+import { commandTheme, pdfAdvancedAppearanceCommands, themeCommands } from "./appearanceCommands";
 import {
   calculateFitScale,
   getCenterPreservingScrollDelta,
@@ -52,13 +51,16 @@ import {
 } from "./layout";
 import type { FitMode, PageGeometry, RectBounds, ViewMode, ViewportSize, ZoomState } from "./layout";
 import {
-  filterReaderCommands,
   READER_COMMANDS,
   useReaderKeyboard,
 } from "./interactions";
 import type { PdfPanDirection, PdfZoomOverflow, ReaderCommandId, ReaderOverlay } from "./interactions";
 import type { ReaderCommand } from "./interactions";
-import { ReaderCommandPalette } from "./ReaderCommandPalette";
+import { ReaderCommandPalette, useChromeSize } from "./ReaderCommandPalette";
+import { idleRoot, isFiltering, nextTimeHint, paletteRoot, parsePaletteQuery } from "./paletteModel";
+import type { RootEntry, RootId } from "./paletteModel";
+import { commandAliases, firstKey, rankPalette } from "./paletteEntries";
+import type { PaletteEntry } from "./paletteEntries";
 import { getPdfCommandStates } from "./commandState";
 import { deferPdfOpen } from "./deferPdfOpen";
 import { useReadingPosition } from "./useReadingPosition";
@@ -78,6 +80,7 @@ type ZoomAnchor = {
   pointer: boolean;
 };
 type SearchTarget = { pdf: PdfDocument; match: SearchMatch };
+type PdfPaletteScreen = "root" | "theme" | "size" | "view" | "advanced" | "contents" | "marks" | "highlights";
 
 function getPageElementBounds(elements: (HTMLElement | null)[]): RectBounds | null {
   if (!elements.length || elements.some((element) => element === null)) return null;
@@ -107,6 +110,8 @@ function PdfReaderView({
   onOpenFailed,
   onTitleSlot,
   keepDocumentCache = false,
+  canReopenTab = false,
+  onReopenTab,
 }: {
   nightMode: boolean;
   onToggleNightMode: () => void;
@@ -145,6 +150,10 @@ function PdfReaderView({
    * (no pdfDocument.cleanup()), since it is the likeliest tab to be shown next.
    */
   keepDocumentCache?: boolean;
+  /** A closed tab can be reopened (the palette's Reopen tab). */
+  canReopenTab?: boolean;
+  /** Reopens the most recently closed tab (Ctrl+Shift+T). */
+  onReopenTab?: () => void;
 }) {
 
   const [documentPath, setDocumentPath] = useState<string | null>(null);
@@ -165,11 +174,19 @@ function PdfReaderView({
   const jumpRangeId = useId();
   // Several readers can be mounted (live tabs): each needs its own filter.
   const recolorFilterId = `clio-recolor-matrix-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
-  const index = useClioIndex();
   const commandButtonPointerDownRef = useRef(false);
   const [commandQuery, setCommandQuery] = useState("");
-  const [commandIndex, setCommandIndex] = useState(0);
-  const [paletteMode, setPaletteMode] = useState<"commands" | "themes" | "advanced-appearance" | "page-layout" | "marks" | "contents">("commands");
+  // The palette's list: the root, or a sub-list opened from it (parents kept for Back).
+  const [paletteScreen, setPaletteScreen] = useState<PdfPaletteScreen>("root");
+  const paletteParentsRef = useRef<{ screen: PdfPaletteScreen; query: string }[]>([]);
+  // "Next time: g" after a command with a direct key ran from the palette.
+  const [paletteHint, setPaletteHint] = useState("");
+  useEffect(() => {
+    if (!paletteHint) return;
+    const timer = setTimeout(() => setPaletteHint(""), 3000);
+    return () => clearTimeout(timer);
+  }, [paletteHint]);
+  const chromeSize = useChromeSize();
   const [recolorSettings, setRecolorSettings] = useState<PdfRecolorSettings>(() => currentRecolorSettings());
   const committedRecolorSettingsRef = useRef(recolorSettings);
   useEffect(() => {
@@ -318,17 +335,6 @@ function PdfReaderView({
   const advancedAppearance = pdfAdvancedAppearanceCommands();
   const effectiveViewMode: ViewMode = viewMode === "spread" &&
     viewerSize.width >= MIN_SPREAD_PAGE_WIDTH * 2 + SPREAD_GAP ? "spread" : "single";
-  const pageLayout = READER_COMMANDS.filter(command => ["single_page_view", "two_page_spread", "toggle_continuous_scrolling"].includes(command.id));
-  const defaultCommands = [
-    { ...READER_COMMANDS.find(c => c.id === "open_document")!, label: "open" },
-    { ...READER_COMMANDS.find(c => c.id === "search")!, label: "search" },
-    { ...READER_COMMANDS.find(c => c.id === "goto_page_with_page_number")!, label: "page" },
-    { ...READER_COMMANDS.find(c => c.id === "go_to_contents")!, label: "contents" },
-    { id: "single_page_view" as const, key: "index-page-layout", label: "page layout", shortcut: "", state: { active: false, text: `${effectiveViewMode === "spread" ? "Spread" : "Single"}${continuousScrolling ? " · Continuous" : ""}` } },
-    { ...READER_COMMANDS.find(c => c.id === "document_appearance")!, label: "theme", state: { active: false, text: themeLabel } },
-    { ...READER_COMMANDS.find(c => c.id === "fit_to_page_width")!, label: "fit width" },
-  ];
-  const pageLayoutEntry = defaultCommands.find(c => c.key === "index-page-layout")!;
   const historyCommand = (command: ReaderCommand): ReaderCommand => command.id === "history_back" ? { ...command, disabled: !navigationHistory.canGoBack }
     : command.id === "history_forward" ? { ...command, disabled: !navigationHistory.canGoForward } : command;
   // The contents, read once per document; the current section follows the page.
@@ -341,7 +347,6 @@ function PdfReaderView({
       shortcut: target ? String(target.page) : entry.url ? "Link" : "", disabled: !target && !entry.url,
       ...(i === currentContents ? { current: true, state: { active: true, text: "Current section" } } : {}) };
   });
-  const contentsFocusPendingRef = useRef(false);
   useEffect(() => {
     if (!document) return;
     const pdf = document;
@@ -352,12 +357,6 @@ function PdfReaderView({
     });
     return () => { cancelled = true; };
   }, [document]);
-  useEffect(() => {
-    // Focus starts on the current section once the contents are read.
-    if (!contentsFocusPendingRef.current || paletteMode !== "contents" || !loadedContents) return;
-    contentsFocusPendingRef.current = false;
-    if (currentContents >= 0) setCommandIndex(currentContents);
-  }, [paletteMode, loadedContents, currentContents]);
   // Jumps belong to one document: opening, replacing or closing forgets them.
   useEffect(() => {
     navigationHistory.clear();
@@ -448,14 +447,6 @@ function PdfReaderView({
       value: usable ? JSON.stringify({ page: r.page, offset: r.offset }) : undefined };
   });
   const searchableCommands = READER_COMMANDS.map(c => c.id === "highlight_selection" ? { ...c, disabled: !highlights.ready || highlights.pending } : historyCommand(c));
-  const catalog = (index.mode === "command" ? searchableReaderCommands([...searchableCommands, pageLayoutEntry], [themes, advancedAppearance], "*") : paletteMode === "marks" ? bookmarkCommands : paletteMode === "contents" ? contentsCommands : paletteMode === "themes" ? themes : paletteMode === "advanced-appearance" ? advancedAppearance
-    : paletteMode === "page-layout" ? pageLayout
-    : index.mode === "normal" ? defaultCommands
-    : searchableReaderCommands([...searchableCommands, pageLayoutEntry], [themes, advancedAppearance], "*"));
-  const availableCommands = filterReaderCommands("", document !== null && !loading, "pdf", catalog)
-    .filter(c => c.id !== "back_to_commands" && (index.mode !== "filter" || c.key !== "index-page-layout"));
-  const visibleCommands = index.mode === "command" ? commandLineMatches(commandQuery, availableCommands)
-    : filterReaderCommands(commandQuery, document !== null && !loading, "pdf", availableCommands);
   const commandStates = useMemo(() => getPdfCommandStates({
     viewMode, effectiveViewMode, zoomMode: zoomState.mode, continuousScrolling, nightMode, recolorSettings,
   }), [viewMode, effectiveViewMode, zoomState.mode, continuousScrolling, nightMode, recolorSettings]);
@@ -979,7 +970,8 @@ function PdfReaderView({
       setOverlay(null);
       setJumpInput("");
       setCommandQuery("");
-      setCommandIndex(0);
+      setPaletteScreen("root");
+      paletteParentsRef.current = [];
       activeMatchElementRef.current = null;
       pageElementsRef.current = [];
       scrollAnchorRef.current = null;
@@ -1536,63 +1528,13 @@ function PdfReaderView({
     }
   }, [search.moveMatch, totalPages, goToPage, jumpToPage, moveThroughHistory, effectiveViewMode, handleZoomChange, ensurePageGeometry, restoreFitWidth, changeViewMode, captureScrollAnchor, onToggleNightMode, onOpenDocument, closeDocument, document, recolorSettings]);
 
-  const executePaletteCommand = useCallback((command: ReaderCommand) => {
-    if (command.disabled) return;
-    if(command.id === "highlight_selection"){void highlights.create().then(saved=>{if(saved)closeOverlay()});return;}
-    highlights.invalidateInvocation();
-    if (command.id === "show_bookmarks") {
-      index.history.current.push({ screen: paletteMode, query: commandQuery, index: commandIndex, mode: index.mode });
-      setPaletteMode("marks"); index.setMode("normal"); setCommandQuery(""); setCommandIndex(0);
-      void bookmarks.action("list"); return;
-    }
-    if (command.id === "select_bookmark") {
-      if (!command.value) { bookmarks.setFeedback("Bookmark location unavailable; record retained"); return; }
-      const position = JSON.parse(command.value) as ReadingPosition;
-      jumpToLocation(position); return;
-    }
-    if (command.id === "go_to_contents") {
-      index.clearSequence();
-      index.history.current.push({ screen: paletteMode, query: commandQuery, index: Math.max(0, visibleCommands.indexOf(command)), mode: index.mode });
-      setPaletteMode("contents"); index.setMode("normal"); setCommandQuery("");
-      setCommandIndex(Math.max(0, currentContents));
-      contentsFocusPendingRef.current = !loadedContents;
-      return;
-    }
-    if (command.id === "select_contents_entry") {
-      const entry = loadedContents?.entries[Number(command.value)];
-      const target = loadedContents?.targets[Number(command.value)];
-      closeOverlay();
-      if (target) jumpToLocation(target);
-      else if (entry?.url) void openExternalLink(entry.url).catch(cause => setError(`Could not open link: ${String(cause)}`));
-      return;
-    }
-    if (command.key === "index-page-layout" || command.id === "document_appearance" || command.id === "pdf_advanced_appearance" || command.id === "back_to_commands") {
-      index.clearSequence();
-      index.history.current.push({ screen: paletteMode, query: commandQuery, index: Math.max(0, visibleCommands.indexOf(command)), mode: index.mode });
-      setPaletteMode(command.key === "index-page-layout" ? "page-layout" : command.id === "document_appearance" ? "themes" : command.id === "pdf_advanced_appearance" ? "advanced-appearance" : "commands");
-      setCommandQuery("");
-      setCommandIndex(0);
-      return;
-    }
-    if (paletteMode === "page-layout" && ["single_page_view", "two_page_spread", "toggle_continuous_scrolling"].includes(command.id) || commandTheme(command.id) || command.id === "toggle_recolor" || command.id.startsWith("recolor_toggle_")) {
-      runReaderCommand(command.id);
-      return;
-    }
-    setPaletteMode("commands");
-    setOverlay(null);
-    runReaderCommand(command.id);
-    if (command.id !== "open_document" && command.id !== "search" && command.id !== "goto_page_with_page_number" && command.id !== "recolor_set_lightcolor" && command.id !== "recolor_set_darkcolor") {
-      requestAnimationFrame(() => viewerRef.current?.focus());
-    }
-  }, [runReaderCommand, paletteMode, commandQuery, visibleCommands, index, bookmarks, commandIndex, jumpToLocation, loadedContents, currentContents]);
-
   const closeOverlay = useCallback(() => {
     highlights.discard();
     bookmarks.clearSelection();
-    index.reset();
+    paletteParentsRef.current = [];
+    setPaletteScreen("root");
     setCommandQuery("");
     setOverlay(null);
-    setPaletteMode("commands");
     requestAnimationFrame(() => viewerRef.current?.focus());
   }, []);
 
@@ -1605,8 +1547,8 @@ function PdfReaderView({
     wasActiveRef.current = active;
     if (!active) {
       if (overlay) {
-        highlights.discard(); bookmarks.clearSelection(); index.reset();
-        setCommandQuery(""); setOverlay(null); setPaletteMode("commands");
+        highlights.discard(); bookmarks.clearSelection(); paletteParentsRef.current = [];
+        setCommandQuery(""); setOverlay(null); setPaletteScreen("root");
       }
       emitSnapshot(captureSnapshot(), committedRef.current?.source);
       return;
@@ -1623,12 +1565,6 @@ function PdfReaderView({
   onBusyChangeRef.current = onBusyChange;
   useEffect(() => { onBusyChangeRef.current?.(busy); }, [busy]);
 
-  const backIndex = (closeRoot = true) => {
-    bookmarks.clearSelection();
-    const parent = index.history.current.pop();
-    if (!parent) { if (closeRoot) closeOverlay(); return; }
-    setPaletteMode(parent.screen as typeof paletteMode); setCommandQuery(parent.query); setCommandIndex(parent.index); index.setMode(parent.mode);
-  };
   const searchReady = normalizeSearchQuery(searchQuery) === searchedQuery;
   useReaderKeyboard(
     {
@@ -1637,19 +1573,13 @@ function PdfReaderView({
       shellTabKeys: true,
       documentIdentity: document,
       overlay,
-      commands: visibleCommands,
       searchReady,
       matchCount: matches.length,
       jumpInput,
       continuousScrolling,
       pageCount: totalPages,
-      commandIndex,
     },
     {
-      paletteKey: event => {
-        if (paletteMode === "marks" && bookmarkChooserKey(event, { mode: index.mode, query: commandQuery, commands: visibleCommands, index: commandIndex, selected: bookmarks.selected, setSelected: bookmarks.setSelected, setIndex: setCommandIndex, action: bookmarks.action, execute: executePaletteCommand })) return;
-        index.key(event, visibleCommands, commandIndex, commandQuery, setCommandQuery, setCommandIndex, executePaletteCommand, backIndex);
-      },
       closeOverlay,
       moveMatch: search.moveMatch,
       runSearch: () => {
@@ -1659,7 +1589,6 @@ function PdfReaderView({
       },
       goToPage: jumpToPage,
       reportInvalidPage: setJumpError,
-      executePaletteCommand,
       runCommand: id => { if (id === "mark_location") void bookmarks.action("add"); else runReaderCommand(id); },
       isPdfZoomedIn,
       getPdfZoomOverflow,
@@ -1668,10 +1597,8 @@ function PdfReaderView({
       navigatePageWithBoundary,
       scrollPdfToPageEdge,
       scrollPdfContinuous,
-      setCommandQuery,
-      setCommandIndex,
       setOverlay: (next) => {
-        if(next === "commands") { void highlights.prepare().then(valid=>{if(!valid)return;index.reset();setPaletteMode("commands");setOverlay(next)});return; }
+        if (next === "commands") { openCommandIndex(); return; }
 
         highlights.invalidateInvocation();
         setOverlay(next);
@@ -1710,12 +1637,182 @@ function PdfReaderView({
   useEffect(() => {
     if (overlay === "commands") markCommandsSeen();
   }, [overlay]);
-  const openCommandIndex = () => {
+  function openCommandIndex() {
     void highlights.prepare().then(valid => {
       if (!valid) return;
-      index.reset(); setPaletteMode("commands"); setCommandQuery(""); setCommandIndex(0); setOverlay("commands");
+      paletteParentsRef.current = []; setPaletteScreen("root"); setCommandQuery(""); setOverlay("commands");
+      // Marks are listed for the ' prefix too.
+      if (documentRef.current) void bookmarks.action("list");
     });
-  };
+  }
+  const palette = overlay === "commands" ? buildPalette() : null;
+  function buildPalette() {
+    const hasDocument = document !== null && !loading;
+    const showHint = (hint?: { id: string; key: string }) => {
+      const text = hint && nextTimeHint(hint.id, hint.key);
+      if (text) setPaletteHint(text);
+    };
+    /** Runs an ordinary command: the palette closes first. */
+    const runAndClose = (id: ReaderCommandId, hint?: { id: string; key: string }) => {
+      paletteParentsRef.current = []; setPaletteScreen("root"); setCommandQuery(""); setOverlay(null);
+      runReaderCommand(id);
+      if (!["open_document", "search", "goto_page_with_page_number", "recolor_set_lightcolor", "recolor_set_darkcolor"].includes(id)) {
+        requestAnimationFrame(() => viewerRef.current?.focus());
+      }
+      showHint(hint);
+    };
+    /** Applies a choice and keeps the list open (theme, size, view, colours). */
+    const runInPlace = (id: ReaderCommandId, hint?: { id: string; key: string }) => { runReaderCommand(id); showHint(hint); };
+    const openList = (next: PdfPaletteScreen) => {
+      paletteParentsRef.current.push({ screen: paletteScreen, query: commandQuery });
+      setPaletteScreen(next); setCommandQuery("");
+      if (next === "marks") void bookmarks.action("list");
+    };
+    const closeAndFocus = () => { paletteParentsRef.current = []; setPaletteScreen("root"); setCommandQuery(""); setOverlay(null); requestAnimationFrame(() => viewerRef.current?.focus()); };
+    const hintOf = (key: string, id: string) => firstKey(key) ? { id, key: firstKey(key) } : undefined;
+    const commandEntry = (command: ReaderCommand, run: (hint?: { id: string; key: string }) => void, label = command.label ?? command.id): PaletteEntry => {
+      const state = command.state ?? commandStates[command.id];
+      const hint = hintOf(command.shortcut, command.key ?? command.id);
+      return {
+        row: { key: command.key ?? command.id, label, right: firstKey(command.shortcut) || undefined, disabled: command.disabled,
+          current: !!(command.current || state?.active),
+          description: state?.text },
+        run: () => run(hint), aliases: commandAliases(command), hint,
+      };
+    };
+    const catalogCommand = (id: ReaderCommandId) => READER_COMMANDS.find(command => command.id === id)!;
+    const leaf = (command: ReaderCommand, label?: string) => commandEntry(command, hint => runInPlace(command.id, hint), label);
+    const closing = (command: ReaderCommand, label?: string) => commandEntry(command, hint => runAndClose(command.id, hint), label);
+
+    const contentsEntries: PaletteEntry[] = contentsCommands.map(command => ({
+      row: { key: command.key!, label: command.label ?? "", right: command.shortcut || undefined, depth: command.depth, disabled: command.disabled,
+        current: command.current, description: command.current ? "Current section" : undefined },
+      run: () => {
+        const entry = loadedContents?.entries[Number(command.value)];
+        const target = loadedContents?.targets[Number(command.value)];
+        closeOverlay();
+        if (target) jumpToLocation(target);
+        else if (entry?.url) void openExternalLink(entry.url).catch(cause => setError(`Could not open link: ${String(cause)}`));
+      },
+    }));
+    const markEntries: PaletteEntry[] = bookmarkCommands.map(command => ({
+      row: { key: command.key!, label: command.label ?? "", right: command.shortcut || undefined },
+      run: () => {
+        if (!command.value) { bookmarks.setFeedback("Bookmark location unavailable; record retained"); return; }
+        jumpToLocation(JSON.parse(command.value) as ReadingPosition);
+      },
+    }));
+    const highlightEntries: PaletteEntry[] = highlights.records.filter(isHighlightRecord).flatMap(record => {
+      if (record.anchor.model !== "pdf-text-offset-v1") return [];
+      const page = record.anchor.segments[0]!.page;
+      return [{ row: { key: record.id, label: record.excerpt.replace(/\s+/g, " ").trim() || "Highlight", right: `p. ${page}` },
+        run: () => { closeOverlay(); jumpToLocation({ page, offset: 0 }); } }];
+    });
+    const themeEntries = themes.filter(command => command.id !== "back_to_commands").map(command => leaf(command));
+    const advancedEntries = advancedAppearance.filter(command => command.id !== "back_to_commands")
+      .map(command => command.id === "recolor_set_lightcolor" || command.id === "recolor_set_darkcolor" ? closing(command) : leaf(command));
+    const chromeEntries: PaletteEntry[] = CHROME_SIZES.map(size => ({
+      row: { key: `chrome:${size}`, label: `Chrome ${size} px`, current: size === chromeSize, description: size === chromeSize ? "Current" : undefined },
+      run: () => { persistChromeSize(size); }, aliases: ["chrome size", `chrome size ${size}`],
+    }));
+    const sizeEntries = [
+      leaf(catalogCommand("zoom_in")), leaf(catalogCommand("zoom_out")),
+      leaf(catalogCommand("fit_to_page_width"), "Fit width"), leaf(catalogCommand("fit_to_page"), "Fit page"), leaf(catalogCommand("fit_to_spread"), "Fit spread"),
+      ...chromeEntries,
+    ];
+    const viewEntries = [
+      leaf(catalogCommand("single_page_view"), "Single page"), leaf(catalogCommand("two_page_spread"), "Two pages"),
+      leaf(catalogCommand("toggle_continuous_scrolling"), "Continuous"),
+    ];
+    themeEntries.push({ row: { key: "advanced", label: "Advanced colors" }, run: () => openList("advanced"), aliases: ["advanced pdf appearance", "pdf advanced appearance"] });
+
+    const rootRun = (entry: RootEntry): (() => void) => {
+      const hint = hintOf(entry.key, entry.id);
+      const runs: Record<RootId, () => void> = {
+        open: () => runAndClose("open_document", hint),
+        search: () => runAndClose("search", hint),
+        page: () => runAndClose("goto_page_with_page_number", hint),
+        contents: () => openList("contents"),
+        tabs: () => {},
+        marks: () => openList("marks"),
+        add_mark: () => { closeAndFocus(); void bookmarks.action("add"); showHint(hint); },
+        highlights: () => openList("highlights"),
+        theme: () => openList("theme"),
+        size: () => openList("size"),
+        view: () => openList("view"),
+        close_tab: () => runAndClose("close_document", hint),
+        reopen_tab: () => { closeAndFocus(); onReopenTab?.(); showHint(hint); },
+        light_dark: () => runAndClose("toggle_night_mode", hint),
+      };
+      return runs[entry.id];
+    };
+    // Catalog commands that a root entry stands for are found through it.
+    const covered: Partial<Record<RootId, ReaderCommandId>> = {
+      open: "open_document", search: "search", page: "goto_page_with_page_number", contents: "go_to_contents", marks: "show_bookmarks",
+      theme: "document_appearance", close_tab: "close_document", light_dark: "toggle_night_mode",
+    };
+    const rootEntries = (hasDocument ? paletteRoot("pdf") : idleRoot()).map((entry): PaletteEntry => {
+      const command = covered[entry.id] && catalogCommand(covered[entry.id]!);
+      return {
+        row: { key: `root:${entry.id}`, label: entry.label, right: entry.key || undefined,
+          disabled: entry.id === "tabs" || (entry.id === "reopen_tab" && !canReopenTab),
+          description: command ? (command.state ?? commandStates[command.id])?.text : undefined },
+        run: rootRun(entry), aliases: [...entry.aliases, ...(command ? commandAliases(command) : [])],
+      };
+    });
+    const coveredIds = new Set(Object.values(covered));
+    const catalogEntries: PaletteEntry[] = !hasDocument ? [] : [
+      ...searchableCommands.filter(command => !coveredIds.has(command.id) && command.id !== "document_appearance" && command.id !== "pdf_advanced_appearance").map(command =>
+        command.id === "highlight_selection"
+          ? commandEntry(command, () => { void highlights.create().then(saved => { if (saved) closeOverlay(); }); })
+          : ["single_page_view", "two_page_spread", "toggle_continuous_scrolling", "zoom_in", "zoom_out", "fit_to_page_width", "fit_to_page", "fit_to_spread"].includes(command.id)
+            ? leaf(command) : closing(command)),
+      { row: { key: "pdf_advanced_appearance", label: "Advanced colors" }, run: () => openList("advanced"), aliases: commandAliases(catalogCommand("pdf_advanced_appearance")) },
+      ...themes.filter(command => command.id !== "back_to_commands").map(command => ({ ...leaf(command, `Theme: ${command.label}`), aliases: [...commandAliases(command), `Document theme: ${command.label}`] })),
+      ...advancedEntries.filter(entry => entry.row.key !== "back_to_commands"),
+      ...chromeEntries,
+    ];
+
+    const query = parsePaletteQuery(paletteScreen === "root" ? commandQuery : "");
+    const contentsEmpty = !loadedContents ? "Reading contents…" : loadedContents.entries.length ? "No match" : "This PDF has no table of contents";
+    let entries: PaletteEntry[];
+    let filtered = commandQuery.trim().length > 0;
+    let emptyMessage = "No match";
+    let initialFocus = 0;
+    let listKey = `${paletteScreen}|${commandQuery}`;
+    if (paletteScreen === "root") {
+      filtered = isFiltering(query);
+      if (!hasDocument) entries = rankPalette(commandQuery, rootEntries);
+      else if (query.kind === "contents") {
+        entries = rankPalette(query.text, contentsEntries); emptyMessage = contentsEmpty;
+        if (!query.text.trim()) initialFocus = Math.max(0, currentContents);
+        listKey += `|${loadedContents ? "loaded" : "loading"}`;
+      } else if (query.kind === "marks") { entries = rankPalette(query.text, markEntries); emptyMessage = markEntries.length ? "No match" : "No bookmarks"; }
+      else if (query.kind === "tabs") { entries = []; emptyMessage = "No tab list here yet"; }
+      else if (query.kind === "number") {
+        const page = query.value;
+        entries = [{ row: { key: `page:${page}`, label: `Page ${page}`, right: `of ${totalPages}`, disabled: page < 1 || page > totalPages },
+          run: () => { closeAndFocus(); jumpToPage(page); } }];
+      } else entries = query.text.trim() ? rankPalette(query.text, [...rootEntries, ...catalogEntries]) : rootEntries;
+    } else {
+      const lists: Record<Exclude<PdfPaletteScreen, "root">, PaletteEntry[]> = {
+        theme: themeEntries, size: sizeEntries, view: viewEntries, advanced: advancedEntries,
+        contents: contentsEntries, marks: markEntries, highlights: highlightEntries,
+      };
+      entries = rankPalette(commandQuery, lists[paletteScreen]);
+      if (paletteScreen === "contents") {
+        emptyMessage = contentsEmpty; listKey += `|${loadedContents ? "loaded" : "loading"}`;
+        if (!commandQuery.trim()) initialFocus = Math.max(0, currentContents);
+      } else if (paletteScreen === "marks" && !markEntries.length) emptyMessage = "No bookmarks";
+      else if (paletteScreen === "highlights" && !highlightEntries.length) emptyMessage = "No highlights";
+    }
+    const names: Record<PdfPaletteScreen, string> = {
+      root: "Reader commands", theme: "Document themes", size: "Size", view: "View", advanced: "Advanced PDF appearance",
+      contents: "Contents", marks: "Bookmarks", highlights: "Highlights",
+    };
+    const listName = paletteScreen === "root" && query.kind === "contents" ? "Contents" : paletteScreen === "root" && query.kind === "marks" ? "Bookmarks" : names[paletteScreen];
+    return { entries, filtered, emptyMessage, initialFocus, listKey, listName, idle: !hasDocument };
+  }
   return (
     <>
       {error && <div className="error-banner" role="alert"><span>{error}</span><button className="text-button" onClick={dismissError}>Dismiss</button></div>}
@@ -1850,6 +1947,7 @@ function PdfReaderView({
             </>}
             {highlights.feedback && <span className="status-feedback" role="status">{highlights.feedback}</span>}
             {bookmarkNotice && overlay === null && <span className="status-feedback" role="status">{bookmarkNotice}</span>}
+            {paletteHint && overlay === null && <span className="status-feedback" role="status">{paletteHint}</span>}
             {loading && <span className="status-loading">Opening PDF…</span>}
             {overlay === null && <button className="status-commands" aria-label="Open reader commands (:)" onPointerDown={event=>{event.preventDefault();commandButtonPointerDownRef.current=true;openCommandIndex()}} onPointerUp={()=>{commandButtonPointerDownRef.current=false}} onMouseDown={event=>{
               event.preventDefault();
@@ -1860,20 +1958,28 @@ function PdfReaderView({
               openCommandIndex();return;
             }}><span className="status-commands-word">Commands </span>:</button>}
           </footer>
-          {overlay === "commands" && <ReaderCommandPalette
-            onInputMode={mode => { bookmarks.clearSelection(); index.clearSequence(); index.selectedExplicitly.current = false; index.setMode(mode); }}
-            selectedKeys={paletteMode === "marks" ? bookmarks.selected : undefined} feedback={bookmarks.feedback}
-            mode={index.mode} screen={paletteMode} onBack={paletteMode === "commands" ? undefined : backIndex} onDismiss={closeOverlay} onVisibleRows={rows => { index.visibleRows.current = rows; }}
-            commands={visibleCommands.map(c=>c.id==="highlight_selection"?{...c,disabled:!highlights.ready||highlights.pending}:c)}
-            commandStates={commandStates}
-            commandIndex={commandIndex}
+          {palette && <ReaderCommandPalette
+            rows={palette.entries.map(entry => entry.row)}
+            listKey={palette.listKey}
+            initialFocus={palette.initialFocus}
             query={commandQuery}
-            emptyMessage={paletteMode !== "contents" ? undefined : !loadedContents ? "Reading contents…" : loadedContents.entries.length ? "No matching sections" : "This PDF has no table of contents"}
-            placeholder={paletteMode === "contents" ? "Filter contents" : paletteMode === "marks" ? "Filter bookmarks" : paletteMode === "themes" ? "Filter document themes" : paletteMode === "advanced-appearance" ? "Filter advanced PDF appearance" : "Filter commands"}
-            ariaLabel={paletteMode === "contents" ? "Contents" : paletteMode === "marks" ? "Bookmarks" : paletteMode === "themes" ? "Document themes" : paletteMode === "advanced-appearance" ? "Advanced PDF appearance" : "Reader commands"}
-            onQueryChange={query => { bookmarks.clearSelection(); index.selectedExplicitly.current = false; setCommandQuery(query); }}
-            onCommandIndexChange={setCommandIndex}
-            onExecute={executePaletteCommand}
+            onQueryChange={query => { bookmarks.clearSelection(); setCommandQuery(query); }}
+            crumb={paletteScreen === "root" ? undefined : paletteScreen}
+            onBack={paletteScreen === "root" ? undefined : () => {
+              const parent = paletteParentsRef.current.pop();
+              if (!parent) { closeOverlay(); return; }
+              setPaletteScreen(parent.screen); setCommandQuery(parent.query);
+            }}
+            onClose={closeOverlay}
+            onRun={(_row, index) => palette.entries[index]?.run()}
+            filtered={palette.filtered}
+            idle={palette.idle}
+            ariaLabel={palette.listName}
+            inputLabel={`Filter ${palette.listName.toLowerCase()}`}
+            emptyMessage={palette.emptyMessage}
+            feedback={bookmarks.feedback || paletteHint || undefined}
+            onListKey={(event, row) => (paletteScreen === "marks" || parsePaletteQuery(commandQuery).kind === "marks" && paletteScreen === "root")
+              && bookmarkListKey(event.nativeEvent, row?.key, bookmarks.action)}
           />}
         </div>
       </section>

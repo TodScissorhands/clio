@@ -7,7 +7,7 @@ import App from "../../src/App";
 import type { ReaderCommandId } from "../../src/reader/interactions";
 import type { View as FoliateView } from "foliate-js/view.js";
 import { foliateView } from "./foliate-test-reader";
-import { indexClose, indexFilter } from "./index-driver";
+import { indexClose, indexFilter, paletteRow } from "./index-driver";
 import "../../src/index.css";
 
 type NativeBridge = {
@@ -161,9 +161,12 @@ async function command(id: ReaderCommandId) {
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(filter, id);
   filter.dispatchEvent(new Event("input", { bubbles: true }));
   await settle();
-  const rows = document.querySelectorAll<HTMLElement>('.command-list [role="option"]');
-  check(rows.length === 1, `missing or ambiguous command ${id}`);
-  rows[0]!.click();
+  const row = paletteRow(id);
+  check(row, `missing or ambiguous command ${id}`);
+  row!.click();
+  await settle();
+  // View choices apply in place and keep the palette open.
+  if (document.querySelector<HTMLInputElement>(".command-filter")?.value === id) await indexClose();
   await until(() => !paletteOpen(), `${id} did not close the Index`);
 }
 async function closeIndexNatively(label: string) {

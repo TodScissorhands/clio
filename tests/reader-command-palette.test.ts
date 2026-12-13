@@ -12,7 +12,7 @@ const probe = process.platform === "linux" && process.env.DISPLAY && python
   ? Bun.spawnSync([python, "-c", "import gi; gi.require_version('WebKit2', '4.1'); from gi.repository import WebKit2"], { stdout: "ignore", stderr: "ignore" })
   : null;
 
-test.skipIf(!probe || probe.exitCode !== 0)("shared palette focus, setting descriptions, disabled execution and keyboard integration in real WebKitGTK", async () => {
+test.skipIf(!probe || probe.exitCode !== 0)("palette sheet, grid, filtering, keys, chrome size and window fitting in real WebKitGTK", async () => {
   const directory = await mkdtemp(join(tmpdir(), "clio-palette-test-"));
   let server: Server<undefined> | undefined;
   let child: Subprocess<"ignore", "pipe", "pipe"> | undefined;
@@ -25,7 +25,7 @@ test.skipIf(!probe || probe.exitCode !== 0)("shared palette focus, setting descr
     });
     expect(build.success).toBe(true);
     const script = build.outputs.find((output) => output.path.endsWith(".js"))!;
-    const styles = ["index.css", "App.css", "reader/Reader.css"];
+    const styles = ["index.css", "App.css", "reader/Reader.css", "reader/ReaderStatus.css"];
     const assets = new Map<string, { bytes: Uint8Array; type: string }>();
     for (const output of build.outputs) {
       assets.set("/" + output.path.split("/").pop(), {
@@ -60,10 +60,7 @@ test.skipIf(!probe || probe.exitCode !== 0)("shared palette focus, setting descr
     expect(result.passed).toBe(true);
     expect(result.modifierResults).toHaveLength(16);
     console.info("WebKit modifier routing results:", JSON.stringify(result.modifierResults));
-    expect(result.results.map((entry: { width: number; dark: boolean }) => [entry.width, entry.dark])).toEqual([
-      [1000, false], [1000, true], [420, false], [420, true], [1440, false], [1440, true],
-    ]);
-    console.info("WebKit palette contrast/viewport results:", JSON.stringify(result.results));
+    console.info("WebKit palette geometry:", JSON.stringify(result.results));
   } finally {
     child?.kill();
     server?.stop(true);

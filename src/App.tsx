@@ -13,7 +13,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { closeWithin, createReaderSession } from "./reader/session";
 import type { ReaderSession } from "./reader/session";
-import { currentRecolorSettings, initGlobalSettings } from "./settings/globalSettings";
+import { applyChromeSize, currentChromeSize, currentRecolorSettings, initGlobalSettings, subscribeChromeSize } from "./settings/globalSettings";
 import { useWorkspaceTabs } from "./workspace/useWorkspaceTabs";
 import { TabPictureCover } from "./workspace/TabPictureCover";
 import { recolorAppearanceKey } from "./workspace/tabPicture";
@@ -44,6 +44,12 @@ function App() {
     let live = true;
     void initGlobalSettings().then(() => { if (live) setSettingsReady(true); });
     return () => { live = false; };
+  }, [settingsReady]);
+  // The chrome size tokens on the document root, from the store once it has loaded.
+  useEffect(() => {
+    if (!settingsReady) return;
+    applyChromeSize(currentChromeSize());
+    return subscribeChromeSize(applyChromeSize);
   }, [settingsReady]);
   const [documentName, setDocumentName] = useState<string | null>(null);
   const mainRef = useRef<HTMLElement>(null);
@@ -420,6 +426,8 @@ function App() {
             onOpenFailed={slotCallbacks.openFailed}
             onTitleSlot={slotCallbacks.titleSlot}
             keepDocumentCache={slot.tabId !== null && slot.tabId === recentBackground}
+            canReopenTab={workspace.tabs.closed.length > 0}
+            onReopenTab={workspace.reopenClosed}
           />
           {slot.picture && <TabPictureCover picture={slot.picture} painted={slot.painted} />}
           </div>

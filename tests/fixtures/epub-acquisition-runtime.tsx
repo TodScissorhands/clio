@@ -183,8 +183,12 @@ async function foliateLifecycle(a: Uint8Array, b: Uint8Array, invalid: Uint8Arra
     await until(() => document.querySelector('button[aria-label="Open reader commands (:)"]'), "reader commands");
     (document.querySelector('button[aria-label="Open reader commands (:)"]') as HTMLElement).click();
     await indexFilter();
-    await until(() => [...document.querySelectorAll('[role="option"]')].some(el => el.textContent?.trim().startsWith(label)), label);
-    ([...document.querySelectorAll('[role="option"]')].find(el => el.textContent?.trim().startsWith(label)) as HTMLElement).click();
+    // Palette v2: type the command; the best match comes first.
+    const input = document.querySelector<HTMLInputElement>(".command-filter")!;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, label);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await until(() => document.querySelector('.command-list [role="option"]'), label);
+    document.querySelector<HTMLElement>('.command-list [role="option"]')!.click();
     await frame();
   };
   const open = (label: "A" | "B") => window.__acquisitionOpen({

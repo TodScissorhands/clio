@@ -1,4 +1,4 @@
-import { indexFilter, indexClose } from "./index-driver";
+import { paletteCommand } from "./index-driver";
 import { StrictMode, useRef } from "react";
 import type { CSSProperties } from "react";
 import { createRoot } from "react-dom/client";
@@ -9,8 +9,6 @@ import { createPdfLoadingTask } from "../../src/pdf/engine";
 import type { PdfDocument, PdfLoadingTask } from "../../src/pdf/engine";
 import { computeSvgColorMatrix, DEFAULT_RECOLOR_SETTINGS, parseHexColor, recolorImageDataCpu, RecolorShaderRenderer, RECOLOR_PRESETS } from "../../src/pdf/recolor";
 import type { CpuRecolorOptions, PdfRecolorSettings } from "../../src/pdf/recolor";
-import { READER_COMMANDS } from "../../src/reader/interactions";
-import { pdfAdvancedAppearanceCommands } from "../../src/reader/appearanceCommands";
 import type { ReaderCommandId } from "../../src/reader/interactions";
 import "../../src/index.css";
 import "../../src/reader/Reader.css";
@@ -312,24 +310,9 @@ async function hold(settings: PdfRecolorSettings) {
   await update({ recolorSettings: settings });
   await until(() => cpu.started > count && gates.size > 0, "real CPU task never reached its native MessageChannel yield");
 }
-async function key(key: string, init: KeyboardEventInit = {}) {
-  const target = document.activeElement ?? document.body;
-  target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init }));
-  target.dispatchEvent(new KeyboardEvent("keyup", { key, bubbles: true, ...init })); await settle();
-}
 async function command(id: ReaderCommandId) {
-  await key(":", { shiftKey: true, code: "Semicolon" });
-  await until(() => document.querySelector(".command-palette"), "Index did not open");
-  await indexFilter();
-  await until(() => document.querySelector(".command-filter"), "App palette did not open");
-  const input = document.querySelector<HTMLInputElement>(".command-filter")!;
-  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, id);
-  input.dispatchEvent(new Event("input", { bubbles: true })); await settle();
-  const label = [...READER_COMMANDS, ...pdfAdvancedAppearanceCommands()].find((entry) => entry.id === id)!.label;
-  const option = [...document.querySelectorAll<HTMLElement>('.command-list [role="option"]')].find((entry) => entry.querySelector(".command-label")?.textContent === label);
-  check(option, `App command unavailable: ${id}`); option.click();
-  if (id === "toggle_recolor" || id.startsWith("recolor_toggle_")) await indexClose();
-  await until(() => !document.querySelector(".command-palette"), `App command did not execute: ${id}`);
+  await paletteCommand(id);
+  await until(() => !document.querySelector(".command-palette"), `${id} did not execute`);
 }
 async function openFile(name: string) {
   const transfer = new DataTransfer(); transfer.items.add(new File([await (await fetch(`/__fixtures/${name}`)).arrayBuffer()], name));

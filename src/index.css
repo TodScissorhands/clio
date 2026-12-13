@@ -7,6 +7,12 @@
    */
   --clio-chrome-font: ui-monospace, "DejaVu Sans Mono", "Liberation Mono", monospace;
   --clio-chrome-size: 11px;
+  /*
+   * Chrome size / 11, set with --clio-chrome-size (globalSettings.applyChromeSize):
+   * every piece of chrome geometry is its 11 px value times this factor.
+   */
+  --clio-chrome-scale: 1;
+  --clio-footer-height: calc(24px * var(--clio-chrome-scale));
   font-family: var(--clio-chrome-font);
   color-scheme: light;
   font-synthesis: none;

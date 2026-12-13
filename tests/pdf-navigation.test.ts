@@ -393,13 +393,18 @@ describe("conventional PDF Control shortcuts", () => {
     expect(resolvePdfControlCommand(control("End"))).toBe("goto_end");
   });
 
-  test("Ctrl zoom-in accepts character, Shift+equals, equals alias, and numpad representations", () => {
+  test("Ctrl zoom-in accepts character, equals alias, and numpad representations; Ctrl+Shift+= is chrome size", () => {
+    // Palette v2: Ctrl+Shift+= steps the chrome size, never book zoom.
     for (const event of [
       control("+", "Equal", { shiftKey: true }),
-      control("+", "BracketRight"),
       control("=", "Equal", { shiftKey: true }),
-      control("=", "Equal"),
       control("Unidentified", "Equal", { shiftKey: true }),
+    ]) {
+      expect(resolvePdfControlCommand(event)).toBeNull();
+    }
+    for (const event of [
+      control("+", "BracketRight"),
+      control("=", "Equal"),
       control("", "Equal"),
       control("+", "NumpadAdd"),
       control("Add", "NumpadAdd"),

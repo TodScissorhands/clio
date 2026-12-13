@@ -16,7 +16,7 @@ use tauri::{AppHandle, Manager, State, WebviewWindow};
 
 const VERSION: u64 = 1;
 const FILE_NAME: &str = "settings.json";
-pub(crate) const SECTIONS: [&str; 4] = ["epub", "pdfRecolor", "idle", "hints"];
+pub(crate) const SECTIONS: [&str; 5] = ["epub", "pdfRecolor", "idle", "hints", "chrome"];
 
 /// Serializes every read-modify-write of `settings.json`.
 #[derive(Clone, Default)]
@@ -48,10 +48,18 @@ fn default_hints() -> Value {
     json!({"commandsSeen":false})
 }
 
+/// Mirror `CHROME_SIZES` in `src/settings/globalSettings.ts`; 11 is the default and the smallest.
+const CHROME_SIZES: [u64; 5] = [11, 12, 13, 14, 16];
+
+/// The chrome (footer, palette) font size in px.
+fn default_chrome() -> Value {
+    json!({"size":11})
+}
+
 pub(crate) fn default_section(section: &str) -> Option<Value> {
     match section {
         "epub" => Some(default_epub()), "pdfRecolor" => Some(default_pdf_recolor()), "idle" => Some(default_idle()),
-        "hints" => Some(default_hints()), _ => None,
+        "hints" => Some(default_hints()), "chrome" => Some(default_chrome()), _ => None,
     }
 }
 
@@ -132,12 +140,29 @@ pub(crate) fn normalize_hints(input: &Value) -> Value {
     json!({ "commandsSeen": boolean(value.get("commandsSeen"), &defaults["commandsSeen"]) })
 }
 
+/// Mirrors `normalizeChromeSize` in `src/settings/globalSettings.ts`: a number
+/// goes to the nearest step (the smaller one on a tie), anything else to 11.
+pub(crate) fn normalize_chrome_size(value: Option<&Value>) -> u64 {
+    let Some(size) = value.and_then(Value::as_f64).filter(|size| size.is_finite()) else { return CHROME_SIZES[0] };
+    let mut best = CHROME_SIZES[0];
+    for step in CHROME_SIZES {
+        if (step as f64 - size).abs() < (best as f64 - size).abs() { best = step; }
+    }
+    best
+}
+
+/// Mirrors `normalizeChromeSettings` in `src/settings/globalSettings.ts`.
+pub(crate) fn normalize_chrome(input: &Value) -> Value {
+    json!({ "size": normalize_chrome_size(input.as_object().and_then(|value| value.get("size"))) })
+}
+
 pub(crate) fn normalize_section(section: &str, value: &Value) -> Result<Value, String> {
     match section {
         "epub" => Ok(normalize_epub(value)),
         "pdfRecolor" => Ok(normalize_pdf_recolor(value)),
         "idle" => Ok(normalize_idle(value)),
         "hints" => Ok(normalize_hints(value)),
+        "chrome" => Ok(normalize_chrome(value)),
         _ => Err(format!("Unknown settings section: {section}")),
     }
 }
@@ -621,5 +646,22 @@ mod tests {
         let loaded = load(&path).unwrap();
         assert_eq!(loaded["hints"], json!({"commandsSeen":true}));
         assert_eq!(loaded["idle"]["enabled"], false);
+    }
+
+    #[test]
+    fn chrome_size_goes_to_the_nearest_step_and_round_trips() {
+        for (input, size) in [(json!(11), 11), (json!(12), 12), (json!(14), 14), (json!(16), 16), (json!(15), 14), (json!(15.5), 16),
+            (json!(12.4), 12), (json!(9), 11), (json!(40), 16), (json!(-3), 11), (json!("14"), 11), (json!(null), 11)] {
+            assert_eq!(normalize_chrome(&json!({"size": input})), json!({"size": size}), "{input}");
+        }
+        for junk in [json!(null), json!(7), json!("big"), json!([])] { assert_eq!(normalize_chrome(&junk), default_chrome()); }
+        let path = temp_store();
+        assert_eq!(load(&path).unwrap()["chrome"], json!({"size":11}), "a store without the section loads the default");
+        save(&path, "hints", &json!({"commandsSeen":true})).unwrap();
+        let saved = save(&path, "chrome", &json!({"size":13.2,"extra":true})).unwrap();
+        assert_eq!(saved["value"], json!({"size":13}));
+        let loaded = load(&path).unwrap();
+        assert_eq!(loaded["chrome"], json!({"size":13}));
+        assert_eq!(loaded["hints"]["commandsSeen"], true, "other sections are kept");
     }
 }

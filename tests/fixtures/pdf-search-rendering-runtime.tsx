@@ -1,10 +1,8 @@
-import { indexFilter, indexClose } from "./index-driver";
+import { paletteCommand } from "./index-driver";
 import { createRoot } from "react-dom/client";
 import App from "../../src/App";
 import type { PdfViewerHandle } from "../../src/pdf/PdfViewerSurface";
-import { READER_COMMANDS } from "../../src/reader/interactions";
 import type { ReaderCommandId } from "../../src/reader/interactions";
-import { pdfAdvancedAppearanceCommands, themeCommands } from "../../src/reader/appearanceCommands";
 import { buildPageSearchIndex, findPageMatchesInIndex, isPdfSearchTextItem, normalizeSearchQuery } from "../../src/pdf/searchIndex";
 import type { MatchSegment } from "../../src/pdf/searchIndex";
 import "../../src/index.css";
@@ -45,18 +43,8 @@ async function key(key: string, init: KeyboardEventInit = {}) {
   await settle();
 }
 async function command(id: ReaderCommandId) {
-  await key(":", { shiftKey: true, code: "Semicolon" });
-  await until(() => document.querySelector(".command-palette"), "Index did not open");
-  await indexFilter();
-  await until(() => document.querySelector(".command-filter"), "Palette did not open");
-  const entry = [...READER_COMMANDS, ...pdfAdvancedAppearanceCommands(), ...themeCommands("pdf", "original")].find((candidate) => candidate.id === id)!;
-  const label = entry.label;
-  if (!label) throw new Error(`${id} has no command label`);
-  value(document.querySelector<HTMLInputElement>(".command-filter")!, label); await settle();
-  const option = [...document.querySelectorAll<HTMLElement>('.command-list [role="option"]')].find((candidate) => candidate.querySelector(".command-label")?.textContent?.endsWith(label));
-  check(option, `Command unavailable: ${id}`); option.click(); await settle();
-  if (document.querySelector(".command-palette")) await indexClose();
-  await until(() => !document.querySelector(".command-palette"), `Command did not execute: ${id}`);
+  await paletteCommand(id);
+  await until(() => !document.querySelector(".command-palette"), `${id} did not execute`);
 }
 async function openFile(name: string) {
   const transfer = new DataTransfer(); transfer.items.add(new File([await (await fetch(`/__fixtures/${name}`)).arrayBuffer()], name));
