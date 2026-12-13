@@ -44,10 +44,10 @@
   opacity: 0;
 }
 
+/* No colour transition: the lit name changes at once when the selection moves. */
 .tab-name {
   flex: none;
   color: var(--tab-s2, currentColor);
-  transition: color 120ms linear;
 }
 
 .tab-name.is-asleep {
@@ -155,7 +155,6 @@
 
 @media (prefers-reduced-motion: reduce) {
   .tab-layer,
-  .tab-name,
   .tab-tiles,
   .tab-tile,
   .tab-tile img,

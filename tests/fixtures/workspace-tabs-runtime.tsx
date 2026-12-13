@@ -203,6 +203,8 @@ async function run() {
   evidence.footerBox = JSON.stringify(footer()!.getBoundingClientRect());
   check(footerNames().join() === "A,B,C,D,E" && litName() === "A", `Alt list: ${footerNames().join()} lit ${litName()}`);
   check([...footer()!.querySelectorAll(".tab-number")].map(n => n.textContent).join() === "1,2,3,4,5", "Alt list numbers");
+  const litStyle = getComputedStyle(footer()!.querySelector(".tab-list .is-lit")!);
+  check(litStyle.transitionDuration.split(",").every(duration => parseFloat(duration) === 0), `the lit name has a transition: ${litStyle.transitionProperty} ${litStyle.transitionDuration}`);
   await press({ key: "Alt", code: "AltLeft" });
   await until(() => footer()?.dataset.mode === "rest", () => `releasing Alt did not settle: ${footer()?.outerHTML}`);
 
