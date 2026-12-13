@@ -1,0 +1,164 @@
+/*
+ * Tab interface (TabChrome.tsx): the footer title and list, and the Ctrl+Tab
+ * previews. Colours are the active metal ramp, --tab-s1 (lightest) to
+ * --tab-s4, set on the app root.
+ */
+
+/*
+ * One shell element over the shown reader's footer title box: its left and
+ * width, the status bar's top and height (useTitleBox),
+ * above every slot's status bar (2, later in the page). The pointer passes
+ * through to the footer, whose hover opens the list. It never remounts on a
+ * switch and never fades itself: only its two layers crossfade, and only when
+ * the mode changes between the title and the list.
+ */
+.tab-footer {
+  position: fixed;
+  z-index: 2;
+  overflow: hidden;
+  pointer-events: none;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.tab-footer[hidden] {
+  display: none;
+}
+
+.tab-layer {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+  overflow: hidden;
+  transition: opacity 150ms ease;
+}
+
+.tab-footer[data-mode="list"] .tab-title-layer,
+.tab-footer[data-mode="switcher"] .tab-title-layer,
+.tab-footer[data-mode="rest"] .tab-list,
+.tab-footer[data-mode="whisper"] .tab-list {
+  opacity: 0;
+}
+
+/* No colour transition: the lit name changes at once when the selection moves. */
+.tab-name {
+  flex: none;
+  color: var(--tab-s2, currentColor);
+}
+
+.tab-name.is-asleep {
+  color: var(--tab-s3, currentColor);
+}
+
+.tab-name.is-lit {
+  color: var(--tab-s1, currentColor);
+}
+
+/* The title (short at rest, full in the whisper): a switch changes only its text. */
+.tab-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: 0 1 auto;
+}
+
+.tab-number {
+  margin-right: 4px;
+  color: var(--tab-s3, currentColor);
+  font-size: 9px;
+  vertical-align: 0;
+}
+
+/* A list wider than the footer scrolls to the lit name; clipped edges fade (24 px, LIST_FADE_PX). */
+.tab-list[data-edges="end"] {
+  -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 24px), transparent);
+  mask-image: linear-gradient(90deg, #000 calc(100% - 24px), transparent);
+}
+
+.tab-list[data-edges="start"] {
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 24px);
+  mask-image: linear-gradient(90deg, transparent, #000 24px);
+}
+
+.tab-list[data-edges="both"] {
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 24px, #000 calc(100% - 24px), transparent);
+  mask-image: linear-gradient(90deg, transparent, #000 24px, #000 calc(100% - 24px), transparent);
+}
+
+/* Ctrl+Tab previews: floating pages, 12 px above the footer, from its left padding. */
+.tab-tiles {
+  position: fixed;
+  z-index: 3;
+  right: 12px;
+  bottom: 36px;
+  left: 12px;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 120ms linear;
+}
+
+.tab-tiles[data-visible="true"] {
+  opacity: 1;
+}
+
+.tab-tiles-row {
+  display: flex;
+  gap: 18px;
+  /* Room for the selected outline (3 px out, 1 px wide). */
+  padding: 4px;
+  overflow: hidden;
+}
+
+.tab-tiles[data-overflow="true"] .tab-tiles-row {
+  mask-image: linear-gradient(90deg, #000 85%, transparent);
+}
+
+.tab-tile {
+  flex: none;
+  /* THUMB_WIDTH × THUMB_HEIGHT (tabPicture.ts), drawn at 2×. */
+  width: 96px;
+  height: 132px;
+  outline: 1px solid transparent;
+  outline-offset: 3px;
+  transition: outline-color 120ms linear;
+}
+
+.tab-tile img,
+.tab-tile-blank {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top;
+  /* A ramp tone, never a white rectangle on dark themes. */
+  background: var(--tab-s4, #222);
+  filter: brightness(.8);
+  transition: filter 120ms linear;
+}
+
+.tab-tile.is-asleep img,
+.tab-tile.is-asleep .tab-tile-blank {
+  filter: brightness(.55);
+}
+
+.tab-tile.is-selected {
+  outline-color: color-mix(in srgb, var(--tab-s1, #fff) 70%, transparent);
+}
+
+.tab-tile.is-selected img,
+.tab-tile.is-selected .tab-tile-blank {
+  filter: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tab-layer,
+  .tab-tiles,
+  .tab-tile,
+  .tab-tile img,
+  .tab-tile-blank {
+    transition: none;
+  }
+}

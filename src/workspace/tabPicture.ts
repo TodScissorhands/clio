@@ -143,3 +143,41 @@ export function releaseTabPicture(picture: TabPicture): void {
 export function pictureFits(picture: TabPicture, appearance: string | null): boolean {
   return appearance === picture.appearance && Math.abs(picture.windowWidth - window.innerWidth) <= 1 && Math.abs(picture.windowHeight - window.innerHeight) <= 1;
 }
+
+/** Switcher thumbnail size in CSS pixels (docs/DESIGN.md, Ctrl+Tab previews); drawn at twice that. */
+export const THUMB_WIDTH = 96, THUMB_HEIGHT = 132;
+
+/**
+ * A small picture of the page most visible in `viewport` for the Ctrl+Tab
+ * switcher, as a JPEG data URL (a few kilobytes), drawn from the same page
+ * canvases as the wake picture, with the SVG recolor matrix baked in. The
+ * page covers the thumbnail, anchored at its top. Null when nothing is drawn.
+ */
+export function drawTabThumb(slot: HTMLElement, viewport: HTMLElement): string | null {
+  const appearance = readAppearance(slot);
+  if (!appearance) return null;
+  const bounds = viewport.getBoundingClientRect();
+  let best: { canvas: HTMLCanvasElement; area: number } | null = null;
+  for (const canvas of viewport.querySelectorAll<HTMLCanvasElement>(".page canvas")) {
+    if (!canvas.width || !canvas.height || canvas.style.visibility === "hidden" || canvas.closest("[hidden]")) continue;
+    const rect = canvas.getBoundingClientRect();
+    const width = Math.min(rect.right, bounds.right) - Math.max(rect.left, bounds.left);
+    const height = Math.min(rect.bottom, bounds.bottom) - Math.max(rect.top, bounds.top);
+    const area = width > 0 && height > 0 ? width * height : 0;
+    if (area > (best?.area ?? 0)) best = { canvas, area };
+  }
+  if (!best) return null;
+  const work = document.createElement("canvas");
+  work.width = THUMB_WIDTH * 2; work.height = THUMB_HEIGHT * 2;
+  const context = work.getContext("2d");
+  if (!context) return null;
+  const source = best.canvas;
+  const scale = Math.max(work.width / source.width, work.height / source.height);
+  try {
+    context.drawImage(source, (work.width - source.width * scale) / 2, 0, source.width * scale, source.height * scale);
+  } catch { return null; }
+  if (appearance.filterMatrix) applyColorMatrix(context, work.width, work.height, appearance.filterMatrix);
+  const url = work.toDataURL("image/jpeg", 0.8);
+  work.width = 0; work.height = 0;
+  return url;
+}

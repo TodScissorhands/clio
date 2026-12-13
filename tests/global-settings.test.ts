@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { DEFAULT_RECOLOR_SETTINGS } from "../src/pdf/recolor";
 import type { PdfRecolorSettings } from "../src/pdf/recolor";
 import {
-  currentIdleSettings, currentRecolorSettings, DEFAULT_IDLE_SETTINGS, initGlobalSettings, normalizeIdleSettings, persistIdleSettings,
+  currentHints, currentIdleSettings, currentRecolorSettings, DEFAULT_HINTS, DEFAULT_IDLE_SETTINGS, initGlobalSettings, markCommandsSeen,
+  normalizeHints, normalizeIdleSettings, persistIdleSettings,
   persistRecolorSettings, resetGlobalSettingsForTests, settledSettingsSavesForTests, subscribeIdleSettings,
 } from "../src/settings/globalSettings";
 
@@ -213,6 +214,41 @@ describe("idle screen settings", () => {
     const before = new Map(local.data);
     persistIdleSettings({ enabled: false });
     expect(currentIdleSettings()).toEqual({ ...DEFAULT_IDLE_SETTINGS, enabled: false });
+    expect(local.data).toEqual(before);
+  });
+});
+
+describe("interface hints", () => {
+  test("default unseen; read as unknown", () => {
+    expect(DEFAULT_HINTS).toEqual({ commandsSeen: false });
+    for (const junk of [undefined, null, 3, [], { commandsSeen: "yes" }]) expect(normalizeHints(junk)).toEqual(DEFAULT_HINTS);
+    expect(normalizeHints({ commandsSeen: true, extra: 1 })).toEqual({ commandsSeen: true });
+  });
+
+  test("load from the store; marking seen saves the hints section once; a failed save is kept", async () => {
+    const saves: unknown[] = [];
+    const { backend } = fakeBackend({
+      migrate_local_settings: () => ({ imported: [] }),
+      load_settings: () => ({ revision: 0, pdfRecolor: stored }),
+      save_settings: args => { saves.push(args); throw new Error("read-only"); },
+    });
+    await initGlobalSettings(backend);
+    expect(currentHints()).toEqual(DEFAULT_HINTS);
+    markCommandsSeen();
+    markCommandsSeen();
+    await settledSettingsSavesForTests();
+    expect(saves).toEqual([{ section: "hints", value: { commandsSeen: true } }]);
+    expect(currentHints()).toEqual({ commandsSeen: true });
+    resetGlobalSettingsForTests();
+    await initGlobalSettings(fakeBackend({ migrate_local_settings: () => ({}), load_settings: () => ({ revision: 1, hints: { commandsSeen: true } }) }).backend);
+    expect(currentHints()).toEqual({ commandsSeen: true });
+  });
+
+  test("outside the app they last for the session and never touch localStorage", async () => {
+    await initGlobalSettings(null);
+    const before = new Map(local.data);
+    markCommandsSeen();
+    expect(currentHints()).toEqual({ commandsSeen: true });
     expect(local.data).toEqual(before);
   });
 });

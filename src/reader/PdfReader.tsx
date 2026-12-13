@@ -29,7 +29,7 @@ import {
   isValidHexColor,
   normalizeHexColor,
 } from "../pdf/recolor";
-import { currentRecolorSettings, persistRecolorSettings } from "../settings/globalSettings";
+import { currentHints, currentRecolorSettings, markCommandsSeen, persistRecolorSettings } from "../settings/globalSettings";
 import type { PdfRecolorSettings } from "../pdf/recolor";
 import { applyPdfTheme, getPdfSearchAppearance, getPdfThemeState } from "../pdf/appearance";
 import { DOCUMENT_THEMES } from "./appearance";
@@ -105,6 +105,7 @@ function PdfReaderView({
   onBusyChange,
   onFirstPagePainted,
   onOpenFailed,
+  onTitleSlot,
   keepDocumentCache = false,
 }: {
   nightMode: boolean;
@@ -133,6 +134,12 @@ function PdfReaderView({
   onFirstPagePainted?: () => void;
   /** An open of this reader's initial source failed; the reader shows the error. */
   onOpenFailed?: () => void;
+  /**
+   * Receives the footer element whose box the shell's tab footer covers (and
+   * null when it goes, while a footer input is open). The reader leaves it
+   * empty: it only reserves the space.
+   */
+  onTitleSlot?: (element: HTMLElement | null) => void;
   /**
    * The most recently used background tab: it keeps PDF.js's cached page data
    * (no pdfDocument.cleanup()), since it is the likeliest tab to be shown next.
@@ -1696,6 +1703,13 @@ function PdfReaderView({
       void openExternalLink(href).catch(cause => setError(`Could not open link: ${String(cause)}`));
     },
   };
+  // The footer shows "Commands" until the palette has been opened once (the
+  // `hints` settings section). Read on each render: a background reader picks
+  // it up when it is shown again.
+  const commandsHint = !currentHints().commandsSeen;
+  useEffect(() => {
+    if (overlay === "commands") markCommandsSeen();
+  }, [overlay]);
   const openCommandIndex = () => {
     void highlights.prepare().then(valid => {
       if (!valid) return;
@@ -1758,7 +1772,8 @@ function PdfReaderView({
             background={!active}
             releaseDocument={!active && !busy && !loading && !keepDocumentCache}
           />
-          <footer className="status-bar" data-overlay={overlay ?? undefined} aria-live="polite">
+          <footer className="status-bar" data-overlay={overlay ?? undefined} data-commands-hint={commandsHint ? "true" : undefined} aria-live="polite">
+            {overlay === null && document && <span className="status-title" ref={onTitleSlot} />}
             <span className="status-document">
               <span className="status-page">{document ? `Page ${pageNumber} / ${totalPages}` : "Ctrl+O Open PDF or EPUB"}</span>
               {recolorSettings.recolor && <span className="status-preset" title={themeLabel}>
@@ -1843,7 +1858,7 @@ function PdfReaderView({
             }} onClick={event => {
               if(event.detail) return;
               openCommandIndex();return;
-            }}>Commands :</button>}
+            }}><span className="status-commands-word">Commands </span>:</button>}
           </footer>
           {overlay === "commands" && <ReaderCommandPalette
             onInputMode={mode => { bookmarks.clearSelection(); index.clearSequence(); index.selectedExplicitly.current = false; index.setMode(mode); }}

@@ -309,12 +309,16 @@ export function resolveHistoryKey(
 export type TabKeyCommand =
   | { kind: "new_tab" }
   | { kind: "reopen_closed_tab" }
+  /** Ctrl+Tab (+1) and Ctrl+Shift+Tab (-1): a step in the recent-order switcher. */
   | { kind: "relative"; direction: 1 | -1 }
-  | { kind: "number"; digit: number };
+  | { kind: "number"; digit: number }
+  /** Ctrl+Shift+PageDown (+1) and Ctrl+Shift+PageUp (-1): move the active tab in tab order. */
+  | { kind: "move"; direction: 1 | -1 };
 
 /**
- * Workspace tab keys: Ctrl+T, Ctrl+Shift+T, Ctrl+Tab, Ctrl+Shift+Tab and
- * Ctrl or Alt with 1..9. Ctrl+PageUp/PageDown are page turns, not tab keys.
+ * Workspace tab keys: Ctrl+T, Ctrl+Shift+T, Ctrl+Tab, Ctrl+Shift+Tab,
+ * Ctrl+Shift+PageUp/PageDown and Ctrl or Alt with 1..9. Ctrl+PageUp/PageDown
+ * without Shift are page turns, not tab keys.
  * Digits are read from `code` too, so Shift layouts and Caps Lock do not matter.
  */
 export function resolveTabKey(
@@ -323,6 +327,8 @@ export function resolveTabKey(
   if (event.metaKey) return null;
   if (event.ctrlKey && !event.altKey) {
     if (event.key === "Tab" || event.code === "Tab") return { kind: "relative", direction: event.shiftKey ? -1 : 1 };
+    if (event.shiftKey && (event.key === "PageDown" || event.code === "PageDown")) return { kind: "move", direction: 1 };
+    if (event.shiftKey && (event.key === "PageUp" || event.code === "PageUp")) return { kind: "move", direction: -1 };
     if (event.key.toLowerCase() === "t" || event.code === "KeyT") {
       return event.shiftKey ? { kind: "reopen_closed_tab" } : { kind: "new_tab" };
     }
