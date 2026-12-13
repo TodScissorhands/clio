@@ -501,7 +501,7 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
             closeOverlay();
           } else {
             current.actions.reportInvalidPage?.(pageCount
-              ? `Enter a whole page number (1–${pageCount}).`
+              ? `Enter a page, 1–${pageCount}.`
               : "No PDF is open.");
           }
         }
