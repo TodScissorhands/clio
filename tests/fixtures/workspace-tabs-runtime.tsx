@@ -53,6 +53,26 @@ const ctrlTab = async (...steps: (1 | -1)[]) => { await holdCtrlTab(steps); awai
 const dwell = () => sleep(900);
 const footer = () => document.querySelector<HTMLElement>(".tab-footer");
 /** The footer's tab names (without their numbers) and the lit one. */
+/**
+ * Whether the footer and its lit name can be seen: shown, with a real box on
+ * screen (no zero height from the empty title element it covers), and the
+ * lit name laid out whole inside it.
+ */
+function footerVisibility(): string | null {
+  const node = footer();
+  if (!node) return "no .tab-footer";
+  const style = getComputedStyle(node);
+  if (node.hidden || style.display === "none" || style.visibility !== "visible") return `hidden (${node.hidden}, ${style.display}, ${style.visibility})`;
+  const box = node.getBoundingClientRect();
+  if (box.width < 40 || box.height < 12) return `footer box ${box.width}×${box.height}`;
+  if (box.bottom > innerHeight + 0.5 || box.top < 0 || box.right > innerWidth + 0.5) return `footer off screen ${JSON.stringify(box)} in ${innerWidth}×${innerHeight}`;
+  const mode = node.dataset.mode;
+  const lit = node.querySelector<HTMLElement>(mode === "list" || mode === "switcher" ? ".tab-list .is-lit" : ".tab-title");
+  const text = lit?.getBoundingClientRect();
+  if (!text || text.width < 1 || text.height < 8) return `lit name box ${text?.width}×${text?.height}`;
+  if (text.top < box.top - 0.5 || text.bottom > box.bottom + 0.5) return `lit name ${text.top}–${text.bottom} clipped by footer ${box.top}–${box.bottom}`;
+  return null;
+}
 const footerNames = () => [...footer()?.querySelectorAll(".tab-list .tab-name") ?? []].map(name => name.lastChild?.textContent ?? "");
 /** The lit name in the list while it shows, otherwise the title. */
 const litName = () => {
@@ -176,8 +196,11 @@ async function run() {
   // At rest the footer shows the short title; holding Alt lists every tab,
   // numbered, in tab order; releasing it settles back.
   await until(() => footer()?.dataset.mode === "rest" && litName() === "A", () => `footer not at rest on A: ${footer()?.outerHTML}`);
+  check(footerVisibility() === null, `the footer cannot be seen at rest: ${footerVisibility()}`);
   await press({ key: "Alt", code: "AltLeft", altKey: true }, false);
   await until(() => footer()?.dataset.mode === "list", () => `holding Alt did not list the tabs: ${footer()?.outerHTML}`);
+  check(footerVisibility() === null, `the footer cannot be seen with Alt held: ${footerVisibility()}`);
+  evidence.footerBox = JSON.stringify(footer()!.getBoundingClientRect());
   check(footerNames().join() === "A,B,C,D,E" && litName() === "A", `Alt list: ${footerNames().join()} lit ${litName()}`);
   check([...footer()!.querySelectorAll(".tab-number")].map(n => n.textContent).join() === "1,2,3,4,5", "Alt list numbers");
   await press({ key: "Alt", code: "AltLeft" });

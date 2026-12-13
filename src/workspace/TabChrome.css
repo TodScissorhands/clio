@@ -5,7 +5,8 @@
  */
 
 /*
- * One shell element over the shown reader's footer title box (its left side),
+ * One shell element over the shown reader's footer title box: its left and
+ * width, the status bar's top and height (useTitleBox),
  * above every slot's status bar (2, later in the page). The pointer passes
  * through to the footer, whose hover opens the list. It never remounts on a
  * switch and never fades itself: only its two layers crossfade, and only when

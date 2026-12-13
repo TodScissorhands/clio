@@ -69,9 +69,11 @@ type FooterProps = {
 type Box = { left: number; top: number; width: number; height: number };
 
 /**
- * Follows the box of the shown reader's footer title element. While there is
- * none, it keeps the last box (a waking tab's footer comes back in the same
- * place), unless the shown footer has an input open: then it reports hidden.
+ * Follows the box of the shown reader's footer title element: its left and
+ * width, and the footer's top and height (the title element is empty, so the
+ * footer's centring gives it no height of its own). While there is none, it
+ * keeps the last box (a waking tab's footer comes back in the same place),
+ * unless the shown footer has an input open: then it reports hidden.
  */
 function useTitleBox(target: HTMLElement | null): { box: Box | null; hidden: boolean } {
   const [box, setBox] = useState<Box | null>(null);
@@ -83,14 +85,17 @@ function useTitleBox(target: HTMLElement | null): { box: Box | null; hidden: boo
       return;
     }
     setHidden(false);
+    const bar = target.closest<HTMLElement>(".status-bar") ?? target;
     const measure = () => {
-      const rect = target.getBoundingClientRect();
-      setBox(current => current && current.left === rect.left && current.top === rect.top && current.width === rect.width && current.height === rect.height
-        ? current : { left: rect.left, top: rect.top, width: rect.width, height: rect.height });
+      const span = target.getBoundingClientRect(), row = bar.getBoundingClientRect();
+      const next = { left: span.left, top: row.top, width: span.width, height: row.height };
+      setBox(current => current && current.left === next.left && current.top === next.top && current.width === next.width && current.height === next.height
+        ? current : next);
     };
     measure();
     const observer = typeof ResizeObserver === "function" ? new ResizeObserver(measure) : null;
     observer?.observe(target);
+    if (bar !== target) observer?.observe(bar);
     window.addEventListener("resize", measure);
     return () => { observer?.disconnect(); window.removeEventListener("resize", measure); };
   }, [target]);
