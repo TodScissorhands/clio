@@ -337,6 +337,9 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
   };
   useEffect(() => () => {
     for (const timer of releaseTimers.current.values()) window.clearTimeout(timer);
+    // Unmounting drops every picture: release them, so none outlives the workspace.
+    for (const picture of pictures.current.values()) releaseTabPicture(picture);
+    pictures.current.clear();
     window.clearTimeout(prewakeTimer.current.timeout);
     if (prewakeTimer.current.idle !== undefined) window.cancelIdleCallback?.(prewakeTimer.current.idle);
   }, []);

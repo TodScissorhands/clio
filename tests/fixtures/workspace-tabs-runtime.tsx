@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import App from "../../src/App";
 import type { ReaderFileSource } from "../../src/platform/tauriReaderFiles";
 import type { ReadingPosition } from "../../src/platform/readingPosition";
-import { applyChromeSize } from "../../src/settings/globalSettings";
+import { applyChromeSize, LOCAL_SETTINGS_KEYS } from "../../src/settings/globalSettings";
 import { drawTabThumb, livePicturesForTests, PICTURE_ASPECT, PREVIEW_PICTURE_HEIGHT, PREVIEW_PICTURE_WIDTH, THUMB_HEIGHT, THUMB_WIDTH } from "../../src/workspace/tabPicture";
 import type { TabPicture } from "../../src/workspace/tabPicture";
 import { PICTURE_FADE_MS } from "../../src/workspace/TabPictureCover";
@@ -230,15 +230,25 @@ async function run() {
   // Let A's dwell promote it and any background wake it causes finish first:
   // a tab woken in the background and put back to sleep takes a new picture, so
   // D must be asleep, holding its plain picture, before the colours change.
+  // A tab put to sleep stays in the page until its position is flushed (up to
+  // SLEEP_FLUSH_LIMIT_MS, 2 s), so settled means 2.5 s with no change in the
+  // slots or the live pictures.
   await dwell();
   {
-    let last = "", stable = 0;
-    await until(() => {
-      const now = `${slots().length}:${[...livePicturesForTests()].length}:${document.querySelectorAll(".tab-picture").length}`;
-      stable = now === last ? stable + 1 : 0;
-      last = now;
-      return stable >= 12;
-    }, () => `the tabs did not settle: ${describe()}`);
+    const ids = new WeakMap<TabPicture, number>();
+    let next = 0;
+    const signature = () => `${slots().map(slot => slot.dataset.slotKey).join(",")}|${[...livePicturesForTests()].map(picture => {
+      if (!ids.has(picture)) ids.set(picture, next++);
+      return ids.get(picture);
+    }).join(",")}|${document.querySelectorAll(".tab-picture").length}`;
+    let last = signature(), since = performance.now();
+    const deadline = performance.now() + 15_000;
+    while (performance.now() - since < 2_500) {
+      check(performance.now() < deadline, `the tabs did not settle: ${describe()}`);
+      await sleep(50);
+      const now = signature();
+      if (now !== last) { last = now; since = performance.now(); }
+    }
   }
   await toggleColours(true);
   pictureSeen = false;
@@ -618,6 +628,9 @@ async function run() {
     evidence.resizeRelease = `${before.size} → ${kept} of the earlier pictures`;
   }
 }
+// The WebKit runner keeps localStorage per origin between runs, and each run gets a
+// random port: start from the default colours, whatever an earlier run left behind.
+for (const key of LOCAL_SETTINGS_KEYS) localStorage.removeItem(key);
 createRoot(document.getElementById("root")!).render(<StrictMode><App /></StrictMode>);
 void until(() => window.__tabsApp, () => "App not mounted").then(run)
   .then(() => bridge({ passed: true, evidence }), error => bridge({ passed: false, error: String(error), evidence, state: describe() }));

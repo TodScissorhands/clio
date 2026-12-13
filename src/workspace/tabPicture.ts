@@ -48,7 +48,10 @@ import type { PdfRecolorSettings } from "../pdf/recolor";
 
 const JPEG_QUALITY = 0.82;
 
-/** Wake pictures drawn and not yet released: tests check that none leaks. */
+/**
+ * Wake pictures drawn and not yet released: tests check that none leaks. Every
+ * path that drops a picture must call releaseTabPicture, or it stays here.
+ */
 const livePictures = new Set<TabPicture>();
 /** Tests only: the wake pictures drawn and not yet released. */
 export function livePicturesForTests(): ReadonlySet<TabPicture> {
@@ -157,10 +160,11 @@ export function pictureFits(picture: TabPicture, appearance: string | null): boo
 /** Ctrl+Tab tile size in CSS pixels at the 11 px chrome size, 16:10 (docs/DESIGN.md, Ctrl+Tab previews). */
 export const THUMB_WIDTH = 192, THUMB_HEIGHT = 120;
 /**
- * The picture's size in CSS pixels at 11 px chrome: the palette preview's,
- * the larger of its two uses (the 240 px panel less 6 px padding each side), 16:10.
+ * The picture's drawn size in CSS pixels at 11 px chrome, 16:10: the
+ * Ctrl+Tab tile's, the larger of its two uses (the palette preview shows it
+ * at 184 × 115, tabSwitcherModel.PREVIEW_PICTURE), so neither stretches it up.
  */
-export const PREVIEW_PICTURE_WIDTH = 228, PREVIEW_PICTURE_HEIGHT = 143;
+export const PREVIEW_PICTURE_WIDTH = THUMB_WIDTH, PREVIEW_PICTURE_HEIGHT = THUMB_HEIGHT;
 /** The picture's shape, height over width. */
 export const PICTURE_ASPECT = 10 / 16;
 /** Margin trim (trimColumns): scan width, colour distance, share of content pixels ignored at each edge. */
@@ -323,10 +327,11 @@ function shrinkInSteps(source: CanvasImageSource, crop: CanvasRect, width: numbe
 }
 
 /**
- * How a picture is kept: PNG (lossless letter edges) below 2× density; JPEG at
- * 0.92 from 2× up, where PNG of a text strip more than doubles (measured in
- * WebKitGTK on a dense text page: 228 × 143 at 1×, PNG 43 KB and JPEG 19 KB;
- * 456 × 286 at 2×, PNG 160 KB and JPEG 67 KB), so 64 tabs stay under 5 MB.
+ * How a picture is kept: PNG below 2× density, where every image pixel is a
+ * screen pixel and JPEG's soft letter edges would show; JPEG at 0.92 from 2×
+ * up, where PNG of a text strip more than doubles (measured in WebKitGTK on a
+ * dense text page: 192 × 120 at 1×, PNG 32 KB and JPEG 13 KB; 384 × 240 at 2×,
+ * PNG 125 KB and JPEG 50 KB), so 64 tabs stay near 2–3 MB.
  */
 export function thumbEncoding(density: number): ["image/png"] | ["image/jpeg", number] {
   return density >= 2 ? ["image/jpeg", 0.92] : ["image/png"];

@@ -586,22 +586,53 @@ async function run() {
   check(!document.querySelector(".command-palette"), "Esc did not close the switcher");
   updateTabs(15); await settle();
 
-  // Preview: Tab turns it on and saves the choice; the 240 px panel stands beside the
-  // Recent line and the rows, as tall as the sheet, its 16:10 picture fitted above the caption.
+  // Preview: Tab turns it on and saves the choice. Recent spans the whole sheet; the
+  // preview stands beside the rows only, 8 px from the last column in use, its top
+  // level with the first row's, with one dim caption line under the picture.
+  const previewGeometry = (label: string, cols: number) => {
+    const sheetEl = switcherSheet()!, panelEl = document.querySelector<HTMLElement>(".switcher-preview");
+    check(panelEl, `${label}: no preview`);
+    check(sheetEl.dataset.cols === String(cols), `${label}: ${sheetEl.dataset.cols} columns, want ${cols}`);
+    const scale = currentChromeSize() / 11;
+    const sheetBox = box(sheetEl), panelBox = box(panelEl!), list = box(sheetEl.querySelector(".switcher-list")!);
+    const recentBox = box(sheetEl.querySelector(".switcher-recent")!);
+    const firstRow = box(sheetEl.querySelector(".switcher-row")!);
+    const pictureEl = panelEl!.querySelector<HTMLElement>(".switcher-picture")!, captionEl = panelEl!.querySelector<HTMLElement>(".switcher-preview-meta")!;
+    const pictureBox = box(pictureEl), captionBox = box(captionEl);
+    const state = JSON.stringify({ sheetBox, panelBox, list, recentBox, firstRow, pictureBox, captionBox });
+    check(near(recentBox.width, sheetEl.clientWidth - 12 * scale, .5), `${label}: Recent is ${recentBox.width} wide, not the sheet's inner width: ${state}`);
+    check(recentBox.bottom <= panelBox.top + .5, `${label}: the preview runs up beside Recent: ${state}`);
+    check(near(panelBox.left - list.right, 8 * scale, .5), `${label}: the preview is ${panelBox.left - list.right} from the last column: ${state}`);
+    check(near(sheetBox.right - 1 - panelBox.right, 6 * scale, .5), `${label}: the preview is ${sheetBox.right - 1 - panelBox.right} from the sheet's right edge: ${state}`);
+    check(near(pictureBox.top, firstRow.top, .5), `${label}: the picture's top is not the first row's: ${state}`);
+    check(near(captionBox.left, pictureBox.left, .5) && near(captionBox.top - pictureBox.bottom, 4 * scale, .5), `${label}: the caption is not under the picture, left-aligned: ${state}`);
+    check(panelBox.top >= list.top - .5 && panelBox.bottom <= list.bottom + .5 && captionBox.bottom <= list.bottom + .5, `${label}: the panel leaves the rows area: ${state}`);
+    const want = previewPictureBox(Number(sheetEl.dataset.rows), scale)!;
+    check(near(pictureBox.width, want.width, .5) && near(pictureBox.height, want.height, .5), `${label}: the picture is ${pictureBox.width}×${pictureBox.height}, want ${want.width}×${want.height}`);
+    check(!panelEl!.querySelector(".switcher-preview-title"), `${label}: the title is repeated under the picture`);
+    return sheetBox;
+  };
   await openTabs();
   await key("Tab", { code: "Tab" });
   const panel = document.querySelector<HTMLElement>(".switcher-preview");
   check(panel && currentPaletteSettings().tabPreview === true, "Tab did not turn the preview on and save it");
-  check(near(box(switcherSheet()!).width, at15.width + 240, 1) && near(box(switcherSheet()!).height, at15.height, .5), `preview sheet ${JSON.stringify(box(switcherSheet()!))}`);
-  check(near(box(panel!).width, 240, .5), `preview panel is ${box(panel!).width} wide`);
-  const sheetBox = box(switcherSheet()!), panelBox = box(panel!);
-  check(near(panelBox.top, sheetBox.top + 1, 1) && panelBox.bottom <= sheetBox.bottom + .5, `the panel is not as tall as the sheet: ${JSON.stringify({ panelBox, sheetBox })}`);
-  const caption = panel!.querySelector<HTMLElement>(".switcher-preview-meta")!;
-  check(box(caption).bottom <= panelBox.bottom - 5, `the caption overflows the panel: ${JSON.stringify(box(caption))} in ${JSON.stringify(panelBox)}`);
-  const picture = panel!.querySelector("img");
-  const wantBox = previewPictureBox(6, 1)!;
-  check(picture && near(box(picture).width, wantBox.width, .5) && near(box(picture).height, wantBox.height, .5) && near(box(picture).left, panelBox.left + 6, .5),
-    `the picture is not ${wantBox.width}×${wantBox.height} at the panel's left: ${picture && JSON.stringify(box(picture))}`);
+  const with15 = previewGeometry("15 tabs", 2);
+  check(near(with15.width, at15.width + 192, 1) && near(with15.height, at15.height, .5), `preview sheet ${JSON.stringify(with15)}: want ${at15.width} + 192 wide, ${at15.height} high`);
+  check(near(previewPictureBox(6, 1)!.width, 184, .01), "the six-row picture is not 184 wide");
+  await key("Escape");
+  // Four tabs: one column, the preview beside it, no empty column; ten: two columns.
+  updateTabs(4); await settle();
+  await openTabs();
+  const with4 = previewGeometry("4 tabs", 1);
+  check(near(with4.height, at15.height, .5), `4 tabs with the preview: ${with4.height} high, not the usual ${at15.height}`);
+  await key("Escape");
+  updateTabs(10); await settle();
+  await openTabs();
+  previewGeometry("10 tabs", 2);
+  await key("Escape");
+  updateTabs(15); await settle();
+  await openTabs();
+  check(document.querySelector(".switcher-preview"), "the preview is not on after reopening");
   const sharp = async (where: string) => {
     const image = document.querySelector<HTMLImageElement>(".switcher-picture img")!;
     for (let attempt = 0; !image.complete || !image.naturalWidth; attempt++) { check(attempt < 120, `${where}: picture did not load`); await settle(); }
@@ -614,13 +645,15 @@ async function run() {
     return { natural: [image.naturalWidth, image.naturalHeight], css: [css.width, css.height], bytes: image.src.length };
   };
   const sharp11 = await sharp("chrome 11");
-  check(panel!.querySelector(".switcher-preview-title")?.textContent === "Gödel, Escher, Bach" && panel!.querySelector(".switcher-preview-meta")?.textContent === "7 · p. 16 · awake", `preview caption: ${panel!.textContent}`);
+  const caption = () => document.querySelector(".switcher-preview-meta")?.textContent;
+  check(caption() === "p. 16 · awake", `preview caption: ${caption()}`);
   await key("ArrowDown");
-  check(panel!.querySelector(".switcher-preview-meta")?.textContent === "1 · p. 10 · awake", "the preview does not follow focus");
+  check(caption() === "p. 10 · awake", `the preview does not follow focus: ${caption()}`);
   checkNoAnimation("preview"); checkFont(); checkNoScrollbars("preview");
   // At 14 px chrome the panel is wider; the picture is redrawn for it, still never stretched.
   await chrome("up", 3);
   const sharp14 = await sharp("chrome 14");
+  previewGeometry("chrome 14", 2);
   await chrome("reset");
   // Picture bytes (memory only) at 1× and 2× pixel density, chrome 11, for this text-dense page.
   const bytesAt = (density: number) => {
@@ -646,10 +679,10 @@ async function run() {
     x1: { size: measured.x1.size, kept: measured.x1.url.slice(5, 15), keptBytes: measured.x1.bytes, png: await encoded(measured.x1.url, "image/png"), jpeg92: await encoded(measured.x1.url, "image/jpeg", .92) },
     x2: { size: measured.x2.size, kept: measured.x2.url.slice(5, 15), keptBytes: measured.x2.bytes, png: await encoded(measured.x2.url, "image/png"), jpeg92: await encoded(measured.x2.url, "image/jpeg", .92) },
   };
-  check(bytes.x1.size[0] === 228 && bytes.x1.size[1] === 143 && bytes.x2.size[0] === 456 && bytes.x2.size[1] === 286, `picture sizes ${JSON.stringify(bytes)}`);
+  check(bytes.x1.size[0] === 192 && bytes.x1.size[1] === 120 && bytes.x2.size[0] === 384 && bytes.x2.size[1] === 240, `picture sizes ${JSON.stringify(bytes)}`);
   // The margin trim's cost on a full page, over a few draws (the first warms up).
   const trimMs = [1, 1, 1, 1, 1, 2, 2, 2, 2, 2].map(density => { const run = bytesAt(density); return { density, ms: run.trimMs }; });
-  // The trim's own steps on a full page (a 456 × 285 strip copy, as at 1× it scans), averaged:
+  // The trim's own steps on a full page (a 384 × 240 strip copy at 1×, 768 × 480 at 2×), averaged:
   // performance.now() is coarse here, so one draw's trimMs only bounds it.
   const trimCost = (width: number) => {
     const strip = document.createElement("canvas");
@@ -675,7 +708,7 @@ async function run() {
     }
     return { ms: Math.round((performance.now() - start) / runs * 1000) / 1000, found };
   };
-  const trimAverageMs = { x1: trimCost(456), x2: trimCost(912) };
+  const trimAverageMs = { x1: trimCost(384), x2: trimCost(768) };
   for (const cost of Object.values(trimAverageMs)) check(cost.found && cost.found.left > 0 && cost.found.right < TRIM_SCAN_WIDTH, `the trim found no margins: ${JSON.stringify(trimAverageMs)}`);
   results.picture = { trimAverageMs, sharp11, sharp14, density: devicePixelRatio, bytes, trimMs, area: measured.x1.area, trim: measured.x1.trim };
   await key("Tab", { code: "Tab" });

@@ -518,37 +518,38 @@
   color: var(--palette-s2);
 }
 
-/* With the preview on, the panel stands beside the Recent line and the rows. */
-.tab-switcher[data-preview] {
+/* Recent spans the sheet above; the columns and the preview stand side by side below it. */
+.switcher-body {
   display: flex;
-  align-items: stretch;
+  align-items: flex-start;
 }
 
-.switcher-main {
-  min-width: 0;
-}
-
-/* PREVIEW_WIDTH and previewPictureBox (tabSwitcherModel.ts) mirror these sizes. */
+/*
+ * Beside the rows only: 8 px from the last column, the sheet's 6 px padding at
+ * its right, its top level with the first row's (the list's 3 px padding).
+ * PREVIEW_WIDTH and previewPictureBox (tabSwitcherModel.ts) mirror these sizes.
+ */
 .switcher-preview {
   display: flex;
   flex: none;
   flex-direction: column;
   gap: calc(4px * var(--clio-chrome-scale));
   box-sizing: border-box;
-  width: calc(240px * var(--clio-chrome-scale));
-  height: calc((var(--palette-rows) + 1) * var(--palette-row) + 2 * var(--palette-pad));
-  margin: 0 calc(-1 * var(--palette-side)) 0 var(--palette-side);
-  padding: var(--palette-side);
+  width: calc(184px * var(--clio-chrome-scale));
+  height: calc(var(--palette-rows) * var(--palette-row) + 2 * var(--palette-pad));
+  margin-left: var(--palette-gap);
+  padding: var(--palette-pad) 0;
+  overflow: hidden;
   color: var(--palette-s3);
 }
 
-/* The picture's box is set from previewPictureBox: 228 × 143 at most, 16:10. */
+/* The picture's box is set from previewPictureBox: 184 × 115 at most, 16:10. */
 .switcher-picture {
   flex: none;
   overflow: hidden;
 }
 
-/* Fills its box; a picture drawn smaller than the box is stretched a little, never left small. */
+/* Fills its box from the 192 × 120 picture drawn for it and the tiles: shrunk a little, never stretched. */
 .switcher-picture img {
   display: block;
   width: 100%;
@@ -557,17 +558,14 @@
   object-position: top center;
 }
 
-.switcher-preview-title,
+/* One dim line under the picture, left-aligned with it: the page and the state. */
 .switcher-preview-meta {
   flex: none;
-  height: var(--clio-chrome-size);
+  height: calc(13px * var(--clio-chrome-scale));
+  line-height: calc(13px * var(--clio-chrome-scale));
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-}
-
-.switcher-preview-title {
-  color: var(--palette-s1);
 }
 
 .loading-indicator {

@@ -13,14 +13,20 @@ export const SWITCHER_ROWS = 6;
 export const SWITCHER_COLS = 2;
 /** Most tabs on the Recent line. */
 export const RECENT_LIMIT = 4;
-/** The preview panel's width at the 11 px chrome size. */
-export const PREVIEW_WIDTH = 240;
-/** The preview picture's largest size at 11 px chrome, 16:10 (workspace/tabPicture.ts draws it). */
-export const PREVIEW_PICTURE = { width: 228, height: 143 } as const;
+/**
+ * The preview picture's largest box at 11 px chrome, 16:10: shown slightly
+ * smaller than the 192 × 120 picture drawn for it and the Ctrl+Tab tiles
+ * (workspace/tabPicture.ts), so it is never stretched up.
+ */
+export const PREVIEW_PICTURE = { width: 184, height: 115 } as const;
+/** Between the last column and the preview, at 11 px chrome. */
+export const PREVIEW_GAP = 8;
+/** The preview beside the columns at 11 px chrome: gap, picture and the sheet's 6 px right edge (8 + 184 + 6). */
+export const PREVIEW_WIDTH = PREVIEW_GAP + PREVIEW_PICTURE.width + 6;
 /** Below this height (11 px chrome) the panel shows only its caption. */
 export const PREVIEW_PICTURE_MIN_HEIGHT = 40;
-/** The panel's padding, the gap between its picture and caption lines, and a caption line's height, at 11 px chrome. */
-const PREVIEW_PAD = 6, PREVIEW_GAP = 4, CAPTION_LINE = 11;
+/** The gap between the picture and its caption, and the caption line's height, at 11 px chrome. */
+export const CAPTION_GAP = 4, CAPTION_LINE = 13;
 
 export type SwitcherTab = {
   id: number;
@@ -90,17 +96,33 @@ export function recentEntries(input: SwitcherInput, filter: string): SwitcherEnt
 
 /**
  * The grid before fitting the window: 2 × 6 unfiltered; filtered, up to six
- * matches are one column of that many rows and more fill 2 × 6.
+ * matches are one column of that many rows and more fill 2 × 6. With the
+ * preview shown, six tabs or fewer use one column of six rows, so the
+ * preview sits beside it with no empty column.
  */
-export function switcherShape(count: number, filtered: boolean): Shape {
+export function switcherShape(count: number, filtered: boolean, preview = false): Shape {
   if (filtered && count <= SWITCHER_ROWS) return { rows: Math.max(1, count), cols: 1 };
+  if (preview && count <= SWITCHER_ROWS) return { rows: SWITCHER_ROWS, cols: 1 };
   return { rows: SWITCHER_ROWS, cols: SWITCHER_COLS };
 }
 
 /** The grid fitted to a window, with the Recent line taking one row's height (never fewer than three rows). */
-export function fitSwitcher(count: number, filtered: boolean, window: { width: number; height: number; scale: number }): Shape {
-  const shape = switcherShape(count, filtered);
+export function fitSwitcher(count: number, filtered: boolean, window: { width: number; height: number; scale: number }, preview = false): Shape {
+  const shape = switcherShape(count, filtered, preview);
   return fitShape(shape, roomFor({ ...window, extraRows: 1 }));
+}
+
+/**
+ * The switcher's grid and whether the preview shows: with the preview on and
+ * room for it beside the grid, the grid takes its preview shape; otherwise the
+ * usual one, without the preview.
+ */
+export function switcherLayout(count: number, filtered: boolean, preview: boolean, window: { width: number; height: number; scale: number }): { shape: Shape; preview: boolean } {
+  if (preview) {
+    const shape = fitSwitcher(count, filtered, window, true);
+    if (previewFits(true, shape.cols, window)) return { shape, preview: true };
+  }
+  return { shape: fitSwitcher(count, filtered, window), preview: false };
 }
 
 /** The sheet's width in px for a shape, at a chrome scale. */
@@ -109,26 +131,32 @@ export function sheetWidth(cols: number, scale: number): number {
   return (cols * g.column + (cols - 1) * g.gap + 2 * g.side) * scale;
 }
 
+/** The sheet's width with the preview beside its columns: PREVIEW_WIDTH replaces the sheet's right edge. */
+export function previewSheetWidth(cols: number, scale: number): number {
+  return sheetWidth(cols, scale) + (PREVIEW_WIDTH - CHROME_GEOMETRY.side) * scale;
+}
+
 /** The preview panel shows when it is on and the window has room for the columns and the panel. */
 export function previewFits(on: boolean, cols: number, window: { width: number; scale: number }): boolean {
   if (!on) return false;
-  return window.width - CHROME_GEOMETRY.margin * window.scale >= sheetWidth(cols, window.scale) + PREVIEW_WIDTH * window.scale;
+  return window.width - CHROME_GEOMETRY.margin * window.scale >= previewSheetWidth(cols, window.scale);
 }
 
 /**
- * The preview picture's box in CSS px for a sheet of `rows` grid rows: the
- * panel is as tall as the sheet (the Recent line, the rows and the list's
- * padding), and under the picture come the title and the state line. The
- * picture is PREVIEW_PICTURE at most, shrunk to fit that height at 16:10.
- * Null when that leaves less than PREVIEW_PICTURE_MIN_HEIGHT.
+ * The preview picture's box in CSS px beside `rows` grid rows. The panel
+ * stands beside the rows only (Recent spans the sheet above it), its top level
+ * with the first row's: in the rows area (rows × 22 + 2 × 3) come the top
+ * padding, the picture, a 4 px gap and the 13 px caption line, with the
+ * padding again below (3 + 115 + 4 + 13 + 3 = 138 at six rows). The picture
+ * is PREVIEW_PICTURE at most, shrunk to fit at 16:10; null when that leaves
+ * less than PREVIEW_PICTURE_MIN_HEIGHT.
  */
 export function previewPictureBox(rows: number, scale: number): { width: number; height: number } | null {
   const g = CHROME_GEOMETRY;
-  const panel = (rows + 1) * g.row + 2 * g.pad;
-  const room = panel - 2 * PREVIEW_PAD - 2 * PREVIEW_GAP - 2 * CAPTION_LINE;
-  const height = Math.min(PREVIEW_PICTURE.height, room, PREVIEW_PICTURE.width * 10 / 16);
+  const room = rows * g.row + 2 * g.pad - 2 * g.pad - CAPTION_GAP - CAPTION_LINE;
+  const height = Math.min(PREVIEW_PICTURE.height, room);
   if (height < PREVIEW_PICTURE_MIN_HEIGHT) return null;
-  return { width: height * 16 / 10 * scale, height: height * scale };
+  return { width: height * PREVIEW_PICTURE.width / PREVIEW_PICTURE.height * scale, height: height * scale };
 }
 
 /**

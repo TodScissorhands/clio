@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
-  filterCount, fitSwitcher, initialSwitcherFocus, moveSwitcherFocus, PREVIEW_PICTURE, PREVIEW_WIDTH, previewFits, previewPictureBox, recentEntries, sheetWidth, switcherEntries,
+  filterCount, fitSwitcher, initialSwitcherFocus, moveSwitcherFocus, CAPTION_GAP, CAPTION_LINE, PREVIEW_WIDTH, previewFits, previewPictureBox, previewSheetWidth, recentEntries, sheetWidth, switcherEntries, switcherLayout,
   switcherHairline, switcherShape, switcherViewStart,
 } from "../src/reader/tabSwitcherModel";
 import type { SwitcherInput } from "../src/reader/tabSwitcherModel";
@@ -78,24 +78,41 @@ describe("the sheet", () => {
     expect(switcherHairline(15, shape, 1)).toEqual({ left: 1 / 3, width: 2 / 3 });
     expect(switcherHairline(40, shape, 5)).toEqual({ left: 5 / 7, width: 2 / 7 });
   });
-  test("the preview panel needs room for the columns and 240 px", () => {
-    expect(PREVIEW_WIDTH).toBe(240);
+  test("the preview needs room for the columns and 198 px beside them (8 + 184 + 6)", () => {
+    expect(PREVIEW_WIDTH).toBe(198);
     expect(sheetWidth(2, 1)).toBe(374);
+    expect(previewSheetWidth(2, 1)).toBe(374 - 6 + 198);
+    expect(previewSheetWidth(1, 1)).toBe(189 - 6 + 198);
     expect(previewFits(false, 2, { width: 1000, scale: 1 })).toBe(false);
     expect(previewFits(true, 2, { width: 1000, scale: 1 })).toBe(true);
-    expect(previewFits(true, 2, { width: 374 + 240 + 12, scale: 1 })).toBe(true);
-    expect(previewFits(true, 2, { width: 374 + 240 + 11, scale: 1 })).toBe(false);
-    expect(previewFits(true, 2, { width: 800, scale: 16 / 11 })).toBe(false);
+    expect(previewFits(true, 2, { width: 566 + 12, scale: 1 })).toBe(true);
+    expect(previewFits(true, 2, { width: 566 + 11, scale: 1 })).toBe(false);
+    expect(previewFits(true, 2, { width: 700, scale: 16 / 11 })).toBe(false);
   });
-  test("the preview picture fits the sheet's height at 16:10: 188.8 × 118 beside Recent and six rows", () => {
-    // The panel is (6 + 1) × 22 + 6 = 160 tall; less 12 padding, two 4 px gaps and two 11 px caption lines: 118.
-    expect(previewPictureBox(6, 1)).toEqual({ width: 188.8, height: 118 });
-    expect(previewPictureBox(6, 14 / 11)!.height).toBeCloseTo(118 * 14 / 11, 6);
-    // Never past 228 × 143, whatever the room.
-    expect(previewPictureBox(20, 1)).toEqual({ width: PREVIEW_PICTURE.width, height: PREVIEW_PICTURE.width * 10 / 16 });
-    // A short filtered list: smaller, then caption only.
-    expect(previewPictureBox(3, 1)).toEqual({ width: 52 * 1.6, height: 52 });
-    expect(previewPictureBox(1, 1)).toBeNull();
+  test("with the preview on, six tabs or fewer take one column, seven or more two", () => {
+    const window = { width: 1000, height: 700, scale: 1 };
+    for (const [count, cols] of [[1, 1], [6, 1], [7, 2], [12, 2]] as const) {
+      expect(switcherLayout(count, false, true, window)).toEqual({ shape: { rows: 6, cols }, preview: true });
+      // Off: the fixed 2 × 6 sheet, whatever the count.
+      expect(switcherLayout(count, false, false, window)).toEqual({ shape: { rows: 6, cols: 2 }, preview: false });
+    }
+    // Filtered: the usual filtered shape, the preview beside it.
+    expect(switcherLayout(2, true, true, window)).toEqual({ shape: { rows: 2, cols: 1 }, preview: true });
+    expect(switcherLayout(9, true, true, window)).toEqual({ shape: { rows: 6, cols: 2 }, preview: true });
+    // One column and the preview need 381 + 12 px: at 393 it shows, at 392 the usual shape returns, without it.
+    expect(switcherLayout(4, false, true, { width: 393, height: 700, scale: 1 })).toEqual({ shape: { rows: 6, cols: 1 }, preview: true });
+    expect(switcherLayout(4, false, true, { width: 392, height: 700, scale: 1 }).preview).toBe(false);
+  });
+  test("the preview picture is 184 × 115 beside six rows, shrinking at 16:10 with fewer", () => {
+    // Six rows: 6 × 22 + 6 = 138; less 3 + 3 padding, the 4 px gap and the 13 px caption: 115.
+    expect([CAPTION_GAP, CAPTION_LINE]).toEqual([4, 13]);
+    expect(previewPictureBox(6, 1)).toEqual({ width: 184, height: 115 });
+    expect(previewPictureBox(6, 14 / 11)).toEqual({ width: 184 * 14 / 11, height: 115 * 14 / 11 });
+    expect(previewPictureBox(20, 1)).toEqual({ width: 184, height: 115 });
+    // Four rows: 4 × 22 − 17 = 71 tall.
+    expect(previewPictureBox(4, 1)!.height).toBe(71);
+    expect(previewPictureBox(4, 1)!.width).toBeCloseTo(71 * 1.6, 9);
+    expect(previewPictureBox(2, 1)).toBeNull();
   });
 });
 
