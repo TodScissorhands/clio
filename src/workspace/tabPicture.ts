@@ -145,34 +145,76 @@ export function pictureFits(picture: TabPicture, appearance: string | null): boo
 }
 
 /** Ctrl+Tab tile size in CSS pixels at the 11 px chrome size (docs/DESIGN.md, Ctrl+Tab previews). */
-export const THUMB_WIDTH = 96, THUMB_HEIGHT = 132;
+export const THUMB_WIDTH = 144, THUMB_HEIGHT = 198;
 /** The palette tab switcher's preview picture width at 11 px chrome: the 180 px panel less its 6 px padding each side. */
 export const PREVIEW_PICTURE_WIDTH = 180 - 12;
+/**
+ * How large the text looks in a tile next to its on-screen reading size: the
+ * crop is the tile's width ÷ CROP_SCALE CSS px of the page as it was shown.
+ */
+export const CROP_SCALE = 0.6;
 
 /**
  * A tab's page picture, shared by the Ctrl+Tab tiles and the palette's
- * preview panel: drawn at the larger shown size (the preview's width) times
- * the screen's pixel density, so neither ever stretches it up.
+ * preview panel: the part of the page that was being read, drawn at the
+ * larger shown size (the preview's width) times the screen's pixel density,
+ * so neither ever stretches it up.
  */
 export type TabThumb = {
-  /** A PNG data URL, or JPEG 0.92 at 2× density and above (see encodeThumb). */
+  /** A PNG data URL, or JPEG 0.92 at 2× density and above (thumbEncoding). */
   url: string;
   /** Size in image pixels. */
   width: number; height: number;
   /** devicePixelRatio when drawn: the CSS size is width / density. */
   density: number;
+  /** The part of the page canvas drawn, in canvas pixels. */
+  crop: CanvasRect;
 };
 
+export type CanvasRect = { x: number; y: number; width: number; height: number };
+type Box = { left: number; top: number; width: number; height: number };
+
+/** The picture's size in image pixels: the preview's width, in the tile's page shape, at chrome `scale` and `density`. */
+export function thumbSize(scale: number, density: number): { width: number; height: number } {
+  const width = Math.max(1, Math.round(PREVIEW_PICTURE_WIDTH * scale * density));
+  return { width, height: Math.max(1, Math.round(width * THUMB_HEIGHT / THUMB_WIDTH)) };
+}
+
 /**
- * The picture size in image pixels for a page of `aspect` (height / width):
- * the preview panel's width, and at least the tile's height (so a landscape
- * page still covers a tile), at chrome `scale` and pixel `density`.
+ * The part of a page canvas to draw: where the reader was reading, near
+ * reading size. `page` is the canvas's box and `view` the viewport's, both
+ * in CSS px (client coordinates); `canvas` is its size in canvas pixels,
+ * which may differ from the CSS size by more than devicePixelRatio (zoom,
+ * render scale).
+ *
+ * The crop is THUMB_WIDTH ÷ CROP_SCALE CSS px wide at chrome `scale`, in the
+ * tile's shape; it starts at the top of the visible part of the page and is
+ * centred on the visible part across, both clamped inside the page. A page
+ * smaller than that gives its largest crop of that shape: the page is never
+ * scaled up to fill it. Null when the page is not in view.
  */
-export function thumbSize(aspect: number, scale: number, density: number): { width: number; height: number } {
-  const safe = Number.isFinite(aspect) && aspect > 0 ? aspect : THUMB_HEIGHT / THUMB_WIDTH;
-  const css = Math.max(PREVIEW_PICTURE_WIDTH * scale, THUMB_HEIGHT * scale / safe, THUMB_WIDTH * scale);
-  const width = Math.max(1, Math.round(css * density));
-  return { width, height: Math.max(1, Math.round(width * safe)) };
+export function thumbCrop(page: Box, view: Box, canvas: { width: number; height: number }, scale = 1): CanvasRect | null {
+  if (page.width <= 0 || page.height <= 0 || canvas.width <= 0 || canvas.height <= 0) return null;
+  const left = Math.max(page.left, view.left) - page.left;
+  const right = Math.min(page.left + page.width, view.left + view.width) - page.left;
+  const top = Math.max(page.top, view.top) - page.top;
+  const bottom = Math.min(page.top + page.height, view.top + view.height) - page.top;
+  if (right <= left || bottom <= top) return null;
+  const aspect = THUMB_HEIGHT / THUMB_WIDTH;
+  let width = Math.min(THUMB_WIDTH * scale / CROP_SCALE, page.width);
+  let height = width * aspect;
+  if (height > page.height) { height = page.height; width = height / aspect; }
+  const clamp = (value: number, max: number) => Math.min(Math.max(value, 0), Math.max(0, max));
+  const x = clamp((left + right) / 2 - width / 2, page.width - width);
+  const y = clamp(top, page.height - height);
+  // CSS px to canvas px on each axis, from the canvas's own size.
+  const sx = canvas.width / page.width, sy = canvas.height / page.height;
+  const cx = Math.round(x * sx), cy = Math.round(y * sy);
+  return {
+    x: cx, y: cy,
+    width: Math.max(1, Math.min(canvas.width - cx, Math.round(width * sx))),
+    height: Math.max(1, Math.min(canvas.height - cy, Math.round(height * sy))),
+  };
 }
 
 /**
@@ -193,69 +235,79 @@ export function shrinkSteps(from: number, to: number): number[] {
 }
 
 /**
- * Draws `source` into a new canvas of `width` × `height` in halving steps
- * (each at most 2×), with high-quality smoothing on every step: a one-step
- * shrink by 8× or more skips most source pixels and breaks text into noise,
- * and WebKitGTK may ignore the quality flag.
+ * Draws `crop` of `source` into a new canvas of `width` × `height` in halving
+ * steps (each at most 2×), with high-quality smoothing on every step: a
+ * one-step shrink by 8× or more skips most source pixels and breaks text into
+ * noise, and WebKitGTK may ignore the quality flag. A crop smaller than the
+ * picture is drawn once, at its own size or the picture's, whichever is
+ * smaller (see drawTabThumb: never scaled up).
  */
-function shrinkInSteps(source: CanvasImageSource & { width: number; height: number }, width: number, height: number): HTMLCanvasElement | null {
-  let current: CanvasImageSource & { width: number; height: number } = source;
+function shrinkInSteps(source: CanvasImageSource, crop: CanvasRect, width: number, height: number): HTMLCanvasElement | null {
+  let current: CanvasImageSource = source;
+  let from: CanvasRect = crop;
   let scratch: HTMLCanvasElement | null = null;
-  const steps = shrinkSteps(source.width, width);
+  const steps = shrinkSteps(crop.width, width);
   for (const [index, stepWidth] of steps.entries()) {
     const last = index === steps.length - 1;
     const canvas = document.createElement("canvas");
     canvas.width = stepWidth;
-    canvas.height = last ? height : Math.max(1, Math.round(source.height * stepWidth / source.width));
+    canvas.height = last ? height : Math.max(1, Math.round(crop.height * stepWidth / crop.width));
     const context = canvas.getContext("2d");
     if (!context) return null;
     context.imageSmoothingEnabled = true;
     context.imageSmoothingQuality = "high";
-    context.drawImage(current, 0, 0, canvas.width, canvas.height);
+    context.drawImage(current, from.x, from.y, from.width, from.height, 0, 0, canvas.width, canvas.height);
     if (scratch) { scratch.width = 0; scratch.height = 0; }
     scratch = last ? null : canvas;
     current = canvas;
+    from = { x: 0, y: 0, width: canvas.width, height: canvas.height };
   }
   return current as HTMLCanvasElement;
 }
 
 /**
  * How a picture is kept: PNG (lossless letter edges) below 2× density; JPEG at
- * 0.92 from 2× up, where PNG of a text page grows past 130 KB (measured in
- * WebKitGTK on a dense text page: 168 × 231 at 1×, PNG 6.6 KB and JPEG 13.5 KB;
- * 336 × 462 at 2×, PNG 134–174 KB and JPEG 62 KB), so 64 tabs stay near 4 MB.
+ * 0.92 from 2× up, where PNG of a text crop more than doubles (measured in
+ * WebKitGTK on a dense text page: 168 × 231 at 1×, PNG 3.3 KB and JPEG 20 KB;
+ * 336 × 462 at 2×, PNG 176 KB and JPEG 75 KB), so 64 tabs stay near 5 MB.
  */
 export function thumbEncoding(density: number): ["image/png"] | ["image/jpeg", number] {
   return density >= 2 ? ["image/jpeg", 0.92] : ["image/png"];
 }
 
 /**
- * The page most visible in `viewport`, drawn whole at thumbSize for the
- * current chrome `scale` and pixel density, as a data URL (thumbEncoding), from the same
- * page canvases as the wake picture, with the SVG recolor matrix baked in
- * after the last shrink. The shown boxes crop it at the bottom. Null when
- * nothing is drawn.
+ * The page most visible in `viewport` (in a spread, the page that shows the
+ * most), cropped by thumbCrop to the part that was being read, drawn at
+ * thumbSize for the current chrome `scale` and pixel density as a data URL
+ * (thumbEncoding), from the same page canvases as the wake picture, with the
+ * SVG recolor matrix baked in after the last shrink. When the crop has fewer
+ * pixels than that, the picture is the crop's size instead: never scaled up.
+ * Null when nothing is drawn.
  */
 export function drawTabThumb(slot: HTMLElement, viewport: HTMLElement, scale = 1): TabThumb | null {
   const appearance = readAppearance(slot);
   if (!appearance) return null;
   const bounds = viewport.getBoundingClientRect();
-  let best: { canvas: HTMLCanvasElement; area: number } | null = null;
+  let best: { canvas: HTMLCanvasElement; rect: DOMRect; area: number } | null = null;
   for (const canvas of viewport.querySelectorAll<HTMLCanvasElement>(".page canvas")) {
     if (!canvas.width || !canvas.height || canvas.style.visibility === "hidden" || canvas.closest("[hidden]")) continue;
     const rect = canvas.getBoundingClientRect();
     const width = Math.min(rect.right, bounds.right) - Math.max(rect.left, bounds.left);
     const height = Math.min(rect.bottom, bounds.bottom) - Math.max(rect.top, bounds.top);
     const area = width > 0 && height > 0 ? width * height : 0;
-    if (area > (best?.area ?? 0)) best = { canvas, area };
+    if (area > (best?.area ?? 0)) best = { canvas, rect, area };
   }
   if (!best) return null;
   const density = window.devicePixelRatio || 1;
   const source = best.canvas;
-  const size = thumbSize(source.height / source.width, scale, density);
+  const crop = thumbCrop(best.rect, bounds, source, scale);
+  if (!crop) return null;
+  const wanted = thumbSize(scale, density);
+  const size = crop.width >= wanted.width ? wanted
+    : { width: crop.width, height: Math.max(1, Math.round(crop.width * wanted.height / wanted.width)) };
   let work: HTMLCanvasElement | null;
   try {
-    work = shrinkInSteps(source, size.width, size.height);
+    work = shrinkInSteps(source, crop, size.width, size.height);
   } catch { return null; }
   if (!work) return null;
   const context = work.getContext("2d");
@@ -263,7 +315,7 @@ export function drawTabThumb(slot: HTMLElement, viewport: HTMLElement, scale = 1
   if (appearance.filterMatrix) applyColorMatrix(context, work.width, work.height, appearance.filterMatrix);
   const [type, quality] = thumbEncoding(density);
   const url = work.toDataURL(type, quality);
-  const thumb = { url, width: work.width, height: work.height, density };
+  const thumb = { url, width: work.width, height: work.height, density, crop };
   work.width = 0; work.height = 0;
   return thumb;
 }

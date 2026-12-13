@@ -3,6 +3,8 @@ import { createRoot } from "react-dom/client";
 import App from "../../src/App";
 import type { ReaderFileSource } from "../../src/platform/tauriReaderFiles";
 import type { ReadingPosition } from "../../src/platform/readingPosition";
+import { applyChromeSize } from "../../src/settings/globalSettings";
+import { CROP_SCALE, drawTabThumb, THUMB_HEIGHT, THUMB_WIDTH } from "../../src/workspace/tabPicture";
 import "../../src/index.css";
 
 declare global {
@@ -319,8 +321,16 @@ async function run() {
   check(tiles.length === 5, `previews: ${tiles.length}`);
   together("c", 2);
   const box = tiles[0].getBoundingClientRect();
-  check(Math.round(box.width) === 96 && Math.round(box.height) === 132, `tile size ${box.width}×${box.height}`);
+  check(Math.round(box.width) === 144 && Math.round(box.height) === 198, `tile size ${box.width}×${box.height}`);
   check(Math.round(tiles[1].getBoundingClientRect().left - box.right) === 18, "tile gap");
+  // Scaled with the chrome size: 14 px chrome.
+  applyChromeSize(14); await sleep(50);
+  {
+    const big = tiles[0].getBoundingClientRect();
+    check(Math.abs(big.width - 144 * 14 / 11) < 0.6 && Math.abs(big.height - 198 * 14 / 11) < 0.6, `tile size at 14 px chrome ${big.width}×${big.height}`);
+    check(Math.abs(tiles[1].getBoundingClientRect().left - big.right - 18 * 14 / 11) < 0.6, "tile gap at 14 px chrome");
+  }
+  applyChromeSize(11); await sleep(50);
   // Pictures are drawn for the preview panel's width at this density, so a tile only ever shrinks them.
   const thumbImage = tiles.map(tile => tile.querySelector("img")).find(Boolean);
   await until(() => thumbImage?.complete && thumbImage.naturalWidth >= Math.round(168 * devicePixelRatio)
@@ -471,6 +481,73 @@ async function run() {
     check(footerVisibility() === null, `the footer cannot be seen with many tabs: ${footerVisibility()}`);
   }
   await press({ key: "Alt", code: "AltLeft" });
+
+  // The tab picture is the part of the page being read: scrolled to page 2's
+  // middle, its crop starts at the top of what was visible.
+  await goToPage(2);
+  {
+    const slot = shownSlot()!;
+    const viewport = slot.querySelector<HTMLElement>(".document-viewport")!;
+    const canvas = () => slot.querySelector<HTMLCanvasElement>('.page[data-page-number="2"] canvas');
+    await until(() => canvas()?.width, () => `page 2 not painted: ${describe()}`);
+    // Zoom in until page 2 is well taller than the viewport: scrolled to its middle, its
+    // lower half then shows more than page 3, so it stays the most visible page.
+    for (let attempt = 0; canvas()!.getBoundingClientRect().height < 1.4 * viewport.clientHeight; attempt++) {
+      check(attempt < 12, `zooming did not make page 2 tall enough: ${canvas()?.getBoundingClientRect().height}`);
+      viewport.focus();
+      await press({ key: "=", code: "Equal", ctrlKey: true });
+      await sleep(250);
+      await until(() => canvas()?.width, () => `page 2 not painted after zooming: ${describe()}`);
+    }
+    let scroller: HTMLElement | null = canvas()!.parentElement;
+    while (scroller && !(scroller.scrollHeight > scroller.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(scroller).overflowY))) scroller = scroller.parentElement;
+    check(scroller, "no scrolling container for the pages");
+    const page = canvas()!.getBoundingClientRect(), view = viewport.getBoundingClientRect();
+    scroller.scrollTop += page.top + page.height / 2 - view.top;
+    await sleep(400);
+    await until(() => canvas()?.width, () => `page 2 not painted after scrolling: ${describe()}`);
+    const rect = canvas()!.getBoundingClientRect(), bounds = viewport.getBoundingClientRect();
+    const seenFrom = bounds.top - rect.top;
+    // The reader may settle the scroll a little: any place well inside page 2, with page 2 still the most visible page.
+    const nextTop = slot.querySelector('.page[data-page-number="3"] canvas')?.getBoundingClientRect().top ?? Infinity;
+    check(seenFrom > 100 && rect.bottom - bounds.top > Math.max(0, bounds.bottom - nextTop),
+      `page 2 is not scrolled into its middle: seen from ${seenFrom} of ${rect.height}, viewport ${bounds.height}`);
+    const thumb = drawTabThumb(slot, viewport, 1);
+    check(thumb, "no tab picture drawn");
+    const sx = canvas()!.width / rect.width, sy = canvas()!.height / rect.height;
+    const cropWidth = Math.min(THUMB_WIDTH / CROP_SCALE, rect.width);
+    const state = JSON.stringify({ crop: thumb.crop, seenFrom, rect: [rect.width, rect.height], canvas: [canvas()!.width, canvas()!.height] });
+    check(Math.abs(thumb.crop.y - seenFrom * sy) <= 1, `the crop does not start at the top of what was visible: ${state}`);
+    check(Math.abs(thumb.crop.width - cropWidth * sx) <= 1 && Math.abs(thumb.crop.height - cropWidth * THUMB_HEIGHT / THUMB_WIDTH * sy) <= 1, `crop size: ${state}`);
+    const visibleCentre = (Math.max(rect.left, bounds.left) + Math.min(rect.right, bounds.right)) / 2 - rect.left;
+    const expectedX = Math.min(Math.max(visibleCentre - cropWidth / 2, 0), rect.width - cropWidth) * sx;
+    check(Math.abs(thumb.crop.x - expectedX) <= 1, `the crop is not centred on the visible page: ${state}`);
+    check(thumb.width === Math.round(168 * devicePixelRatio) && thumb.height === Math.round(231 * devicePixelRatio), `picture size ${thumb.width}×${thumb.height}`);
+    evidence.crop = state;
+  }
+
+  // A window too narrow for three 144 px tiles: they shrink to fit three, down to 96 × 132.
+  bridge({ resize: [420, 700], scale: devicePixelRatio });
+  await until(() => innerWidth === 420, () => `the window did not narrow: ${innerWidth}`);
+  await sleep(200);
+  await holdCtrlTab([1, 1]);
+  await until(() => document.querySelector('.tab-tiles[data-visible="true"]'), () => "the previews did not show in a narrow window");
+  {
+    const narrow = [...document.querySelectorAll<HTMLElement>(".tab-tile")].map(tile => tile.getBoundingClientRect());
+    const want = (420 - 60 - 8) / 3;
+    check(Math.abs(narrow[0].width - want) < 0.6 && Math.abs(narrow[0].height - want * 198 / 144) < 0.6, `narrow tile ${narrow[0].width}×${narrow[0].height}, want ${want}`);
+    check(Math.abs(narrow[1].left - narrow[0].right - 18) < 0.6, "narrow tile gap");
+    evidence.narrowTile = `${narrow[0].width.toFixed(1)}×${narrow[0].height.toFixed(1)}`;
+  }
+  bridge({ resize: [300, 700], scale: devicePixelRatio });
+  await until(() => innerWidth === 300, () => `the window did not narrow to 300: ${innerWidth}`);
+  await sleep(200);
+  {
+    const smallest = document.querySelector<HTMLElement>(".tab-tile")!.getBoundingClientRect();
+    check(Math.abs(smallest.width - 96) < 0.6 && Math.abs(smallest.height - 132) < 0.6, `the smallest tile is ${smallest.width}×${smallest.height}, want 96×132`);
+  }
+  await press({ key: "Escape", code: "Escape", ctrlKey: true });
+  await releaseCtrl();
 }
 createRoot(document.getElementById("root")!).render(<StrictMode><App /></StrictMode>);
 void until(() => window.__tabsApp, () => "App not mounted").then(run)

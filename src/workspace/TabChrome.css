@@ -111,9 +111,16 @@
 
 .tab-tile {
   flex: none;
-  /* THUMB_WIDTH × THUMB_HEIGHT (tabPicture.ts), drawn at 2×. */
-  width: calc(96px * var(--clio-chrome-scale));
-  height: calc(132px * var(--clio-chrome-scale));
+  /*
+   * THUMB_WIDTH × THUMB_HEIGHT (tabPicture.ts), 144 × 198 at 11 px chrome.
+   * In a window too narrow for three of them (the row is the window less
+   * 12 px each side and 4 px outline room each side, with two 18 px gaps),
+   * they shrink to fit three, down to 96 × 132; the page shape is kept.
+   */
+  width: clamp(calc(96px * var(--clio-chrome-scale)),
+    calc((100vw - 60px * var(--clio-chrome-scale) - 8px) / 3),
+    calc(144px * var(--clio-chrome-scale)));
+  aspect-ratio: 144 / 198;
   outline: 1px solid transparent;
   outline-offset: 3px;
   transition: outline-color 120ms linear;
