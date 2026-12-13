@@ -52,7 +52,6 @@ const ctrlTab = async (...steps: (1 | -1)[]) => { await holdCtrlTab(steps); awai
 /** Longer than RECENT_DWELL_MS: the shown tab joins the front of the recent order. */
 const dwell = () => sleep(900);
 const footer = () => document.querySelector<HTMLElement>(".tab-footer");
-/** The footer's tab names (without their numbers) and the lit one. */
 /**
  * Whether the footer and its lit name can be seen: shown, with a real box on
  * screen (no zero height from the empty title element it covers), and the
@@ -73,11 +72,16 @@ function footerVisibility(): string | null {
   if (text.top < box.top - 0.5 || text.bottom > box.bottom + 0.5) return `lit name ${text.top}–${text.bottom} clipped by footer ${box.top}–${box.bottom}`;
   return null;
 }
-const footerNames = () => [...footer()?.querySelectorAll(".tab-list .tab-name") ?? []].map(name => name.lastChild?.textContent ?? "");
-/** The lit name in the list while it shows, otherwise the title. */
+/** The footer list's tab names (without their `n:` and flags), its numbers and its flags. */
+const footerNames = () => [...footer()?.querySelectorAll(".tab-list .tab-name") ?? []].map(name => name.querySelector(".tab-label")?.textContent ?? "");
+const footerNumbers = () => [...footer()?.querySelectorAll(".tab-list .tab-index") ?? []].map(n => n.textContent).join();
+const footerFlags = () => [...footer()?.querySelectorAll(".tab-list .tab-name") ?? []].map(name => name.querySelector(".tab-flag")?.textContent ?? "").join();
+/** The lit name in the list while it shows (lowercase hyphen form), otherwise the title. */
 const litName = () => {
   const mode = footer()?.dataset.mode;
-  return footer()?.querySelector(mode === "list" || mode === "switcher" ? ".tab-list .is-lit" : ".tab-title")?.lastChild?.textContent ?? "";
+  return mode === "list" || mode === "switcher"
+    ? footer()?.querySelector(".tab-list .is-lit .tab-label")?.textContent ?? ""
+    : footer()?.querySelector(".tab-title")?.textContent ?? "";
 };
 const digit = (n: number, modifier: "ctrl" | "alt") => press({ key: String(n), code: `Digit${n}`, ctrlKey: modifier === "ctrl", altKey: modifier === "alt" });
 
@@ -193,16 +197,23 @@ async function run() {
   await digit(1, "alt");
   await shown("A.pdf", 3);
 
-  // At rest the footer shows the short title; holding Alt lists every tab,
-  // numbered, in tab order; releasing it settles back.
+  // At rest the footer shows the short title; holding Alt lists every tab as
+  // n:name in tab order, * on the active tab and - on the previous one, in
+  // the system monospace; releasing it settles back.
   await until(() => footer()?.dataset.mode === "rest" && litName() === "A", () => `footer not at rest on A: ${footer()?.outerHTML}`);
   check(footerVisibility() === null, `the footer cannot be seen at rest: ${footerVisibility()}`);
   await press({ key: "Alt", code: "AltLeft", altKey: true }, false);
   await until(() => footer()?.dataset.mode === "list", () => `holding Alt did not list the tabs: ${footer()?.outerHTML}`);
   check(footerVisibility() === null, `the footer cannot be seen with Alt held: ${footerVisibility()}`);
   evidence.footerBox = JSON.stringify(footer()!.getBoundingClientRect());
-  check(footerNames().join() === "A,B,C,D,E" && litName() === "A", `Alt list: ${footerNames().join()} lit ${litName()}`);
-  check([...footer()!.querySelectorAll(".tab-number")].map(n => n.textContent).join() === "1,2,3,4,5", "Alt list numbers");
+  check(footerNames().join() === "a,b,c,d,e" && litName() === "a", `Alt list: ${footerNames().join()} lit ${litName()}`);
+  check(footerNumbers() === "1:,2:,3:,4:,5:", `Alt list numbers: ${footerNumbers()}`);
+  check(footerFlags() === "*,,,-,", `Alt list flags (A active, D previous): ${footerFlags()}`);
+  check(!footer()!.querySelector(".tab-range, sup"), "five tabs folded or used superscript numbers");
+  {
+    const family = getComputedStyle(footer()!.querySelector(".tab-list .tab-label")!).fontFamily;
+    check(/monospace/.test(family) && getComputedStyle(footer()!.querySelector(".tab-title")!).fontFamily === family, `footer font: ${family}`);
+  }
   const litStyle = getComputedStyle(footer()!.querySelector(".tab-list .is-lit")!);
   check(litStyle.transitionDuration.split(",").every(duration => parseFloat(duration) === 0), `the lit name has a transition: ${litStyle.transitionProperty} ${litStyle.transitionDuration}`);
   await press({ key: "Alt", code: "AltLeft" });
@@ -220,6 +231,8 @@ async function run() {
     };
     const frames: string[] = [];
     let first: Element | null = null, swapped = 0, missing = 0, minFooter = 1, minLitHeld = 1, whispers = 0, held = true, sampling = true;
+    let animated = 0;
+    const litHeld = new Set<string>();
     const start = performance.now();
     const sample = () => {
       if (!sampling) return;
@@ -232,8 +245,14 @@ async function run() {
       const lit = node?.querySelector(mode === "list" ? ".tab-list .is-lit" : ".tab-title") ?? null;
       const footerOpacity = effectiveOpacity(node), litOpacity = effectiveOpacity(lit);
       if (node) minFooter = Math.min(minFooter, footerOpacity);
-      if (held) minLitHeld = Math.min(minLitHeld, litOpacity);
-      frames.push(`${Math.round(performance.now() - start)}ms ${mode} ${lit?.lastChild?.textContent ?? "-"} ${footerOpacity.toFixed(2)}/${litOpacity.toFixed(2)}${node && node !== first ? " NEW" : ""}`);
+      const litText = (mode === "list" ? lit?.querySelector(".tab-label")?.textContent : lit?.textContent) ?? "-";
+      if (held) {
+        minLitHeld = Math.min(minLitHeld, litOpacity);
+        litHeld.add(litText);
+        // A switch re-plans the row at once: nothing in the list animates.
+        animated += node?.querySelector(".tab-list")?.getAnimations({ subtree: true }).length ?? 0;
+      }
+      frames.push(`${Math.round(performance.now() - start)}ms ${mode} ${litText} ${footerOpacity.toFixed(2)}/${litOpacity.toFixed(2)}${node && node !== first ? " NEW" : ""}`);
       requestAnimationFrame(sample);
     };
     await press({ key: "Alt", code: "AltLeft", altKey: true }, false);
@@ -247,10 +266,12 @@ async function run() {
     await press({ key: "Alt", code: "AltLeft" });
     await sleep(1200);
     sampling = false;
-    const summary = () => `swapped=${swapped} missing=${missing} minFooter=${minFooter.toFixed(2)} minLitHeld=${minLitHeld.toFixed(2)} whispers=${whispers}\n${frames.filter((_, i) => i % 3 === 0).join("\n")}`;
+    const summary = () => `swapped=${swapped} missing=${missing} minFooter=${minFooter.toFixed(2)} minLitHeld=${minLitHeld.toFixed(2)} whispers=${whispers} animated=${animated} lit=${[...litHeld].join()}\n${frames.filter((_, i) => i % 3 === 0).join("\n")}`;
     evidence.footerFrames = summary().split("\n").slice(0, 40);
     check(swapped === 0 && missing === 0, `the footer remounted during Alt+number: ${summary()}`);
     check(minFooter >= 0.99 && minLitHeld >= 0.99, `the footer faded during Alt+number: ${summary()}`);
+    check(animated === 0, `the list animated during Alt+number: ${summary()}`);
+    check(litHeld.has("b") && litHeld.has("c"), `the lit name did not follow Alt+2 and Alt+3: ${summary()}`);
     check(whispers === 0 && footer()?.dataset.mode === "rest", `a whisper followed a switch made in the list: ${summary()}`);
   }
 
@@ -287,14 +308,16 @@ async function run() {
   await holdCtrlTab([1]);
   await until(() => footer()?.dataset.mode === "switcher", () => `the switcher did not open: ${footer()?.outerHTML}`);
   const listNode = footer()!.querySelector(".tab-list");
-  check(footerNames().join() === "A,B,C,D,E", `switcher footer order: ${footerNames().join()}`);
-  check([...footer()!.querySelectorAll(".tab-number")].map(n => n.textContent).join() === "1,2,3,4,5", "switcher footer numbers");
-  together("B", 1);
+  check(footerNames().join() === "a,b,c,d,e", `switcher footer order: ${footerNames().join()}`);
+  check(footerNumbers() === "1:,2:,3:,4:,5:", `switcher footer numbers: ${footerNumbers()}`);
+  together("b", 1);
+  // * stays on the active tab while the lit colour moves to the selection.
+  check(footerFlags() === "*,-,,,", `switcher flags (A active, B previous and selected): ${footerFlags()}`);
   await holdCtrlTab([1]);
   await until(() => document.querySelector('.tab-tiles[data-visible="true"]'), () => "the previews did not show");
   const tiles = [...document.querySelectorAll<HTMLElement>(".tab-tile")];
   check(tiles.length === 5, `previews: ${tiles.length}`);
-  together("C", 2);
+  together("c", 2);
   const box = tiles[0].getBoundingClientRect();
   check(Math.round(box.width) === 96 && Math.round(box.height) === 132, `tile size ${box.width}×${box.height}`);
   check(Math.round(tiles[1].getBoundingClientRect().left - box.right) === 18, "tile gap");
@@ -304,10 +327,10 @@ async function run() {
     () => `thumbnail drawn at ${thumbImage?.naturalWidth}×${thumbImage?.naturalHeight}`);
   check(tiles.filter(tile => tile.querySelector("img")).length >= 3, "the previews of awake tabs have no picture");
   await holdCtrlTab([-1]);
-  together("B", 1);
+  together("b", 1);
   await holdCtrlTab([1]);
-  together("C", 2);
-  check(footer()!.querySelector(".tab-list") === listNode && footerNames().join() === "A,B,C,D,E", `the footer list re-rendered or reordered: ${footerNames().join()}`);
+  together("c", 2);
+  check(footer()!.querySelector(".tab-list") === listNode && footerNames().join() === "a,b,c,d,e", `the footer list re-rendered or reordered: ${footerNames().join()}`);
   check(title() === "A.pdf — Clio", "the switcher changed tabs before Ctrl was released");
   await releaseCtrl(); await shown("C.pdf");
   check(!document.querySelector(".tab-tiles"), "the previews stayed after release");
@@ -423,6 +446,29 @@ async function run() {
   await nativeKeys("ctrl+Tab"); await shown("Y.pdf");
   await nativeKeys("ctrl+shift+Tab"); await shown("X.pdf");
   evidence.nativeThreeTabs = "Z→X→Y, Shift Y→X";
+
+  // Many tabs with long names: the list fits on one line without scrolling,
+  // names the lit tab with its full title, and folds the tabs beyond its
+  // neighbours into one range at each edge (no bare numbers).
+  for (let n = 1; n <= 12; n++) await openTab(`/t/Long book title number ${String(n).padStart(2, "0")}.pdf`, "new");
+  await digit(8, "alt"); await shown("Long book title number 05.pdf");
+  await press({ key: "Alt", code: "AltLeft", altKey: true }, false);
+  await until(() => footer()?.dataset.mode === "list", () => `holding Alt did not list the tabs: ${footer()?.outerHTML}`);
+  {
+    const list = footer()!.querySelector<HTMLElement>(".tab-list")!;
+    const items = [...list.children].map(item => item.className.includes("tab-range") ? `[${item.textContent}]` : item.textContent ?? "");
+    const ranges = [...list.querySelectorAll(".tab-range")].map(range => range.textContent ?? "");
+    const state = () => `${items.join(" ")} scroll ${list.scrollWidth}/${list.clientWidth}`;
+    evidence.manyTabs = state();
+    check(list.scrollWidth <= list.clientWidth, `the list overflows: ${state()}`);
+    check(ranges.length === 2 && /^‹1(-\d+)?$/.test(ranges[0]) && /^(\d+-)?15›$/.test(ranges[1]), `the list does not fold both edges: ${state()}`);
+    check(litName() === "long-book-title-number-05", `the lit tab is not named in full: ${state()}`);
+    check([...list.children].every(item => item.matches(".tab-range") || item.querySelector(".tab-label")?.textContent),
+      `the list has an unnamed tab: ${state()}`);
+    check(list.lastElementChild!.getBoundingClientRect().right <= list.getBoundingClientRect().right + 0.5, `the last item is clipped: ${state()}`);
+    check(footerVisibility() === null, `the footer cannot be seen with many tabs: ${footerVisibility()}`);
+  }
+  await press({ key: "Alt", code: "AltLeft" });
 }
 createRoot(document.getElementById("root")!).render(<StrictMode><App /></StrictMode>);
 void until(() => window.__tabsApp, () => "App not mounted").then(run)

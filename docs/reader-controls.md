@@ -66,7 +66,7 @@ PDFs open as tabs in the main window; there is no tab bar ([design](DESIGN.md#do
 | Ctrl+Tab | Tap: the next tab, wrapping from the last to the first. Hold Ctrl and press Tab again to step through the tabs in tab order with page previews (the footer lists the tabs, the selected one lit); release Ctrl to open the selected one, Escape to stay |
 | Ctrl+Shift+Tab | The previous tab; held, the same switcher stepping backward |
 | Ctrl+Shift+PageDown / PageUp | Move the active tab one place right / left |
-| Alt (held) | Show every tab in the footer, numbered 1–8 and 9 on the last tab (hovering the footer does the same) |
+| Alt (held) | Show the tab list in the footer, each tab as `n:name` by position, `*` on the active tab and `-` on the previous one; past nine tabs the far ones fold into ranges such as `‹1-31` (hovering the footer does the same) |
 | Ctrl+Shift+T | Reopen the last closed tab at its place (up to 10, until the app quits) |
 
 Ctrl+PageUp/PageDown stay page turns. Tab titles come from the file names. Tabs are not restored after a restart.
