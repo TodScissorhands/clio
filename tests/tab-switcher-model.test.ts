@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
-  filterCount, fitSwitcher, initialSwitcherFocus, moveSwitcherFocus, previewFits, recentEntries, sheetWidth, switcherEntries,
+  filterCount, fitSwitcher, initialSwitcherFocus, moveSwitcherFocus, PREVIEW_PICTURE, PREVIEW_WIDTH, previewFits, previewPictureBox, recentEntries, sheetWidth, switcherEntries,
   switcherHairline, switcherShape, switcherViewStart,
 } from "../src/reader/tabSwitcherModel";
 import type { SwitcherInput } from "../src/reader/tabSwitcherModel";
@@ -78,13 +78,24 @@ describe("the sheet", () => {
     expect(switcherHairline(15, shape, 1)).toEqual({ left: 1 / 3, width: 2 / 3 });
     expect(switcherHairline(40, shape, 5)).toEqual({ left: 5 / 7, width: 2 / 7 });
   });
-  test("the preview panel needs room for the columns and 180 px", () => {
+  test("the preview panel needs room for the columns and 240 px", () => {
+    expect(PREVIEW_WIDTH).toBe(240);
     expect(sheetWidth(2, 1)).toBe(374);
     expect(previewFits(false, 2, { width: 1000, scale: 1 })).toBe(false);
     expect(previewFits(true, 2, { width: 1000, scale: 1 })).toBe(true);
-    expect(previewFits(true, 2, { width: 374 + 180 + 12, scale: 1 })).toBe(true);
-    expect(previewFits(true, 2, { width: 374 + 180 + 11, scale: 1 })).toBe(false);
-    expect(previewFits(true, 2, { width: 700, scale: 16 / 11 })).toBe(false);
+    expect(previewFits(true, 2, { width: 374 + 240 + 12, scale: 1 })).toBe(true);
+    expect(previewFits(true, 2, { width: 374 + 240 + 11, scale: 1 })).toBe(false);
+    expect(previewFits(true, 2, { width: 800, scale: 16 / 11 })).toBe(false);
+  });
+  test("the preview picture fits the sheet's height at 16:10: 188.8 × 118 beside Recent and six rows", () => {
+    // The panel is (6 + 1) × 22 + 6 = 160 tall; less 12 padding, two 4 px gaps and two 11 px caption lines: 118.
+    expect(previewPictureBox(6, 1)).toEqual({ width: 188.8, height: 118 });
+    expect(previewPictureBox(6, 14 / 11)!.height).toBeCloseTo(118 * 14 / 11, 6);
+    // Never past 228 × 143, whatever the room.
+    expect(previewPictureBox(20, 1)).toEqual({ width: PREVIEW_PICTURE.width, height: PREVIEW_PICTURE.width * 10 / 16 });
+    // A short filtered list: smaller, then caption only.
+    expect(previewPictureBox(3, 1)).toEqual({ width: 52 * 1.6, height: 52 });
+    expect(previewPictureBox(1, 1)).toBeNull();
   });
 });
 

@@ -518,43 +518,51 @@
   color: var(--palette-s2);
 }
 
-.switcher-body {
+/* With the preview on, the panel stands beside the Recent line and the rows. */
+.tab-switcher[data-preview] {
   display: flex;
   align-items: stretch;
 }
 
+.switcher-main {
+  min-width: 0;
+}
+
+/* PREVIEW_WIDTH and previewPictureBox (tabSwitcherModel.ts) mirror these sizes. */
 .switcher-preview {
   display: flex;
   flex: none;
   flex-direction: column;
   gap: calc(4px * var(--clio-chrome-scale));
   box-sizing: border-box;
-  width: calc(180px * var(--clio-chrome-scale));
-  height: calc(var(--palette-rows) * var(--palette-row) + 2 * var(--palette-pad));
+  width: calc(240px * var(--clio-chrome-scale));
+  height: calc((var(--palette-rows) + 1) * var(--palette-row) + 2 * var(--palette-pad));
   margin: 0 calc(-1 * var(--palette-side)) 0 var(--palette-side);
   padding: var(--palette-side);
   color: var(--palette-s3);
 }
 
+/* The picture's box is set from previewPictureBox: 228 × 143 at most, 16:10. */
 .switcher-picture {
-  flex: 1 1 auto;
-  min-height: 0;
+  flex: none;
   overflow: hidden;
 }
 
-/*
- * At its natural CSS size (TabSwitcher.tsx sets it: drawn for the panel's
- * width at this pixel density), so never stretched; cropped at the bottom.
- */
+/* Fills its box; a picture drawn smaller than the box is stretched a little, never left small. */
 .switcher-picture img {
   display: block;
-  max-width: none;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top center;
 }
 
 .switcher-preview-title,
 .switcher-preview-meta {
   flex: none;
+  height: var(--clio-chrome-size);
   overflow: hidden;
+  white-space: nowrap;
   text-overflow: ellipsis;
 }
 

@@ -8,7 +8,8 @@ import { rankPalette } from "../../src/reader/paletteEntries";
 import type { PaletteEntry } from "../../src/reader/paletteEntries";
 import { applyChromeSize, currentChromeSize, currentPaletteSettings, setTabPreview, subscribeChromeSize } from "../../src/settings/globalSettings";
 import type { TabSwitcherSource } from "../../src/reader/TabSwitcher";
-import { drawTabThumb } from "../../src/workspace/tabPicture";
+import { previewPictureBox } from "../../src/reader/tabSwitcherModel";
+import { drawTabThumb, TRIM_SCAN_WIDTH, trimColumns } from "../../src/workspace/tabPicture";
 import type { TabThumb } from "../../src/workspace/tabPicture";
 
 // The real palette component and keyboard router in WebKitGTK, not a DOM mock:
@@ -585,23 +586,30 @@ async function run() {
   check(!document.querySelector(".command-palette"), "Esc did not close the switcher");
   updateTabs(15); await settle();
 
-  // Preview: Tab turns it on and saves the choice; the picture fills the panel's width.
+  // Preview: Tab turns it on and saves the choice; the 240 px panel stands beside the
+  // Recent line and the rows, as tall as the sheet, its 16:10 picture fitted above the caption.
   await openTabs();
   await key("Tab", { code: "Tab" });
   const panel = document.querySelector<HTMLElement>(".switcher-preview");
   check(panel && currentPaletteSettings().tabPreview === true, "Tab did not turn the preview on and save it");
-  check(near(box(switcherSheet()!).width, at15.width + 180, 1) && near(box(switcherSheet()!).height, at15.height, .5), `preview sheet ${JSON.stringify(box(switcherSheet()!))}`);
-  check(near(box(panel!).width, 180, .5), `preview panel is ${box(panel!).width} wide`);
+  check(near(box(switcherSheet()!).width, at15.width + 240, 1) && near(box(switcherSheet()!).height, at15.height, .5), `preview sheet ${JSON.stringify(box(switcherSheet()!))}`);
+  check(near(box(panel!).width, 240, .5), `preview panel is ${box(panel!).width} wide`);
+  const sheetBox = box(switcherSheet()!), panelBox = box(panel!);
+  check(near(panelBox.top, sheetBox.top + 1, 1) && panelBox.bottom <= sheetBox.bottom + .5, `the panel is not as tall as the sheet: ${JSON.stringify({ panelBox, sheetBox })}`);
+  const caption = panel!.querySelector<HTMLElement>(".switcher-preview-meta")!;
+  check(box(caption).bottom <= panelBox.bottom - 5, `the caption overflows the panel: ${JSON.stringify(box(caption))} in ${JSON.stringify(panelBox)}`);
   const picture = panel!.querySelector("img");
-  check(picture && near(box(picture).width, 180 - 12, .5) && near(box(picture).left, box(panel!).left + 6, .5) && box(picture.parentElement!).bottom <= box(panel!).bottom + .5, `the picture does not fill the panel width: ${picture && JSON.stringify(box(picture))}`);
+  const wantBox = previewPictureBox(6, 1)!;
+  check(picture && near(box(picture).width, wantBox.width, .5) && near(box(picture).height, wantBox.height, .5) && near(box(picture).left, panelBox.left + 6, .5),
+    `the picture is not ${wantBox.width}×${wantBox.height} at the panel's left: ${picture && JSON.stringify(box(picture))}`);
   const sharp = async (where: string) => {
     const image = document.querySelector<HTMLImageElement>(".switcher-picture img")!;
     for (let attempt = 0; !image.complete || !image.naturalWidth; attempt++) { check(attempt < 120, `${where}: picture did not load`); await settle(); }
     const css = image.getBoundingClientRect();
-    const inner = box(document.querySelector(".switcher-preview")!).width - 12 * currentChromeSize() / 11;
+    const want = previewPictureBox(Number(sheet().dataset.rows), currentChromeSize() / 11)!;
     check(image.naturalWidth >= Math.floor(css.width * devicePixelRatio) && image.naturalHeight >= Math.floor(css.height * devicePixelRatio),
       `${where}: the picture is stretched: ${image.naturalWidth}×${image.naturalHeight} shown at ${css.width}×${css.height} (density ${devicePixelRatio})`);
-    check(near(css.width, inner, 1), `${where}: the picture is ${css.width} px wide in a ${inner} px panel`);
+    check(near(css.width, want.width, 1) && near(css.height, want.height, 1), `${where}: the picture is ${css.width}×${css.height}, want ${want.width}×${want.height}`);
     check(getComputedStyle(image).imageRendering !== "pixelated", `${where}: pixelated`);
     return { natural: [image.naturalWidth, image.naturalHeight], css: [css.width, css.height], bytes: image.src.length };
   };
@@ -620,7 +628,7 @@ async function run() {
     Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: density });
     try {
       const drawn = drawTabThumb(thumbPage!.slot, thumbPage!.viewport, 1)!;
-      return { size: [drawn.width, drawn.height], bytes: Math.round((drawn.url.length - drawn.url.indexOf(",") - 1) * 3 / 4), url: drawn.url };
+      return { size: [drawn.width, drawn.height], bytes: Math.round((drawn.url.length - drawn.url.indexOf(",") - 1) * 3 / 4), url: drawn.url, trimMs: drawn.trimMs, area: drawn.area, trim: drawn.trim };
     } finally {
       if (real) Object.defineProperty(window, "devicePixelRatio", real); else delete (window as { devicePixelRatio?: number }).devicePixelRatio;
     }
@@ -638,8 +646,38 @@ async function run() {
     x1: { size: measured.x1.size, kept: measured.x1.url.slice(5, 15), keptBytes: measured.x1.bytes, png: await encoded(measured.x1.url, "image/png"), jpeg92: await encoded(measured.x1.url, "image/jpeg", .92) },
     x2: { size: measured.x2.size, kept: measured.x2.url.slice(5, 15), keptBytes: measured.x2.bytes, png: await encoded(measured.x2.url, "image/png"), jpeg92: await encoded(measured.x2.url, "image/jpeg", .92) },
   };
-  check(bytes.x1.size[0] === 168 && bytes.x2.size[0] === 336, `picture sizes ${JSON.stringify(bytes)}`);
-  results.picture = { sharp11, sharp14, density: devicePixelRatio, bytes };
+  check(bytes.x1.size[0] === 228 && bytes.x1.size[1] === 143 && bytes.x2.size[0] === 456 && bytes.x2.size[1] === 286, `picture sizes ${JSON.stringify(bytes)}`);
+  // The margin trim's cost on a full page, over a few draws (the first warms up).
+  const trimMs = [1, 1, 1, 1, 1, 2, 2, 2, 2, 2].map(density => { const run = bytesAt(density); return { density, ms: run.trimMs }; });
+  // The trim's own steps on a full page (a 456 × 285 strip copy, as at 1× it scans), averaged:
+  // performance.now() is coarse here, so one draw's trimMs only bounds it.
+  const trimCost = (width: number) => {
+    const strip = document.createElement("canvas");
+    strip.width = width; strip.height = Math.round(width * 10 / 16);
+    const g = strip.getContext("2d")!;
+    const k = width / 456;
+    g.fillStyle = "#fff"; g.fillRect(0, 0, strip.width, strip.height); g.fillStyle = "#111"; g.font = `${8 * k}px serif`;
+    for (let y = 12 * k; y < strip.height - 5 * k; y += 10 * k) g.fillText("The quick brown fox jumps over the lazy dog, again and again and again.", 28 * k, y);
+    g.getImageData(0, 0, 1, 1);
+    const scan = document.createElement("canvas");
+    scan.width = TRIM_SCAN_WIDTH; scan.height = 80;
+    const s2 = scan.getContext("2d", { willReadFrequently: true })!;
+    s2.imageSmoothingEnabled = true; s2.imageSmoothingQuality = "high";
+    const runs = 200;
+    let found = null as ReturnType<typeof trimColumns>;
+    const start = performance.now();
+    for (let i = 0; i < runs; i++) {
+      s2.globalCompositeOperation = "source-over";
+      s2.clearRect(0, 0, scan.width, scan.height);
+      s2.drawImage(strip, 0, 0, scan.width, scan.height);
+      s2.globalCompositeOperation = "destination-over"; s2.fillStyle = "#fff"; s2.fillRect(0, 0, scan.width, scan.height);
+      found = trimColumns(s2.getImageData(0, 0, scan.width, scan.height));
+    }
+    return { ms: Math.round((performance.now() - start) / runs * 1000) / 1000, found };
+  };
+  const trimAverageMs = { x1: trimCost(456), x2: trimCost(912) };
+  for (const cost of Object.values(trimAverageMs)) check(cost.found && cost.found.left > 0 && cost.found.right < TRIM_SCAN_WIDTH, `the trim found no margins: ${JSON.stringify(trimAverageMs)}`);
+  results.picture = { trimAverageMs, sharp11, sharp14, density: devicePixelRatio, bytes, trimMs, area: measured.x1.area, trim: measured.x1.trim };
   await key("Tab", { code: "Tab" });
   check(!document.querySelector(".switcher-preview") && currentPaletteSettings().tabPreview === false, "Tab did not turn the preview off");
   await key("Escape");

@@ -4,7 +4,9 @@ import App from "../../src/App";
 import type { ReaderFileSource } from "../../src/platform/tauriReaderFiles";
 import type { ReadingPosition } from "../../src/platform/readingPosition";
 import { applyChromeSize } from "../../src/settings/globalSettings";
-import { CROP_SCALE, drawTabThumb, THUMB_HEIGHT, THUMB_WIDTH } from "../../src/workspace/tabPicture";
+import { drawTabThumb, livePicturesForTests, PICTURE_ASPECT, PREVIEW_PICTURE_HEIGHT, PREVIEW_PICTURE_WIDTH, THUMB_HEIGHT, THUMB_WIDTH } from "../../src/workspace/tabPicture";
+import type { TabPicture } from "../../src/workspace/tabPicture";
+import { PICTURE_FADE_MS } from "../../src/workspace/TabPictureCover";
 import "../../src/index.css";
 
 declare global {
@@ -127,9 +129,31 @@ async function nativeKeys(...keys: string[]) {
 const evidence: Record<string, unknown> = {};
 // Set when a waking tab's picture (TabPictureCover) enters the page.
 let pictureSeen = false;
+/** The last cover shown: its image URL, or "canvas" for a picture not yet encoded; and the stored picture it shows. */
+let coverSource: string | null = null;
+let coverPicture: TabPicture | null = null;
 new MutationObserver(records => {
-  if (records.some(record => [...record.addedNodes].some(node => node instanceof Element && (node.matches(".tab-picture") || node.querySelector(".tab-picture"))))) pictureSeen = true;
+  for (const record of records) for (const node of record.addedNodes) {
+    const cover = node instanceof Element ? (node.matches(".tab-picture") ? node : node.querySelector(".tab-picture")) : null;
+    if (!cover) continue;
+    pictureSeen = true;
+    coverSource = cover instanceof HTMLImageElement ? cover.src : "canvas";
+    coverPicture = [...livePicturesForTests()].find(picture => picture.url === coverSource) ?? null;
+  }
 }).observe(document.body, { childList: true, subtree: true });
+/** Waits two frames, then until `measure` gives the same value two frames running: the layout has settled. */
+async function settled(measure: () => number) {
+  const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+  await frame(); await frame();
+  let last = measure();
+  for (let attempt = 0; attempt < 60; attempt++) {
+    await frame(); await frame();
+    const now = measure();
+    if (now === last) return;
+    last = now;
+  }
+  throw new Error(`the layout did not settle: ${last}`);
+}
 async function run() {
   pdf = new Uint8Array(await (await fetch("/status.pdf")).arrayBuffer());
   check(title() === "Clio" && slots().length === 1, `idle start: ${describe()}`);
@@ -170,12 +194,26 @@ async function run() {
   // Alt+1 wakes A at its place, showing the picture of its last view until
   // its first page renders (awake A, B, E, C); D sleeps.
   pictureSeen = false;
+  coverSource = null;
+  coverPicture = null;
+  const beforeWake = new Set(livePicturesForTests());
   await digit(1, "alt");
   await shown("A.pdf", 3);
   check(reads.includes("/t/A.pdf"), "A woke without reading its file again");
   check(pictureSeen, "A woke without showing its picture");
   await until(() => !document.querySelector(".tab-picture"), () => `the picture stayed over the live page: ${describe()}`);
   await until(() => slots().length === 4, () => `waking did not put a tab outside the awake set to sleep: ${describe()}`);
+  // Once the cover has faded, A's picture is released and gone from the map.
+  {
+    const covered = coverPicture as TabPicture | null;
+    const shownPicture = coverSource === "canvas" ? null : covered && beforeWake.has(covered) ? covered : null;
+    check(coverSource === "canvas" || shownPicture, `the cover's picture ${coverSource} was not a stored picture`);
+    await sleep(PICTURE_FADE_MS + 200);
+    const live = livePicturesForTests();
+    if (shownPicture) check(!live.has(shownPicture) && shownPicture.url === null, `A's picture was not released after the fade (${live.size} live)`);
+    else check([...beforeWake].some(picture => !live.has(picture)), "no picture was released after A woke and its cover faded");
+    evidence.wakeRelease = `${beforeWake.size} → ${live.size} live pictures, cover ${coverSource === "canvas" ? "canvas" : "image"}`;
+  }
 
   // A picture taken before the document colours changed is stale: with saved
   // colours (r) now on, D wakes without its plain picture, then they go off.
@@ -189,12 +227,33 @@ async function run() {
     }
     await until(() => recolored() === on, () => `saved colours did not turn ${on ? "on" : "off"}: ${describe()}`);
   };
+  // Let A's dwell promote it and any background wake it causes finish first:
+  // a tab woken in the background and put back to sleep takes a new picture, so
+  // D must be asleep, holding its plain picture, before the colours change.
+  await dwell();
+  {
+    let last = "", stable = 0;
+    await until(() => {
+      const now = `${slots().length}:${[...livePicturesForTests()].length}:${document.querySelectorAll(".tab-picture").length}`;
+      stable = now === last ? stable + 1 : 0;
+      last = now;
+      return stable >= 12;
+    }, () => `the tabs did not settle: ${describe()}`);
+  }
   await toggleColours(true);
   pictureSeen = false;
+  const plain = () => [...livePicturesForTests()].filter(picture => picture.appearance === "plain");
+  const plainBefore = new Set(plain());
+  check(plainBefore.size >= 1, `before D woke, no sleeping tab kept a plain picture: live ${JSON.stringify([...livePicturesForTests()].map(picture => [picture.appearance.slice(0, 20), picture.url ? "url" : picture.canvas ? "canvas" : "none"]))}, ${describe()}, ${slots().map(slot => slot.querySelector(".reader-layout")?.getAttribute("data-appearance")?.slice(0, 12)).join("|")}`);
   await digit(4, "alt");
   await shown("D.pdf");
   check(reads.includes("/t/D.pdf"), "D did not wake from sleep");
   check(!pictureSeen, "D showed a picture taken before the colours changed");
+  // D's stale picture is released on wake, not kept (a background tab going to sleep may add a new one).
+  {
+    const kept = [...plainBefore].filter(picture => livePicturesForTests().has(picture)).length;
+    check(kept === plainBefore.size - 1, `D's stale picture was not released: ${kept} of ${plainBefore.size} earlier plain pictures kept`);
+  }
   await toggleColours(false);
   await digit(1, "alt");
   await shown("A.pdf", 3);
@@ -321,20 +380,19 @@ async function run() {
   check(tiles.length === 5, `previews: ${tiles.length}`);
   together("c", 2);
   const box = tiles[0].getBoundingClientRect();
-  check(Math.round(box.width) === 144 && Math.round(box.height) === 198, `tile size ${box.width}×${box.height}`);
+  check(Math.round(box.width) === THUMB_WIDTH && Math.round(box.height) === THUMB_HEIGHT, `tile size ${box.width}×${box.height}`);
   check(Math.round(tiles[1].getBoundingClientRect().left - box.right) === 18, "tile gap");
   // Scaled with the chrome size: 14 px chrome.
-  applyChromeSize(14); await sleep(50);
+  applyChromeSize(14); await settled(() => tiles[0].getBoundingClientRect().width);
   {
     const big = tiles[0].getBoundingClientRect();
-    check(Math.abs(big.width - 144 * 14 / 11) < 0.6 && Math.abs(big.height - 198 * 14 / 11) < 0.6, `tile size at 14 px chrome ${big.width}×${big.height}`);
+    check(Math.abs(big.width - 192 * 14 / 11) < 0.6 && Math.abs(big.height - 120 * 14 / 11) < 0.6, `tile size at 14 px chrome ${big.width}×${big.height}`);
     check(Math.abs(tiles[1].getBoundingClientRect().left - big.right - 18 * 14 / 11) < 0.6, "tile gap at 14 px chrome");
   }
-  applyChromeSize(11); await sleep(50);
-  // Pictures are drawn for the preview panel's width at this density, so a tile only ever shrinks them.
+  applyChromeSize(11); await settled(() => tiles[0].getBoundingClientRect().width);
+  // Pictures are drawn at the preview's size (228 × 143) at this density, so a tile only ever shrinks them.
   const thumbImage = tiles.map(tile => tile.querySelector("img")).find(Boolean);
-  await until(() => thumbImage?.complete && thumbImage.naturalWidth >= Math.round(168 * devicePixelRatio)
-    && thumbImage.naturalWidth >= 96 * devicePixelRatio && thumbImage.naturalHeight >= 132 * devicePixelRatio,
+  await until(() => thumbImage?.complete && thumbImage.naturalWidth >= THUMB_WIDTH * devicePixelRatio && thumbImage.naturalHeight >= THUMB_HEIGHT * devicePixelRatio,
     () => `thumbnail drawn at ${thumbImage?.naturalWidth}×${thumbImage?.naturalHeight}`);
   check(getComputedStyle(thumbImage!).imageRendering !== "pixelated", "tile pictures are pixelated");
   check(tiles.filter(tile => tile.querySelector("img")).length >= 3, "the previews of awake tabs have no picture");
@@ -482,16 +540,16 @@ async function run() {
   }
   await press({ key: "Alt", code: "AltLeft" });
 
-  // The tab picture is the part of the page being read: scrolled to page 2's
-  // middle, its crop starts at the top of what was visible.
+  // The tab picture is a landscape strip of what was on screen: scrolled into
+  // page 2, it starts at the viewport's top, spans the page across (its side
+  // margins perhaps trimmed), 16:10, drawn at the preview's size.
   await goToPage(2);
   {
     const slot = shownSlot()!;
     const viewport = slot.querySelector<HTMLElement>(".document-viewport")!;
     const canvas = () => slot.querySelector<HTMLCanvasElement>('.page[data-page-number="2"] canvas');
     await until(() => canvas()?.width, () => `page 2 not painted: ${describe()}`);
-    // Zoom in until page 2 is well taller than the viewport: scrolled to its middle, its
-    // lower half then shows more than page 3, so it stays the most visible page.
+    // Zoom in until page 2 is well taller than the viewport, so it can be scrolled into.
     for (let attempt = 0; canvas()!.getBoundingClientRect().height < 1.4 * viewport.clientHeight; attempt++) {
       check(attempt < 12, `zooming did not make page 2 tall enough: ${canvas()?.getBoundingClientRect().height}`);
       viewport.focus();
@@ -507,47 +565,58 @@ async function run() {
     await sleep(400);
     await until(() => canvas()?.width, () => `page 2 not painted after scrolling: ${describe()}`);
     const rect = canvas()!.getBoundingClientRect(), bounds = viewport.getBoundingClientRect();
-    const seenFrom = bounds.top - rect.top;
-    // The reader may settle the scroll a little: any place well inside page 2, with page 2 still the most visible page.
-    const nextTop = slot.querySelector('.page[data-page-number="3"] canvas')?.getBoundingClientRect().top ?? Infinity;
-    check(seenFrom > 100 && rect.bottom - bounds.top > Math.max(0, bounds.bottom - nextTop),
-      `page 2 is not scrolled into its middle: seen from ${seenFrom} of ${rect.height}, viewport ${bounds.height}`);
+    check(bounds.top - rect.top > 100, `page 2 was not scrolled into: its top is ${bounds.top - rect.top} above the viewport`);
     const thumb = drawTabThumb(slot, viewport, 1);
     check(thumb, "no tab picture drawn");
-    const sx = canvas()!.width / rect.width, sy = canvas()!.height / rect.height;
-    const cropWidth = Math.min(THUMB_WIDTH / CROP_SCALE, rect.width);
-    const state = JSON.stringify({ crop: thumb.crop, seenFrom, rect: [rect.width, rect.height], canvas: [canvas()!.width, canvas()!.height] });
-    check(Math.abs(thumb.crop.y - seenFrom * sy) <= 1, `the crop does not start at the top of what was visible: ${state}`);
-    check(Math.abs(thumb.crop.width - cropWidth * sx) <= 1 && Math.abs(thumb.crop.height - cropWidth * THUMB_HEIGHT / THUMB_WIDTH * sy) <= 1, `crop size: ${state}`);
-    const visibleCentre = (Math.max(rect.left, bounds.left) + Math.min(rect.right, bounds.right)) / 2 - rect.left;
-    const expectedX = Math.min(Math.max(visibleCentre - cropWidth / 2, 0), rect.width - cropWidth) * sx;
-    check(Math.abs(thumb.crop.x - expectedX) <= 1, `the crop is not centred on the visible page: ${state}`);
-    check(thumb.width === Math.round(168 * devicePixelRatio) && thumb.height === Math.round(231 * devicePixelRatio), `picture size ${thumb.width}×${thumb.height}`);
-    evidence.crop = state;
+    const visibleLeft = Math.max(rect.left, bounds.left) - bounds.left, visibleRight = Math.min(rect.right, bounds.right) - bounds.left;
+    const { area } = thumb;
+    const state = JSON.stringify({ area, trim: thumb.trim, visible: [visibleLeft, visibleRight], trimMs: thumb.trimMs, size: [thumb.width, thumb.height] });
+    check(Math.abs(area.top) < 0.5, `the strip does not start at the viewport's top: ${state}`);
+    check(area.left >= visibleLeft - 0.5 && area.left + area.width <= visibleRight + 0.5, `the strip leaves the page: ${state}`);
+    check(area.width >= (visibleRight - visibleLeft) / 2 - 0.5, `the strip is narrower than half the page: ${state}`);
+    if (!thumb.trim) check(Math.abs(area.width - (visibleRight - visibleLeft)) < 0.5, `untrimmed, the strip is not the page width: ${state}`);
+    check(Math.abs(area.height - area.width * PICTURE_ASPECT) < 0.01, `the strip is not 16:10: ${state}`);
+    check(thumb.width === Math.round(PREVIEW_PICTURE_WIDTH * devicePixelRatio) && thumb.height === Math.round(PREVIEW_PICTURE_HEIGHT * devicePixelRatio), `picture size: ${state}`);
+    evidence.strip = state;
   }
 
-  // A window too narrow for three 144 px tiles: they shrink to fit three, down to 96 × 132.
-  bridge({ resize: [420, 700], scale: devicePixelRatio });
-  await until(() => innerWidth === 420, () => `the window did not narrow: ${innerWidth}`);
-  await sleep(200);
+  // A window too narrow for three 192 px tiles: they shrink to fit three, down to 128 × 80.
+  const narrowTo = async (width: number) => {
+    bridge({ resize: [width, 700], scale: devicePixelRatio });
+    await until(() => innerWidth === width, () => `the window did not narrow to ${width}: ${innerWidth}`);
+    await settled(() => document.querySelector(".tab-tile")?.getBoundingClientRect().width ?? 0);
+  };
+  await narrowTo(560);
   await holdCtrlTab([1, 1]);
   await until(() => document.querySelector('.tab-tiles[data-visible="true"]'), () => "the previews did not show in a narrow window");
+  await settled(() => document.querySelector(".tab-tile")!.getBoundingClientRect().height);
   {
     const narrow = [...document.querySelectorAll<HTMLElement>(".tab-tile")].map(tile => tile.getBoundingClientRect());
-    const want = (420 - 60 - 8) / 3;
-    check(Math.abs(narrow[0].width - want) < 0.6 && Math.abs(narrow[0].height - want * 198 / 144) < 0.6, `narrow tile ${narrow[0].width}×${narrow[0].height}, want ${want}`);
+    const want = (560 - 60 - 8) / 3;
+    check(Math.abs(narrow[0].width - want) < 0.6 && Math.abs(narrow[0].height - want * 10 / 16) < 0.6, `narrow tile ${narrow[0].width}×${narrow[0].height}, want ${want}×${want * 10 / 16}`);
     check(Math.abs(narrow[1].left - narrow[0].right - 18) < 0.6, "narrow tile gap");
     evidence.narrowTile = `${narrow[0].width.toFixed(1)}×${narrow[0].height.toFixed(1)}`;
   }
-  bridge({ resize: [300, 700], scale: devicePixelRatio });
-  await until(() => innerWidth === 300, () => `the window did not narrow to 300: ${innerWidth}`);
-  await sleep(200);
+  await narrowTo(300);
   {
     const smallest = document.querySelector<HTMLElement>(".tab-tile")!.getBoundingClientRect();
-    check(Math.abs(smallest.width - 96) < 0.6 && Math.abs(smallest.height - 132) < 0.6, `the smallest tile is ${smallest.width}×${smallest.height}, want 96×132`);
+    check(Math.abs(smallest.width - 128) < 0.6 && Math.abs(smallest.height - 80) < 0.6, `the smallest tile is ${smallest.width}×${smallest.height}, want 128×80`);
   }
   await press({ key: "Escape", code: "Escape", ctrlKey: true });
   await releaseCtrl();
+
+  // After the resize every stored picture is stale: waking a sleeping tab releases its picture instead of showing it.
+  {
+    const before = new Set<TabPicture>(livePicturesForTests());
+    check(before.size >= 1, `after the resize, no sleeping tab kept a picture: ${describe()}`);
+    pictureSeen = false;
+    await digit(1, "alt");
+    await shown("X.pdf");
+    check(!pictureSeen, "a picture taken before the resize was shown");
+    const kept = [...before].filter(picture => livePicturesForTests().has(picture)).length;
+    check(kept === before.size - 1, `waking after a resize did not release the stale picture: ${before.size} before, ${kept} kept`);
+    evidence.resizeRelease = `${before.size} → ${kept} of the earlier pictures`;
+  }
 }
 createRoot(document.getElementById("root")!).render(<StrictMode><App /></StrictMode>);
 void until(() => window.__tabsApp, () => "App not mounted").then(run)

@@ -9,7 +9,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
 import type { Direction, MatchRange } from "./paletteModel";
 import {
-  fitSwitcher, filterCount, initialSwitcherFocus, moveSwitcherFocus, previewFits, recentEntries, switcherEntries,
+  fitSwitcher, filterCount, initialSwitcherFocus, moveSwitcherFocus, previewFits, previewPictureBox, recentEntries, switcherEntries,
   switcherHairline, switcherViewStart,
 } from "./tabSwitcherModel";
 import type { SwitcherEntry, SwitcherInput } from "./tabSwitcherModel";
@@ -144,7 +144,8 @@ export function useTabSwitcher(source: TabSwitcherSource | null, filter: string,
   const shown = entries.slice(first, first + shape.rows * shape.cols);
   const previewed = focused ? input.tabs.find(tab => tab.id === focused.id) : undefined;
   const previewState = (entry: SwitcherEntry) => entry.id === input.activeId ? "current" : entry.asleep ? "asleep" : "awake";
-  const thumb = showPreview && previewed ? source.thumb(previewed.id) : null;
+  const pictureBox = showPreview ? previewPictureBox(shape.rows, scale) : null;
+  const thumb = pictureBox && previewed ? source.thumb(previewed.id) : null;
 
   const sheet = (
     <div
@@ -157,20 +158,20 @@ export function useTabSwitcher(source: TabSwitcherSource | null, filter: string,
       data-preview={showPreview || undefined}
       style={{ "--palette-rows": shape.rows, "--palette-cols": shape.cols } as CSSProperties}
     >
-      <div ref={recentRef} className="switcher-recent" data-hairline={line ? "true" : undefined}>
-        {recent.length ? <>
-          <span className="switcher-recent-label">Recent</span>
-          {recent.map((entry, index) => (
-            <span key={entry.id} id={optionId(index)} role="option" className="switcher-recent-item" data-key={`tab:${entry.id}`}
-              aria-selected={index === focus} data-focused={index === focus || undefined} aria-label={`${entry.number} ${entry.name}`}
-              onMouseDown={event => event.preventDefault()} onClick={() => source.onSwitch(entry.id)}>
-              <span className="switcher-number">{entry.number}</span>{recentName(entry.name)}
-            </span>
-          ))}
-        </> : <span className="switcher-recent-label">{filtered ? filterCount(entries.length, input.tabs.length) : filterCount(input.tabs.length, input.tabs.length).replace(/^\d+ of /, "")}</span>}
-        {line && <div className="command-hairline switcher-hairline" aria-hidden="true"><i style={{ left: `${line.left * 100}%`, width: `${line.width * 100}%` }} /></div>}
-      </div>
-      <div className="switcher-body">
+      <div className="switcher-main">
+        <div ref={recentRef} className="switcher-recent" data-hairline={line ? "true" : undefined}>
+          {recent.length ? <>
+            <span className="switcher-recent-label">Recent</span>
+            {recent.map((entry, index) => (
+              <span key={entry.id} id={optionId(index)} role="option" className="switcher-recent-item" data-key={`tab:${entry.id}`}
+                aria-selected={index === focus} data-focused={index === focus || undefined} aria-label={`${entry.number} ${entry.name}`}
+                onMouseDown={event => event.preventDefault()} onClick={() => source.onSwitch(entry.id)}>
+                <span className="switcher-number">{entry.number}</span>{recentName(entry.name)}
+              </span>
+            ))}
+          </> : <span className="switcher-recent-label">{filtered ? filterCount(entries.length, input.tabs.length) : filterCount(input.tabs.length, input.tabs.length).replace(/^\d+ of /, "")}</span>}
+          {line && <div className="command-hairline switcher-hairline" aria-hidden="true"><i style={{ left: `${line.left * 100}%`, width: `${line.width * 100}%` }} /></div>}
+        </div>
         <div className="command-list switcher-list" role="presentation">
           {shown.map((entry, offset) => {
             const index = recent.length + first + offset;
@@ -190,16 +191,16 @@ export function useTabSwitcher(source: TabSwitcherSource | null, filter: string,
           })}
           {!entries.length && <p className="command-empty" role="status">No tab matches</p>}
         </div>
-        {showPreview && <div className="switcher-preview" aria-hidden="true">
-          <div className="switcher-picture">{thumb ? <img src={thumb.url} alt="" draggable={false}
-            // Its natural CSS size (drawn for this panel at this density), so it is never stretched.
-            style={{ width: thumb.width / thumb.density, height: thumb.height / thumb.density }} /> : null}</div>
-          {focused && <>
-            <span className="switcher-preview-title">{focused.name}</span>
-            <span className="switcher-preview-meta">{[String(focused.number), previewed?.page != null ? `p. ${previewed.page}` : null, previewState(focused)].filter(Boolean).join(" · ")}</span>
-          </>}
-        </div>}
       </div>
+      {/* As tall as the sheet, beside the Recent line and the rows. */}
+      {showPreview && <div className="switcher-preview" aria-hidden="true">
+        {pictureBox && <div className="switcher-picture" style={{ width: pictureBox.width, height: pictureBox.height }}>
+          {thumb ? <img src={thumb.url} alt="" draggable={false} /> : null}</div>}
+        {focused && <>
+          <span className="switcher-preview-title">{focused.name}</span>
+          <span className="switcher-preview-meta">{[String(focused.number), previewed?.page != null ? `p. ${previewed.page}` : null, previewState(focused)].filter(Boolean).join(" · ")}</span>
+        </>}
+      </div>}
     </div>
   );
   return { onKey, sheet, activeId: focused ? optionId(focus) : undefined, active: true };

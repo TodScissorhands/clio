@@ -35,7 +35,7 @@ The root has 14 commands, the key to use next time dim on the right: Open (Ctrl+
 | typing | Filter by title, or by number prefix |
 | Up / Down, Ctrl+K / Ctrl+J | Move; from the bottom of a column to the top of the next. Up from the first tab enters Recent |
 | Left / Right, Ctrl+H / Ctrl+L | Jump a column (in Recent: move along it); past 12 tabs the view slides one column, stopping at the ends |
-| Tab | Preview panel on/off (the last-read part of the page, title, page and awake state); remembered |
+| Tab | Preview panel on/off (a picture of the tab's last view, title, page and awake state); remembered |
 | Enter, click | Switch to the focused tab |
 | Escape | Close |
 | Backspace over `@` | Back to the commands |

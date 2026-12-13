@@ -14,7 +14,13 @@ export const SWITCHER_COLS = 2;
 /** Most tabs on the Recent line. */
 export const RECENT_LIMIT = 4;
 /** The preview panel's width at the 11 px chrome size. */
-export const PREVIEW_WIDTH = 180;
+export const PREVIEW_WIDTH = 240;
+/** The preview picture's largest size at 11 px chrome, 16:10 (workspace/tabPicture.ts draws it). */
+export const PREVIEW_PICTURE = { width: 228, height: 143 } as const;
+/** Below this height (11 px chrome) the panel shows only its caption. */
+export const PREVIEW_PICTURE_MIN_HEIGHT = 40;
+/** The panel's padding, the gap between its picture and caption lines, and a caption line's height, at 11 px chrome. */
+const PREVIEW_PAD = 6, PREVIEW_GAP = 4, CAPTION_LINE = 11;
 
 export type SwitcherTab = {
   id: number;
@@ -107,6 +113,22 @@ export function sheetWidth(cols: number, scale: number): number {
 export function previewFits(on: boolean, cols: number, window: { width: number; scale: number }): boolean {
   if (!on) return false;
   return window.width - CHROME_GEOMETRY.margin * window.scale >= sheetWidth(cols, window.scale) + PREVIEW_WIDTH * window.scale;
+}
+
+/**
+ * The preview picture's box in CSS px for a sheet of `rows` grid rows: the
+ * panel is as tall as the sheet (the Recent line, the rows and the list's
+ * padding), and under the picture come the title and the state line. The
+ * picture is PREVIEW_PICTURE at most, shrunk to fit that height at 16:10.
+ * Null when that leaves less than PREVIEW_PICTURE_MIN_HEIGHT.
+ */
+export function previewPictureBox(rows: number, scale: number): { width: number; height: number } | null {
+  const g = CHROME_GEOMETRY;
+  const panel = (rows + 1) * g.row + 2 * g.pad;
+  const room = panel - 2 * PREVIEW_PAD - 2 * PREVIEW_GAP - 2 * CAPTION_LINE;
+  const height = Math.min(PREVIEW_PICTURE.height, room, PREVIEW_PICTURE.width * 10 / 16);
+  if (height < PREVIEW_PICTURE_MIN_HEIGHT) return null;
+  return { width: height * 16 / 10 * scale, height: height * scale };
 }
 
 /**
