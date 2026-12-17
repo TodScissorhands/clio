@@ -40,13 +40,39 @@ describe("prefixes", () => {
 });
 
 describe("the grid", () => {
-  test("unfiltered lists are always 2 × 7; a filter shrinks the sheet to its results", () => {
-    for (const count of [3, 14, 48]) expect(sheetShape({ count, filtered: false })).toEqual({ rows: 7, cols: 2 });
-    expect(sheetShape({ count: 3, filtered: true })).toEqual({ rows: 3, cols: 1 });
-    expect(sheetShape({ count: 7, filtered: true })).toEqual({ rows: 7, cols: 1 });
-    expect(sheetShape({ count: 10, filtered: true })).toEqual({ rows: 7, cols: 2 });
-    expect(sheetShape({ count: 0, filtered: true })).toEqual({ rows: 1, cols: 1 });
-    expect(sheetShape({ count: 2, filtered: false, idle: true })).toEqual({ rows: 2, cols: 1 });
+  test("one rule, filtered or not: up to 7 entries one column of that many rows, more 2 × 7", () => {
+    for (const filtered of [false, true]) {
+      expect(sheetShape({ count: 3, filtered })).toEqual({ rows: 3, cols: 1 });
+      expect(sheetShape({ count: 7, filtered })).toEqual({ rows: 7, cols: 1 });
+      expect(sheetShape({ count: 8, filtered })).toEqual({ rows: 7, cols: 2 });
+      expect(sheetShape({ count: 14, filtered })).toEqual({ rows: 7, cols: 2 });
+      expect(sheetShape({ count: 15, filtered })).toEqual({ rows: 7, cols: 2 });
+      expect(sheetShape({ count: 0, filtered })).toEqual({ rows: 1, cols: 1 });
+    }
+    // Past 14 the two columns slide with the hairline.
+    expect(hairline(15, { rows: 7, cols: 2 }, 0)).not.toBeNull();
+    expect(hairline(14, { rows: 7, cols: 2 }, 0)).toBeNull();
+  });
+  test("compact idle lists: at most 3 rows; the root one column, Idle screen and Colors two, Colors sliding", () => {
+    expect(sheetShape({ count: 3, filtered: false, compact: "one" })).toEqual({ rows: 3, cols: 1 });
+    expect(sheetShape({ count: 6, filtered: false, compact: "two" })).toEqual({ rows: 3, cols: 2 });
+    const colors = sheetShape({ count: 10, filtered: false, compact: "two" });
+    expect(colors).toEqual({ rows: 3, cols: 2 });
+    // Ten themes flow into four columns: the hairline shows, and the view slides one column at a time.
+    expect(hairline(10, colors, 0)).toEqual({ left: 0, width: 2 / 4 });
+    expect(viewStart(6, 0, 10, colors)).toBe(1);
+    expect(viewStart(9, 1, 10, colors)).toBe(2);
+    expect(hairline(10, colors, 2)).toEqual({ left: 2 / 4, width: 2 / 4 });
+    // Filtered: rows = min(3, matches); one column up to 3 matches, two beyond.
+    expect(sheetShape({ count: 1, filtered: true, compact: "two" })).toEqual({ rows: 1, cols: 1 });
+    expect(sheetShape({ count: 3, filtered: true, compact: "two" })).toEqual({ rows: 3, cols: 1 });
+    expect(sheetShape({ count: 4, filtered: true, compact: "two" })).toEqual({ rows: 3, cols: 2 });
+    expect(sheetShape({ count: 2, filtered: true, compact: "one" })).toEqual({ rows: 2, cols: 1 });
+    expect(sheetShape({ count: 0, filtered: true, compact: "two" })).toEqual({ rows: 1, cols: 1 });
+    // One column when the window has room for only one.
+    expect(fitShape(sheetShape({ count: 6, filtered: false, compact: "two" }), roomFor({ width: 300, height: 600, scale: 1 }))).toEqual({ rows: 3, cols: 1 });
+    // Every other list keeps its shape.
+    expect(sheetShape({ count: 14, filtered: false })).toEqual({ rows: 7, cols: 2 });
   });
   test("down and up flow between columns; left and right jump a column; no wrap", () => {
     expect(moveFocus(6, "down", 20, 7)).toBe(7);
@@ -114,8 +140,13 @@ describe("the root", () => {
     expect(paletteRoot("epub", false).map(entry => entry.key)).toEqual(keys);
     expect(paletteRoot("pdf", true)[0]!.key).toBe("Cmd+O");
   });
-  test("the idle palette is Open and Reopen tab", () => {
-    expect(idleRoot(false).map(entry => entry.label)).toEqual(["Open", "Reopen tab"]);
+  test("the idle palette is Open, Reopen tab and Idle screen; the reader root never has Idle screen", () => {
+    expect(idleRoot(false).map(entry => entry.label)).toEqual(["Open", "Reopen tab", "Idle screen"]);
+    expect(idleRoot(false)[2]).toMatchObject({ id: "idle_screen", key: "" });
+    for (const kind of ["pdf", "epub"] as const) {
+      expect(paletteRoot(kind, false)).toHaveLength(14);
+      expect(paletteRoot(kind, false).some(entry => entry.id === "idle_screen")).toBe(false);
+    }
   });
 });
 

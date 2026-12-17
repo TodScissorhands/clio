@@ -158,12 +158,14 @@ export function pictureFits(picture: TabPicture, appearance: string | null): boo
 }
 
 /**
- * The picture's size in CSS pixels at the 11 px chrome size, 16:10: the
- * palette preview's (as tall as the tab switcher's sheet, 160 px) and the
- * Ctrl+Tab tile's, drawn once and shown at that size in both
+ * The picture's size in CSS pixels at the 11 px chrome size, about 16:10: the
+ * palette preview panel's (as tall as the tab switcher's sheet, Recent + 7
+ * rows = 176 px, so 281.6 wide, rounded up so it is never shown larger than
+ * drawn) and the Ctrl+Tab tile's largest, drawn once for both
  * (docs/DESIGN.md, Document tabs and Ctrl+Tab previews).
+ * tests/tab-switcher-model.test.ts checks it against sheetHeight().
  */
-export const THUMB_WIDTH = 256, THUMB_HEIGHT = 160;
+export const THUMB_WIDTH = 282, THUMB_HEIGHT = 176;
 /** The picture's shape, height over width. */
 export const PICTURE_ASPECT = 10 / 16;
 
@@ -270,8 +272,8 @@ function shrinkInSteps(source: CanvasImageSource, crop: CanvasRect, width: numbe
  * How a picture is kept: PNG below 2× density, where every image pixel is a
  * screen pixel and JPEG's soft letter edges would show; JPEG at 0.92 from 2×
  * up, where PNG of a text strip more than doubles (measured in WebKitGTK on a
- * dense text page: 256 × 160 at 1×, PNG 39 KB and JPEG 16 KB; 512 × 320 at 2×,
- * PNG 157 KB and JPEG 62 KB), so 64 tabs stay near 2.5–4 MB.
+ * dense text page: 282 × 176 at 1×, PNG 44 KB and JPEG 20 KB; 564 × 352 at 2×,
+ * PNG 178 KB and JPEG 79 KB), so 64 tabs stay near 3–5 MB.
  */
 export function thumbEncoding(density: number): ["image/png"] | ["image/jpeg", number] {
   return density >= 2 ? ["image/jpeg", 0.92] : ["image/png"];

@@ -392,20 +392,20 @@ async function run() {
   const box = tiles[0].getBoundingClientRect();
   check(Math.round(box.width) === THUMB_WIDTH && Math.round(box.height) === THUMB_HEIGHT, `tile size ${box.width}×${box.height}`);
   check(Math.round(tiles[1].getBoundingClientRect().left - box.right) === 18, "tile gap");
-  // Scaled with the chrome size. One formula: 256 × scale, shrunk to fit three
+  // Scaled with the chrome size. One formula: 282 × scale, shrunk to fit three
   // tiles across the window (less 60 × scale + 8 px), never below 192 × scale.
-  const tileWidth = (scale: number) => Math.min(256 * scale, Math.max(192 * scale, (innerWidth - 60 * scale - 8) / 3));
-  for (const size of [13, 14]) {
+  const tileWidth = (scale: number) => Math.min(282 * scale, Math.max(192 * scale, (innerWidth - 60 * scale - 8) / 3));
+  for (const size of [12, 14]) {
     applyChromeSize(size); await settled(() => tiles[0].getBoundingClientRect().width);
     const scale = size / 11, big = tiles[0].getBoundingClientRect(), want = tileWidth(scale);
     check(Math.abs(big.width - want) < 0.6 && Math.abs(big.height - want * 10 / 16) < 0.6, `tile size at ${size} px chrome ${big.width}×${big.height}, want ${want}×${want * 10 / 16}`);
     check(Math.abs(tiles[1].getBoundingClientRect().left - big.right - 18 * scale) < 0.6, `tile gap at ${size} px chrome`);
     evidence[`tile${size}`] = `${big.width.toFixed(1)}×${big.height.toFixed(1)} in ${innerWidth} px`;
   }
-  // At 13 px chrome three fit across 1000 px unshrunk: 256 × 160 × 13/11 exactly.
-  check(Math.abs(tileWidth(13 / 11) - 256 * 13 / 11) < 0.01, `three 13 px tiles do not fit ${innerWidth} px`);
+  // At 12 px chrome three fit across 1000 px unshrunk: 282 × 176 × 12/11 (at 14 they shrink to fit three).
+  check(Math.abs(tileWidth(12 / 11) - 282 * 12 / 11) < 0.01, `three 12 px tiles do not fit ${innerWidth} px`);
   applyChromeSize(11); await settled(() => tiles[0].getBoundingClientRect().width);
-  // Pictures are drawn at the tile's size (256 × 160) at this density, so a tile never stretches them.
+  // Pictures are drawn at the tile's size (282 × 176) at this density, so a tile never stretches them.
   const thumbImage = tiles.map(tile => tile.querySelector("img")).find(Boolean);
   await until(() => thumbImage?.complete && thumbImage.naturalWidth >= THUMB_WIDTH * devicePixelRatio && thumbImage.naturalHeight >= THUMB_HEIGHT * devicePixelRatio,
     () => `thumbnail drawn at ${thumbImage?.naturalWidth}×${thumbImage?.naturalHeight}`);
@@ -564,7 +564,7 @@ async function run() {
 
   // The tab picture is a landscape strip of what was on screen: scrolled into
   // page 2, it starts at the viewport's top, spans the visible page's full
-  // width (no trim), 16:10, drawn at the tile's 256 × 160.
+  // width (no trim), 16:10, drawn at the tile's 282 × 176.
   await goToPage(2);
   {
     const slot = shownSlot()!;
@@ -600,7 +600,7 @@ async function run() {
     evidence.strip = state;
   }
 
-  // A window too narrow for three 256 px tiles: they shrink to fit three, down to 192 × 120.
+  // A window too narrow for three 282 px tiles: they shrink to fit three, down to 192 × 120.
   const narrowTo = async (width: number) => {
     bridge({ resize: [width, 700], scale: devicePixelRatio });
     await until(() => innerWidth === width, () => `the window did not narrow to ${width}: ${innerWidth}`);

@@ -28,19 +28,19 @@ The root has 14 commands, the key to use next time dim on the right: Open (Ctrl+
 
 ### Tab switcher
 
-`b` while reading, the palette's Tabs row or `@` in the palette input opens the open tabs ([design](DESIGN.md#document-tabs-workspace-w0)): a Recent line (up to four recently used tabs), then the tabs in tab order in two columns of six, each as its number and full title, `*` on the current tab and `-` on the previous one, asleep tabs darker. Typing filters by title or by number prefix ("n of N tabs" replaces Recent). A line under Recent shows where you are when there are more than 12 tabs.
+`b` while reading, the palette's Tabs row or `@` in the palette input opens the open tabs ([design](DESIGN.md#document-tabs-workspace-w0)): a Recent line (three or four recently used tabs, no label), then the tabs in tab order in seven rows (one column up to seven tabs, two past seven), each as its number and full title, `*` on the current tab and `-` on the previous one, asleep tabs darker. Typing filters by title or by number prefix (Recent hides). A line under Recent shows where you are when there are more than 14 tabs.
 
 | Keys | Tab switcher |
 | --- | --- |
 | typing | Filter by title, or by number prefix |
 | Up / Down, Ctrl+K / Ctrl+J | Move; from the bottom of a column to the top of the next. Up from the first tab enters Recent |
-| Left / Right, Ctrl+H / Ctrl+L | Jump a column (in Recent: move along it); past 12 tabs the view slides one column, stopping at the ends |
+| Left / Right, Ctrl+H / Ctrl+L | Jump a column (in Recent: move along it); past 14 tabs the view slides one column, stopping at the ends |
 | Tab | Preview panel on/off (a picture of the focused tab's last view, beside the sheet); remembered |
 | Enter, click | Switch to the focused tab |
 | Escape | Close |
 | Backspace over `@` | Back to the commands |
 
-Theme, Size, View, typography and colour choices apply at once and keep their list open, the current value marked `•`. Every list is the same 2 × 7 grid; a filter shrinks the sheet to its results. A thin line at the top shows where you are in a list longer than the grid. After a command with a key runs from the palette, the footer shows "Next time: *key*" once per session.
+Theme, Size, View, typography and colour choices apply at once and keep their list open, the current value marked `*` after its name (its key, page or value stays at the right). Every list is the same 2 × 7 grid; a filter shrinks the sheet to its results. A thin line at the top shows where you are in a list longer than the grid. After a command with a key runs from the palette, the footer shows "Next time: *key*" once per session.
 
 ## Shared reader controls
 

@@ -499,6 +499,8 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
         close_tab: () => runAndClose("close_document", hint),
         reopen_tab: () => {},
         light_dark: () => runAndClose("toggle_night_mode", hint),
+        // The PDF shell's idle-screen palette only: never in the EPUB root (paletteRoot).
+        idle_screen: () => {},
       };
       return runs[entry.id];
     };

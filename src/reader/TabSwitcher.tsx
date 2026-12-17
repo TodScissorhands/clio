@@ -6,16 +6,16 @@
  * the sheet's right, the sheet's height, filled by the tab's picture.
  * The rules live in tabSwitcherModel.ts. No animation, no scrollbars.
  */
-import { useLayoutEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
 import type { Direction, MatchRange } from "./paletteModel";
 import {
-  filterCount, initialSwitcherFocus, moveSwitcherFocus, recentEntries, switcherEntries, switcherLayout,
+  initialSwitcherFocus, moveSwitcherFocus, recentEntries, recentLimit, switcherEntries, switcherLayout,
   switcherHairline, switcherViewStart,
 } from "./tabSwitcherModel";
 import type { SwitcherEntry, SwitcherInput } from "./tabSwitcherModel";
 import { viewStart } from "./paletteModel";
-import { fullTitle } from "../workspace/tabTitles";
+import { fullTitle, shortTitle } from "../workspace/tabTitles";
 import type { TabThumb } from "../workspace/tabPicture";
 
 /** The shell's tabs as a reader sees them (App.tsx; stable for the reader's life). */
@@ -42,16 +42,13 @@ export type TabSwitcherSource = {
 export const PREVIEW_KEY_HINT = "⇥ preview";
 export const SWITCHER_KEYS = "↵ switch · esc";
 
-/** Recent names are cut here, so four fit on the line (fewer when they do not: see recentFit). */
-const RECENT_NAME_LIMIT = 8;
-
 const ARROWS: Record<string, Direction> = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right" };
 /** Ctrl with h j k l (read from `code` too, so Caps Lock and layouts do not matter). */
 const CTRL_MOVES: Record<string, Direction> = { KeyH: "left", KeyJ: "down", KeyK: "up", KeyL: "right", h: "left", j: "down", k: "up", l: "right" };
 
+/** A Recent cell's name: the tab's short title, cut with an ellipsis only at the cell's real width (CSS). */
 export function recentName(name: string): string {
-  const title = fullTitle(name);
-  return title.length > RECENT_NAME_LIMIT ? `${title.slice(0, RECENT_NAME_LIMIT - 1)}…` : title;
+  return shortTitle(name);
 }
 
 function marked(label: string, ranges: readonly MatchRange[]): ReactNode {
@@ -77,23 +74,13 @@ export function useTabSwitcher(source: TabSwitcherSource | null, filter: string,
   // Titles are matched and shown without their file extension.
   const input: SwitcherInput | null = source ? { ...source.input, tabs: source.input.tabs.map(tab => ({ ...tab, name: fullTitle(tab.name) })) } : null;
   const entries = input ? switcherEntries(input, filter) : [];
+  // The Recent line shows when there is a recent tab and no filter (none while filtering).
+  const recentLine = !!input && recentEntries(input, filter).length > 0;
   // The sheet is the same with the preview on or off; the panel only adds width beside it.
-  const layout = switcherLayout(entries.length, filtered, !!source?.preview, { width: room.width, height: room.height, scale });
+  const layout = switcherLayout(entries.length, filtered, !!source?.preview, { width: room.width, height: room.height, scale }, recentLine);
   const shape = layout.shape;
-  // The Recent tabs that fit on their line, measured after layout (fewer at large chrome sizes).
-  const allRecent = input ? recentEntries(input, filter) : [];
-  const fitKey = `${allRecent.map(entry => entry.id).join(",")}|${room.width}|${room.size}`;
-  const [recentFit, setRecentFit] = useState({ key: "", count: allRecent.length });
-  const recent = allRecent.slice(0, recentFit.key === fitKey ? recentFit.count : allRecent.length);
-  const recentRef = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const line = recentRef.current;
-    if (!line) return;
-    const top = line.querySelector<HTMLElement>(".switcher-recent-label")?.offsetTop ?? 0;
-    const items = [...line.querySelectorAll<HTMLElement>(".switcher-recent-item")];
-    const fitting = items.filter(item => item.offsetTop === top).length;
-    if (fitting < items.length) setRecentFit({ key: fitKey, count: fitting });
-  });
+  // 3 Recent tabs over one column, 4 over two; they share the line in equal cells.
+  const recent = input ? recentEntries(input, filter, recentLimit(shape.cols)) : [];
   const listKey = source ? `@${filter}|${input!.tabs.map(tab => tab.id).join(",")}|${recent.length}` : "";
   const fresh = () => {
     const focus = initialSwitcherFocus(recent, entries, input?.activeId ?? null, filtered);
@@ -158,20 +145,19 @@ export function useTabSwitcher(source: TabSwitcherSource | null, filter: string,
       data-preview={panel ? true : undefined}
       style={{ "--palette-rows": shape.rows, "--palette-cols": shape.cols } as CSSProperties}
     >
-      {/* Recent spans the sheet's two columns, never the preview. */}
-      <div ref={recentRef} className="switcher-recent" data-hairline={line ? "true" : undefined}>
-        {recent.length ? <>
-          <span className="switcher-recent-label">Recent</span>
-          {recent.map((entry, index) => (
-            <span key={entry.id} id={optionId(index)} role="option" className="switcher-recent-item" data-key={`tab:${entry.id}`}
-              aria-selected={index === focus} data-focused={index === focus || undefined} aria-label={`${entry.number} ${entry.name}`}
-              onMouseDown={event => event.preventDefault()} onClick={() => source.onSwitch(entry.id)}>
-              <span className="switcher-number">{entry.number}</span>{recentName(entry.name)}
-            </span>
-          ))}
-        </> : <span className="switcher-recent-label">{filtered ? filterCount(entries.length, input.tabs.length) : filterCount(input.tabs.length, input.tabs.length).replace(/^\d+ of /, "")}</span>}
+      {/* Recent spans the sheet's columns, never the preview: equal cells, no label; hidden while filtering or with no recent tab. */}
+      {recent.length > 0 && <div className="switcher-recent" role="group" aria-label="Recent tabs" data-hairline={line ? "true" : undefined}>
+        {recent.map((entry, index) => (
+          <span key={entry.id} id={optionId(index)} role="option" className="switcher-recent-item" data-key={`tab:${entry.id}`}
+            aria-selected={index === focus} data-focused={index === focus || undefined} aria-label={`${entry.number} ${entry.name}`}
+            onMouseDown={event => event.preventDefault()} onClick={() => source.onSwitch(entry.id)}>
+            <span className="switcher-number">{entry.number}</span>{recentName(entry.name)}
+          </span>
+        ))}
         {line && <div className="command-hairline switcher-hairline" aria-hidden="true"><i style={{ left: `${line.left * 100}%`, width: `${line.width * 100}%` }} /></div>}
-      </div>
+      </div>}
+      {/* Without the Recent line the hairline sits at the sheet's top, as in every list. */}
+      {!recent.length && line && <div className="command-hairline" aria-hidden="true"><i style={{ left: `${line.left * 100}%`, width: `${line.width * 100}%` }} /></div>}
       <div className="command-list switcher-list" role="presentation">
         {shown.map((entry, offset) => {
           const index = recent.length + first + offset;

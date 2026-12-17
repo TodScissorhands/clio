@@ -28,7 +28,7 @@ import {
   isValidHexColor,
   normalizeHexColor,
 } from "../pdf/recolor";
-import { CHROME_SIZES, currentHints, currentPaletteSettings, currentRecolorSettings, markCommandsSeen, persistChromeSize, persistRecolorSettings, setTabPreview } from "../settings/globalSettings";
+import { CHROME_SIZES, currentHints, currentPaletteSettings, currentRecolorSettings, markCommandsSeen, persistChromeSize, persistIdleSettings, persistRecolorSettings, setTabPreview } from "../settings/globalSettings";
 import type { PdfRecolorSettings } from "../pdf/recolor";
 import { applyPdfTheme, getPdfSearchAppearance, getPdfThemeState } from "../pdf/appearance";
 import { DOCUMENT_THEMES } from "./appearance";
@@ -56,10 +56,13 @@ import {
 } from "./interactions";
 import type { PdfPanDirection, PdfZoomOverflow, ReaderCommandId, ReaderOverlay } from "./interactions";
 import type { ReaderCommand } from "./interactions";
-import { MARK_LIST_KEYS, ReaderCommandPalette, useChromeSize } from "./ReaderCommandPalette";
+import { MARK_LIST_KEYS, ReaderCommandPalette, useChromeSize, useIdleSettings } from "./ReaderCommandPalette";
+import { idleColorEntries, idleScreenEntries } from "./idlePaletteEntries";
+import type { IdlePaletteEntry } from "./idlePaletteEntries";
 import type { ShellTabs, TabSwitcherSource } from "./TabSwitcher";
 import type { SwitcherInput } from "./tabSwitcherModel";
-import { idleRoot, isFiltering, nextTimeHint, paletteRoot, parsePaletteQuery } from "./paletteModel";
+import { IDLE_SCREEN_ALIASES, idleRoot, isFiltering, nextTimeHint, paletteRoot, parsePaletteQuery } from "./paletteModel";
+import type { CompactShape } from "./paletteModel";
 import type { RootEntry, RootId } from "./paletteModel";
 import { commandAliases, firstKey, rankPalette } from "./paletteEntries";
 import type { PaletteEntry } from "./paletteEntries";
@@ -82,7 +85,9 @@ type ZoomAnchor = {
   pointer: boolean;
 };
 type SearchTarget = { pdf: PdfDocument; match: SearchMatch };
-type PdfPaletteScreen = "root" | "theme" | "size" | "view" | "advanced" | "contents" | "marks" | "highlights";
+type PdfPaletteScreen = "root" | "theme" | "size" | "view" | "advanced" | "contents" | "marks" | "highlights" | "idle" | "idle_colors";
+/** The crumb before the input where it differs from the screen's id (`idle screen ›`, `colors ›`). */
+const PALETTE_CRUMBS: Partial<Record<PdfPaletteScreen, string>> = { idle: "idle screen", idle_colors: "colors" };
 
 function getPageElementBounds(elements: (HTMLElement | null)[]): RectBounds | null {
   if (!elements.length || elements.some((element) => element === null)) return null;
@@ -192,6 +197,8 @@ function PdfReaderView({
     return () => clearTimeout(timer);
   }, [paletteHint]);
   const chromeSize = useChromeSize();
+  // The idle screen settings, for the palette's idle lists (changes re-render it).
+  const idleSettings = useIdleSettings();
   const [recolorSettings, setRecolorSettings] = useState<PdfRecolorSettings>(() => currentRecolorSettings());
   const committedRecolorSettingsRef = useRef(recolorSettings);
   useEffect(() => {
@@ -1755,6 +1762,13 @@ function PdfReaderView({
       leaf(catalogCommand("single_page_view"), "Single page"), leaf(catalogCommand("two_page_spread"), "Two pages"),
       leaf(catalogCommand("toggle_continuous_scrolling"), "Continuous"),
     ];
+    // The idle screen lists: rows run in place, so the art and the mark change behind the sheet.
+    const idleEntry = (entry: IdlePaletteEntry): PaletteEntry => ({
+      row: { key: entry.key, label: entry.label, right: entry.right, current: entry.current, description: entry.current ? "Current" : undefined },
+      run: () => { if (entry.opens) openList(entry.opens); else if (entry.settings) persistIdleSettings(entry.settings); },
+    });
+    const idleScreenList = idleScreenEntries(idleSettings).map(idleEntry);
+    const idleColorList = idleColorEntries(idleSettings).map(idleEntry);
     themeEntries.push({ row: { key: "advanced", label: "Advanced colors" }, run: () => openList("advanced"), aliases: ["advanced pdf appearance", "pdf advanced appearance"] });
 
     const rootRun = (entry: RootEntry): (() => void) => {
@@ -1774,6 +1788,7 @@ function PdfReaderView({
         close_tab: () => runAndClose("close_document", hint),
         reopen_tab: () => { closeAndFocus(); onReopenTab?.(); showHint(hint); },
         light_dark: () => runAndClose("toggle_night_mode", hint),
+        idle_screen: () => openList("idle"),
       };
       return runs[entry.id];
     };
@@ -1802,6 +1817,8 @@ function PdfReaderView({
       ...themes.filter(command => command.id !== "back_to_commands").map(command => ({ ...leaf(command, `Theme: ${command.label}`), aliases: [...commandAliases(command), `Document theme: ${command.label}`] })),
       ...advancedEntries.filter(entry => entry.row.key !== "back_to_commands"),
       ...chromeEntries,
+      // Found by typing only, like the chrome sizes; changes show the next time the idle screen does.
+      { row: { key: "idle_screen", label: "Idle screen" }, run: () => openList("idle"), aliases: IDLE_SCREEN_ALIASES },
     ];
 
     const query = parsePaletteQuery(paletteScreen === "root" ? commandQuery : "");
@@ -1829,6 +1846,7 @@ function PdfReaderView({
       const lists: Record<Exclude<PdfPaletteScreen, "root">, PaletteEntry[]> = {
         theme: themeEntries, size: sizeEntries, view: viewEntries, advanced: advancedEntries,
         contents: contentsEntries, marks: markEntries, highlights: highlightEntries,
+        idle: idleScreenList, idle_colors: idleColorList,
       };
       entries = rankPalette(commandQuery, lists[paletteScreen]);
       if (paletteScreen === "contents") {
@@ -1840,6 +1858,7 @@ function PdfReaderView({
     const names: Record<PdfPaletteScreen, string> = {
       root: "Reader commands", theme: "Document themes", size: "Size", view: "View", advanced: "Advanced PDF appearance",
       contents: "Contents", marks: "Bookmarks", highlights: "Highlights",
+      idle: "Idle screen", idle_colors: "Idle screen colors",
     };
     const listName = paletteScreen === "root" && query.kind === "contents" ? "Contents" : paletteScreen === "root" && query.kind === "marks" ? "Bookmarks" : names[paletteScreen];
     // The tab switcher, while the root's input starts with `@`.
@@ -1856,7 +1875,10 @@ function PdfReaderView({
         onSwitch: id => { closeOverlay(); if (id !== input.activeId) tabs.activate(id); },
       };
     } else switcherReadRef.current = null;
-    return { entries, filtered, emptyMessage, initialFocus, listKey, listName, idle: !hasDocument, switcher, switcherFilter: query.kind === "tabs" ? query.text : "" };
+    // The idle lists' 3-row sheets, with or without a book open.
+    const compact: CompactShape | undefined = paletteScreen === "idle" || paletteScreen === "idle_colors" ? "two"
+      : paletteScreen === "root" && !hasDocument ? "one" : undefined;
+    return { entries, filtered, emptyMessage, initialFocus, listKey, listName, compact, switcher, switcherFilter: query.kind === "tabs" ? query.text : "" };
   }
   return (
     <>
@@ -2009,7 +2031,7 @@ function PdfReaderView({
             initialFocus={palette.initialFocus}
             query={commandQuery}
             onQueryChange={query => { bookmarks.clearSelection(); setCommandQuery(query); }}
-            crumb={paletteScreen === "root" ? undefined : paletteScreen}
+            crumb={paletteScreen === "root" ? undefined : PALETTE_CRUMBS[paletteScreen] ?? paletteScreen}
             onBack={paletteScreen === "root" ? undefined : () => {
               const parent = paletteParentsRef.current.pop();
               if (!parent) { closeOverlay(); return; }
@@ -2018,7 +2040,7 @@ function PdfReaderView({
             onClose={closeOverlay}
             onRun={(_row, index) => palette.entries[index]?.run()}
             filtered={palette.filtered}
-            idle={palette.idle}
+            compact={palette.compact}
             ariaLabel={palette.listName}
             inputLabel={`Filter ${palette.listName.toLowerCase()}`}
             emptyMessage={palette.emptyMessage}

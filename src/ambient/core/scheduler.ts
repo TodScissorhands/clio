@@ -2,9 +2,10 @@
  * Frame scheduler for ambient drawing.
  *
  * Frames run only while no pause reason holds. Pausing cancels the pending callback
- * synchronously, so no frame is scheduled while hidden, blurred, settled, under reduced
- * motion, inactive or disposed. A generation token rejects any callback that still fires
- * after cancellation (counted as `staleCallbacks`, expected to stay 0).
+ * synchronously, so no frame is scheduled while hidden, blurred (only with `pauseOnBlur`;
+ * the idle screen leaves it off), settled, under reduced motion, inactive or disposed. A
+ * generation token rejects any callback that still fires after cancellation (counted as
+ * `staleCallbacks`, expected to stay 0).
  *
  * The scheduler listens only to visibility, window focus/blur and the reduced-motion media
  * query. It registers no keyboard, pointer or wheel handlers; resuming after settle needs

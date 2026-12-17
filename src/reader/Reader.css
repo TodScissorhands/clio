@@ -284,7 +284,8 @@
   max-width: calc(100% - var(--palette-margin));
   max-height: calc(100% - var(--clio-footer-height) - var(--palette-margin));
   overflow: hidden;
-  padding: 0 var(--palette-side);
+  /* No side padding: the rows carry the sheet's 6 px sides, so the focused row runs edge to edge. */
+  padding: 0;
   background: color-mix(in srgb, var(--palette-s4) 30%, #000);
   border-top: 1px solid color-mix(in srgb, var(--palette-s3) 55%, transparent);
   border-right: 1px solid color-mix(in srgb, var(--palette-s3) 55%, transparent);
@@ -307,15 +308,22 @@
   background: var(--palette-s2);
 }
 
+/*
+ * No frame around the rows: no padding and no column gap outside them. The
+ * sheet's 6 px sides and the 8 px gap live inside the columns: two columns
+ * of 177 + 6 + 4 = 187 px (374 in all, as before), or one of 177 + 2 × 6 =
+ * 189 px; the rows' padding keeps the text where it was.
+ */
 .command-list {
+  --palette-cell: calc(var(--palette-column) + var(--palette-side) + var(--palette-gap) / 2);
   display: grid;
   grid-auto-flow: column;
   grid-template-rows: repeat(var(--palette-rows), var(--palette-row));
-  grid-template-columns: repeat(var(--palette-cols), minmax(0, var(--palette-column)));
-  column-gap: var(--palette-gap);
+  grid-template-columns: repeat(var(--palette-cols), minmax(0, var(--palette-cell)));
+  column-gap: 0;
   align-content: start;
-  height: calc(var(--palette-rows) * var(--palette-row) + 2 * var(--palette-pad));
-  padding: var(--palette-pad) 0;
+  height: calc(var(--palette-rows) * var(--palette-row));
+  padding: 0;
   overflow: hidden;
   outline: none;
 }
@@ -326,7 +334,7 @@
   gap: var(--palette-inset);
   min-width: 0;
   height: var(--palette-row);
-  padding: 0 var(--palette-inset);
+  padding: 0 calc(var(--palette-side) + var(--palette-inset));
   cursor: pointer;
 }
 
@@ -350,21 +358,27 @@
   color: var(--palette-s1);
 }
 
-.command-shortcut,
-.command-current {
+.command-shortcut {
   flex: none;
   margin-left: auto;
   padding-left: var(--palette-inset);
   color: var(--palette-s3);
 }
 
+/* The current marker: `*` right after the label, like the tab switcher's flag (.switcher-flag). */
 .command-current {
+  flex: none;
+  margin-left: calc(-3px * var(--clio-chrome-scale));
   color: var(--palette-s2);
+}
+
+.command-sheet[data-cols="1"] .command-list {
+  --palette-cell: calc(var(--palette-column) + 2 * var(--palette-side));
 }
 
 .command-empty {
   margin: 0;
-  padding: 0 var(--palette-inset);
+  padding: 0 calc(var(--palette-side) + var(--palette-inset));
   line-height: var(--palette-row);
   color: var(--palette-s3);
 }
@@ -446,19 +460,24 @@
  * fixed grid (Recent + 6 rows is the height of every other list's 7 rows) and,
  * when on and there is room, the preview panel on the right.
  */
+/*
+ * The Recent line: no label; its tabs (3 over one column, 4 over two) share
+ * the whole line in equal cells, edge to edge, the first meeting the sheet's
+ * left edge and the last its right rule. Text is inset like the rows'.
+ */
 .switcher-recent {
   position: relative;
-  display: flex;
-  flex-wrap: wrap;
-  align-content: flex-start;
-  align-items: center;
-  column-gap: var(--palette-gap);
+  /* Exactly equal cells (minmax(0, 1fr)): the first and last cells' extra inset stays inside them. */
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  align-items: stretch;
   box-sizing: border-box;
   /* As wide as the grid: the line never widens the sheet. */
   width: 0;
   min-width: 100%;
   height: var(--palette-row);
-  padding: 0 var(--palette-inset);
+  padding: 0;
   overflow: hidden;
   border-bottom: 1px solid color-mix(in srgb, var(--palette-s3) 55%, transparent);
 }
@@ -472,21 +491,24 @@
   bottom: -1px;
 }
 
-.switcher-recent-label {
-  flex: none;
+/* An equal cell; its name is cut with an ellipsis at the cell's real width. */
+.switcher-recent-item {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  padding: 0 var(--palette-inset);
   line-height: calc(var(--palette-row) - 1px);
-  color: var(--palette-s2);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  cursor: pointer;
 }
 
-/* A Recent tab that does not fit wraps out of sight and is dropped (TabSwitcher.tsx). */
-.switcher-recent-item {
-  display: flex;
-  flex: none;
-  align-items: center;
-  height: calc(var(--palette-row) - 1px);
-  margin: 0 calc(-6px * var(--clio-chrome-scale));
-  padding: 0 calc(6px * var(--clio-chrome-scale));
-  cursor: pointer;
+.switcher-recent-item:first-child {
+  padding-left: calc(var(--palette-side) + var(--palette-inset));
+}
+
+.switcher-recent-item:last-of-type {
+  padding-right: calc(var(--palette-side) + var(--palette-inset));
 }
 
 .switcher-recent-item[data-focused="true"] {

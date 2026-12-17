@@ -1,15 +1,19 @@
 import { StrictMode, useEffect, useState } from "react";
+import type { CSSProperties } from "react";
 import { createRoot } from "react-dom/client";
-import { ReaderCommandPalette } from "../../src/reader/ReaderCommandPalette";
+import { ReaderCommandPalette, useIdleSettings } from "../../src/reader/ReaderCommandPalette";
+import { idleColorEntries, idleScreenEntries } from "../../src/reader/idlePaletteEntries";
+import type { IdlePaletteEntry } from "../../src/reader/idlePaletteEntries";
+import { useMetalRamp } from "../../src/workspace/TabChrome";
 import { useReaderKeyboard } from "../../src/reader/interactions";
 import type { ReaderKind, ReaderOverlay } from "../../src/reader/interactions";
-import { paletteRoot, parsePaletteQuery } from "../../src/reader/paletteModel";
+import { idleRoot, paletteRoot, parsePaletteQuery } from "../../src/reader/paletteModel";
 import { rankPalette } from "../../src/reader/paletteEntries";
 import type { PaletteEntry } from "../../src/reader/paletteEntries";
-import { applyChromeSize, currentChromeSize, currentPaletteSettings, setTabPreview, subscribeChromeSize } from "../../src/settings/globalSettings";
+import { applyChromeSize, currentChromeSize, currentIdleSettings, currentPaletteSettings, persistIdleSettings, setTabPreview, subscribeChromeSize } from "../../src/settings/globalSettings";
 import type { TabSwitcherSource } from "../../src/reader/TabSwitcher";
-import { sheetWidth } from "../../src/reader/tabSwitcherModel";
-import { drawTabThumb, THUMB_HEIGHT, THUMB_WIDTH } from "../../src/workspace/tabPicture";
+import { sheetHeight, sheetWidth } from "../../src/reader/tabSwitcherModel";
+import { drawTabThumb, THUMB_WIDTH } from "../../src/workspace/tabPicture";
 import type { TabThumb } from "../../src/workspace/tabPicture";
 
 // The real palette component and keyboard router in WebKitGTK, not a DOM mock:
@@ -43,7 +47,7 @@ function pageThumb(): TabThumb | null {
 const routed: string[] = [];
 const ran: string[] = [];
 const THEMES = ["Original", "Light", "Dark", "Sepia", "Zathura Dark", "Gruvbox Dark", "Solarized Dark", "Rose Pine Dawn"];
-type Screen = "root" | "theme" | "contents";
+type Screen = "root" | "theme" | "contents" | "idle" | "idle_colors";
 
 function TestReader() {
   const [kind, setKind] = useState<ReaderKind>("pdf");
@@ -84,10 +88,18 @@ function TestReader() {
     navigatePageWithBoundary: (direction) => { routed.push(direction > 0 ? "next_page" : "previous_page"); },
     setOverlay: next => { if (next === "commands") { setScreen("root"); setQuery(""); setPreview(currentPaletteSettings().tabPreview); } setOverlay(next); },
   });
-  const root: PaletteEntry[] = (idle ? paletteRoot("pdf").filter(e => e.id === "open" || e.id === "reopen_tab") : paletteRoot("pdf")).map(entry => ({
+  // The idle lists, as PdfReader builds them: rows run in place with persistIdleSettings.
+  const idleSettings = useIdleSettings();
+  const ramp = useMetalRamp();
+  const idleEntry = (entry: IdlePaletteEntry): PaletteEntry => ({
+    row: { key: entry.key, label: entry.label, right: entry.right, current: entry.current },
+    run: () => { if (entry.opens) open(entry.opens); else if (entry.settings) persistIdleSettings(entry.settings); },
+  });
+  const root: PaletteEntry[] = (idle ? idleRoot() : paletteRoot("pdf")).map(entry => ({
     row: { key: entry.id, label: entry.label, right: entry.key || undefined, disabled: idle && entry.id === "reopen_tab" },
     aliases: entry.aliases,
     run: entry.id === "theme" ? () => open("theme") : entry.id === "contents" ? () => open("contents") : entry.id === "tabs" ? () => setQuery("@")
+      : entry.id === "idle_screen" ? () => open("idle")
       : () => { ran.push(entry.id); closeOverlay(); },
   }));
   // Searchable beyond the root: "zed" matches 3, "alpha" 10.
@@ -115,11 +127,13 @@ function TestReader() {
     onSwitch: id => { ran.push(`tab:${id}`); closeOverlay(); },
   } : null;
   const entries = screen === "theme" ? rankPalette(query, themes) : screen === "contents" ? rankPalette(query, contents)
+    : screen === "idle" ? rankPalette(query, idleScreenEntries(idleSettings).map(idleEntry))
+    : screen === "idle_colors" ? rankPalette(query, idleColorEntries(idleSettings).map(idleEntry))
     : parsed.kind === "contents" ? rankPalette(parsed.text, contents)
     : parsed.kind === "tabs" ? []
     : query.trim() ? rankPalette(query, [...root, ...extra]) : root;
   const filtered = screen === "root" ? parsed.kind === "contents" ? parsed.text.trim().length > 0 : query.trim().length > 0 : query.trim().length > 0;
-  return <main className="clio-app">
+  return <main className="clio-app" style={ramp as CSSProperties}>
     <button id="background-button">Background action</button>
     <div id="reading-area" tabIndex={-1}>Reading area</div>
     <input id="ordinary-input" aria-label="Ordinary input" />
@@ -127,8 +141,9 @@ function TestReader() {
     <footer className="status-bar" aria-label="Reading status"><span className="status-page">12 / 120</span></footer>
     {overlay === "commands" && <ReaderCommandPalette
       rows={entries.map(entry => entry.row)} listKey={`${screen}|${query}`} query={query} onQueryChange={setQuery}
-      crumb={screen === "root" ? undefined : screen} onBack={screen === "root" ? undefined : () => open("root")}
-      onClose={closeOverlay} onRun={(_row, index) => entries[index]?.run()} filtered={filtered} idle={idle}
+      crumb={screen === "root" ? undefined : screen === "idle" ? "idle screen" : screen === "idle_colors" ? "colors" : screen}
+      onBack={screen === "root" ? undefined : () => open(screen === "idle_colors" ? "idle" : "root")}
+      onClose={closeOverlay} onRun={(_row, index) => entries[index]?.run()} filtered={filtered} compact={screen === "idle" || screen === "idle_colors" ? "two" : idle && screen === "root" ? "one" : undefined}
       ariaLabel={screen === "contents" ? "Contents" : screen === "theme" ? "Document themes" : "Reader commands"}
       switcher={switcher} switcherFilter={parsed.kind === "tabs" ? parsed.text : ""}
     />}
@@ -365,7 +380,15 @@ async function run() {
   check(shape() === "2x7", `root shape ${shape()}`);
   checkPlacement("root"); checkNoScrollbars("root"); checkNoAnimation("open"); checkFont();
   const rootBox = box(sheet());
-  check(near(rootBox.width, 374 + 1) && near(rootBox.height, 7 * 22 + 6 + 1), `root sheet is ${rootBox.width}x${rootBox.height}`);
+  check(near(rootBox.width, 374 + 1) && near(rootBox.height, 7 * 22 + 1), `root sheet is ${rootBox.width}x${rootBox.height}`);
+  {
+    // Edge to edge: the first row meets the sheet's left edge and top rule, the 7th the footer; columns are 187 px, no gap.
+    const first = box(rows()[0]!), seventh = box(rows()[6]!), eighth = box(rows()[7]!);
+    check(near(first.left, rootBox.left, .5) && near(first.top, rootBox.top + 1, .5) && near(first.width, 187, .5) && near(seventh.bottom, rootBox.bottom, .5)
+      && near(eighth.left, first.right, .5) && near(eighth.right, rootBox.right - 1, .5), `rows are framed: ${JSON.stringify({ rootBox, first, seventh, eighth })}`);
+    const label = box(rows()[0]!.querySelector(".command-label")!);
+    check(near(label.left - first.left, 12, .5), `the label is ${label.left - first.left} px in, not 12`);
+  }
   check(!document.querySelector(".command-hairline"), "a 14-entry list shows a hairline");
   check(rows()[0]!.dataset.focused === "true", "focus does not start on Open");
   check(document.querySelector(".command-keys")?.textContent === "↵ run · esc", "footer keys missing");
@@ -375,7 +398,7 @@ async function run() {
   await type("zed");
   check(JSON.stringify(labels()) === JSON.stringify(["Zed one", "Zed two", "Zed three"]), `zed: ${labels()}`);
   check(shape() === "1x3", `3 matches shape ${shape()}`);
-  check(near(box(sheet()).height, 3 * 22 + 6 + 1) && near(box(sheet()).width, 177 + 12 + 1), `3-match sheet ${JSON.stringify(box(sheet()))}`);
+  check(near(box(sheet()).height, 3 * 22 + 1) && near(box(sheet()).width, 177 + 12 + 1), `3-match sheet ${JSON.stringify(box(sheet()))}`);
   checkPlacement("3 matches");
   check(document.querySelector(".command-match")?.textContent?.toLowerCase() === "zed", "matched letters are not marked");
   await type("alpha");
@@ -417,7 +440,8 @@ async function run() {
   check(document.querySelector(".command-crumb")?.textContent === "theme ›", "the footer does not show where you are");
   check(JSON.stringify(box(sheet())) === JSON.stringify(rootBox), `theme sheet ${JSON.stringify(box(sheet()))} differs from root ${JSON.stringify(rootBox)}`);
   checkNoAnimation("sub-list");
-  check(document.querySelector('.command-row[data-applied="true"]')?.textContent?.includes("Original") && document.querySelector(".command-current")?.textContent === "•", "current theme is not marked");
+  check(document.querySelector('.command-row[data-applied="true"]')?.textContent?.includes("Original") && document.querySelector(".command-current")?.textContent === "*"
+    && document.querySelector('.command-row[data-applied="true"] .command-label')?.nextElementSibling?.classList.contains("command-current"), "current theme is not marked with * after its name");
   await key("ArrowDown"); await key("ArrowDown"); await key("ArrowDown"); await key("Enter");
   check(document.querySelector(".command-palette") && document.querySelector('.command-row[data-applied="true"]')?.textContent?.includes("Sepia"), "a theme pick closed the list or was not marked");
   // Esc with an empty filter goes back; at the root it closes.
@@ -459,7 +483,7 @@ async function run() {
   const scale = 14 / 11;
   check(near(box(footer()).height, 24 * scale, 1), `footer at 14 px is ${box(footer()).height}`);
   check(shape() === "2x7" && near(rows()[0]!.getBoundingClientRect().height, 22 * scale, 1), `14 px grid ${shape()}, row ${rows()[0]!.getBoundingClientRect().height}`);
-  check(near(box(sheet()).width, 374 * scale + 1, 2) && near(box(sheet()).height, (7 * 22 + 6) * scale + 1, 2), `14 px sheet ${JSON.stringify(box(sheet()))}`);
+  check(near(box(sheet()).width, 374 * scale + 1, 2) && near(box(sheet()).height, 7 * 22 * scale + 1, 2), `14 px sheet ${JSON.stringify(box(sheet()))}`);
   checkPlacement("14 px"); checkFont();
   results.chrome14 = box(sheet());
 
@@ -481,12 +505,38 @@ async function run() {
   check(getComputedStyle(document.documentElement).getPropertyValue("--clio-chrome-size").trim() === "11px", "chrome size went below 11");
   await key("Escape");
 
-  // The idle palette: one column of Open and Reopen tab.
+  // The idle palette: one column of Open, Reopen tab and Idle screen.
   updateIdle(true); await settle();
   await openPalette();
-  check(shape() === "1x2" && JSON.stringify(labels()) === JSON.stringify(["Open", "Reopen tab"]), `idle: ${shape()} ${labels()}`);
+  check(shape() === "1x3" && JSON.stringify(labels()) === JSON.stringify(["Open", "Reopen tab", "Idle screen"]), `idle: ${shape()} ${labels()}`);
   check(rows()[1]!.getAttribute("aria-disabled") === "true", "Reopen tab is not disabled with nothing closed");
   checkPlacement("idle");
+  // Idle screen: 2 × 3, the current style marked; Streaks runs in place and is saved.
+  const themeBefore = currentIdleSettings().theme;
+  await key("ArrowDown"); await key("ArrowDown"); await key("Enter");
+  check(shape() === "2x3" && JSON.stringify(labels()) === JSON.stringify(["Living contours", "Streaks", "Hair", "Dense flow", "Off", "Colors"]), `idle screen list: ${shape()} ${labels()}`);
+  check(document.querySelector(".command-crumb")?.textContent === "idle screen ›", `idle crumb: ${document.querySelector(".command-crumb")?.textContent}`);
+  check(rows()[0]!.dataset.applied === "true" && !rows()[1]!.dataset.applied, "the current style is not marked");
+  await key("ArrowDown"); await key("Enter");
+  check(JSON.stringify(currentIdleSettings()) === JSON.stringify({ enabled: true, style: "streaks", theme: themeBefore }), `Streaks saved ${JSON.stringify(currentIdleSettings())}`);
+  check(document.querySelector(".command-palette") && rows()[1]!.dataset.applied === "true" && !rows()[0]!.dataset.applied, "the palette closed or the mark did not move to Streaks");
+  // Colors: 2 × 3 sliding over four columns with the hairline; a pick recolours the sheet at once.
+  rows()[5]!.click(); await settle();
+  check(shape() === "2x3" && rows().length === 6 && document.querySelector(".command-hairline"), `colors: ${shape()}, ${rows().length} rows, hairline ${!!document.querySelector(".command-hairline")}`);
+  check(document.querySelector(".command-crumb")?.textContent === "colors ›", "colors crumb");
+  const sheetColour = () => getComputedStyle(sheet()).borderTopColor;
+  const before = sheetColour();
+  for (let i = 0; i < 9; i++) await key("ArrowDown");
+  check(labels().at(-1) === "Copper" && document.querySelector('.command-row[data-focused="true"] .command-label')?.textContent === "Copper", `colors did not slide to Copper: ${labels()}`);
+  await key("Enter");
+  check(currentIdleSettings().theme === "copper" && currentIdleSettings().enabled, `Copper saved ${JSON.stringify(currentIdleSettings())}`);
+  check(sheetColour() !== before, `the sheet was not recoloured: ${before} → ${sheetColour()}`);
+  // Back one level per Escape: Colors → Idle screen (its Colors row shows Copper) → root.
+  await key("Escape");
+  check(shape() === "2x3" && rows()[5]!.querySelector(".command-shortcut")?.textContent === "Copper", `back to the Idle screen list: ${shape()} ${rows()[5]?.textContent}`);
+  await key("Escape");
+  check(shape() === "1x3", `back to the idle root: ${shape()}`);
+  persistIdleSettings({ enabled: true, style: "contours", theme: themeBefore });
   await key("Escape");
   updateIdle(false); await settle();
 
@@ -520,9 +570,20 @@ async function run() {
   updateTabs(15); await settle();
   await openTabs();
   const at15 = box(switcherSheet()!);
-  check(near(at15.height, rootBox.height, .5) && near(at15.width, rootBox.width, .5), `15-tab switcher ${JSON.stringify(at15)} differs from the root ${JSON.stringify(rootBox)}`);
-  check(shape() === "2x6" && tabRows().length === 12, `15 tabs: ${shape()}, ${tabRows().length} rows`);
-  check(document.querySelector(".switcher-recent-label")?.textContent === "Recent", "the Recent line is missing");
+  // Recent + 7 rows: one row taller than the root's 7 rows, as wide.
+  check(near(at15.height, rootBox.height + 22, .5) && near(at15.width, rootBox.width, .5), `15-tab switcher ${JSON.stringify(at15)}: want the root ${JSON.stringify(rootBox)} plus one row`);
+  check(shape() === "2x7" && tabRows().length === 14, `15 tabs: ${shape()}, ${tabRows().length} rows`);
+  {
+    // No label: four equal cells fill the line edge to edge, the first text inset like the rows.
+    const line = document.querySelector<HTMLElement>(".switcher-recent")!;
+    const cells = [...line.querySelectorAll<HTMLElement>(".switcher-recent-item")].map(box);
+    check(!document.querySelector(".switcher-recent-label") && !line.textContent?.includes("Recent") && line.getAttribute("aria-label") === "Recent tabs", `the Recent line has a label or no accessible name: ${line.textContent}`);
+    check(cells.length === 4 && near(cells[0]!.left, at15.left, .5) && near(cells[3]!.right, at15.right - 1, .5)
+      && cells.every((cell, i) => near(cell.width, cells[0]!.width, .5) && (i === 0 || near(cell.left, cells[i - 1]!.right, .5))) && near(cells[0]!.height, 21, .5),
+      `the Recent cells do not share the line: ${JSON.stringify(cells)} in ${JSON.stringify(at15)}`);
+    const number = box(line.querySelector(".switcher-recent-item .switcher-number")!);
+    check(near(number.left - cells[0]!.left, 12, .5), `the first Recent cell's text is ${number.left - cells[0]!.left} px in, not 12`);
+  }
   check(JSON.stringify([...document.querySelectorAll<HTMLElement>(".switcher-recent-item")].map(item => item.dataset.key)) === JSON.stringify(["tab:106", "tab:108", "tab:102", "tab:100"]), `Recent is not the four recent tabs: ${[...document.querySelectorAll<HTMLElement>(".switcher-recent > *")].map(item => `${item.dataset.key ?? item.className}@${item.offsetLeft},${item.offsetTop}+${item.offsetWidth}`).join(" ")} in ${document.querySelector<HTMLElement>(".switcher-recent")!.clientWidth}`);
   check(near(box(document.querySelector(".switcher-recent")!).height, 22, .5), "the Recent line is not one row high");
   check(tabFocused() === "tab:106", `focus does not start on the previous tab: ${tabFocused()}`);
@@ -542,31 +603,32 @@ async function run() {
   await key("ArrowUp");
   check(tabFocused() === "tab:106", `up from the first entry: ${tabFocused()}`);
   await key("ArrowDown");
-  for (let i = 0; i < 6; i++) await key("ArrowDown");
-  check(tabFocused() === "tab:106", `down flows into the next column: ${tabFocused()}`);
+  for (let i = 0; i < 7; i++) await key("ArrowDown");
+  check(tabFocused() === "tab:107", `down flows into the next column: ${tabFocused()}`);
   await key("ArrowRight");
-  check(tabFocused() === "tab:112" && tabRows()[0]!.dataset.key === "tab:106", `right slides the view by one column: ${tabFocused()}, first ${tabRows()[0]!.dataset.key}`);
+  check(tabFocused() === "tab:114" && tabRows()[0]!.dataset.key === "tab:107", `right slides the view by one column: ${tabFocused()}, first ${tabRows()[0]!.dataset.key}`);
   checkNoAnimation("switcher slide");
   await key("ArrowRight");
-  check(tabFocused() === "tab:112", "right past the last column wrapped");
+  check(tabFocused() === "tab:114", "right past the last column wrapped");
   await key("h", { code: "KeyH", ctrlKey: true });
-  check(tabFocused() === "tab:106", `Ctrl+h: ${tabFocused()}`);
+  check(tabFocused() === "tab:107", `Ctrl+h: ${tabFocused()}`);
   await key("k", { code: "KeyK", ctrlKey: true });
-  check(tabFocused() === "tab:105" && filter().value === "@", `Ctrl+k: ${tabFocused()}`);
+  check(tabFocused() === "tab:106" && filter().value === "@", `Ctrl+k: ${tabFocused()}`);
   await key("j", { code: "KeyJ", ctrlKey: true }); await key("l", { code: "KeyL", ctrlKey: true });
-  check(tabFocused() === "tab:112", `Ctrl+j, Ctrl+l: ${tabFocused()}`);
+  check(tabFocused() === "tab:114", `Ctrl+j, Ctrl+l: ${tabFocused()}`);
   await key("Enter");
-  check(!document.querySelector(".command-palette") && ran.at(-1) === "tab:112", `Enter did not switch: ${ran.at(-1)}`);
+  check(!document.querySelector(".command-palette") && ran.at(-1) === "tab:114", `Enter did not switch: ${ran.at(-1)}`);
 
   // `:@` opens it; typing filters by title or number prefix, and the sheet shrinks.
   await openPalette(); await type("@");
-  check(switcherSheet() && tabRows().length === 12, "`:@` did not open the tab switcher");
+  check(switcherSheet() && tabRows().length === 14, "`:@` did not open the tab switcher");
   await type("@middlemarch");
-  check(shape() === "1x2" && tabRows()[0]!.dataset.key === "tab:104" && tabRows()[1]!.dataset.key === "tab:114" && document.querySelector(".switcher-recent-label")?.textContent === "2 of 15 tabs", `title filter: ${shape()} ${document.querySelector(".switcher-recent")?.textContent}`);
+  check(shape() === "1x2" && tabRows()[0]!.dataset.key === "tab:104" && tabRows()[1]!.dataset.key === "tab:114" && !document.querySelector(".switcher-recent"), `title filter: ${shape()}, Recent ${document.querySelector(".switcher-recent")?.textContent}`);
+  check(near(box(switcherSheet()!).height, 2 * 22 + 1, .5), `the filtered sheet is not its two rows: ${JSON.stringify(box(switcherSheet()!))}`);
   check(document.querySelector(".switcher-row .command-match")?.textContent?.toLowerCase() === "middlemarch", "matched letters are not marked");
   check(tabFocused() === "tab:104", "the first match is not focused");
   await type("@1");
-  check(JSON.stringify(tabRows().map(row => row.querySelector(".switcher-number")!.textContent)) === JSON.stringify(["1", "10", "11", "12", "13", "14", "15"]) && shape() === "2x6", `number filter: ${tabRows().map(row => row.textContent)}`);
+  check(JSON.stringify(tabRows().map(row => row.querySelector(".switcher-number")!.textContent)) === JSON.stringify(["1", "10", "11", "12", "13", "14", "15"]) && shape() === "1x7", `number filter: ${tabRows().map(row => row.textContent)}`);
   await type("@ulyss"); await key("Enter");
   check(!document.querySelector(".command-palette") && ran.at(-1) === "tab:107", `filtered Enter: ${ran.at(-1)}`);
   await openPalette(); await type("@"); await type("");
@@ -577,16 +639,20 @@ async function run() {
   tabRows()[2]!.click(); await settle();
   check(!document.querySelector(".command-palette") && ran.at(-1) === "tab:102", `click did not switch: ${ran.at(-1)}`);
 
-  // Five tabs: the same sheet, one column filled, no hairline.
+  // Five tabs: one column of 7 rows (189 px), three Recent tabs, no hairline.
   updateTabs(5); await settle();
   await openTabs();
-  check(JSON.stringify(box(switcherSheet()!)) === JSON.stringify(at15), `5-tab sheet ${JSON.stringify(box(switcherSheet()!))} differs from 15 tabs`);
+  {
+    const at5 = box(switcherSheet()!);
+    check(shape() === "1x7" && near(at5.width, 189 + 1, .5) && near(at5.height, at15.height, .5), `5-tab sheet ${shape()} ${JSON.stringify(at5)}`);
+    check(document.querySelectorAll(".switcher-recent-item").length === 3, `5 tabs: ${document.querySelectorAll(".switcher-recent-item").length} Recent tabs, want 3`);
+  }
   check(tabRows().length === 5 && !document.querySelector(".switcher-hairline"), "5 tabs: wrong rows or a hairline");
   await key("Escape");
   check(!document.querySelector(".command-palette"), "Esc did not close the switcher");
   updateTabs(15); await settle();
 
-  // Preview: Tab turns it on and saves the choice. The sheet stays the fixed 2 × 6
+  // Preview: Tab turns it on and saves the choice. The sheet does not change with it
   // with Recent across its two columns only; the panel stands flush against its
   // right rule, its top and bottom level with the sheet's, and the picture fills
   // the panel's inner box: no gap, padding, frame or caption.
@@ -610,7 +676,7 @@ async function run() {
     const state = JSON.stringify({ sheetBox, panelBox, recentBox, pictureBox, inner });
     // Recent spans the sheet (inside its 6 px sides), never the panel; the sheet is as wide as without the preview.
     check(near(sheetBox.width, sheetWidth(cols, scale) + 1, .5), `${label}: the sheet is ${sheetBox.width} wide, not its columns': ${state}`);
-    check(near(recentBox.width, sheetWidth(cols, scale) - 12 * scale, .5) && recentBox.right <= panelBox.left + .5, `${label}: Recent is ${recentBox.width} wide, not the sheet's: ${state}`);
+    check(near(recentBox.width, sheetWidth(cols, scale), .5) && recentBox.right <= panelBox.left + .5, `${label}: Recent is ${recentBox.width} wide, not the sheet's: ${state}`);
     check(near(panelBox.left, sheetBox.right, .5), `${label}: the panel's left ${panelBox.left} is not the sheet's right ${sheetBox.right}: ${state}`);
     check(near(panelBox.top, sheetBox.top, .5) && near(panelBox.bottom, sheetBox.bottom, .5), `${label}: the panel is not the sheet's height: ${state}`);
     check(px(panelStyle.borderLeftWidth) === 0 && px(panelStyle.borderBottomWidth) === 0 && px(panelStyle.borderTopWidth) === 1 && px(panelStyle.borderRightWidth) === 1,
@@ -620,7 +686,8 @@ async function run() {
     check(["Top", "Right", "Bottom", "Left"].every(side => px(pictureStyle.getPropertyValue(`border-${side.toLowerCase()}-width`)) === 0) && pictureStyle.outlineStyle === "none" && pictureStyle.objectFit === "fill",
       `${label}: the picture has a border, outline or crop (${pictureStyle.objectFit})`);
     check(panelEl!.children.length === 1 && !panelEl!.textContent?.trim() && !document.querySelector(".switcher-preview-meta"), `${label}: the panel has a caption: ${panelEl!.textContent}`);
-    if (sheetEl.dataset.rows === "6") check(near(pictureBox.width, THUMB_WIDTH * scale, .5) && near(pictureBox.height, THUMB_HEIGHT * scale, .5), `${label}: the picture is ${pictureBox.width}×${pictureBox.height}, want 256 × 160 × ${scale}`);
+    const want = sheetHeight(Number(sheetEl.dataset.rows), scale);
+    check(near(pictureBox.width, want * 1.6, .5) && near(pictureBox.height, want, .5), `${label}: the picture is ${pictureBox.width}×${pictureBox.height}, want the sheet's height ${want} at 16:10`);
     return sheetBox;
   };
   await openTabs();
@@ -631,12 +698,12 @@ async function run() {
   check(JSON.stringify(with15) === JSON.stringify(at15), `the sheet changed with the preview: ${JSON.stringify(with15)}, without ${JSON.stringify(at15)}`);
   checkPlacement("preview");
   await key("Escape");
-  // Four and ten tabs: the same two-column sheet, the unused column empty.
-  for (const count of [4, 10]) {
+  // Four tabs: one column; ten: two. The panel is the sheet's height either way.
+  for (const [count, cols] of [[4, 1], [10, 2]] as const) {
     updateTabs(count); await settle();
     await openTabs();
-    const sheetAt = previewGeometry(`${count} tabs`, 2);
-    check(JSON.stringify(sheetAt) === JSON.stringify(at15), `${count} tabs with the preview: sheet ${JSON.stringify(sheetAt)}, not ${JSON.stringify(at15)}`);
+    const sheetAt = previewGeometry(`${count} tabs`, cols);
+    check(near(sheetAt.height, at15.height, .5) && near(sheetAt.width, sheetWidth(cols, 1) + 1, .5), `${count} tabs with the preview: sheet ${JSON.stringify(sheetAt)}`);
     await key("Escape");
   }
   updateTabs(15); await settle();
@@ -646,10 +713,11 @@ async function run() {
     const image = document.querySelector<HTMLImageElement>("img.switcher-picture")!;
     for (let attempt = 0; !image.complete || !image.naturalWidth; attempt++) { check(attempt < 120, `${where}: picture did not load`); await settle(); }
     const css = image.getBoundingClientRect();
-    const scale = currentChromeSize() / 11;
+    const scale = currentChromeSize() / 11, want = sheetHeight(Number(sheet().dataset.rows), scale);
     check(image.naturalWidth >= css.width * devicePixelRatio - .01 && image.naturalHeight >= css.height * devicePixelRatio - .01,
       `${where}: the picture is stretched: ${image.naturalWidth}×${image.naturalHeight} shown at ${css.width}×${css.height} (density ${devicePixelRatio})`);
-    check(near(css.width, THUMB_WIDTH * scale, .5) && near(css.height, THUMB_HEIGHT * scale, .5), `${where}: the picture is ${css.width}×${css.height}, want 256 × 160 × ${scale}`);
+    check(near(css.width, want * 1.6, .5) && near(css.height, want, .5), `${where}: the picture is ${css.width}×${css.height}, want ${want * 1.6} × ${want} (scale ${scale})`);
+    check(image.naturalWidth >= THUMB_WIDTH * scale * devicePixelRatio - 1, `${where}: the picture is not drawn at its full size: ${image.naturalWidth}`);
     check(near(image.naturalWidth / image.naturalHeight, 1.6, .01), `${where}: the picture is not 16:10: ${image.naturalWidth}×${image.naturalHeight}`);
     check(getComputedStyle(image).imageRendering !== "pixelated", `${where}: pixelated`);
     return { natural: [image.naturalWidth, image.naturalHeight], css: [css.width, css.height], bytes: image.src.length };
@@ -690,7 +758,7 @@ async function run() {
     x1: { size: measured.x1.size, kept: measured.x1.url.slice(5, 15), keptBytes: measured.x1.bytes, png: await encoded(measured.x1.url, "image/png"), jpeg92: await encoded(measured.x1.url, "image/jpeg", .92) },
     x2: { size: measured.x2.size, kept: measured.x2.url.slice(5, 15), keptBytes: measured.x2.bytes, png: await encoded(measured.x2.url, "image/png"), jpeg92: await encoded(measured.x2.url, "image/jpeg", .92) },
   };
-  check(bytes.x1.size[0] === 256 && bytes.x1.size[1] === 160 && bytes.x2.size[0] === 512 && bytes.x2.size[1] === 320, `picture sizes ${JSON.stringify(bytes)}`);
+  check(bytes.x1.size[0] === 282 && bytes.x1.size[1] === 176 && bytes.x2.size[0] === 564 && bytes.x2.size[1] === 352, `picture sizes ${JSON.stringify(bytes)}`);
   check(bytes.x1.kept === "image/png;" && bytes.x2.kept === "image/jpeg", `picture encodings ${JSON.stringify(bytes)}`);
   results.picture = { sharp11, sharp14, density: devicePixelRatio, bytes, area };
   await key("Tab", { code: "Tab" });
@@ -702,7 +770,7 @@ async function run() {
   await openTabs();
   check(document.querySelector(".switcher-preview"), "the saved setting did not turn the preview on");
   await resize(600, 700);
-  check(!document.querySelector(".switcher-preview") && shape() === "2x6", `600 px window: ${shape()}, preview ${!!document.querySelector(".switcher-preview")}`);
+  check(!document.querySelector(".switcher-preview") && shape() === "2x7", `600 px window: ${shape()}, preview ${!!document.querySelector(".switcher-preview")}`);
   await resize(380, 300);
   check(!document.querySelector(".switcher-preview") && sheet().dataset.cols === "1" && Number(sheet().dataset.rows) >= 3, `narrow window: ${shape()}, preview ${!!document.querySelector(".switcher-preview")}`);
   checkPlacement("narrow switcher"); checkNoScrollbars("narrow switcher");
@@ -711,7 +779,7 @@ async function run() {
   check(shape() === "2x5", `180 px tall window: ${shape()}`);
   const short = previewGeometry("five rows", 2);
   const shortPicture = box(document.querySelector(".switcher-picture")!);
-  check(near(shortPicture.height, 138, .5) && near(shortPicture.width, 138 * 1.6, .5), `five rows: the picture is ${shortPicture.width}×${shortPicture.height}, want 220.8 × 138 (sheet ${JSON.stringify(short)})`);
+  check(near(shortPicture.height, sheetHeight(5, 1), .5) && near(shortPicture.width, sheetHeight(5, 1) * 1.6, .5), `five rows: the picture is ${shortPicture.width}×${shortPicture.height}, want ${sheetHeight(5, 1) * 1.6} × ${sheetHeight(5, 1)} (sheet ${JSON.stringify(short)})`);
   await resize(1000, 160);
   check(shape() === "2x4" && !document.querySelector(".switcher-preview"), `160 px tall window: ${shape()}, preview ${!!document.querySelector(".switcher-preview")}`);
   await resize(1000, 700);

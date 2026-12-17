@@ -21,12 +21,14 @@
  * shows more or less of the same scene and never restarts it (see frame.ts and layers.ts).
  *
  * Pausing has one owner, the core scheduler: zero frames while the document is hidden, the
- * window unfocused, the art settled or finished, the host off screen, or on battery (animated
- * styles, where reported). The stage is aria-hidden, takes no pointer events and registers no
+ * art settled or finished, the host off screen, or on battery (animated styles, where
+ * reported). Losing focus does not pause it (idleSchedulerOptions): the idle screen is the
+ * window's whole content, meant to be seen beside other windows, and it settles on its own
+ * within the settle time (at most 3 min by default) whether focused or not. The stage is aria-hidden, takes no pointer events and registers no
  * input listeners; the host element must be positioned (the stage fills it absolutely).
  */
 import { createRichPalette } from "../core/palette";
-import { createScheduler, type Scheduler, type SchedulerState } from "../core/scheduler";
+import { createScheduler, type Scheduler, type SchedulerOptions, type SchedulerState } from "../core/scheduler";
 import { themeFor, type AmbientTheme } from "../core/themes";
 import type { Size } from "./frame";
 import { createContoursLayer, createDenseLayer, createParticleLayer, type Layer, type LayerContext, type LayerStats } from "./layers";
@@ -92,6 +94,15 @@ function intervalStats(values: number[]) {
   const s = values.slice().sort((a, b) => a - b);
   const at = (q: number) => (s.length ? Math.round(s[Math.min(s.length - 1, Math.floor(q * s.length))] * 10) / 10 : 0);
   return { intervalP50Ms: at(0.5), intervalP95Ms: at(0.95), intervalMaxMs: s.length ? Math.round(s[s.length - 1] * 10) / 10 : 0 };
+}
+
+/**
+ * The idle screen's pause policy for the scheduler: it keeps drawing when the window loses
+ * focus (another window beside it) and stops only when the document is hidden, as well as
+ * on settle, reduced motion and the other scheduler reasons.
+ */
+export function idleSchedulerOptions(): Pick<SchedulerOptions, "pauseOnBlur"> {
+  return { pauseOnBlur: false };
 }
 
 export function mountIdleScreen(host: HTMLElement, options?: unknown): IdleScreen {
@@ -219,7 +230,7 @@ export function mountIdleScreen(host: HTMLElement, options?: unknown): IdleScree
     // The scheduler settles (zero frames) once the ease-out has finished.
     settleMs: settings.settleMs > 0 ? settings.settleMs + EASE_OUT_MS : Infinity,
     reducedMotion: settings.reducedMotion,
-    pauseOnBlur: true,
+    ...idleSchedulerOptions(),
     onFrame(t) {
       const started = performance.now();
       if (wakeAt === null) wakeAt = t;
