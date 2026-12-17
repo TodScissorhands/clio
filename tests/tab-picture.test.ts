@@ -21,17 +21,18 @@ test("the shrink plan halves, never more than 2× per step, and ends on the targ
   }
 });
 
-test("one 256 × 160 picture (16:10) times the density serves the tiles and the preview at its own size", () => {
-  expect([THUMB_WIDTH, THUMB_HEIGHT]).toEqual([256, 160]);
-  expect(THUMB_HEIGHT / THUMB_WIDTH).toBe(PICTURE_ASPECT);
+test("one 282 × 176 picture (16:10) times the density serves the tiles and the preview at its own size", () => {
+  expect([THUMB_WIDTH, THUMB_HEIGHT]).toEqual([282, 176]);
+  expect(Math.abs(THUMB_WIDTH / THUMB_HEIGHT - 1 / PICTURE_ASPECT)).toBeLessThan(0.005);
   expect(1 / PREVIEW_ASPECT).toBe(PICTURE_ASPECT);
-  // The palette preview's box is never larger than the picture drawn for it.
-  const panel = previewPanel(true, { rows: 6, cols: 2 }, { width: 1000, scale: 1 })!;
+  // The palette preview's box (Recent + 7 rows) is the picture's size, never larger.
+  const panel = previewPanel(true, { rows: 7, cols: 2 }, { width: 1000, scale: 1 })!;
+  expect(panel.height).toBe(THUMB_HEIGHT);
   expect(panel.width).toBeLessThanOrEqual(THUMB_WIDTH);
-  expect(panel.height).toBeLessThanOrEqual(THUMB_HEIGHT);
-  expect(thumbSize(1, 1)).toEqual({ width: 256, height: 160 });
-  expect(thumbSize(1, 2)).toEqual({ width: 512, height: 320 });
-  expect(thumbSize(14 / 11, 1)).toEqual({ width: Math.round(256 * 14 / 11), height: Math.round(160 * 14 / 11) });
+  expect(THUMB_WIDTH - panel.width).toBeLessThan(1);
+  expect(thumbSize(1, 1)).toEqual({ width: 282, height: 176 });
+  expect(thumbSize(1, 2)).toEqual({ width: 564, height: 352 });
+  expect(thumbSize(14 / 11, 1)).toEqual({ width: Math.round(282 * 14 / 11), height: Math.round(176 * 14 / 11) });
 });
 
 // A 1000 × 700 viewport at the window's top left, in CSS px.

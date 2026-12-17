@@ -40,12 +40,18 @@ describe("prefixes", () => {
 });
 
 describe("the grid", () => {
-  test("unfiltered lists are always 2 × 7; a filter shrinks the sheet to its results", () => {
-    for (const count of [3, 14, 48]) expect(sheetShape({ count, filtered: false })).toEqual({ rows: 7, cols: 2 });
-    expect(sheetShape({ count: 3, filtered: true })).toEqual({ rows: 3, cols: 1 });
-    expect(sheetShape({ count: 7, filtered: true })).toEqual({ rows: 7, cols: 1 });
-    expect(sheetShape({ count: 10, filtered: true })).toEqual({ rows: 7, cols: 2 });
-    expect(sheetShape({ count: 0, filtered: true })).toEqual({ rows: 1, cols: 1 });
+  test("one rule, filtered or not: up to 7 entries one column of that many rows, more 2 × 7", () => {
+    for (const filtered of [false, true]) {
+      expect(sheetShape({ count: 3, filtered })).toEqual({ rows: 3, cols: 1 });
+      expect(sheetShape({ count: 7, filtered })).toEqual({ rows: 7, cols: 1 });
+      expect(sheetShape({ count: 8, filtered })).toEqual({ rows: 7, cols: 2 });
+      expect(sheetShape({ count: 14, filtered })).toEqual({ rows: 7, cols: 2 });
+      expect(sheetShape({ count: 15, filtered })).toEqual({ rows: 7, cols: 2 });
+      expect(sheetShape({ count: 0, filtered })).toEqual({ rows: 1, cols: 1 });
+    }
+    // Past 14 the two columns slide with the hairline.
+    expect(hairline(15, { rows: 7, cols: 2 }, 0)).not.toBeNull();
+    expect(hairline(14, { rows: 7, cols: 2 }, 0)).toBeNull();
   });
   test("compact idle lists: at most 3 rows; the root one column, Idle screen and Colors two, Colors sliding", () => {
     expect(sheetShape({ count: 3, filtered: false, compact: "one" })).toEqual({ rows: 3, cols: 1 });

@@ -6,7 +6,7 @@
  */
 import type { ReaderKind } from "./interactions";
 
-/** Unfiltered lists are always this grid; the view slides one column at a time. */
+/** Lists of more than 7 entries are this grid; the view slides one column at a time. */
 export const GRID_ROWS = 7;
 export const GRID_COLS = 2;
 /** The fewest rows a list keeps when the window is short. */
@@ -120,18 +120,20 @@ export const COMPACT_ROWS = 3;
 export type CompactShape = "one" | "two";
 
 /**
- * The sheet's grid before fitting the window. Unfiltered lists are always
- * 2 × 7. A filter shrinks it to its results: up to 7 matches are one column of
- * that many rows, more fill 2 × 7 (and slide past 14). A compact list (the
- * idle lists) has min(3, entries) rows: one column for "one", two columns for
- * "two" (one column while filtering down to 3 matches or fewer).
+ * The sheet's grid before fitting the window, one rule for every book-open
+ * list, filtered or not: up to 7 entries are one column of that many rows;
+ * more are 2 columns × 7 rows, filled column by column and sliding one column
+ * at a time past 14. The sheet is never wider than the columns it fills. A
+ * compact list (the idle lists) has min(3, entries) rows: one column for
+ * "one", two columns for "two" (one column while filtering down to 3 matches
+ * or fewer).
  */
 export function sheetShape({ count, filtered, compact }: { count: number; filtered: boolean; compact?: CompactShape }): Shape {
   if (compact) {
     const rows = Math.max(1, Math.min(COMPACT_ROWS, count));
     return { rows, cols: compact === "one" || (filtered && count <= COMPACT_ROWS) ? 1 : GRID_COLS };
   }
-  if (filtered && count <= GRID_ROWS) return { rows: Math.max(1, count), cols: 1 };
+  if (count <= GRID_ROWS) return { rows: Math.max(1, count), cols: 1 };
   return { rows: GRID_ROWS, cols: GRID_COLS };
 }
 

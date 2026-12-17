@@ -570,9 +570,20 @@ async function run() {
   updateTabs(15); await settle();
   await openTabs();
   const at15 = box(switcherSheet()!);
-  check(near(at15.height, rootBox.height, .5) && near(at15.width, rootBox.width, .5), `15-tab switcher ${JSON.stringify(at15)} differs from the root ${JSON.stringify(rootBox)}`);
-  check(shape() === "2x6" && tabRows().length === 12, `15 tabs: ${shape()}, ${tabRows().length} rows`);
-  check(document.querySelector(".switcher-recent-label")?.textContent === "Recent", "the Recent line is missing");
+  // Recent + 7 rows: one row taller than the root's 7 rows, as wide.
+  check(near(at15.height, rootBox.height + 22, .5) && near(at15.width, rootBox.width, .5), `15-tab switcher ${JSON.stringify(at15)}: want the root ${JSON.stringify(rootBox)} plus one row`);
+  check(shape() === "2x7" && tabRows().length === 14, `15 tabs: ${shape()}, ${tabRows().length} rows`);
+  {
+    // No label: four equal cells fill the line edge to edge, the first text inset like the rows.
+    const line = document.querySelector<HTMLElement>(".switcher-recent")!;
+    const cells = [...line.querySelectorAll<HTMLElement>(".switcher-recent-item")].map(box);
+    check(!document.querySelector(".switcher-recent-label") && !line.textContent?.includes("Recent") && line.getAttribute("aria-label") === "Recent tabs", `the Recent line has a label or no accessible name: ${line.textContent}`);
+    check(cells.length === 4 && near(cells[0]!.left, at15.left, .5) && near(cells[3]!.right, at15.right - 1, .5)
+      && cells.every((cell, i) => near(cell.width, cells[0]!.width, .5) && (i === 0 || near(cell.left, cells[i - 1]!.right, .5))) && near(cells[0]!.height, 21, .5),
+      `the Recent cells do not share the line: ${JSON.stringify(cells)} in ${JSON.stringify(at15)}`);
+    const number = box(line.querySelector(".switcher-recent-item .switcher-number")!);
+    check(near(number.left - cells[0]!.left, 12, .5), `the first Recent cell's text is ${number.left - cells[0]!.left} px in, not 12`);
+  }
   check(JSON.stringify([...document.querySelectorAll<HTMLElement>(".switcher-recent-item")].map(item => item.dataset.key)) === JSON.stringify(["tab:106", "tab:108", "tab:102", "tab:100"]), `Recent is not the four recent tabs: ${[...document.querySelectorAll<HTMLElement>(".switcher-recent > *")].map(item => `${item.dataset.key ?? item.className}@${item.offsetLeft},${item.offsetTop}+${item.offsetWidth}`).join(" ")} in ${document.querySelector<HTMLElement>(".switcher-recent")!.clientWidth}`);
   check(near(box(document.querySelector(".switcher-recent")!).height, 22, .5), "the Recent line is not one row high");
   check(tabFocused() === "tab:106", `focus does not start on the previous tab: ${tabFocused()}`);
@@ -592,31 +603,32 @@ async function run() {
   await key("ArrowUp");
   check(tabFocused() === "tab:106", `up from the first entry: ${tabFocused()}`);
   await key("ArrowDown");
-  for (let i = 0; i < 6; i++) await key("ArrowDown");
-  check(tabFocused() === "tab:106", `down flows into the next column: ${tabFocused()}`);
+  for (let i = 0; i < 7; i++) await key("ArrowDown");
+  check(tabFocused() === "tab:107", `down flows into the next column: ${tabFocused()}`);
   await key("ArrowRight");
-  check(tabFocused() === "tab:112" && tabRows()[0]!.dataset.key === "tab:106", `right slides the view by one column: ${tabFocused()}, first ${tabRows()[0]!.dataset.key}`);
+  check(tabFocused() === "tab:114" && tabRows()[0]!.dataset.key === "tab:107", `right slides the view by one column: ${tabFocused()}, first ${tabRows()[0]!.dataset.key}`);
   checkNoAnimation("switcher slide");
   await key("ArrowRight");
-  check(tabFocused() === "tab:112", "right past the last column wrapped");
+  check(tabFocused() === "tab:114", "right past the last column wrapped");
   await key("h", { code: "KeyH", ctrlKey: true });
-  check(tabFocused() === "tab:106", `Ctrl+h: ${tabFocused()}`);
+  check(tabFocused() === "tab:107", `Ctrl+h: ${tabFocused()}`);
   await key("k", { code: "KeyK", ctrlKey: true });
-  check(tabFocused() === "tab:105" && filter().value === "@", `Ctrl+k: ${tabFocused()}`);
+  check(tabFocused() === "tab:106" && filter().value === "@", `Ctrl+k: ${tabFocused()}`);
   await key("j", { code: "KeyJ", ctrlKey: true }); await key("l", { code: "KeyL", ctrlKey: true });
-  check(tabFocused() === "tab:112", `Ctrl+j, Ctrl+l: ${tabFocused()}`);
+  check(tabFocused() === "tab:114", `Ctrl+j, Ctrl+l: ${tabFocused()}`);
   await key("Enter");
-  check(!document.querySelector(".command-palette") && ran.at(-1) === "tab:112", `Enter did not switch: ${ran.at(-1)}`);
+  check(!document.querySelector(".command-palette") && ran.at(-1) === "tab:114", `Enter did not switch: ${ran.at(-1)}`);
 
   // `:@` opens it; typing filters by title or number prefix, and the sheet shrinks.
   await openPalette(); await type("@");
-  check(switcherSheet() && tabRows().length === 12, "`:@` did not open the tab switcher");
+  check(switcherSheet() && tabRows().length === 14, "`:@` did not open the tab switcher");
   await type("@middlemarch");
-  check(shape() === "1x2" && tabRows()[0]!.dataset.key === "tab:104" && tabRows()[1]!.dataset.key === "tab:114" && document.querySelector(".switcher-recent-label")?.textContent === "2 of 15 tabs", `title filter: ${shape()} ${document.querySelector(".switcher-recent")?.textContent}`);
+  check(shape() === "1x2" && tabRows()[0]!.dataset.key === "tab:104" && tabRows()[1]!.dataset.key === "tab:114" && !document.querySelector(".switcher-recent"), `title filter: ${shape()}, Recent ${document.querySelector(".switcher-recent")?.textContent}`);
+  check(near(box(switcherSheet()!).height, 2 * 22 + 1, .5), `the filtered sheet is not its two rows: ${JSON.stringify(box(switcherSheet()!))}`);
   check(document.querySelector(".switcher-row .command-match")?.textContent?.toLowerCase() === "middlemarch", "matched letters are not marked");
   check(tabFocused() === "tab:104", "the first match is not focused");
   await type("@1");
-  check(JSON.stringify(tabRows().map(row => row.querySelector(".switcher-number")!.textContent)) === JSON.stringify(["1", "10", "11", "12", "13", "14", "15"]) && shape() === "2x6", `number filter: ${tabRows().map(row => row.textContent)}`);
+  check(JSON.stringify(tabRows().map(row => row.querySelector(".switcher-number")!.textContent)) === JSON.stringify(["1", "10", "11", "12", "13", "14", "15"]) && shape() === "1x7", `number filter: ${tabRows().map(row => row.textContent)}`);
   await type("@ulyss"); await key("Enter");
   check(!document.querySelector(".command-palette") && ran.at(-1) === "tab:107", `filtered Enter: ${ran.at(-1)}`);
   await openPalette(); await type("@"); await type("");
@@ -627,16 +639,20 @@ async function run() {
   tabRows()[2]!.click(); await settle();
   check(!document.querySelector(".command-palette") && ran.at(-1) === "tab:102", `click did not switch: ${ran.at(-1)}`);
 
-  // Five tabs: the same sheet, one column filled, no hairline.
+  // Five tabs: one column of 7 rows (189 px), three Recent tabs, no hairline.
   updateTabs(5); await settle();
   await openTabs();
-  check(JSON.stringify(box(switcherSheet()!)) === JSON.stringify(at15), `5-tab sheet ${JSON.stringify(box(switcherSheet()!))} differs from 15 tabs`);
+  {
+    const at5 = box(switcherSheet()!);
+    check(shape() === "1x7" && near(at5.width, 189 + 1, .5) && near(at5.height, at15.height, .5), `5-tab sheet ${shape()} ${JSON.stringify(at5)}`);
+    check(document.querySelectorAll(".switcher-recent-item").length === 3, `5 tabs: ${document.querySelectorAll(".switcher-recent-item").length} Recent tabs, want 3`);
+  }
   check(tabRows().length === 5 && !document.querySelector(".switcher-hairline"), "5 tabs: wrong rows or a hairline");
   await key("Escape");
   check(!document.querySelector(".command-palette"), "Esc did not close the switcher");
   updateTabs(15); await settle();
 
-  // Preview: Tab turns it on and saves the choice. The sheet stays the fixed 2 × 6
+  // Preview: Tab turns it on and saves the choice. The sheet does not change with it
   // with Recent across its two columns only; the panel stands flush against its
   // right rule, its top and bottom level with the sheet's, and the picture fills
   // the panel's inner box: no gap, padding, frame or caption.
@@ -682,12 +698,12 @@ async function run() {
   check(JSON.stringify(with15) === JSON.stringify(at15), `the sheet changed with the preview: ${JSON.stringify(with15)}, without ${JSON.stringify(at15)}`);
   checkPlacement("preview");
   await key("Escape");
-  // Four and ten tabs: the same two-column sheet, the unused column empty.
-  for (const count of [4, 10]) {
+  // Four tabs: one column; ten: two. The panel is the sheet's height either way.
+  for (const [count, cols] of [[4, 1], [10, 2]] as const) {
     updateTabs(count); await settle();
     await openTabs();
-    const sheetAt = previewGeometry(`${count} tabs`, 2);
-    check(JSON.stringify(sheetAt) === JSON.stringify(at15), `${count} tabs with the preview: sheet ${JSON.stringify(sheetAt)}, not ${JSON.stringify(at15)}`);
+    const sheetAt = previewGeometry(`${count} tabs`, cols);
+    check(near(sheetAt.height, at15.height, .5) && near(sheetAt.width, sheetWidth(cols, 1) + 1, .5), `${count} tabs with the preview: sheet ${JSON.stringify(sheetAt)}`);
     await key("Escape");
   }
   updateTabs(15); await settle();
@@ -742,7 +758,7 @@ async function run() {
     x1: { size: measured.x1.size, kept: measured.x1.url.slice(5, 15), keptBytes: measured.x1.bytes, png: await encoded(measured.x1.url, "image/png"), jpeg92: await encoded(measured.x1.url, "image/jpeg", .92) },
     x2: { size: measured.x2.size, kept: measured.x2.url.slice(5, 15), keptBytes: measured.x2.bytes, png: await encoded(measured.x2.url, "image/png"), jpeg92: await encoded(measured.x2.url, "image/jpeg", .92) },
   };
-  check(bytes.x1.size[0] === 256 && bytes.x1.size[1] === 160 && bytes.x2.size[0] === 512 && bytes.x2.size[1] === 320, `picture sizes ${JSON.stringify(bytes)}`);
+  check(bytes.x1.size[0] === 282 && bytes.x1.size[1] === 176 && bytes.x2.size[0] === 564 && bytes.x2.size[1] === 352, `picture sizes ${JSON.stringify(bytes)}`);
   check(bytes.x1.kept === "image/png;" && bytes.x2.kept === "image/jpeg", `picture encodings ${JSON.stringify(bytes)}`);
   results.picture = { sharp11, sharp14, density: devicePixelRatio, bytes, area };
   await key("Tab", { code: "Tab" });
@@ -754,7 +770,7 @@ async function run() {
   await openTabs();
   check(document.querySelector(".switcher-preview"), "the saved setting did not turn the preview on");
   await resize(600, 700);
-  check(!document.querySelector(".switcher-preview") && shape() === "2x6", `600 px window: ${shape()}, preview ${!!document.querySelector(".switcher-preview")}`);
+  check(!document.querySelector(".switcher-preview") && shape() === "2x7", `600 px window: ${shape()}, preview ${!!document.querySelector(".switcher-preview")}`);
   await resize(380, 300);
   check(!document.querySelector(".switcher-preview") && sheet().dataset.cols === "1" && Number(sheet().dataset.rows) >= 3, `narrow window: ${shape()}, preview ${!!document.querySelector(".switcher-preview")}`);
   checkPlacement("narrow switcher"); checkNoScrollbars("narrow switcher");

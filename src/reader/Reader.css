@@ -460,19 +460,23 @@
  * fixed grid (Recent + 6 rows is the height of every other list's 7 rows) and,
  * when on and there is room, the preview panel on the right.
  */
+/*
+ * The Recent line: no label; its tabs (3 over one column, 4 over two) share
+ * the whole line in equal cells, edge to edge, the first meeting the sheet's
+ * left edge and the last its right rule. Text is inset like the rows'.
+ */
 .switcher-recent {
   position: relative;
-  display: flex;
-  flex-wrap: wrap;
-  align-content: flex-start;
-  align-items: center;
-  column-gap: var(--palette-gap);
+  /* Exactly equal cells (minmax(0, 1fr)): the first and last cells' extra inset stays inside them. */
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  align-items: stretch;
   box-sizing: border-box;
   /* As wide as the grid: the line never widens the sheet. */
   width: 0;
   min-width: 100%;
   height: var(--palette-row);
-  /* No side padding: the first item carries the sheet's side and inset (12 px at 11 px chrome). */
   padding: 0;
   overflow: hidden;
   border-bottom: 1px solid color-mix(in srgb, var(--palette-s3) 55%, transparent);
@@ -487,22 +491,24 @@
   bottom: -1px;
 }
 
-.switcher-recent-label {
-  flex: none;
-  padding-left: calc(var(--palette-side) + var(--palette-inset));
+/* An equal cell; its name is cut with an ellipsis at the cell's real width. */
+.switcher-recent-item {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  padding: 0 var(--palette-inset);
   line-height: calc(var(--palette-row) - 1px);
-  color: var(--palette-s2);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  cursor: pointer;
 }
 
-/* A Recent tab that does not fit wraps out of sight and is dropped (TabSwitcher.tsx). */
-.switcher-recent-item {
-  display: flex;
-  flex: none;
-  align-items: center;
-  height: calc(var(--palette-row) - 1px);
-  margin: 0 calc(-6px * var(--clio-chrome-scale));
-  padding: 0 calc(6px * var(--clio-chrome-scale));
-  cursor: pointer;
+.switcher-recent-item:first-child {
+  padding-left: calc(var(--palette-side) + var(--palette-inset));
+}
+
+.switcher-recent-item:last-of-type {
+  padding-right: calc(var(--palette-side) + var(--palette-inset));
 }
 
 .switcher-recent-item[data-focused="true"] {

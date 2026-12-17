@@ -1,18 +1,24 @@
 /**
  * The palette's tab switcher (docs/DESIGN.md, Document tabs): its pure rules.
- * A Recent line above a fixed 2 × 6 grid of the open tabs in tab order, filled
- * column by column; filtering by title or number prefix; focus movement that
+ * A Recent line above 7 rows of the open tabs in tab order (one column up to
+ * 7 tabs, two past 7), filled column by column; filtering by title or number prefix; focus movement that
  * flows between columns and enters Recent; the sliding view and its hairline;
  * and the preview panel's box beside the sheet. No React and no DOM.
  */
 import { CHROME_GEOMETRY, fitShape, hairline, matchText, moveFocus, roomFor, viewStart } from "./paletteModel";
 import type { Direction, MatchRange, Shape } from "./paletteModel";
 
-/** Rows under the Recent line: Recent + 6 rows is the 7 rows of every other list. */
-export const SWITCHER_ROWS = 6;
+/** Rows under the Recent line. */
+export const SWITCHER_ROWS = 7;
 export const SWITCHER_COLS = 2;
-/** Most tabs on the Recent line. */
+/** Most tabs on the Recent line: 4 over two columns, 3 over one (recentLimit). */
 export const RECENT_LIMIT = 4;
+export const RECENT_LIMIT_ONE_COLUMN = 3;
+
+/** How many tabs the Recent line holds over a sheet of `cols` columns. */
+export function recentLimit(cols: number): number {
+  return cols >= 2 ? RECENT_LIMIT : RECENT_LIMIT_ONE_COLUMN;
+}
 /**
  * The preview panel's least height at 11 px chrome: when the sheet is
  * shorter than this (fewer rows fit, or a short filtered list), the panel hides.
@@ -76,33 +82,36 @@ export function switcherEntries(input: SwitcherInput, filter: string): SwitcherE
   return out;
 }
 
-/** The Recent line's tabs: up to four recently used, never the current one; none while filtering. */
-export function recentEntries(input: SwitcherInput, filter: string): SwitcherEntry[] {
+/** The Recent line's tabs: up to `limit` recently used, never the current one; none while filtering. */
+export function recentEntries(input: SwitcherInput, filter: string, limit = RECENT_LIMIT): SwitcherEntry[] {
   if (filter.trim()) return [];
   const all = switcherEntries(input, "");
   const byId = new Map(all.map(entry => [entry.id, entry]));
   const ids: number[] = [];
   for (const id of input.recent) {
     if (id !== input.activeId && byId.has(id) && !ids.includes(id)) ids.push(id);
-    if (ids.length === RECENT_LIMIT) break;
+    if (ids.length >= limit) break;
   }
   return ids.map(id => byId.get(id)!);
 }
 
 /**
- * The grid before fitting the window: 2 × 6 unfiltered, whatever the tab
- * count and whether the preview is on (an unused column stays empty);
- * filtered, up to six matches are one column of that many rows and more fill
- * 2 × 6.
+ * The grid before fitting the window, the same with the preview on or off:
+ * unfiltered, 7 rows, one column up to 7 open tabs and two past 7 (sliding
+ * past 14); filtered, up to 7 matches are one column of that many rows and
+ * more fill 2 × 7.
  */
 export function switcherShape(count: number, filtered: boolean): Shape {
   if (filtered && count <= SWITCHER_ROWS) return { rows: Math.max(1, count), cols: 1 };
-  return { rows: SWITCHER_ROWS, cols: SWITCHER_COLS };
+  return { rows: SWITCHER_ROWS, cols: count > SWITCHER_ROWS ? SWITCHER_COLS : 1 };
 }
 
-/** The grid fitted to a window, with the Recent line taking one row's height (never fewer than three rows). */
-export function fitSwitcher(count: number, filtered: boolean, window: { width: number; height: number; scale: number }): Shape {
-  return fitShape(switcherShape(count, filtered), roomFor({ ...window, extraRows: 1 }));
+/**
+ * The grid fitted to a window, the Recent line (when shown) taking one row's
+ * height; never fewer than three rows.
+ */
+export function fitSwitcher(count: number, filtered: boolean, window: { width: number; height: number; scale: number }, recentLine = true): Shape {
+  return fitShape(switcherShape(count, filtered), roomFor({ ...window, extraRows: recentLine ? 1 : 0 }));
 }
 
 /** The sheet's width in px for a shape, at a chrome scale, without its 1 px right rule. */
@@ -112,25 +121,26 @@ export function sheetWidth(cols: number, scale: number): number {
 }
 
 /**
- * The sheet's height in px under its 1 px top rule: the Recent line (its
- * bottom rule inside it) and `rows` rows with the list's padding above and
- * below (22 + 6 × 22 + 2 × 3 = 160 at six rows and 11 px chrome).
+ * The sheet's height in px under its 1 px top rule: the Recent line when
+ * shown (its bottom rule inside it) and `rows` rows, with no padding above or
+ * below (22 + 7 × 22 = 176 at seven rows and 11 px chrome).
  */
-export function sheetHeight(rows: number, scale: number): number {
+export function sheetHeight(rows: number, scale: number, recentLine = true): number {
   const g = CHROME_GEOMETRY;
-  return (g.row + rows * g.row) * scale;
+  return ((recentLine ? g.row : 0) + rows * g.row) * scale;
 }
 
 /**
  * The preview panel's inner box, which the picture fills edge to edge: the
- * sheet's height (top and bottom level with it) and 16:10, so 256 × 160 at
- * six rows and 11 px chrome. Null when it is off, when the sheet is shorter
+ * sheet's height (top and bottom level with it) and 16:10, so 281.6 × 176
+ * with Recent and seven rows at 11 px chrome (the tab picture is drawn at
+ * 282 × 176: workspace/tabPicture.ts). Null when it is off, when the sheet is shorter
  * than PREVIEW_MIN_HEIGHT, or when the window has no room for the sheet and
  * the panel (each with its 1 px right rule) and the margin.
  */
-export function previewPanel(on: boolean, shape: Shape, window: { width: number; scale: number }): { width: number; height: number } | null {
+export function previewPanel(on: boolean, shape: Shape, window: { width: number; scale: number }, recentLine = true): { width: number; height: number } | null {
   if (!on) return null;
-  const height = sheetHeight(shape.rows, window.scale);
+  const height = sheetHeight(shape.rows, window.scale, recentLine);
   if (height < PREVIEW_MIN_HEIGHT * window.scale) return null;
   const width = height * PREVIEW_ASPECT;
   const needed = sheetWidth(shape.cols, window.scale) + RULE + width + RULE + CHROME_GEOMETRY.margin * window.scale;
@@ -138,9 +148,9 @@ export function previewPanel(on: boolean, shape: Shape, window: { width: number;
 }
 
 /** The switcher's grid, the same with the preview on or off, and the preview panel's box if it shows. */
-export function switcherLayout(count: number, filtered: boolean, preview: boolean, window: { width: number; height: number; scale: number }): { shape: Shape; panel: { width: number; height: number } | null } {
-  const shape = fitSwitcher(count, filtered, window);
-  return { shape, panel: previewPanel(preview, shape, window) };
+export function switcherLayout(count: number, filtered: boolean, preview: boolean, window: { width: number; height: number; scale: number }, recentLine = true): { shape: Shape; panel: { width: number; height: number } | null } {
+  const shape = fitSwitcher(count, filtered, window, recentLine);
+  return { shape, panel: previewPanel(preview, shape, window, recentLine) };
 }
 
 /**
