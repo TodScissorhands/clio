@@ -226,7 +226,7 @@ describe("frame-paced scheduler", () => {
 describe("idle screen pausing", () => {
   test("blur does not stop the frames; hidden stops them; visible resumes", async () => {
     const { idleSchedulerOptions } = await import("../src/ambient/idle/index");
-    expect(idleSchedulerOptions()).toEqual({ pauseOnBlur: false });
+    expect(idleSchedulerOptions().pauseOnBlur).toBe(false);
     let clock = 0, id = 1, focused = true;
     const frames = new Map<number, () => void>();
     const timers = new Map<number, { at: number; cb: () => void }>();
@@ -281,6 +281,170 @@ describe("idle screen pausing", () => {
     document.visibilityState = "visible"; listeners.get("visibilitychange")!();
     expect(s.getState().running).toBe(true);
     expect(framesIn()).toBeGreaterThan(20);
+    s.dispose();
+  });
+});
+
+describe("unfocused settle", () => {
+  /** A fake window: a clock, timers and 60 Hz display frames, and blur/focus/visibility events. */
+  function fakeWindow() {
+    let clock = 0, id = 1;
+    const frames = new Map<number, () => void>();
+    const timers = new Map<number, { at: number; cb: () => void }>();
+    const listeners = new Map<string, () => void>();
+    const document = {
+      visibilityState: "visible",
+      focused: true,
+      hasFocus() { return this.focused; },
+      addEventListener: (type: string, cb: () => void) => { listeners.set(type, cb); },
+      removeEventListener() {},
+    };
+    const env = {
+      now: () => clock,
+      requestFrame: (cb: () => void) => { frames.set(id, cb); return id++; },
+      cancelFrame: (n: number) => { frames.delete(n); },
+      setTimer: (cb: () => void, ms: number) => { timers.set(id, { at: clock + ms, cb }); return id++; },
+      clearTimer: (n: number) => { timers.delete(n); },
+      document,
+      window: { addEventListener: (type: string, cb: () => void) => { listeners.set(type, cb); }, removeEventListener() {} },
+      matchMedia: () => null,
+    };
+    /** Let `ms` of display frames pass (to the nearest frame). */
+    const advance = (ms: number) => {
+      const end = clock + ms;
+      while (clock < end - 1e-6) {
+        const vsync = Math.min(end, clock + 1000 / 60);
+        for (;;) {
+          const due = [...timers.entries()].filter(([, t]) => t.at <= vsync).sort((a, b) => a[1].at - b[1].at)[0];
+          if (!due) break;
+          timers.delete(due[0]);
+          clock = Math.max(clock, due[1].at);
+          due[1].cb();
+        }
+        clock = vsync;
+        const pending = [...frames.values()];
+        frames.clear();
+        for (const cb of pending) cb();
+      }
+    };
+    const blur = () => { document.focused = false; listeners.get("blur")!(); };
+    const focus = () => { document.focused = true; listeners.get("focus")!(); };
+    const hide = () => { document.visibilityState = "hidden"; listeners.get("visibilitychange")!(); };
+    const show = () => { document.visibilityState = "visible"; listeners.get("visibilitychange")!(); };
+    return { env, advance, blur, focus, hide, show };
+  }
+  const SETTLE = 180_000, BLUR = 30_000;
+  function scheduler(w: ReturnType<typeof fakeWindow>, extra: { settleMs?: number; blurSettleMs?: number } = {}) {
+    let refocused = 0;
+    const s = createScheduler({ updateHz: 30, settleMs: extra.settleMs ?? SETTLE, blurSettleMs: "blurSettleMs" in extra ? extra.blurSettleMs : BLUR, reducedMotion: "no-preference", pauseOnBlur: false, onFrame() {}, onStill() {}, onRefocus: () => { refocused++; } }, w.env);
+    s.start();
+    return { s, refocused: () => refocused, settled: () => s.getState().reasons.includes("settled") };
+  }
+
+  test("the idle screen settles 30 s after the blur, then eases out as at the normal settle", async () => {
+    const { idleSchedulerOptions, UNFOCUSED_SETTLE_MS, EASE_OUT_MS, artSpeed } = await import("../src/ambient/idle/index");
+    expect(UNFOCUSED_SETTLE_MS).toBe(30_000);
+    expect(idleSchedulerOptions()).toEqual({ pauseOnBlur: false, blurSettleMs: UNFOCUSED_SETTLE_MS + EASE_OUT_MS });
+    // The art's ease-out starts at the scheduler's settle point less the ease-out: 30 s after a blur at 10 s.
+    expect(artSpeed(39.9, 1, (10_000 + UNFOCUSED_SETTLE_MS) / 1000)).toBe(1);
+    expect(artSpeed(40 + EASE_OUT_MS / 1000, 1, (10_000 + UNFOCUSED_SETTLE_MS) / 1000)).toBe(0);
+  });
+
+  test("blur, then 30 s: settled", () => {
+    const w = fakeWindow(), { s, settled } = scheduler(w);
+    w.advance(10_000);
+    w.blur();
+    expect(s.getState().settleAtMs).toBeCloseTo(10_000 + BLUR, -2);
+    w.advance(BLUR - 200);
+    expect(settled()).toBe(false);
+    expect(s.getState().running).toBe(true);
+    w.advance(400);
+    expect(settled()).toBe(true);
+    expect(s.getState().running).toBe(false);
+    s.dispose();
+  });
+
+  test("blur, then focus at 20 s: not settled, and the normal settle starts over", () => {
+    const w = fakeWindow(), { s, settled, refocused } = scheduler(w);
+    w.advance(60_000);
+    w.blur();
+    w.advance(20_000);
+    w.focus();
+    expect(refocused()).toBe(1);
+    expect(s.getState().settleAtMs).toBe(SETTLE);
+    expect(s.getState().activeSinceWakeMs).toBeLessThan(50);
+    w.advance(BLUR + 10_000);
+    expect(settled()).toBe(false);
+    // The full normal period from the focus, not from the start.
+    w.advance(SETTLE - (BLUR + 10_000) - 200);
+    expect(settled()).toBe(false);
+    w.advance(400);
+    expect(settled()).toBe(true);
+    s.dispose();
+  });
+
+  test("blur with less than 30 s of the normal settle left: it settles at the normal time", () => {
+    const w = fakeWindow(), { s, settled } = scheduler(w, { settleMs: 60_000 });
+    w.advance(50_000);
+    w.blur();
+    expect(s.getState().settleAtMs).toBe(60_000);
+    w.advance(10_000 - 200);
+    expect(settled()).toBe(false);
+    w.advance(400);
+    expect(settled()).toBe(true);
+    s.dispose();
+  });
+
+  test("focus after the unfocused settle wakes it; a wake while unfocused restarts the 30 s", () => {
+    const w = fakeWindow(), { s, settled, refocused } = scheduler(w);
+    w.blur();
+    w.advance(BLUR + 1000);
+    expect(settled()).toBe(true);
+    // Input while unfocused (pointer over the window) wakes it for another 30 s.
+    s.wake();
+    expect(settled()).toBe(false);
+    w.advance(BLUR - 200);
+    expect(settled()).toBe(false);
+    w.advance(400);
+    expect(settled()).toBe(true);
+    w.focus();
+    expect(refocused()).toBe(1);
+    expect(settled()).toBe(false);
+    expect(s.getState().running).toBe(true);
+    w.advance(5000);
+    expect(settled()).toBe(false);
+    s.dispose();
+  });
+
+  test("unfocused at start counts from the start; hidden still stops frames at once and the countdown waits", () => {
+    const w = fakeWindow();
+    w.env.document.focused = false;
+    const { s, settled } = scheduler(w);
+    expect(s.getState().settleAtMs).toBe(BLUR);
+    w.advance(10_000);
+    w.hide();
+    expect(s.getState().running).toBe(false);
+    w.advance(60_000);
+    expect(settled()).toBe(false);
+    w.show();
+    expect(s.getState().running).toBe(true);
+    // Running time, as for the normal settle: 20 s of the countdown are left.
+    w.advance(BLUR - 10_000 - 200);
+    expect(settled()).toBe(false);
+    w.advance(400);
+    expect(settled()).toBe(true);
+    s.dispose();
+  });
+
+  test("without blurSettleMs, blur and focus change nothing about settling", () => {
+    const w = fakeWindow(), { s, settled, refocused } = scheduler(w, { settleMs: 60_000, blurSettleMs: undefined });
+    w.blur();
+    expect(s.getState().settleAtMs).toBe(60_000);
+    w.advance(40_000);
+    w.focus();
+    expect(refocused()).toBe(0);
+    w.advance(20_000 + 200);
+    expect(settled()).toBe(true);
     s.dispose();
   });
 });

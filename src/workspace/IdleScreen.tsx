@@ -14,9 +14,10 @@
  *   anyway, so it can never cover a document for good.
  * - Settle, reduced motion and missing WebGL are the module's own defaults;
  *   under reduced motion the hand-off is instant.
- * - It keeps moving when the window loses focus (another window beside it)
- *   and stops only when the page is hidden or the art settles
- *   (idleSchedulerOptions in src/ambient/idle).
+ * - It keeps moving when the window loses focus (another window beside it),
+ *   but settles 30 s after the blur instead of the normal settle time, since
+ *   niri never reports the window hidden; focus wakes it. A hidden page stops
+ *   it at once (idleSchedulerOptions in src/ambient/idle).
  *
  * The layer sits above the empty reading area and below the status bar,
  * spinner, error banners and palette; it takes no pointer input or focus.
