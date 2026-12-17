@@ -30,8 +30,13 @@ export interface IdleSettings {
   settleMs: number;
   /** Animated styles pause on battery power, where the platform reports it. */
   pauseOnBattery: boolean;
-  /** Crossfade between styles or stills, in ms (instant under reduced motion). */
+  /**
+   * Crossfade in ms for the first show and for a new still when the window outgrows it
+   * (instant under reduced motion).
+   */
   crossfadeMs: number;
+  /** Crossfade in ms for a palette pick: a new style or theme (setStyle, setTheme). */
+  settingsCrossfadeMs: number;
   /** Follows the system preference; "reduce" / "no-preference" are test overrides. */
   reducedMotion: ReducedMotionSetting;
   /**
@@ -48,6 +53,7 @@ export const IDLE_DEFAULTS: IdleSettings = {
   settleMs: 180_000,
   pauseOnBattery: true,
   crossfadeMs: 3000,
+  settingsCrossfadeMs: 400,
   reducedMotion: "system",
   maxFps: 30,
 };
@@ -68,6 +74,7 @@ export function parseIdleOptions(input: unknown, base: IdleSettings = IDLE_DEFAU
     settleMs: finiteIn(o.settleMs, 0, 86_400_000, base.settleMs),
     pauseOnBattery: typeof o.pauseOnBattery === "boolean" ? o.pauseOnBattery : base.pauseOnBattery,
     crossfadeMs: finiteIn(o.crossfadeMs, 0, 10_000, base.crossfadeMs),
+    settingsCrossfadeMs: finiteIn(o.settingsCrossfadeMs, 0, 10_000, base.settingsCrossfadeMs),
     reducedMotion: isReducedSetting(o.reducedMotion) ? o.reducedMotion : base.reducedMotion,
     maxFps: finiteIn(o.maxFps, 10, 60, base.maxFps),
   };
