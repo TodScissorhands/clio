@@ -1,8 +1,9 @@
 /**
  * The palette's tab switcher (docs/DESIGN.md, Document tabs), opened by the
  * Tabs row, `b` or `@` in the palette input. It replaces the palette's list
- * while the input starts with `@`: a Recent line over a fixed 2 × 6 grid of
- * the open tabs, and, when turned on with Tab, a preview panel flush against
+ * while the input starts with `@`: 7 rows in all, like every list (up to 7
+ * tabs one column; past 7 a Recent line over 2 columns of 6 rows), and, when
+ * turned on with Tab, a preview panel flush against
  * the sheet's right, the sheet's height, filled by the tab's picture.
  * The rules live in tabSwitcherModel.ts. No animation, no scrollbars.
  */
@@ -10,7 +11,7 @@ import { useRef, useState } from "react";
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
 import type { Direction, MatchRange } from "./paletteModel";
 import {
-  initialSwitcherFocus, moveSwitcherFocus, recentEntries, recentLimit, switcherEntries, switcherLayout,
+  initialSwitcherFocus, moveSwitcherFocus, recentEntries, switcherEntries, switcherLayout,
   switcherHairline, switcherViewStart,
 } from "./tabSwitcherModel";
 import type { SwitcherEntry, SwitcherInput } from "./tabSwitcherModel";
@@ -74,16 +75,15 @@ export function useTabSwitcher(source: TabSwitcherSource | null, filter: string,
   // Titles are matched and shown without their file extension.
   const input: SwitcherInput | null = source ? { ...source.input, tabs: source.input.tabs.map(tab => ({ ...tab, name: fullTitle(tab.name) })) } : null;
   const entries = input ? switcherEntries(input, filter) : [];
-  // The Recent line shows when there is a recent tab and no filter (none while filtering).
-  const recentLine = !!input && recentEntries(input, filter).length > 0;
+  // Recent shows only past 7 open tabs, unfiltered, with a recent tab: 4 equal cells.
+  const recent = input ? recentEntries(input, filter) : [];
+  const recentLine = recent.length > 0;
   // The sheet is the same with the preview on or off; the panel only adds width beside it.
   const layout = switcherLayout(entries.length, filtered, !!source?.preview, { width: room.width, height: room.height, scale }, recentLine);
   const shape = layout.shape;
-  // 3 Recent tabs over one column, 4 over two; they share the line in equal cells.
-  const recent = input ? recentEntries(input, filter, recentLimit(shape.cols)) : [];
   const listKey = source ? `@${filter}|${input!.tabs.map(tab => tab.id).join(",")}|${recent.length}` : "";
   const fresh = () => {
-    const focus = initialSwitcherFocus(recent, entries, input?.activeId ?? null, filtered);
+    const focus = initialSwitcherFocus(recent, entries, input?.activeId ?? null, filtered, input?.previousId ?? null);
     // The view opens on the current tab's column.
     const current = entries.findIndex(entry => entry.id === input?.activeId);
     const anchor = focus >= recent.length ? focus - recent.length : Math.max(0, current);
