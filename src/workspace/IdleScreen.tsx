@@ -14,6 +14,9 @@
  *   anyway, so it can never cover a document for good.
  * - Settle, reduced motion and missing WebGL are the module's own defaults;
  *   under reduced motion the hand-off is instant.
+ * - It keeps moving when the window loses focus (another window beside it)
+ *   and stops only when the page is hidden or the art settles
+ *   (idleSchedulerOptions in src/ambient/idle).
  *
  * The layer sits above the empty reading area and below the status bar,
  * spinner, error banners and palette; it takes no pointer input or focus.

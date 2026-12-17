@@ -223,6 +223,68 @@ describe("frame-paced scheduler", () => {
   });
 });
 
+describe("idle screen pausing", () => {
+  test("blur does not stop the frames; hidden stops them; visible resumes", async () => {
+    const { idleSchedulerOptions } = await import("../src/ambient/idle/index");
+    expect(idleSchedulerOptions()).toEqual({ pauseOnBlur: false });
+    let clock = 0, id = 1, focused = true;
+    const frames = new Map<number, () => void>();
+    const timers = new Map<number, { at: number; cb: () => void }>();
+    const listeners = new Map<string, () => void>();
+    const document = {
+      visibilityState: "visible",
+      hasFocus: () => focused,
+      addEventListener: (type: string, cb: () => void) => { listeners.set(type, cb); },
+      removeEventListener() {},
+    };
+    const env = {
+      now: () => clock,
+      requestFrame: (cb: () => void) => { frames.set(id, cb); return id++; },
+      cancelFrame: (n: number) => { frames.delete(n); },
+      setTimer: (cb: () => void, ms: number) => { timers.set(id, { at: clock + ms, cb }); return id++; },
+      clearTimer: (n: number) => { timers.delete(n); },
+      document,
+      window: { addEventListener: (type: string, cb: () => void) => { listeners.set(type, cb); }, removeEventListener() {} },
+      matchMedia: () => null,
+    };
+    /** One second of 60 Hz display frames. */
+    const second = () => {
+      for (let i = 0; i < 60; i++) {
+        const vsync = clock + 1000 / 60;
+        for (;;) {
+          const due = [...timers.entries()].filter(([, t]) => t.at <= vsync).sort((a, b) => a[1].at - b[1].at)[0];
+          if (!due) break;
+          timers.delete(due[0]);
+          clock = Math.max(clock, due[1].at);
+          due[1].cb();
+        }
+        clock = vsync;
+        const pending = [...frames.values()];
+        frames.clear();
+        for (const cb of pending) cb();
+      }
+    };
+    let count = 0;
+    const s = createScheduler({ updateHz: 30, framePaced: { maxFps: 30 }, settleMs: Infinity, reducedMotion: "no-preference", ...idleSchedulerOptions(), onFrame: () => count++, onStill() {} }, env);
+    s.start();
+    const framesIn = () => { const from = count; second(); return count - from; };
+    expect(framesIn()).toBeGreaterThan(20);
+    // Another window takes focus: the art keeps moving.
+    focused = false; listeners.get("blur")!();
+    expect(s.getState().running).toBe(true);
+    expect(framesIn()).toBeGreaterThan(20);
+    // Hidden (workspace switched away, minimised): zero frames.
+    document.visibilityState = "hidden"; listeners.get("visibilitychange")!();
+    expect(s.getState().running).toBe(false);
+    expect(framesIn()).toBe(0);
+    // Shown again, still unfocused: it resumes.
+    document.visibilityState = "visible"; listeners.get("visibilitychange")!();
+    expect(s.getState().running).toBe(true);
+    expect(framesIn()).toBeGreaterThan(20);
+    s.dispose();
+  });
+});
+
 describe("idle screen module boundary", () => {
   const root = resolve(import.meta.dir, "..");
   const idleDir = join(root, "src/ambient/idle");
