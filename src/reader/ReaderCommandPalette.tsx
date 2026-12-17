@@ -1,18 +1,21 @@
 /**
  * The palette (docs/DESIGN.md, Commands and focus): a small sheet anchored
  * bottom-left directly above the footer, with its input in the footer after
- * the `:`. Every list is the same fixed two-column grid, filled top to bottom
- * and sliding one column at a time; the rules live in paletteModel.ts. No
+ * the `:`. Never taller than N rows. Commands and short choices are a grid,
+ * filled top to bottom and sliding one column at a time; lists of text are
+ * one column as wide as their longest entry, sliding one row at a time with a
+ * position line on the right. The rules live in paletteModel.ts. No
  * animation: everything appears, moves and disappears at once.
  */
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
-import { firstEnabled, fitShape, hairline, moveFocus, roomFor, sheetShape, viewStart } from "./paletteModel";
-import type { CompactShape, Direction, MatchRange } from "./paletteModel";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, ReactNode, RefObject } from "react";
+import { columnWidth, entryWidth, firstEnabled, fitShape, hairline, moveFocus, positionLine, roomFor, rowViewStart, sheetShape, viewStart } from "./paletteModel";
+import type { CompactShape, Direction, EntryText, MatchRange, ShapeKind } from "./paletteModel";
 import { currentChromeSize, currentIdleSettings, subscribeChromeSize, subscribeIdleSettings } from "../settings/globalSettings";
 import type { IdleScreenSettings } from "../settings/globalSettings";
 import { PREVIEW_KEY_HINT, SWITCHER_KEYS, useTabSwitcher } from "./TabSwitcher";
 import type { TabSwitcherSource } from "./TabSwitcher";
+import { PositionLine } from "./PositionLine";
 
 export type PaletteRow = {
   key: string;
@@ -47,6 +50,10 @@ type ReaderCommandPaletteProps = {
   filtered: boolean;
   /** The idle lists' 3-row sheets: one column (the idle-screen root) or two (Idle screen, Colors). */
   compact?: CompactShape;
+  /** "column" for lists of text (Contents, Marks, Highlights): one column as wide as the longest entry. */
+  kind?: ShapeKind;
+  /** A column list's whole list, unfiltered: its width is measured on these, so it stays put while filtering. */
+  measureRows?: readonly PaletteRow[];
   ariaLabel?: string;
   /** The input's accessible name. */
   inputLabel?: string;
@@ -83,6 +90,39 @@ export function useIdleSettings(): IdleScreenSettings {
   return settings;
 }
 
+/**
+ * Measures text in the chrome font at the chrome size, read from the palette
+ * layer's computed style (a canvas, so nothing lays out). Null until mounted.
+ */
+export function useTextMeasure(layerRef: RefObject<HTMLElement | null>, size: number): ((text: string) => number) | null {
+  const [font, setFont] = useState("");
+  useLayoutEffect(() => {
+    const layer = layerRef.current;
+    if (!layer) return;
+    const style = getComputedStyle(layer);
+    const next = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+    if (next !== font) setFont(next);
+  });
+  return useMemo(() => {
+    if (!font) return null;
+    const context = document.createElement("canvas").getContext("2d");
+    if (!context) return null;
+    context.font = font;
+    const cache = new Map<string, number>();
+    return (text: string) => {
+      let width = cache.get(text);
+      if (width === undefined) { width = context.measureText(text).width; cache.set(text, width); }
+      return width;
+    };
+    // The size is part of the font; listed so a chrome-size change re-measures.
+  }, [font, size]);
+}
+
+/** A row as measured for a column's width. */
+export function rowText(row: PaletteRow): EntryText {
+  return { label: row.label, right: row.right, current: row.current, depth: row.depth };
+}
+
 /** The window size and chrome size, current on every resize and chrome change. */
 function useRoom() {
   const read = () => ({ width: window.innerWidth, height: window.innerHeight, size: currentChromeSize() });
@@ -115,7 +155,7 @@ function marked(label: string, ranges: readonly MatchRange[] | undefined): React
 
 export function ReaderCommandPalette({
   rows, listKey, initialFocus = 0, query, onQueryChange, crumb, onBack, onClose, onRun,
-  filtered, compact, ariaLabel = "Reader commands", inputLabel = "Filter commands",
+  filtered, compact, kind = "grid", measureRows, ariaLabel = "Reader commands", inputLabel = "Filter commands",
   emptyMessage = "No match", feedback, onListKey, keys = "↵ run · esc", switcher = null, switcherFilter = "",
 }: ReaderCommandPaletteProps) {
   const layerRef = useRef<HTMLDivElement>(null);
@@ -125,25 +165,37 @@ export function ReaderCommandPalette({
   const scale = room.size / 11;
   const disabled = (i: number) => !!rows[i]?.disabled;
 
-  const shape = fitShape(sheetShape({ count: rows.length, filtered, compact }), roomFor({ width: room.width, height: room.height, scale }));
+  const column = kind === "column" && !compact;
+  const shape = fitShape(sheetShape({ count: rows.length, filtered, compact, kind: column ? "column" : "grid" }), roomFor({ width: room.width, height: room.height, scale }));
+  // A column is as wide as the longest entry of its whole list, so it never jumps while filtering or sliding.
+  const measure = useTextMeasure(layerRef, room.size);
+  const measured = measureRows ?? rows;
+  const measureKey = column ? measured.map(row => `${row.label}\u0000${row.right ?? ""}\u0000${row.current ? 1 : 0}\u0000${row.depth ?? 0}`).join("\u0001") : "";
+  const longest = useMemo(() => !column || !measure ? 0 : Math.max(0, ...measured.map(row => entryWidth(rowText(row), measure, scale))),
+    // measureKey stands for `measured`, which is a new array on every render.
+    [column, measure, measureKey, scale]);
+  const width = column ? columnWidth({ longest, window: room, scale }) : 0;
+  // The view's start: a column index in a grid, a row index in a column list.
+  const slide = (focusAt: number, from: number) => column ? rowViewStart(focusAt, from, rows.length, shape.rows) : viewStart(focusAt, from, rows.length, shape);
   // Focus and view belong to one list; a new list (or filter) starts them over.
   const [view, setView] = useState({ key: listKey, focus: firstEnabled(initialFocus, rows.length, disabled), start: 0 });
   const current = view.key === listKey ? view : { key: listKey, focus: firstEnabled(initialFocus, rows.length, disabled), start: 0 };
   const focus = Math.max(0, Math.min(current.focus, rows.length - 1));
-  const start = viewStart(focus, current.start, rows.length, shape);
+  const start = slide(focus, current.start);
   // Repeated keys can arrive before a render: moves read the latest focus, not this render's.
   const latest = useRef({ key: listKey, focus, start });
   if (latest.current.key !== listKey || latest.current.focus !== focus) latest.current = { key: listKey, focus, start };
   const setFocus = (next: number) => {
     const from = latest.current.key === listKey ? latest.current.start : start;
-    latest.current = { key: listKey, focus: next, start: viewStart(next, from, rows.length, shape) };
+    latest.current = { key: listKey, focus: next, start: slide(next, from) };
     setView(latest.current);
   };
-  const line = hairline(rows.length, shape, start);
-  const first = start * shape.rows;
+  const line = column ? null : hairline(rows.length, shape, start);
+  const position = column ? positionLine(rows.length, shape.rows, start) : null;
+  const first = column ? start : start * shape.rows;
   const shown = rows.slice(first, first + shape.rows * shape.cols);
   const focusedRow = rows[focus];
-  const tabs = useTabSwitcher(switcher, switcherFilter, room, listId);
+  const tabs = useTabSwitcher(switcher, switcherFilter, room, listId, measure);
   const activeId = tabs.active ? tabs.activeId : focusedRow && !focusedRow.disabled ? `${listId}-option-${focus}` : undefined;
 
   // The palette is modal: the reader behind it is inert and focus stays in the input.
@@ -183,7 +235,8 @@ export function ReaderCommandPalette({
     if (direction) {
       event.preventDefault();
       const from = latest.current.key === listKey ? latest.current.focus : focus;
-      setFocus(moveFocus(from, direction, rows.length, shape.rows, disabled));
+      // A column list has no columns to jump: ← → stay.
+      if (!(column && (direction === "left" || direction === "right"))) setFocus(moveFocus(from, direction, rows.length, shape.rows, disabled));
     } else if (event.key === "Enter" && plain) {
       event.preventDefault();
       if (focusedRow && !focusedRow.disabled) onRun(focusedRow, focus);
@@ -215,7 +268,8 @@ export function ReaderCommandPalette({
         className="command-sheet"
         data-rows={shape.rows}
         data-cols={shape.cols}
-        style={{ "--palette-rows": shape.rows, "--palette-cols": shape.cols } as CSSProperties}
+        data-kind={column ? "column" : "grid"}
+        style={{ "--palette-rows": shape.rows, "--palette-cols": shape.cols, ...(column ? { "--palette-column-width": `${width}px` } : {}) } as CSSProperties}
       >
         {line && <div className="command-hairline" aria-hidden="true"><i style={{ left: `${line.left * 100}%`, width: `${line.width * 100}%` }} /></div>}
         <div id={listId} className="command-list" role="listbox" aria-label={ariaLabel} aria-activedescendant={activeId}>
@@ -251,6 +305,7 @@ export function ReaderCommandPalette({
             </div>;
           })}
           {!rows.length && <p className="command-empty" role="status">{emptyMessage}</p>}
+          {position && <PositionLine line={position} />}
         </div>
       </div>}
       <div className="command-bar">

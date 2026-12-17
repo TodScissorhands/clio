@@ -1,16 +1,24 @@
 /**
  * The palette's pure rules (docs/DESIGN.md, Commands and focus): how typing
- * ranks entries, what the input's prefixes mean, the fixed two-column grid,
- * focus movement and the sliding view, and how the sheet fits the window.
+ * ranks entries, what the input's prefixes mean, the two shapes (a grid for
+ * commands and short choices, one wide column for lists of text), focus
+ * movement and the sliding view, and how the sheet fits the window.
  * No React and no DOM, so every rule is tested on its own.
  */
 import type { ReaderKind } from "./interactions";
 
-/** Lists of more than 7 entries are this grid; the view slides one column at a time. */
+/**
+ * N: the one height of every book-open list. No sheet is taller than N rows; a
+ * list of N entries or fewer is exactly as tall as its entries. A grid of more
+ * than N entries is 2 × N, sliding one column at a time.
+ */
 export const GRID_ROWS = 7;
 export const GRID_COLS = 2;
 /** The fewest rows a list keeps when the window is short. */
 export const MIN_ROWS = 3;
+/** A column list is at most this wide at 11 px chrome (scaled), and at most COLUMN_WINDOW_SHARE of the window. */
+export const MAX_COLUMN_WIDTH = 560;
+export const COLUMN_WINDOW_SHARE = 0.6;
 
 /** Chrome geometry at the 11 px chrome size; every value scales by size / 11. */
 export const CHROME_GEOMETRY = {
@@ -110,6 +118,15 @@ export function isFiltering(query: PaletteQuery): boolean {
 
 export type Shape = { rows: number; cols: number };
 
+/**
+ * The two shapes, chosen by the kind of list, not its length: "grid" for
+ * commands and short choices (the root, Size, Theme, View, typography,
+ * advanced colours, the ? list, a bare number), "column" for lists of text
+ * (Contents, Marks, Highlights, the tab switcher): one column as wide as its
+ * longest entry, never split, sliding one row at a time.
+ */
+export type ShapeKind = "grid" | "column";
+
 /** The idle lists' sheets have at most this many rows (the one exception to the fixed grid). */
 export const COMPACT_ROWS = 3;
 
@@ -127,21 +144,65 @@ export const NO_CONTENTS_MESSAGE = "No contents";
 export type CompactShape = "one" | "two";
 
 /**
- * The sheet's grid before fitting the window, one rule for every book-open
- * list, filtered or not: up to 7 entries are one column of that many rows;
- * more are 2 columns × 7 rows, filled column by column and sliding one column
- * at a time past 14. The sheet is never wider than the columns it fills. A
- * compact list (the idle lists) has min(3, entries) rows: one column for
- * "one", two columns for "two" (one column while filtering down to 3 matches
- * or fewer).
+ * The sheet's shape before fitting the window, filtered or not: never more
+ * than N (GRID_ROWS) rows, and a list of N entries or fewer exactly as tall
+ * as its entries. A grid of more than N entries is 2 columns × N, filled
+ * column by column and sliding one column at a time; the sheet is never wider
+ * than the columns it fills. A column is one column of min(N, entries) rows,
+ * sliding one row at a time. A compact list (the idle lists) has
+ * min(3, entries) rows: one column for "one", two columns for "two" (one
+ * column while filtering down to 3 matches or fewer).
  */
-export function sheetShape({ count, filtered, compact }: { count: number; filtered: boolean; compact?: CompactShape }): Shape {
+export function sheetShape({ count, filtered, compact, kind = "grid" }: { count: number; filtered: boolean; compact?: CompactShape; kind?: ShapeKind }): Shape {
   if (compact) {
     const rows = Math.max(1, Math.min(COMPACT_ROWS, count));
     return { rows, cols: compact === "one" || (filtered && count <= COMPACT_ROWS) ? 1 : GRID_COLS };
   }
-  if (count <= GRID_ROWS) return { rows: Math.max(1, count), cols: 1 };
+  if (count <= GRID_ROWS || kind === "column") return { rows: Math.max(1, Math.min(GRID_ROWS, count)), cols: 1 };
   return { rows: GRID_ROWS, cols: GRID_COLS };
+}
+
+/** A one-column sheet's width in px at a chrome scale (189 at 11 px chrome), without its 1 px right rule. */
+export function oneColumnWidth(scale: number): number {
+  const g = CHROME_GEOMETRY;
+  return (g.column + 2 * g.side) * scale;
+}
+
+/**
+ * A column list's width in px (without the sheet's 1 px right rule): its
+ * longest entry, at least one grid column (189 × scale), and at most the
+ * smallest of 560 × scale, 60 % of the window and the room left after the
+ * margin and the sheet's rule (and after the preview panel, `panel` px with
+ * its rule, when it shows). In a window too narrow even for the floor, the
+ * floor wins and the sheet's max-width cuts it.
+ */
+export function columnWidth({ longest, window, scale, panel = 0 }: { longest: number; window: { width: number }; scale: number; panel?: number }): number {
+  const floor = oneColumnWidth(scale);
+  const room = window.width - CHROME_GEOMETRY.margin * scale - 1 - panel;
+  const cap = Math.min(MAX_COLUMN_WIDTH * scale, COLUMN_WINDOW_SHARE * window.width, room);
+  return Math.max(floor, Math.min(Math.ceil(longest), cap));
+}
+
+/** What a row shows, for measuring its width. */
+export type EntryText = { label: string; number?: string; right?: string; current?: boolean; flag?: string; depth?: number; alias?: string };
+
+/**
+ * A row's natural width in px: its padding (side + inset each end), the
+ * contents indent, the number and the label, the `*` or flag, the matched
+ * alias, and the right-side value with its gap, at a chrome scale. `measure`
+ * gives a string's width in the chrome font at the chrome size.
+ */
+export function entryWidth(entry: EntryText, measure: (text: string) => number, scale: number): number {
+  const g = CHROME_GEOMETRY;
+  const inset = 6 * scale, side = g.side * scale;
+  let width = 2 * (side + inset) + inset * Math.min(entry.depth ?? 0, 4);
+  if (entry.number) width += measure(entry.number) + inset;
+  width += measure(entry.label);
+  if (entry.alias) width += measure(` · ${entry.alias}`);
+  const mark = entry.current ? "*" : entry.flag;
+  if (mark) width += inset - 3 * scale + measure(mark);
+  if (entry.right) width += 2 * inset + measure(entry.right);
+  return width;
 }
 
 /** The columns and rows that fit a window, at a chrome scale (size / 11). */
@@ -206,6 +267,24 @@ export function viewStart(focus: number, start: number, count: number, { rows, c
   if (column < first) first = column;
   if (column > first + cols - 1) first = column - cols + 1;
   return Math.max(0, Math.min(first, lastColumn - cols + 1));
+}
+
+/**
+ * A column list's first row in view: it slides by as little as keeps `focus`
+ * in view, one row at a time, and stops at the ends.
+ */
+export function rowViewStart(focus: number, start: number, count: number, rows: number): number {
+  return viewStart(focus, start, count, { rows: 1, cols: rows });
+}
+
+/**
+ * The vertical position line along a column list's right rule when it has
+ * more entries than it shows: the brighter segment's top and height as
+ * fractions of the rows' height. Null when everything shows.
+ */
+export function positionLine(count: number, rows: number, start: number): { top: number; height: number } | null {
+  if (count <= rows) return null;
+  return { top: start / count, height: rows / count };
 }
 
 /**

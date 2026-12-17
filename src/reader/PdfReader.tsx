@@ -1878,7 +1878,12 @@ function PdfReaderView({
     // The idle lists' 3-row sheets, with or without a book open.
     const compact: CompactShape | undefined = paletteScreen === "idle" || paletteScreen === "idle_colors" ? "two"
       : paletteScreen === "root" && !hasDocument ? "one" : undefined;
-    return { entries, filtered, emptyMessage, initialFocus, listKey, listName, compact, switcher, switcherFilter: query.kind === "tabs" ? query.text : "" };
+    // Lists of text are one column as wide as the whole list's longest entry.
+    const textList = paletteScreen === "root" ? (hasDocument && query.kind === "contents" ? "contents" : hasDocument && query.kind === "marks" ? "marks" : null)
+      : paletteScreen === "contents" || paletteScreen === "marks" || paletteScreen === "highlights" ? paletteScreen : null;
+    const measureRows = textList ? { contents: contentsEntries, marks: markEntries, highlights: highlightEntries }[textList].map(entry => entry.row) : undefined;
+    return { entries, filtered, emptyMessage, initialFocus, listKey, listName, compact, kind: textList ? "column" as const : "grid" as const, measureRows,
+      switcher, switcherFilter: query.kind === "tabs" ? query.text : "" };
   }
   return (
     <>
@@ -2041,6 +2046,8 @@ function PdfReaderView({
             onRun={(_row, index) => palette.entries[index]?.run()}
             filtered={palette.filtered}
             compact={palette.compact}
+            kind={palette.kind}
+            measureRows={palette.measureRows}
             ariaLabel={palette.listName}
             inputLabel={`Filter ${palette.listName.toLowerCase()}`}
             emptyMessage={palette.emptyMessage}

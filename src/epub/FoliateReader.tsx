@@ -567,7 +567,12 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       preferences: "typography", "preference-field": "typography",
     };
     const listName = menu === "root" && parsed.kind === "contents" ? "Choose a chapter" : menu === "root" && parsed.kind === "marks" ? "Bookmarks" : names[menu];
-    return { entries, filtered, emptyMessage, initialFocus, listKey, listName, crumb: crumbs[menu] || undefined };
+    // Lists of text are one column as wide as the whole list's longest entry.
+    const textList = menu === "root" ? (parsed.kind === "contents" ? "contents" : parsed.kind === "marks" ? "marks" : null)
+      : menu === "contents" || menu === "marks" || menu === "highlights" ? menu : null;
+    const measureRows = textList ? { contents: contentsEntries, marks: markEntries, highlights: highlightEntries }[textList].map(entry => entry.row) : undefined;
+    return { entries, filtered, emptyMessage, initialFocus, listKey, listName, crumb: crumbs[menu] || undefined,
+      kind: textList ? "column" as const : "grid" as const, measureRows };
   }
   // Marks are listed for the ' prefix too, once per opening.
   const marksListed = useRef(false);
@@ -898,6 +903,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       query={query} onQueryChange={value => { setSelectedMarks(new Set()); setQuery(value); }}
       crumb={palette.crumb} onBack={menu === "root" ? undefined : menuBack} onClose={closeOverlay}
       onRun={(_row, index) => palette.entries[index]?.run()} filtered={palette.filtered}
+      kind={palette.kind} measureRows={palette.measureRows}
       ariaLabel={palette.listName} inputLabel={`Filter ${palette.listName.toLowerCase()}`} emptyMessage={palette.emptyMessage}
       feedback={bookmarkFeedback || paletteHint || undefined}
       onListKey={(event, row) => {

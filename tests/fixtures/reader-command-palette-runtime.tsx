@@ -12,7 +12,7 @@ import { rankPalette } from "../../src/reader/paletteEntries";
 import type { PaletteEntry } from "../../src/reader/paletteEntries";
 import { applyChromeSize, currentChromeSize, currentIdleSettings, currentPaletteSettings, persistIdleSettings, setTabPreview, subscribeChromeSize } from "../../src/settings/globalSettings";
 import type { TabSwitcherSource } from "../../src/reader/TabSwitcher";
-import { sheetHeight, sheetWidth } from "../../src/reader/tabSwitcherModel";
+import { sheetHeight } from "../../src/reader/tabSwitcherModel";
 import { drawTabThumb, THUMB_WIDTH } from "../../src/workspace/tabPicture";
 import type { TabThumb } from "../../src/workspace/tabPicture";
 
@@ -49,6 +49,8 @@ const routed: string[] = [];
 const ran: string[] = [];
 const THEMES = ["Original", "Light", "Dark", "Sepia", "Zathura Dark", "Gruvbox Dark", "Solarized Dark", "Rose Pine Dawn"];
 type Screen = "root" | "theme" | "contents" | "idle" | "idle_colors";
+/** Section 20's title: 50 characters, wider than a grid column. */
+const LONG_TITLE = "Section 20: noun clusters of three words or fewer.";
 
 function TestReader() {
   const [kind, setKind] = useState<ReaderKind>("pdf");
@@ -112,7 +114,7 @@ function TestReader() {
   ];
   const themes: PaletteEntry[] = THEMES.map(label => ({ row: { key: label, label, current: label === theme }, run: () => setTheme(label) }));
   const contents: PaletteEntry[] = Array.from({ length: noContents ? 0 : 48 }, (_, i) => ({
-    row: { key: `s${i}`, label: `Section ${i + 1}`, right: String(1 + i * 9) }, run: () => { ran.push(`section${i + 1}`); closeOverlay(); },
+    row: { key: `s${i}`, label: i === 19 ? LONG_TITLE : `Section ${i + 1}`, right: String(1 + i * 9) }, run: () => { ran.push(`section${i + 1}`); closeOverlay(); },
   }));
   const parsed = parsePaletteQuery(screen === "root" ? query : "");
   // Tab 8 is shown, 7 was used before it; tabs 1–4 and 7–9 are awake.
@@ -147,6 +149,8 @@ function TestReader() {
       crumb={screen === "root" ? undefined : screen === "idle" ? "idle screen" : screen === "idle_colors" ? "colors" : screen}
       onBack={screen === "root" ? undefined : () => open(screen === "idle_colors" ? "idle" : "root")}
       onClose={closeOverlay} onRun={(_row, index) => entries[index]?.run()} filtered={filtered} compact={screen === "idle" || screen === "idle_colors" ? "two" : idle && screen === "root" ? "one" : undefined}
+      kind={screen === "contents" || (screen === "root" && parsed.kind === "contents") ? "column" : "grid"}
+      measureRows={contents.map(entry => entry.row)}
       ariaLabel={screen === "contents" ? "Contents" : screen === "theme" ? "Document themes" : "Reader commands"}
       switcher={switcher} switcherFilter={parsed.kind === "tabs" ? parsed.text : ""}
       emptyMessage={noContents && (screen === "contents" || parsed.kind === "contents") && !filtered ? NO_CONTENTS_MESSAGE : undefined}
@@ -459,20 +463,43 @@ async function run() {
   await key("Escape");
   check(!document.querySelector(".command-palette"), "Esc at the root did not close");
 
-  // A 48-entry list keeps the 2 × 7 view; the view slides with a hairline.
+  // Contents is a column list: one column of 7 rows, as wide as its longest entry, sliding by row with the position line.
   await openPalette();
   await type("contents"); await key("Enter");
-  check(JSON.stringify(box(sheet())) === JSON.stringify(rootBox), `contents sheet ${JSON.stringify(box(sheet()))} differs from root`);
-  check(rows().length === 14 && labels()[0] === "Section 1", `contents first view ${labels()}`);
-  const line = document.querySelector<HTMLElement>(".command-hairline i");
-  check(line && near(line.getBoundingClientRect().left, sheet().getBoundingClientRect().left, 1), "the hairline is missing or not at the start");
-  await key("ArrowRight"); await key("ArrowRight");
-  check(focused() === "Section 15" && labels()[0] === "Section 8", `slide right: focused ${focused()}, first ${labels()[0]}`);
-  check(line!.getBoundingClientRect().left > sheet().getBoundingClientRect().left + 5, "the hairline segment did not move");
-  for (let i = 0; i < 10; i++) await key("ArrowRight");
-  check(focused() === "Section 43" && labels()[0] === "Section 36", `slide stops at the end: focused ${focused()}, first ${labels()[0]}`);
-  checkNoScrollbars("contents");
-  await key("Escape"); await key("Escape");
+  const contentsBox = box(sheet());
+  const position = () => document.querySelector<HTMLElement>(".command-position i");
+  check(sheet().dataset.kind === "column" && shape() === "1x7" && near(contentsBox.height, rootBox.height, .5), `contents sheet ${shape()} ${JSON.stringify(contentsBox)}, root ${JSON.stringify(rootBox)}`);
+  check(contentsBox.width > 189 + 1 && contentsBox.width <= 560 + 1, `contents is ${contentsBox.width} wide`);
+  check(rows().length === 7 && labels()[0] === "Section 1" && !document.querySelector(".command-hairline"), `contents first view ${labels()}, hairline ${!!document.querySelector(".command-hairline")}`);
+  check(rows().every(row => near(box(row).width, contentsBox.width - 1, .5)), "the rows do not fill the column");
+  {
+    const track = box(document.querySelector(".command-position")!), segment = box(position()!);
+    check(near(track.right, contentsBox.right - 1, .5) && near(track.width, 1, .1) && near(track.top, contentsBox.top + 1, .5) && near(track.bottom, contentsBox.bottom, .5)
+      && near(segment.top, track.top, .5) && near(segment.height, track.height * 7 / 48, .5), `the position line is not along the right rule: ${JSON.stringify({ track, segment, contentsBox })}`);
+  }
+  for (let i = 0; i < 8; i++) await key("ArrowDown");
+  check(focused() === "Section 9" && labels()[0] === "Section 3", `slide down by row: focused ${focused()}, first ${labels()[0]}`);
+  check(box(position()!).top > contentsBox.top + 5, "the position line's segment did not move");
+  await key("ArrowRight");
+  check(focused() === "Section 9", `→ moved focus in a column list: ${focused()}`);
+  for (let i = 0; i < 45; i++) await key("ArrowDown");
+  check(focused() === "Section 48" && labels()[0] === "Section 42" && near(box(position()!).bottom, contentsBox.bottom, .5), `slide stops at the end: focused ${focused()}, first ${labels()[0]}`);
+  check(near(box(sheet()).width, contentsBox.width, .5), "the column's width changed while sliding");
+  checkNoScrollbars("contents"); checkPlacement("contents"); checkFont();
+  // A 50-character title in a 1300 px window: the column is wider than a grid column and the title shows whole.
+  check(LONG_TITLE.length === 50, `the long title is ${LONG_TITLE.length} characters`);
+  await resize(1300, 700);
+  const wide = box(sheet());
+  check(wide.width > 189 + 1, `contents in a 1300 px window is ${wide.width} wide`);
+  await type("noun");
+  {
+    const label = rows()[0]?.querySelector<HTMLElement>(".command-label");
+    check(label?.textContent === LONG_TITLE && near(box(sheet()).width, wide.width, .5), `filtering changed the width or lost the title: ${box(sheet()).width} vs ${wide.width}, ${label?.textContent}`);
+    check(label!.scrollWidth <= label!.clientWidth, `the long title is cut: ${label!.scrollWidth} > ${label!.clientWidth}`);
+  }
+  results.contents = { sheet: contentsBox, wide };
+  await resize(1000, 700);
+  await type(""); await key("Escape"); await key("Escape");
 
   // # opens contents from the root input.
   await openPalette();
@@ -587,9 +614,10 @@ async function run() {
   updateTabs(15); await settle();
   await openTabs();
   const at15 = box(switcherSheet()!);
-  // Recent + 6 rows: 7 rows in all, the root's height and width.
-  check(near(at15.height, rootBox.height, .5) && near(at15.width, rootBox.width, .5), `15-tab switcher ${JSON.stringify(at15)} differs from the root ${JSON.stringify(rootBox)}`);
-  check(shape() === "2x6" && tabRows().length === 12, `15 tabs: ${shape()}, ${tabRows().length} rows`);
+  // A column list: Recent + 6 rows, 7 rows in all, the root's height, as wide as the longest tab.
+  check(near(at15.height, rootBox.height, .5) && at15.width > 189 + 1 && at15.width <= 560 + 1, `15-tab switcher ${JSON.stringify(at15)}, root ${JSON.stringify(rootBox)}`);
+  check(shape() === "1x6" && switcherSheet()!.dataset.kind === "column" && tabRows().length === 6, `15 tabs: ${shape()}, ${tabRows().length} rows`);
+  check(tabRows().every(row => { const label = row.querySelector<HTMLElement>(".command-label")!; return label.scrollWidth <= label.clientWidth; }), "a tab title is cut in the wide column");
   {
     // No label: four equal cells fill the line edge to edge, the first text inset like the rows.
     const line = document.querySelector<HTMLElement>(".switcher-recent")!;
@@ -604,44 +632,46 @@ async function run() {
   check(JSON.stringify([...document.querySelectorAll<HTMLElement>(".switcher-recent-item")].map(item => item.dataset.key)) === JSON.stringify(["tab:106", "tab:108", "tab:102", "tab:100"]), `Recent is not the four recent tabs: ${[...document.querySelectorAll<HTMLElement>(".switcher-recent > *")].map(item => `${item.dataset.key ?? item.className}@${item.offsetLeft},${item.offsetTop}+${item.offsetWidth}`).join(" ")} in ${document.querySelector<HTMLElement>(".switcher-recent")!.clientWidth}`);
   check(near(box(document.querySelector(".switcher-recent")!).height, 22, .5), "the Recent line is not one row high");
   check(tabFocused() === "tab:106", `focus does not start on the previous tab: ${tabFocused()}`);
+  // The view opens on the current tab's row: tabs 3–8.
+  check(tabRows()[0]!.dataset.key === "tab:102" && tabRows()[5]!.dataset.key === "tab:107", `the view does not show the current tab: ${tabRows().map(row => row.dataset.key)}`);
   const rowOf = (id: number) => document.querySelector<HTMLElement>(`.switcher-row[data-key="tab:${id}"]`)!;
   check(rowOf(107).querySelector(".switcher-flag")?.textContent === "*" && rowOf(106).querySelector(".switcher-flag")?.textContent === "-", "the * and - flags are missing");
-  check(rowOf(104).dataset.asleep === "true" && !rowOf(101).dataset.asleep, "asleep tabs are not marked");
-  check(rowOf(100).querySelector(".switcher-number")?.textContent === "1" && rowOf(100).textContent?.includes("Bringhurst") && !rowOf(100).textContent?.includes(".pdf"), "an entry is not its number and full title");
-  check(document.querySelector(".switcher-hairline"), "15 tabs show no hairline");
+  check(rowOf(104).dataset.asleep === "true" && !rowOf(103).dataset.asleep, "asleep tabs are not marked");
+  check(rowOf(102).querySelector(".switcher-number")?.textContent === "3" && rowOf(102).textContent?.includes("Envisioning Information") && !rowOf(102).textContent?.includes(".pdf"), "an entry is not its number and full title");
+  check(document.querySelector(".tab-switcher .command-position") && !document.querySelector(".tab-switcher .command-hairline"), "15 tabs show no position line, or a hairline");
   check(document.querySelector(".command-keys-extra")?.textContent === "⇥ preview" && [...document.querySelectorAll(".command-keys")].at(-1)?.textContent === "↵ switch · esc", "the switcher's footer keys are wrong");
   check(!document.querySelector(".switcher-preview"), "the preview is on by default");
   checkPlacement("switcher"); checkNoScrollbars("switcher"); checkNoAnimation("switcher open"); checkFont();
-  // Recent: ← → move along it; ↓ goes to the grid, ↑ from the first entry back.
+  // Recent: ← → move along it; ↓ goes to the column, ↑ from the first entry back.
   await key("ArrowRight");
   check(tabFocused() === "tab:108", `right in Recent: ${tabFocused()}`);
   await key("ArrowLeft"); await key("ArrowDown");
-  check(tabFocused() === "tab:100", `down from Recent: ${tabFocused()}`);
+  check(tabFocused() === "tab:100" && tabRows()[0]!.dataset.key === "tab:100", `down from Recent: ${tabFocused()}`);
   await key("ArrowUp");
   check(tabFocused() === "tab:106", `up from the first entry: ${tabFocused()}`);
   await key("ArrowDown");
-  for (let i = 0; i < 6; i++) await key("ArrowDown");
-  check(tabFocused() === "tab:106", `down flows into the next column: ${tabFocused()}`);
-  await key("ArrowRight");
-  check(tabFocused() === "tab:112" && tabRows()[0]!.dataset.key === "tab:106", `right slides the view by one column: ${tabFocused()}, first ${tabRows()[0]!.dataset.key}`);
+  for (let i = 0; i < 7; i++) await key("ArrowDown");
+  check(tabFocused() === "tab:107" && tabRows()[0]!.dataset.key === "tab:102", `down slides the view by one row: ${tabFocused()}, first ${tabRows()[0]!.dataset.key}`);
   checkNoAnimation("switcher slide");
   await key("ArrowRight");
-  check(tabFocused() === "tab:112", "right past the last column wrapped");
-  await key("h", { code: "KeyH", ctrlKey: true });
-  check(tabFocused() === "tab:106", `Ctrl+h: ${tabFocused()}`);
+  check(tabFocused() === "tab:107", `→ moved focus in the column: ${tabFocused()}`);
   await key("k", { code: "KeyK", ctrlKey: true });
-  check(tabFocused() === "tab:105" && filter().value === "@", `Ctrl+k: ${tabFocused()}`);
+  check(tabFocused() === "tab:106" && filter().value === "@", `Ctrl+k: ${tabFocused()}`);
   await key("j", { code: "KeyJ", ctrlKey: true }); await key("l", { code: "KeyL", ctrlKey: true });
-  check(tabFocused() === "tab:112", `Ctrl+j, Ctrl+l: ${tabFocused()}`);
+  check(tabFocused() === "tab:107", `Ctrl+j, Ctrl+l: ${tabFocused()}`);
+  for (let i = 0; i < 20; i++) await key("ArrowDown");
+  check(tabFocused() === "tab:114" && tabRows()[0]!.dataset.key === "tab:109", `the view stops at the end: ${tabFocused()}, first ${tabRows()[0]!.dataset.key}`);
+  check(near(box(document.querySelector(".tab-switcher .command-position i")!).bottom, box(switcherSheet()!).bottom, .5), "the position line's segment is not at the bottom");
+  check(near(box(switcherSheet()!).width, at15.width, .5), "the switcher's width changed while sliding");
   await key("Enter");
-  check(!document.querySelector(".command-palette") && ran.at(-1) === "tab:112", `Enter did not switch: ${ran.at(-1)}`);
+  check(!document.querySelector(".command-palette") && ran.at(-1) === "tab:114", `Enter did not switch: ${ran.at(-1)}`);
 
   // `:@` opens it; typing filters by title or number prefix, and the sheet shrinks.
   await openPalette(); await type("@");
-  check(switcherSheet() && tabRows().length === 12, "`:@` did not open the tab switcher");
+  check(switcherSheet() && tabRows().length === 6, "`:@` did not open the tab switcher");
   await type("@middlemarch");
   check(shape() === "1x2" && tabRows()[0]!.dataset.key === "tab:104" && tabRows()[1]!.dataset.key === "tab:114" && !document.querySelector(".switcher-recent"), `title filter: ${shape()}, Recent ${document.querySelector(".switcher-recent")?.textContent}`);
-  check(near(box(switcherSheet()!).height, 2 * 22 + 1, .5), `the filtered sheet is not its two rows: ${JSON.stringify(box(switcherSheet()!))}`);
+  check(near(box(switcherSheet()!).height, 2 * 22 + 1, .5) && near(box(switcherSheet()!).width, at15.width, .5), `the filtered sheet is not its two rows at the same width: ${JSON.stringify(box(switcherSheet()!))}`);
   check(document.querySelector(".switcher-row .command-match")?.textContent?.toLowerCase() === "middlemarch", "matched letters are not marked");
   check(tabFocused() === "tab:104", "the first match is not focused");
   await type("@1");
@@ -654,15 +684,16 @@ async function run() {
   await type("tabs"); await key("Enter");
   check(switcherSheet() && filter().value === "@", "the Tabs row did not open the switcher");
   tabRows()[2]!.click(); await settle();
-  check(!document.querySelector(".command-palette") && ran.at(-1) === "tab:102", `click did not switch: ${ran.at(-1)}`);
+  check(!document.querySelector(".command-palette") && ran.at(-1) === "tab:104", `click did not switch: ${ran.at(-1)}`);
 
-  // Up to 7 tabs: no Recent, one column of 7 rows (189 px), the root's height; focus on the previous tab.
+  // Up to 7 tabs: no Recent, one column of 7 rows as wide as its longest tab, the root's height; focus on the previous tab.
   for (const count of [5, 3]) {
     updateTabs(count); await settle();
     await openTabs();
     const atN = box(switcherSheet()!);
-    check(shape() === "1x7" && near(atN.width, 189 + 1, .5) && near(atN.height, rootBox.height, .5), `${count}-tab sheet ${shape()} ${JSON.stringify(atN)}, root ${JSON.stringify(rootBox)}`);
-    check(!document.querySelector(".switcher-recent") && tabRows().length === count && !document.querySelector(".command-hairline"), `${count} tabs: Recent, wrong rows or a hairline`);
+    check(shape() === "1x7" && atN.width > 189 + 1 && near(atN.height, rootBox.height, .5), `${count}-tab sheet ${shape()} ${JSON.stringify(atN)}, root ${JSON.stringify(rootBox)}`);
+    check(!document.querySelector(".switcher-recent") && tabRows().length === count && !document.querySelector(".command-position") && !document.querySelector(".command-hairline"), `${count} tabs: Recent, wrong rows or a position line`);
+    check(tabRows().every(row => { const label = row.querySelector<HTMLElement>(".command-label")!; return label.scrollWidth <= label.clientWidth; }), `${count} tabs: a title is cut`);
     const previous = tabRows().find(row => row.querySelector(".switcher-flag")?.textContent === "-");
     check(previous && tabFocused() === previous.dataset.key, `${count} tabs: focus ${tabFocused()} is not on the previous tab ${previous?.dataset.key}`);
     if (count === 5) await key("Escape");
@@ -670,10 +701,10 @@ async function run() {
   // b then Enter flips back to the previous tab.
   await key("Enter");
   check(!document.querySelector(".command-palette") && ran.at(-1) === "tab:101", `Enter with 3 tabs did not go back: ${ran.at(-1)}`);
-  // Ten tabs: Recent over 2 × 6, the root's height.
+  // Ten tabs: Recent over one column of 6, the root's height.
   updateTabs(10); await settle();
   await openTabs();
-  check(shape() === "2x6" && near(box(switcherSheet()!).height, rootBox.height, .5) && document.querySelectorAll(".switcher-recent-item").length === 4 && tabFocused() === "tab:106",
+  check(shape() === "1x6" && near(box(switcherSheet()!).height, rootBox.height, .5) && document.querySelectorAll(".switcher-recent-item").length === 4 && tabFocused() === "tab:106",
     `10 tabs: ${shape()}, ${JSON.stringify(box(switcherSheet()!))}, Recent ${document.querySelectorAll(".switcher-recent-item").length}, focus ${tabFocused()}`);
   await key("Escape");
   check(!document.querySelector(".command-palette"), "Esc did not close the switcher");
@@ -683,10 +714,10 @@ async function run() {
   // with Recent across its two columns only; the panel stands flush against its
   // right rule, its top and bottom level with the sheet's, and the picture fills
   // the panel's inner box: no gap, padding, frame or caption.
-  const previewGeometry = (label: string, cols: number) => {
+  const previewGeometry = (label: string) => {
     const sheetEl = switcherSheet()!, panelEl = document.querySelector<HTMLElement>(".switcher-preview");
     check(panelEl, `${label}: no preview`);
-    check(sheetEl.dataset.cols === String(cols), `${label}: ${sheetEl.dataset.cols} columns, want ${cols}`);
+    check(sheetEl.dataset.cols === "1" && sheetEl.dataset.kind === "column", `${label}: ${sheetEl.dataset.cols} columns, want one`);
     const scale = currentChromeSize() / 11;
     const sheetBox = box(sheetEl), panelBox = box(panelEl!), recentEl = sheetEl.querySelector<HTMLElement>(".switcher-recent"), recentBox = recentEl ? box(recentEl) : null;
     const pictureEl = panelEl!.querySelector<HTMLElement>(".switcher-picture");
@@ -701,9 +732,9 @@ async function run() {
       bottom: panelBox.bottom - px(panelStyle.borderBottomWidth) - px(panelStyle.paddingBottom),
     };
     const state = JSON.stringify({ sheetBox, panelBox, recentBox, pictureBox, inner });
-    // Recent spans the sheet (inside its 6 px sides), never the panel; the sheet is as wide as without the preview.
-    check(near(sheetBox.width, sheetWidth(cols, scale) + 1, .5), `${label}: the sheet is ${sheetBox.width} wide, not its columns': ${state}`);
-    if (recentBox) check(near(recentBox.width, sheetWidth(cols, scale), .5) && recentBox.right <= panelBox.left + .5, `${label}: Recent is ${recentBox.width} wide, not the sheet's: ${state}`);
+    // Recent spans the sheet, never the panel; the sheet is at least one grid column wide.
+    check(sheetBox.width >= 189 * scale + 1 - .5, `${label}: the sheet is ${sheetBox.width} wide: ${state}`);
+    if (recentBox) check(near(recentBox.width, sheetBox.width - 1, .5) && recentBox.right <= panelBox.left + .5, `${label}: Recent is ${recentBox.width} wide, not the sheet's: ${state}`);
     check(near(panelBox.left, sheetBox.right, .5), `${label}: the panel's left ${panelBox.left} is not the sheet's right ${sheetBox.right}: ${state}`);
     check(near(panelBox.top, sheetBox.top, .5) && near(panelBox.bottom, sheetBox.bottom, .5), `${label}: the panel is not the sheet's height: ${state}`);
     check(px(panelStyle.borderLeftWidth) === 0 && px(panelStyle.borderBottomWidth) === 0 && px(panelStyle.borderTopWidth) === 1 && px(panelStyle.borderRightWidth) === 1,
@@ -721,16 +752,16 @@ async function run() {
   await key("Tab", { code: "Tab" });
   const panel = document.querySelector<HTMLElement>(".switcher-preview");
   check(panel && currentPaletteSettings().tabPreview === true, "Tab did not turn the preview on and save it");
-  const with15 = previewGeometry("15 tabs", 2);
+  const with15 = previewGeometry("15 tabs");
   check(JSON.stringify(with15) === JSON.stringify(at15), `the sheet changed with the preview: ${JSON.stringify(with15)}, without ${JSON.stringify(at15)}`);
   checkPlacement("preview");
   await key("Escape");
-  // Four tabs: one column of 7; ten: Recent over two of 6. The panel is the sheet's height either way.
-  for (const [count, cols] of [[4, 1], [10, 2]] as const) {
+  // Four tabs: 7 rows; ten: Recent over 6. The panel is the sheet's height either way.
+  for (const count of [4, 10]) {
     updateTabs(count); await settle();
     await openTabs();
-    const sheetAt = previewGeometry(`${count} tabs`, cols);
-    check(near(sheetAt.height, at15.height, .5) && near(sheetAt.width, sheetWidth(cols, 1) + 1, .5), `${count} tabs with the preview: sheet ${JSON.stringify(sheetAt)}`);
+    const sheetAt = previewGeometry(`${count} tabs`);
+    check(near(sheetAt.height, at15.height, .5), `${count} tabs with the preview: sheet ${JSON.stringify(sheetAt)}`);
     await key("Escape");
   }
   updateTabs(15); await settle();
@@ -756,7 +787,7 @@ async function run() {
   // At 14 px chrome the sheet and the panel scale; the picture is redrawn for it, still never stretched.
   await chrome("up", 3);
   const sharp14 = await sharp("chrome 14");
-  previewGeometry("chrome 14", 2);
+  previewGeometry("chrome 14");
   await chrome("reset");
   // Picture bytes (memory only) at 1× and 2× pixel density, chrome 11, for this text-dense page.
   const bytesAt = (density: number) => {
@@ -791,24 +822,30 @@ async function run() {
   await key("Tab", { code: "Tab" });
   check(!document.querySelector(".switcher-preview") && currentPaletteSettings().tabPreview === false, "Tab did not turn the preview off");
   await key("Escape");
-  // On through the setting: it opens with the preview. A window too narrow for the
-  // sheet and the panel hides the panel; narrower still, the sheet drops to one column.
+  // On through the setting: it opens with the preview. In a narrower window the
+  // sheet narrows to the room the panel leaves; too narrow for the panel and the
+  // sheet at 189 px, the panel hides.
   setTabPreview(true);
   await openTabs();
   check(document.querySelector(".switcher-preview"), "the saved setting did not turn the preview on");
-  await resize(600, 700);
-  check(!document.querySelector(".switcher-preview") && shape() === "2x6", `600 px window: ${shape()}, preview ${!!document.querySelector(".switcher-preview")}`);
+  await resize(480, 700);
+  {
+    const sheetAt = box(switcherSheet()!), panelAt = box(document.querySelector(".switcher-preview")!);
+    check(shape() === "1x6" && near(sheetAt.width, 480 - 12 - 1 - 246.4 - 1 + 1, .5) && near(panelAt.right, 480 - 12, .5), `480 px window: ${shape()}, sheet ${JSON.stringify(sheetAt)}, panel ${JSON.stringify(panelAt)}`);
+  }
+  await resize(440, 700);
+  check(!document.querySelector(".switcher-preview") && shape() === "1x6", `440 px window: ${shape()}, preview ${!!document.querySelector(".switcher-preview")}`);
   await resize(380, 300);
   check(!document.querySelector(".switcher-preview") && sheet().dataset.cols === "1" && Number(sheet().dataset.rows) >= 3, `narrow window: ${shape()}, preview ${!!document.querySelector(".switcher-preview")}`);
   checkPlacement("narrow switcher"); checkNoScrollbars("narrow switcher");
   // A short window: five rows fit, the panel follows the shorter sheet at 16:10; four, it hides (below 120 px).
   await resize(1000, 180);
-  check(shape() === "2x5", `180 px tall window: ${shape()}`);
-  const short = previewGeometry("five rows", 2);
+  check(shape() === "1x5", `180 px tall window: ${shape()}`);
+  const short = previewGeometry("five rows");
   const shortPicture = box(document.querySelector(".switcher-picture")!);
   check(near(shortPicture.height, sheetHeight(5, 1, true), .5) && near(shortPicture.width, sheetHeight(5, 1, true) * 1.6, .5), `five rows: the picture is ${shortPicture.width}×${shortPicture.height}, want ${sheetHeight(5, 1, true) * 1.6} × ${sheetHeight(5, 1, true)} (sheet ${JSON.stringify(short)})`);
   await resize(1000, 160);
-  check(shape() === "2x4" && !document.querySelector(".switcher-preview"), `160 px tall window: ${shape()}, preview ${!!document.querySelector(".switcher-preview")}`);
+  check(shape() === "1x4" && !document.querySelector(".switcher-preview"), `160 px tall window: ${shape()}, preview ${!!document.querySelector(".switcher-preview")}`);
   await resize(1000, 700);
   check(document.querySelector(".switcher-preview"), "the preview did not come back with room");
   setTabPreview(false);

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import {
-  fitShape, firstEnabled, hairline, idleRoot, isFiltering, matchText, moveFocus, nextTimeHint, paletteRoot, parsePaletteQuery,
-  rankEntries, resetNextTimeHintsForTests, roomFor, sheetShape, viewStart,
+  columnWidth, entryWidth, fitShape, firstEnabled, GRID_ROWS, hairline, idleRoot, isFiltering, matchText, moveFocus, nextTimeHint, paletteRoot, parsePaletteQuery,
+  positionLine, rankEntries, resetNextTimeHintsForTests, roomFor, rowViewStart, sheetShape, viewStart,
 } from "../src/reader/paletteModel";
 
 const label = (text: string) => ({ label: text });
@@ -103,6 +103,61 @@ describe("the grid", () => {
     expect(hairline(14, shape, 0)).toBeNull();
     expect(hairline(15, shape, 0)).toEqual({ left: 0, width: 2 / 3 });
     expect(hairline(48, shape, 2)).toEqual({ left: 2 / 7, width: 2 / 7 });
+  });
+});
+
+describe("two shapes by kind", () => {
+  test("N is 7: a grid of 1–7 entries is one column of that many rows, more 2 × N; a column never splits", () => {
+    expect(GRID_ROWS).toBe(7);
+    for (const filtered of [false, true]) {
+      for (const [count, grid, column] of [[1, [1, 1], [1, 1]], [7, [7, 1], [7, 1]], [8, [7, 2], [7, 1]], [40, [7, 2], [7, 1]]] as const) {
+        expect(sheetShape({ count, filtered, kind: "grid" })).toEqual({ rows: grid[0], cols: grid[1] });
+        expect(sheetShape({ count, filtered, kind: "column" })).toEqual({ rows: column[0], cols: column[1] });
+      }
+    }
+    // The grid is the default kind; the idle lists keep their compact shapes whatever the kind.
+    expect(sheetShape({ count: 40, filtered: false })).toEqual({ rows: 7, cols: 2 });
+    expect(sheetShape({ count: 6, filtered: false, compact: "two", kind: "column" })).toEqual({ rows: 3, cols: 2 });
+    // Fitting: a column keeps one column and loses rows down to three.
+    expect(fitShape(sheetShape({ count: 40, filtered: false, kind: "column" }), roomFor({ width: 300, height: 24 + 12 + 4 * 22, scale: 1 }))).toEqual({ rows: 4, cols: 1 });
+  });
+  test("a column's width: its longest entry, at least 189 × scale, at most 560 × scale, 60 % of the window and the room", () => {
+    const wide = { width: 2000 };
+    expect(columnWidth({ longest: 50, window: wide, scale: 1 })).toBe(189);
+    expect(columnWidth({ longest: 50, window: wide, scale: 16 / 11 })).toBeCloseTo(189 * 16 / 11, 9);
+    expect(columnWidth({ longest: 300.4, window: wide, scale: 1 })).toBe(301);
+    expect(columnWidth({ longest: 900, window: wide, scale: 1 })).toBe(560);
+    expect(columnWidth({ longest: 900, window: wide, scale: 2 })).toBe(900);
+    expect(columnWidth({ longest: 900, window: { width: 700 }, scale: 1 })).toBe(420);
+    // The panel takes its share first: 600 − 12 margin − 1 rule − 247.4 panel and rule.
+    expect(columnWidth({ longest: 900, window: { width: 600 }, scale: 1, panel: 247.4 })).toBeCloseTo(339.6, 9);
+    // Narrower than the floor allows: the floor wins (the sheet's max-width cuts it).
+    expect(columnWidth({ longest: 900, window: { width: 200 }, scale: 1 })).toBe(189);
+  });
+  test("an entry's width: the row's padding, number, label, flag, alias and right value with its gap", () => {
+    const measure = (text: string) => text.length * 7;
+    expect(entryWidth({ label: "Intro" }, measure, 1)).toBe(24 + 35);
+    expect(entryWidth({ label: "Intro", right: "12" }, measure, 1)).toBe(24 + 35 + 12 + 14);
+    expect(entryWidth({ label: "Intro", current: true }, measure, 1)).toBe(24 + 35 + 3 + 7);
+    expect(entryWidth({ label: "Intro", number: "12", flag: "-" }, measure, 1)).toBe(24 + 14 + 6 + 35 + 3 + 7);
+    expect(entryWidth({ label: "Intro", depth: 2 }, measure, 1)).toBe(24 + 12 + 35);
+    expect(entryWidth({ label: "Contents", alias: "toc" }, measure, 1)).toBe(24 + 56 + 6 * 7);
+    expect(entryWidth({ label: "Intro" }, measure, 2)).toBe(48 + 35);
+  });
+  test("a column slides one row at a time, keeps focus in view and stops at the ends", () => {
+    expect(rowViewStart(6, 0, 40, 7)).toBe(0);
+    expect(rowViewStart(7, 0, 40, 7)).toBe(1);
+    expect(rowViewStart(20, 3, 40, 7)).toBe(14);
+    expect(rowViewStart(16, 14, 40, 7)).toBe(14);
+    expect(rowViewStart(10, 14, 40, 7)).toBe(10);
+    expect(rowViewStart(39, 0, 40, 7)).toBe(33);
+    expect(rowViewStart(3, 9, 5, 7)).toBe(0);
+  });
+  test("the position line: null when everything shows, else the rows in view as fractions", () => {
+    expect(positionLine(7, 7, 0)).toBeNull();
+    expect(positionLine(3, 7, 0)).toBeNull();
+    expect(positionLine(40, 7, 0)).toEqual({ top: 0, height: 7 / 40 });
+    expect(positionLine(40, 7, 33)).toEqual({ top: 33 / 40, height: 7 / 40 });
   });
 });
 
