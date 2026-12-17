@@ -432,7 +432,8 @@ async function run() {
   check(document.querySelector(".command-crumb")?.textContent === "theme ›", "the footer does not show where you are");
   check(JSON.stringify(box(sheet())) === JSON.stringify(rootBox), `theme sheet ${JSON.stringify(box(sheet()))} differs from root ${JSON.stringify(rootBox)}`);
   checkNoAnimation("sub-list");
-  check(document.querySelector('.command-row[data-applied="true"]')?.textContent?.includes("Original") && document.querySelector(".command-current")?.textContent === "•", "current theme is not marked");
+  check(document.querySelector('.command-row[data-applied="true"]')?.textContent?.includes("Original") && document.querySelector(".command-current")?.textContent === "*"
+    && document.querySelector('.command-row[data-applied="true"] .command-label')?.nextElementSibling?.classList.contains("command-current"), "current theme is not marked with * after its name");
   await key("ArrowDown"); await key("ArrowDown"); await key("ArrowDown"); await key("Enter");
   check(document.querySelector(".command-palette") && document.querySelector('.command-row[data-applied="true"]')?.textContent?.includes("Sepia"), "a theme pick closed the list or was not marked");
   // Esc with an empty filter goes back; at the root it closes.

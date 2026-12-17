@@ -19,7 +19,7 @@ export type PaletteRow = {
   label: string;
   /** Dim on the right: a direct key, a page number or a value. */
   right?: string;
-  /** The current value of a setting or the section being read: marked • at the right. */
+  /** The current value of a setting or the section being read: `*` right after the label (the right side stays). */
   current?: boolean;
   disabled?: boolean;
   /** Contents nesting. */
@@ -245,9 +245,9 @@ export function ReaderCommandPalette({
               onClick={() => { if (!row.disabled) { setFocus(index); onRun(row, index); } }}
             >
               <span id={`${rowId}-label`} className="command-label">{marked(row.label, row.ranges)}</span>
+              {row.current && <span className="command-current" aria-hidden="true">*</span>}
               {row.description && <span id={`${rowId}-state`} className="command-state visually-hidden">{row.description}</span>}
-              {row.current ? <span className="command-current" aria-hidden="true">•</span>
-                : row.right ? <span className="command-shortcut">{row.right}</span> : null}
+              {row.right && <span className="command-shortcut">{row.right}</span>}
             </div>;
           })}
           {!rows.length && <p className="command-empty" role="status">{emptyMessage}</p>}

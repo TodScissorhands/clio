@@ -171,8 +171,10 @@ async function run() {
   await contents();
   check(JSON.stringify(labels()) === JSON.stringify(["Part One", "Chapter A", "Chapter B", "Part Two", "Web entry"]), `contents: ${labels().join("|")}`);
   check(parseFloat(getComputedStyle(rows()[1]!).paddingInlineStart) > parseFloat(getComputedStyle(rows()[0]!).paddingInlineStart), "contents nesting missing");
-  // The current section shows its mark in place of its page.
-  check(JSON.stringify(rows().map(row => row.querySelector(".command-shortcut, .command-current")?.textContent)) === JSON.stringify(["•", "2", "4", "5", "Link"]), `contents pages missing: ${rows().map(row => row.textContent).join("|")}`);
+  // Every row keeps its page at the right; the current section has `*` right after its title.
+  check(JSON.stringify(rows().map(row => row.querySelector(".command-shortcut")?.textContent)) === JSON.stringify(["1", "2", "4", "5", "Link"]), `contents pages missing: ${rows().map(row => row.textContent).join("|")}`);
+  check(JSON.stringify(rows().map(row => row.querySelector(".command-current")?.textContent ?? "")) === JSON.stringify(["*", "", "", "", ""])
+    && rows()[0]!.querySelector(".command-label")!.nextElementSibling?.classList.contains("command-current"), "the current section has no * after its title");
   check(rows()[0]!.dataset.applied && rows()[0]!.dataset.focused && rows()[0]!.textContent?.includes("Current section") && !rows()[0]!.textContent?.includes("Applied"), "current section not marked");
   await press({ key: "ArrowDown" }); await press({ key: "Enter" });
   await at(2, 0.5, "contents entry");

@@ -40,7 +40,7 @@ The root has 14 commands, the key to use next time dim on the right: Open (Ctrl+
 | Escape | Close |
 | Backspace over `@` | Back to the commands |
 
-Theme, Size, View, typography and colour choices apply at once and keep their list open, the current value marked `•`. Every list is the same 2 × 7 grid; a filter shrinks the sheet to its results. A thin line at the top shows where you are in a list longer than the grid. After a command with a key runs from the palette, the footer shows "Next time: *key*" once per session.
+Theme, Size, View, typography and colour choices apply at once and keep their list open, the current value marked `*` after its name (its key, page or value stays at the right). Every list is the same 2 × 7 grid; a filter shrinks the sheet to its results. A thin line at the top shows where you are in a list longer than the grid. After a command with a key runs from the palette, the footer shows "Next time: *key*" once per session.
 
 ## Shared reader controls
 

@@ -350,15 +350,17 @@
   color: var(--palette-s1);
 }
 
-.command-shortcut,
-.command-current {
+.command-shortcut {
   flex: none;
   margin-left: auto;
   padding-left: var(--palette-inset);
   color: var(--palette-s3);
 }
 
+/* The current marker: `*` right after the label, like the tab switcher's flag (.switcher-flag). */
 .command-current {
+  flex: none;
+  margin-left: calc(-3px * var(--clio-chrome-scale));
   color: var(--palette-s2);
 }
 
