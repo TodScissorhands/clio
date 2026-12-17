@@ -409,8 +409,26 @@ async function run() {
   check(near(box(sheet()).height, 3 * 22 + 1) && near(box(sheet()).width, 177 + 12 + 1), `3-match sheet ${JSON.stringify(box(sheet()))}`);
   checkPlacement("3 matches");
   check(document.querySelector(".command-match")?.textContent?.toLowerCase() === "zed", "matched letters are not marked");
+  // The best match sits right above the input, later matches stack upwards; ↑ goes to the next match, ↓ back.
+  {
+    const [one, two, three] = rows().map(box);
+    check(near(one!.bottom, box(sheet()).bottom, .5) && near(two!.bottom, one!.top, .5) && near(three!.bottom, two!.top, .5),
+      `the first match is not next to the input: ${JSON.stringify({ one, two, three, sheet: box(sheet()) })}`);
+    check(focused() === "Zed one", `filtering does not start on the first match: ${focused()}`);
+    await key("ArrowUp");
+    check(focused() === "Zed two", `↑ did not go to the second match: ${focused()}`);
+    await key("ArrowDown"); await key("ArrowDown");
+    check(focused() === "Zed one", `↓ did not come back and stop at the input: ${focused()}`);
+  }
   await type("alpha");
   check(rows().length === 10 && shape() === "2x7", `10 matches: ${rows().length} rows, ${shape()}`);
+  {
+    // A grid fills each column bottom-up, the first column first.
+    const byLabel = (label: string) => box(rows().find(row => row.querySelector(".command-label")!.textContent === label)!);
+    check(near(byLabel("Alpha 1").bottom, box(sheet()).bottom, .5) && near(byLabel("Alpha 7").top, box(sheet()).top + 1, .5)
+      && near(byLabel("Alpha 8").bottom, box(sheet()).bottom, .5) && byLabel("Alpha 8").left > byLabel("Alpha 1").left,
+      `the grid does not fill bottom-up: ${JSON.stringify({ a1: byLabel("Alpha 1"), a7: byLabel("Alpha 7"), a8: byLabel("Alpha 8") })}`);
+  }
   await type("the");
   check(labels()[0] === "Theme", `prefix ranking: ${labels()}`);
   await type("bookmarks");
@@ -491,6 +509,14 @@ async function run() {
   await resize(1300, 700);
   const wide = box(sheet());
   check(wide.width > 189 + 1, `contents in a 1300 px window is ${wide.width} wide`);
+  await type("sec");
+  {
+    // A filtered column: the first match at the bottom, the position line measured from the bottom.
+    const first = rows().find(row => row.querySelector(".command-label")!.textContent === "Section 1")!;
+    check(near(box(first).bottom, box(sheet()).bottom, .5) && near(box(position()!).bottom, box(sheet()).bottom, .5), `filtered contents: ${JSON.stringify({ first: box(first), line: box(position()!), sheet: box(sheet()) })}`);
+    await key("ArrowUp");
+    check(focused() === "Section 2", `↑ in filtered contents: ${focused()}`);
+  }
   await type("noun");
   {
     const label = rows()[0]?.querySelector<HTMLElement>(".command-label");
@@ -673,7 +699,9 @@ async function run() {
   check(shape() === "1x2" && tabRows()[0]!.dataset.key === "tab:104" && tabRows()[1]!.dataset.key === "tab:114" && !document.querySelector(".switcher-recent"), `title filter: ${shape()}, Recent ${document.querySelector(".switcher-recent")?.textContent}`);
   check(near(box(switcherSheet()!).height, 2 * 22 + 1, .5) && near(box(switcherSheet()!).width, at15.width, .5), `the filtered sheet is not its two rows at the same width: ${JSON.stringify(box(switcherSheet()!))}`);
   check(document.querySelector(".switcher-row .command-match")?.textContent?.toLowerCase() === "middlemarch", "matched letters are not marked");
-  check(tabFocused() === "tab:104", "the first match is not focused");
+  check(tabFocused() === "tab:104" && near(box(tabRows()[0]!).bottom, box(switcherSheet()!).bottom, .5), "the first match is not focused next to the input");
+  await key("ArrowUp");
+  check(tabFocused() === "tab:114", `↑ did not go to the second match: ${tabFocused()}`);
   await type("@1");
   check(JSON.stringify(tabRows().map(row => row.querySelector(".switcher-number")!.textContent)) === JSON.stringify(["1", "10", "11", "12", "13", "14", "15"]) && shape() === "1x7", `number filter: ${tabRows().map(row => row.textContent)}`);
   await type("@ulyss"); await key("Enter");

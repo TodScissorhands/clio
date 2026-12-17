@@ -280,11 +280,34 @@ export function rowViewStart(focus: number, start: number, count: number, rows: 
 /**
  * The vertical position line along a column list's right rule when it has
  * more entries than it shows: the brighter segment's top and height as
- * fractions of the rows' height. Null when everything shows.
+ * fractions of the rows' height. Null when everything shows. While filtering
+ * (`reversed`) the list reads from the bottom, and so does the line.
  */
-export function positionLine(count: number, rows: number, start: number): { top: number; height: number } | null {
+export function positionLine(count: number, rows: number, start: number, reversed = false): { top: number; height: number } | null {
   if (count <= rows) return null;
-  return { top: start / count, height: rows / count };
+  return { top: (reversed ? count - start - rows : start) / count, height: rows / count };
+}
+
+/**
+ * Where an entry sits in the sheet, `index` counted from the first entry in
+ * view: its column and row from the top. Unfiltered, a list reads top-down;
+ * while filtering (`reversed`) the best match sits in the bottom row, right
+ * above the input, and later matches stack upwards: a column fills from the
+ * bottom, and a grid fills each column bottom-up, the first column first.
+ */
+export function placeEntry(index: number, rows: number, reversed: boolean): { col: number; row: number } {
+  const at = index % rows;
+  return { col: Math.floor(index / rows), row: reversed ? rows - 1 - at : at };
+}
+
+/**
+ * The arrow as the list's order reads it. While filtering the order runs
+ * upwards from the input, so ↑ goes to the next match and ↓ back towards the
+ * input; ← and → are unchanged. The list itself is never reversed.
+ */
+export function listDirection(direction: Direction, reversed: boolean): Direction {
+  if (!reversed) return direction;
+  return direction === "up" ? "down" : direction === "down" ? "up" : direction;
 }
 
 /**

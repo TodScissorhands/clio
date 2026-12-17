@@ -205,9 +205,12 @@ export function switcherViewStart(focus: number, recent: number, start: number, 
   return rowViewStart(focus - recent, start, count, shape.rows);
 }
 
-/** The position line along the sheet's right rule: only when the column holds more tabs than it shows. */
-export function switcherPositionLine(count: number, shape: Shape, start: number): { top: number; height: number } | null {
-  return positionLine(count, shape.rows, start);
+/**
+ * The position line along the sheet's right rule: only when the column holds
+ * more tabs than it shows; measured from the bottom while filtering.
+ */
+export function switcherPositionLine(count: number, shape: Shape, start: number, reversed = false): { top: number; height: number } | null {
+  return positionLine(count, shape.rows, start, reversed);
 }
 
 /** What the Recent line says while filtering: "n of N tabs". */

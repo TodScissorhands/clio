@@ -15,7 +15,7 @@ import {
   switcherPositionLine, switcherViewStart,
 } from "./tabSwitcherModel";
 import type { SwitcherEntry, SwitcherInput } from "./tabSwitcherModel";
-import { entryWidth, rowViewStart } from "./paletteModel";
+import { entryWidth, listDirection, placeEntry, rowViewStart } from "./paletteModel";
 import { PositionLine } from "./PositionLine";
 import { fullTitle, shortTitle } from "../workspace/tabTitles";
 import type { TabThumb } from "../workspace/tabPicture";
@@ -117,7 +117,8 @@ export function useTabSwitcher(source: TabSwitcherSource | null, filter: string,
     const direction = plain && !event.shiftKey ? ARROWS[event.key] : ctrlOnly ? CTRL_MOVES[event.code] ?? CTRL_MOVES[event.key.toLowerCase()] : undefined;
     if (direction) {
       const from = latest.current.key === listKey ? latest.current.focus : focus;
-      setFocus(moveSwitcherFocus(from, direction, recent.length, entries.length, shape.rows));
+      // While filtering the first match sits right above the input: ↑ goes to the next.
+      setFocus(moveSwitcherFocus(from, listDirection(direction, filtered), recent.length, entries.length, shape.rows));
       return true;
     }
     if (event.key === "Enter" && plain) {
@@ -133,7 +134,7 @@ export function useTabSwitcher(source: TabSwitcherSource | null, filter: string,
 
   if (!source || !input) return { onKey, sheet: null, activeId: undefined, active: false };
 
-  const line = switcherPositionLine(entries.length, shape, start);
+  const line = switcherPositionLine(entries.length, shape, start, filtered);
   const first = start;
   const shown = entries.slice(first, first + shape.rows);
   const thumb = panel && focused ? source.thumb(focused.id) : null;
@@ -164,9 +165,11 @@ export function useTabSwitcher(source: TabSwitcherSource | null, filter: string,
         {shown.map((entry, offset) => {
           const index = recent.length + first + offset;
           const isFocused = index === focus;
+          const place = placeEntry(offset, shape.rows, filtered);
           return (
             <div key={entry.id} id={optionId(index)} role="option" className="command-row switcher-row" data-key={`tab:${entry.id}`}
               data-asleep={entry.asleep || undefined} aria-selected={isFocused} data-focused={isFocused || undefined}
+              style={{ gridRow: place.row + 1, gridColumn: 1 }}
               aria-current={entry.flag === "*" || undefined} aria-label={`${entry.number} ${entry.name}${entry.flag === "*" ? ", current" : entry.flag === "-" ? ", previous" : ""}`}
               onMouseMove={event => { if ((event.movementX || event.movementY) && !isFocused) setFocus(index); }}
               onMouseDown={event => event.preventDefault()}

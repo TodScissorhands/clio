@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import {
   columnWidth, entryWidth, fitShape, firstEnabled, GRID_ROWS, hairline, idleRoot, isFiltering, matchText, moveFocus, nextTimeHint, paletteRoot, parsePaletteQuery,
-  positionLine, rankEntries, resetNextTimeHintsForTests, roomFor, rowViewStart, sheetShape, viewStart,
+  listDirection, placeEntry, positionLine, rankEntries, resetNextTimeHintsForTests, roomFor, rowViewStart, sheetShape, viewStart,
 } from "../src/reader/paletteModel";
 
 const label = (text: string) => ({ label: text });
@@ -158,6 +158,38 @@ describe("two shapes by kind", () => {
     expect(positionLine(3, 7, 0)).toBeNull();
     expect(positionLine(40, 7, 0)).toEqual({ top: 0, height: 7 / 40 });
     expect(positionLine(40, 7, 33)).toEqual({ top: 33 / 40, height: 7 / 40 });
+  });
+});
+
+describe("the best match next to the input", () => {
+  test("a column: index 0 in the bottom row while filtering, top-down otherwise", () => {
+    expect([0, 1, 2].map(i => placeEntry(i, 3, true))).toEqual([{ col: 0, row: 2 }, { col: 0, row: 1 }, { col: 0, row: 0 }]);
+    expect([0, 1, 2].map(i => placeEntry(i, 3, false))).toEqual([{ col: 0, row: 0 }, { col: 0, row: 1 }, { col: 0, row: 2 }]);
+    expect(placeEntry(6, 7, true)).toEqual({ col: 0, row: 0 });
+  });
+  test("a grid of more than N matches fills each column bottom-up, the first column first", () => {
+    expect(placeEntry(0, 7, true)).toEqual({ col: 0, row: 6 });
+    expect(placeEntry(7, 7, true)).toEqual({ col: 1, row: 6 });
+    expect(placeEntry(9, 7, true)).toEqual({ col: 1, row: 4 });
+    expect(placeEntry(9, 7, false)).toEqual({ col: 1, row: 2 });
+  });
+  test("↑ is the next match and ↓ comes back while filtering; ← → and the unfiltered keys are unchanged", () => {
+    expect(listDirection("up", true)).toBe("down");
+    expect(listDirection("down", true)).toBe("up");
+    expect(listDirection("left", true)).toBe("left");
+    expect(listDirection("right", true)).toBe("right");
+    for (const direction of ["up", "down", "left", "right"] as const) expect(listDirection(direction, false)).toBe(direction);
+    // Three matches, focus on the first (bottom): ↑ ↑ ↑ stops at the third, ↓ goes back.
+    let focus = 0;
+    for (let i = 0; i < 3; i++) focus = moveFocus(focus, listDirection("up", true), 3, 3);
+    expect(focus).toBe(2);
+    expect(moveFocus(focus, listDirection("down", true), 3, 3)).toBe(1);
+    expect(moveFocus(0, listDirection("down", true), 3, 3)).toBe(0);
+  });
+  test("the position line is measured from the bottom while filtering", () => {
+    expect(positionLine(40, 7, 0, true)).toEqual({ top: 33 / 40, height: 7 / 40 });
+    expect(positionLine(40, 7, 33, true)).toEqual({ top: 0, height: 7 / 40 });
+    expect(positionLine(5, 7, 0, true)).toBeNull();
   });
 });
 

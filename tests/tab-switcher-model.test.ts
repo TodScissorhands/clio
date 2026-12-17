@@ -96,6 +96,8 @@ describe("the sheet", () => {
     expect(switcherPositionLine(12, shape, 0)).toEqual({ top: 0, height: 0.5 });
     expect(switcherPositionLine(12, shape, 6)).toEqual({ top: 0.5, height: 0.5 });
     expect(switcherPositionLine(7, { rows: 7, cols: 1 }, 0)).toBeNull();
+    // While filtering the line is measured from the bottom, where the best match sits.
+    expect(switcherPositionLine(12, { rows: 7, cols: 1 }, 0, true)).toEqual({ top: 5 / 12, height: 7 / 12 });
   });
   test("the width: the longest tab row, 189 to 560 px and at most 60 % of the window, in the room the panel leaves", () => {
     expect(sheetWidth(120, { width: 1000, scale: 1 })).toBe(189);
