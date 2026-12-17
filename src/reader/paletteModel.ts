@@ -89,12 +89,13 @@ export function rankEntries<T>(query: string, items: readonly T[], names: (item:
 // ---------------------------------------------------------------- prefixes
 
 /**
- * What the input asks for at the root: `#` contents, `'` bookmarks, `@` tabs
- * (the tab switcher), a bare number a page (PDF) or percent
- * (EPUB), anything else a command filter.
+ * What the input asks for at the root: `?` the prefixes, `#` contents, `'`
+ * bookmarks, `@` tabs (the tab switcher), a bare number a page (PDF) or
+ * percent (EPUB), anything else a command filter.
  */
 export type PaletteQuery =
   | { kind: "text"; text: string }
+  | { kind: "help"; text: string }
   | { kind: "contents"; text: string }
   | { kind: "marks"; text: string }
   | { kind: "tabs"; text: string }
@@ -102,12 +103,44 @@ export type PaletteQuery =
 
 export function parsePaletteQuery(raw: string): PaletteQuery {
   const head = raw.trimStart();
+  if (head.startsWith("?")) return { kind: "help", text: head.slice(1) };
   if (head.startsWith("#")) return { kind: "contents", text: head.slice(1) };
   if (head.startsWith("'")) return { kind: "marks", text: head.slice(1) };
   if (head.startsWith("@")) return { kind: "tabs", text: head.slice(1) };
   if (/^\d+$/.test(raw.trim())) return { kind: "number", value: Number(raw.trim()), text: raw.trim() };
   return { kind: "text", text: raw };
 }
+
+/** A row of the `?` list: what to type (dim at the right), and what Enter puts in the input (null: it clears it and says what to type). */
+export type HelpEntry = { id: "contents" | "marks" | "tabs" | "page" | "commands"; label: string; right: string; prefix: string | null };
+
+/**
+ * The `?` list: the prefixes and what they open, in a grid. Enter on a
+ * prefix row types it; Page (Percent) clears the input and says what to
+ * type; Commands clears the input to the root. An EPUB window has no tabs.
+ */
+export function helpEntries(kind: ReaderKind): HelpEntry[] {
+  return [
+    { id: "contents", label: "Contents", right: "#", prefix: "#" },
+    { id: "marks", label: "Marks", right: "'", prefix: "'" },
+    ...(kind === "pdf" ? [{ id: "tabs", label: "Tabs", right: "@", prefix: "@" } as const] : []),
+    kind === "pdf" ? { id: "page", label: "Page", right: "12", prefix: null } : { id: "page", label: "Percent", right: "45", prefix: null },
+    { id: "commands", label: "Commands", right: "a–z", prefix: "" },
+  ];
+}
+
+/** The footer's message after Enter on the `?` list's Page (PDF) or Percent (EPUB) row. */
+export function numberHint(kind: ReaderKind): string {
+  return kind === "pdf" ? "Type a page number" : "Type a percent";
+}
+
+/** The input's placeholder at the root with a book open; sub-lists and the idle palette say "type to filter". */
+export function rootPlaceholder(kind: ReaderKind): string {
+  return kind === "pdf" ? "type to filter · ? for # ' @ and pages" : "type to filter · ? for # ' and percent";
+}
+
+/** The footer's keys while the input is empty at the root with a book open. */
+export const ROOT_KEYS = "? prefixes · ↵ run · esc";
 
 /** True when the query narrows its list (a prefix alone does not). */
 export function isFiltering(query: PaletteQuery): boolean {

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import {
   columnWidth, entryWidth, fitShape, firstEnabled, GRID_ROWS, hairline, idleRoot, isFiltering, matchText, moveFocus, nextTimeHint, paletteRoot, parsePaletteQuery,
-  listDirection, placeEntry, positionLine, rankEntries, resetNextTimeHintsForTests, roomFor, rowViewStart, sheetShape, viewStart,
+  helpEntries, listDirection, numberHint, placeEntry, positionLine, rankEntries, ROOT_KEYS, rootPlaceholder, resetNextTimeHintsForTests, roomFor, rowViewStart, sheetShape, viewStart,
 } from "../src/reader/paletteModel";
 
 const label = (text: string) => ({ label: text });
@@ -36,6 +36,22 @@ describe("prefixes", () => {
     expect(isFiltering(parsePaletteQuery("#"))).toBe(false);
     expect(isFiltering(parsePaletteQuery("#a"))).toBe(true);
     expect(isFiltering(parsePaletteQuery("7"))).toBe(true);
+  });
+  test("? lists the prefixes; text after it filters", () => {
+    expect(parsePaletteQuery("?")).toEqual({ kind: "help", text: "" });
+    expect(parsePaletteQuery(" ?pa")).toEqual({ kind: "help", text: "pa" });
+    expect(isFiltering(parsePaletteQuery("?"))).toBe(false);
+    expect(isFiltering(parsePaletteQuery("?c"))).toBe(true);
+    expect(helpEntries("pdf").map(entry => [entry.label, entry.right, entry.prefix])).toEqual([
+      ["Contents", "#", "#"], ["Marks", "'", "'"], ["Tabs", "@", "@"], ["Page", "12", null], ["Commands", "a–z", ""],
+    ]);
+    expect(helpEntries("epub").map(entry => [entry.label, entry.right, entry.prefix])).toEqual([
+      ["Contents", "#", "#"], ["Marks", "'", "'"], ["Percent", "45", null], ["Commands", "a–z", ""],
+    ]);
+    expect([numberHint("pdf"), numberHint("epub")]).toEqual(["Type a page number", "Type a percent"]);
+    expect(rootPlaceholder("pdf")).toBe("type to filter · ? for # ' @ and pages");
+    expect(rootPlaceholder("epub")).toBe("type to filter · ? for # ' and percent");
+    expect(ROOT_KEYS).toBe("? prefixes · ↵ run · esc");
   });
 });
 

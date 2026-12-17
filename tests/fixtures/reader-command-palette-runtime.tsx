@@ -7,7 +7,7 @@ import type { IdlePaletteEntry } from "../../src/reader/idlePaletteEntries";
 import { useMetalRamp } from "../../src/workspace/TabChrome";
 import { useReaderKeyboard } from "../../src/reader/interactions";
 import type { ReaderKind, ReaderOverlay } from "../../src/reader/interactions";
-import { idleRoot, NO_CONTENTS_MESSAGE, paletteRoot, parsePaletteQuery } from "../../src/reader/paletteModel";
+import { helpEntries, idleRoot, NO_CONTENTS_MESSAGE, numberHint, paletteRoot, parsePaletteQuery, ROOT_KEYS, rootPlaceholder } from "../../src/reader/paletteModel";
 import { rankPalette } from "../../src/reader/paletteEntries";
 import type { PaletteEntry } from "../../src/reader/paletteEntries";
 import { applyChromeSize, currentChromeSize, currentIdleSettings, currentPaletteSettings, persistIdleSettings, setTabPreview, subscribeChromeSize } from "../../src/settings/globalSettings";
@@ -71,9 +71,10 @@ function TestReader() {
   updateIdle = setIdle;
   const [noContents, setNoContents] = useState(false);
   updateNoContents = setNoContents;
+  const [hint, setHint] = useState("");
   useEffect(() => { applyChromeSize(currentChromeSize()); return subscribeChromeSize(applyChromeSize); }, []);
   const closeOverlay = () => {
-    setOverlay(null); setScreen("root"); setQuery("");
+    setOverlay(null); setScreen("root"); setQuery(""); setHint("");
     requestAnimationFrame(() => document.getElementById("reading-area")?.focus());
   };
   const open = (next: Screen) => { setScreen(next); setQuery(""); };
@@ -117,6 +118,11 @@ function TestReader() {
     row: { key: `s${i}`, label: i === 19 ? LONG_TITLE : `Section ${i + 1}`, right: String(1 + i * 9) }, run: () => { ran.push(`section${i + 1}`); closeOverlay(); },
   }));
   const parsed = parsePaletteQuery(screen === "root" ? query : "");
+  // The ? list, as PdfReader builds it.
+  const help: PaletteEntry[] = helpEntries("pdf").map(entry => ({
+    row: { key: `help:${entry.id}`, label: entry.label, right: entry.right },
+    run: () => { setQuery(entry.prefix ?? ""); if (entry.prefix === null) setHint(numberHint("pdf")); },
+  }));
   // Tab 8 is shown, 7 was used before it; tabs 1–4 and 7–9 are awake.
   const titles = ["Bringhurst", "Simplified Technical English", "Envisioning Information", "Structure and Interpretation", "Middlemarch", "Typographie", "Gödel, Escher, Bach", "Ulysses", "Bauhaus", "Mrs Dalloway"];
   const switcher: TabSwitcherSource | null = screen === "root" && parsed.kind === "tabs" ? {
@@ -136,8 +142,10 @@ function TestReader() {
     : screen === "idle_colors" ? rankPalette(query, idleColorEntries(idleSettings).map(idleEntry))
     : parsed.kind === "contents" ? rankPalette(parsed.text, contents)
     : parsed.kind === "tabs" ? []
+    : parsed.kind === "help" && !idle ? rankPalette(parsed.text, help)
     : query.trim() ? rankPalette(query, [...root, ...extra]) : root;
-  const filtered = screen === "root" ? parsed.kind === "contents" ? parsed.text.trim().length > 0 : query.trim().length > 0 : query.trim().length > 0;
+  const filtered = screen === "root" ? parsed.kind === "contents" || parsed.kind === "help" ? parsed.text.trim().length > 0 : query.trim().length > 0 : query.trim().length > 0;
+  const bookRoot = screen === "root" && !idle;
   return <main className="clio-app" style={ramp as CSSProperties}>
     <button id="background-button">Background action</button>
     <div id="reading-area" tabIndex={-1}>Reading area</div>
@@ -153,6 +161,8 @@ function TestReader() {
       measureRows={contents.map(entry => entry.row)}
       ariaLabel={screen === "contents" ? "Contents" : screen === "theme" ? "Document themes" : "Reader commands"}
       switcher={switcher} switcherFilter={parsed.kind === "tabs" ? parsed.text : ""}
+      keys={bookRoot && !query ? ROOT_KEYS : undefined} placeholder={bookRoot ? rootPlaceholder("pdf") : undefined}
+      feedback={hint || undefined}
       emptyMessage={noContents && (screen === "contents" || parsed.kind === "contents") && !filtered ? NO_CONTENTS_MESSAGE : undefined}
     />}
   </main>;
@@ -399,7 +409,9 @@ async function run() {
   }
   check(!document.querySelector(".command-hairline"), "a 14-entry list shows a hairline");
   check(rows()[0]!.dataset.focused === "true", "focus does not start on Open");
-  check(document.querySelector(".command-keys")?.textContent === "↵ run · esc", "footer keys missing");
+  // The empty root names ? in its placeholder and keys; typing hides the ? hint.
+  check(filter().placeholder === "type to filter · ? for # ' @ and pages" && document.querySelector(".command-keys")?.textContent === "? prefixes · ↵ run · esc",
+    `root hints: ${filter().placeholder} | ${document.querySelector(".command-keys")?.textContent}`);
   results.root = rootBox;
 
   // Typing filters at once; the sheet shrinks to the results.
@@ -420,6 +432,7 @@ async function run() {
     await key("ArrowDown"); await key("ArrowDown");
     check(focused() === "Zed one", `↓ did not come back and stop at the input: ${focused()}`);
   }
+  check(document.querySelector(".command-keys")?.textContent === "↵ run · esc", `the ? hint stays while typing: ${document.querySelector(".command-keys")?.textContent}`);
   await type("alpha");
   check(rows().length === 10 && shape() === "2x7", `10 matches: ${rows().length} rows, ${shape()}`);
   {
@@ -531,6 +544,26 @@ async function run() {
   await openPalette();
   await type("#sec 4");
   check(labels()[0] === "Section 4" && rows().length > 1, `# prefix: ${labels()}`);
+  await key("Escape");
+
+  // ? lists the prefixes in a grid, the prefix dim at the right; Enter on one types it.
+  await openPalette();
+  await type("?");
+  {
+    const rights = rows().map(row => row.querySelector(".command-shortcut")?.textContent);
+    check(JSON.stringify(labels()) === JSON.stringify(["Contents", "Marks", "Tabs", "Page", "Commands"]) && JSON.stringify(rights) === JSON.stringify(["#", "'", "@", "12", "a–z"])
+      && shape() === "1x5" && sheet().dataset.kind === "grid", `? list: ${labels()} | ${rights} | ${shape()}`);
+    check(focused() === "Contents" && near(box(rows()[0]!).top, box(sheet()).top + 1, .5), "the ? list does not read top-down from Contents");
+  }
+  await key("Enter");
+  check(filter().value === "#" && sheet().dataset.kind === "column" && labels()[0] === "Section 1", `Enter on Contents: input ${filter().value}, ${labels()[0]}`);
+  // Text after ? filters; Enter on Page clears the input and says what to type.
+  await type("?pa");
+  check(labels()[0] === "Page", `?pa: ${labels()}`);
+  await key("Enter");
+  check(filter().value === "" && document.querySelector(".command-feedback")?.textContent === "Type a page number" && labels()[0] === "Open", `Enter on Page: input ${filter().value}, ${document.querySelector(".command-feedback")?.textContent}`);
+  await type("?com"); await key("Enter");
+  check(filter().value === "" && labels()[0] === "Open" && document.querySelector(".command-palette"), `Enter on Commands: ${filter().value}`);
   await key("Escape");
 
   // Chrome size: Ctrl+Alt+= steps up; at 14 px the footer and sheet scale, the grid keeps 2 × 7.

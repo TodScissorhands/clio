@@ -63,6 +63,8 @@ type ReaderCommandPaletteProps = {
   onListKey?: (event: ReactKeyboardEvent, row: PaletteRow | undefined) => boolean;
   /** The footer's key hint; a list with extra keys names them. */
   keys?: string;
+  /** The empty input's placeholder (the root with a book open names `?`). */
+  placeholder?: string;
   /**
    * The tab switcher, shown in place of the list while it is given (the input
    * starts with `@`); `switcherFilter` is the text after the `@`.
@@ -156,7 +158,7 @@ function marked(label: string, ranges: readonly MatchRange[] | undefined): React
 export function ReaderCommandPalette({
   rows, listKey, initialFocus = 0, query, onQueryChange, crumb, onBack, onClose, onRun,
   filtered, compact, kind = "grid", measureRows, ariaLabel = "Reader commands", inputLabel = "Filter commands",
-  emptyMessage = "No match", feedback, onListKey, keys = "↵ run · esc", switcher = null, switcherFilter = "",
+  emptyMessage = "No match", feedback, onListKey, keys = "↵ run · esc", placeholder = "type to filter", switcher = null, switcherFilter = "",
 }: ReaderCommandPaletteProps) {
   const layerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -325,7 +327,7 @@ export function ReaderCommandPalette({
           aria-expanded="true"
           aria-controls={listId}
           aria-activedescendant={activeId}
-          placeholder="type to filter"
+          placeholder={placeholder}
           autoComplete="off"
           spellCheck={false}
           value={query}

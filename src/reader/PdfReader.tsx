@@ -61,7 +61,7 @@ import { idleColorEntries, idleScreenEntries } from "./idlePaletteEntries";
 import type { IdlePaletteEntry } from "./idlePaletteEntries";
 import type { ShellTabs, TabSwitcherSource } from "./TabSwitcher";
 import type { SwitcherInput } from "./tabSwitcherModel";
-import { IDLE_SCREEN_ALIASES, idleRoot, isFiltering, nextTimeHint, NO_CONTENTS_MESSAGE, paletteRoot, parsePaletteQuery } from "./paletteModel";
+import { helpEntries, IDLE_SCREEN_ALIASES, idleRoot, isFiltering, nextTimeHint, NO_CONTENTS_MESSAGE, numberHint, paletteRoot, parsePaletteQuery, ROOT_KEYS, rootPlaceholder } from "./paletteModel";
 import type { CompactShape } from "./paletteModel";
 import type { RootEntry, RootId } from "./paletteModel";
 import { commandAliases, firstKey, rankPalette } from "./paletteEntries";
@@ -1837,6 +1837,11 @@ function PdfReaderView({
         listKey += `|${loadedContents ? "loaded" : "loading"}`;
       } else if (query.kind === "marks") { entries = rankPalette(query.text, markEntries); emptyMessage = markEntries.length ? "No match" : "No bookmarks"; }
       else if (query.kind === "tabs") { entries = []; emptyMessage = "No tabs in this window"; }
+      else if (query.kind === "help") entries = rankPalette(query.text, helpEntries("pdf").map((entry): PaletteEntry => ({
+        row: { key: `help:${entry.id}`, label: entry.label, right: entry.right, disabled: entry.id === "tabs" && !tabs },
+        // A prefix row types its prefix; Page clears the input and says what to type.
+        run: () => { setCommandQuery(entry.prefix ?? ""); if (entry.prefix === null) setPaletteHint(numberHint("pdf")); },
+      })));
       else if (query.kind === "number") {
         const page = query.value;
         entries = [{ row: { key: `page:${page}`, label: `Page ${page}`, right: `of ${totalPages}`, disabled: page < 1 || page > totalPages },
@@ -1860,7 +1865,8 @@ function PdfReaderView({
       contents: "Contents", marks: "Bookmarks", highlights: "Highlights",
       idle: "Idle screen", idle_colors: "Idle screen colors",
     };
-    const listName = paletteScreen === "root" && query.kind === "contents" ? "Contents" : paletteScreen === "root" && query.kind === "marks" ? "Bookmarks" : names[paletteScreen];
+    const listName = paletteScreen === "root" && query.kind === "contents" ? "Contents" : paletteScreen === "root" && query.kind === "marks" ? "Bookmarks"
+      : paletteScreen === "root" && query.kind === "help" && hasDocument ? "Prefixes" : names[paletteScreen];
     // The tab switcher, while the root's input starts with `@`.
     let switcher: TabSwitcherSource | null = null;
     if (paletteScreen === "root" && hasDocument && query.kind === "tabs" && tabs) {
@@ -1882,7 +1888,9 @@ function PdfReaderView({
     const textList = paletteScreen === "root" ? (hasDocument && query.kind === "contents" ? "contents" : hasDocument && query.kind === "marks" ? "marks" : null)
       : paletteScreen === "contents" || paletteScreen === "marks" || paletteScreen === "highlights" ? paletteScreen : null;
     const measureRows = textList ? { contents: contentsEntries, marks: markEntries, highlights: highlightEntries }[textList].map(entry => entry.row) : undefined;
-    return { entries, filtered, emptyMessage, initialFocus, listKey, listName, compact, kind: textList ? "column" as const : "grid" as const, measureRows,
+    // The root with a book open names `?` in its placeholder and keys; the idle palette keeps its own.
+    const bookRoot = paletteScreen === "root" && hasDocument;
+    return { entries, filtered, emptyMessage, initialFocus, listKey, listName, compact, kind: textList ? "column" as const : "grid" as const, measureRows, bookRoot,
       switcher, switcherFilter: query.kind === "tabs" ? query.text : "" };
   }
   return (
@@ -2053,7 +2061,8 @@ function PdfReaderView({
             emptyMessage={palette.emptyMessage}
             feedback={bookmarks.feedback || paletteHint || undefined}
             onListKey={(event, row) => markList && bookmarkListKey(event.nativeEvent, row?.key, bookmarks.action)}
-            keys={markList ? MARK_LIST_KEYS : undefined}
+            keys={markList ? MARK_LIST_KEYS : palette.bookRoot && !commandQuery ? ROOT_KEYS : undefined}
+            placeholder={palette.bookRoot ? rootPlaceholder("pdf") : undefined}
             switcher={palette.switcher}
             switcherFilter={palette.switcherFilter}
           />}
