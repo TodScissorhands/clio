@@ -95,6 +95,27 @@ test("neighbours are added one at a time, nearest first, the next tab before the
   expect(indexes(planTabList(input, measure, 37))).toEqual([9, 10, 11, 12]);
 });
 
+test("a next tab that does not fit does not stop the previous side, which keeps growing while it fits", () => {
+  // 15 tabs, lit 8:b* in the middle, a long name right after it (9:the-element…).
+  const input = { names: names(15), lit: 7, active: 7, previous: -1 };
+  input.names[8] = LONG;
+  // With the next tab: ‹1-7, 8:b*, 9:the-element…, 10-15› = 4 + 4 + 14 + 6 + 6 = 34, too wide at 25.
+  // With the previous one: ‹1-6, 7:b, 8:b*, 9-15› = 4 + 3 + 4 + 5 + 6 = 22.
+  expect(texts(planTabList(input, measure, 25))).toEqual(["‹1-6", "7:b", "8:b*", "9-15›"]);
+  // The next side stays blocked; the previous side keeps adding: 6:b (27), 5:b (32).
+  expect(indexes(planTabList(input, measure, 31))).toEqual([5, 6, 7]);
+  expect(indexes(planTabList(input, measure, 32))).toEqual([4, 5, 6, 7]);
+  expect(widthOf(planTabList(input, measure, 32))).toBeLessThanOrEqual(32);
+});
+
+test("a previous tab that does not fit does not stop the next side", () => {
+  // A long name right before the lit tab: 7:the-element… never fits at 30.
+  const input = { names: names(15), lit: 7, active: 7, previous: -1 };
+  input.names[6] = LONG;
+  // ‹1-7, 8:b*, 9:b, 10-15› = 23; adding 7:the-element… = 39; then 10:b = 29; 11:b = 35.
+  expect(texts(planTabList(input, measure, 30))).toEqual(["‹1-7", "8:b*", "9:b", "10:b", "11-15›"]);
+});
+
 test("a single folded tab is a one-number range", () => {
   const input = { names: names(11), lit: 5, active: 5, previous: -1 };
   // Tabs 2–10 named: ‹1, 2:b … 9:b (6:b*), 10:b, 11›.
