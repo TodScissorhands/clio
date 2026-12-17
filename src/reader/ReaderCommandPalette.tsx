@@ -8,8 +8,9 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
 import { firstEnabled, fitShape, hairline, moveFocus, roomFor, sheetShape, viewStart } from "./paletteModel";
-import type { Direction, MatchRange } from "./paletteModel";
-import { currentChromeSize, subscribeChromeSize } from "../settings/globalSettings";
+import type { CompactShape, Direction, MatchRange } from "./paletteModel";
+import { currentChromeSize, currentIdleSettings, subscribeChromeSize, subscribeIdleSettings } from "../settings/globalSettings";
+import type { IdleScreenSettings } from "../settings/globalSettings";
 import { PREVIEW_KEY_HINT, SWITCHER_KEYS, useTabSwitcher } from "./TabSwitcher";
 import type { TabSwitcherSource } from "./TabSwitcher";
 
@@ -44,8 +45,8 @@ type ReaderCommandPaletteProps = {
   onRun: (row: PaletteRow, index: number) => void;
   /** The query narrows the list: the sheet shrinks to the results. */
   filtered: boolean;
-  /** The idle-screen palette: one column of its entries. */
-  idle?: boolean;
+  /** The idle lists' 3-row sheets: one column (the idle-screen root) or two (Idle screen, Colors). */
+  compact?: CompactShape;
   ariaLabel?: string;
   /** The input's accessible name. */
   inputLabel?: string;
@@ -73,6 +74,13 @@ export function useChromeSize(): number {
   const [size, setSize] = useState<number>(currentChromeSize);
   useEffect(() => { setSize(currentChromeSize()); return subscribeChromeSize(setSize); }, []);
   return size;
+}
+
+/** The idle screen settings, current on every change (the palette's idle lists and their marks). */
+export function useIdleSettings(): IdleScreenSettings {
+  const [settings, setSettings] = useState<IdleScreenSettings>(currentIdleSettings);
+  useEffect(() => { setSettings(currentIdleSettings()); return subscribeIdleSettings(setSettings); }, []);
+  return settings;
 }
 
 /** The window size and chrome size, current on every resize and chrome change. */
@@ -107,7 +115,7 @@ function marked(label: string, ranges: readonly MatchRange[] | undefined): React
 
 export function ReaderCommandPalette({
   rows, listKey, initialFocus = 0, query, onQueryChange, crumb, onBack, onClose, onRun,
-  filtered, idle = false, ariaLabel = "Reader commands", inputLabel = "Filter commands",
+  filtered, compact, ariaLabel = "Reader commands", inputLabel = "Filter commands",
   emptyMessage = "No match", feedback, onListKey, keys = "↵ run · esc", switcher = null, switcherFilter = "",
 }: ReaderCommandPaletteProps) {
   const layerRef = useRef<HTMLDivElement>(null);
@@ -117,7 +125,7 @@ export function ReaderCommandPalette({
   const scale = room.size / 11;
   const disabled = (i: number) => !!rows[i]?.disabled;
 
-  const shape = fitShape(sheetShape({ count: rows.length, filtered, idle }), roomFor({ width: room.width, height: room.height, scale }));
+  const shape = fitShape(sheetShape({ count: rows.length, filtered, compact }), roomFor({ width: room.width, height: room.height, scale }));
   // Focus and view belong to one list; a new list (or filter) starts them over.
   const [view, setView] = useState({ key: listKey, focus: firstEnabled(initialFocus, rows.length, disabled), start: 0 });
   const current = view.key === listKey ? view : { key: listKey, focus: firstEnabled(initialFocus, rows.length, disabled), start: 0 };

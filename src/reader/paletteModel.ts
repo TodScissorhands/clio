@@ -111,14 +111,27 @@ export function isFiltering(query: PaletteQuery): boolean {
 
 export type Shape = { rows: number; cols: number };
 
+/** The idle lists' sheets have at most this many rows (the one exception to the fixed grid). */
+export const COMPACT_ROWS = 3;
+/**
+ * The idle lists' shapes: "one" is one column (the idle-screen root), "two" a
+ * fixed two-column sheet (the Idle screen and Colors lists), both at most
+ * COMPACT_ROWS rows and sliding one column at a time past them.
+ */
+export type CompactShape = "one" | "two";
+
 /**
  * The sheet's grid before fitting the window. Unfiltered lists are always
  * 2 × 7. A filter shrinks it to its results: up to 7 matches are one column of
- * that many rows, more fill 2 × 7 (and slide past 14). The idle palette is one
- * column of its entries.
+ * that many rows, more fill 2 × 7 (and slide past 14). A compact list (the
+ * idle lists) has min(3, entries) rows: one column for "one", two columns for
+ * "two" (one column while filtering down to 3 matches or fewer).
  */
-export function sheetShape({ count, filtered, idle = false }: { count: number; filtered: boolean; idle?: boolean }): Shape {
-  if (idle) return { rows: Math.max(1, Math.min(count, GRID_ROWS)), cols: 1 };
+export function sheetShape({ count, filtered, compact }: { count: number; filtered: boolean; compact?: CompactShape }): Shape {
+  if (compact) {
+    const rows = Math.max(1, Math.min(COMPACT_ROWS, count));
+    return { rows, cols: compact === "one" || (filtered && count <= COMPACT_ROWS) ? 1 : GRID_COLS };
+  }
   if (filtered && count <= GRID_ROWS) return { rows: Math.max(1, count), cols: 1 };
   return { rows: GRID_ROWS, cols: GRID_COLS };
 }
@@ -201,7 +214,9 @@ export function hairline(count: number, { rows, cols }: Shape, start: number): {
 
 export type RootId =
   | "open" | "search" | "page" | "contents" | "tabs" | "marks" | "add_mark" | "highlights"
-  | "theme" | "size" | "view" | "close_tab" | "reopen_tab" | "light_dark";
+  | "theme" | "size" | "view" | "close_tab" | "reopen_tab" | "light_dark"
+  /** Idle-screen palette only (and found by typing with a book open): never in paletteRoot. */
+  | "idle_screen";
 export type RootEntry = { id: RootId; label: string; key: string; aliases: string[] };
 
 /**
@@ -229,9 +244,15 @@ export function paletteRoot(kind: ReaderKind, mac = isMac()): RootEntry[] {
   ];
 }
 
-/** The idle-screen palette: open, and reopen the last closed tab. */
+/** What typing finds the Idle screen list by, besides its label. */
+export const IDLE_SCREEN_ALIASES = ["idle", "idle screen", "screen saver", "art", "motion", "background"];
+
+/** The idle-screen palette: open, reopen the last closed tab, and the Idle screen list. */
 export function idleRoot(mac = isMac()): RootEntry[] {
-  return paletteRoot("pdf", mac).filter(entry => entry.id === "open" || entry.id === "reopen_tab");
+  return [
+    ...paletteRoot("pdf", mac).filter(entry => entry.id === "open" || entry.id === "reopen_tab"),
+    { id: "idle_screen", label: "Idle screen", key: "", aliases: IDLE_SCREEN_ALIASES },
+  ];
 }
 
 function isMac(): boolean {

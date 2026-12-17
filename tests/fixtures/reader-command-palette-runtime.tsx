@@ -1,12 +1,16 @@
 import { StrictMode, useEffect, useState } from "react";
+import type { CSSProperties } from "react";
 import { createRoot } from "react-dom/client";
-import { ReaderCommandPalette } from "../../src/reader/ReaderCommandPalette";
+import { ReaderCommandPalette, useIdleSettings } from "../../src/reader/ReaderCommandPalette";
+import { idleColorEntries, idleScreenEntries } from "../../src/reader/idlePaletteEntries";
+import type { IdlePaletteEntry } from "../../src/reader/idlePaletteEntries";
+import { useMetalRamp } from "../../src/workspace/TabChrome";
 import { useReaderKeyboard } from "../../src/reader/interactions";
 import type { ReaderKind, ReaderOverlay } from "../../src/reader/interactions";
-import { paletteRoot, parsePaletteQuery } from "../../src/reader/paletteModel";
+import { idleRoot, paletteRoot, parsePaletteQuery } from "../../src/reader/paletteModel";
 import { rankPalette } from "../../src/reader/paletteEntries";
 import type { PaletteEntry } from "../../src/reader/paletteEntries";
-import { applyChromeSize, currentChromeSize, currentPaletteSettings, setTabPreview, subscribeChromeSize } from "../../src/settings/globalSettings";
+import { applyChromeSize, currentChromeSize, currentIdleSettings, currentPaletteSettings, persistIdleSettings, setTabPreview, subscribeChromeSize } from "../../src/settings/globalSettings";
 import type { TabSwitcherSource } from "../../src/reader/TabSwitcher";
 import { sheetWidth } from "../../src/reader/tabSwitcherModel";
 import { drawTabThumb, THUMB_HEIGHT, THUMB_WIDTH } from "../../src/workspace/tabPicture";
@@ -43,7 +47,7 @@ function pageThumb(): TabThumb | null {
 const routed: string[] = [];
 const ran: string[] = [];
 const THEMES = ["Original", "Light", "Dark", "Sepia", "Zathura Dark", "Gruvbox Dark", "Solarized Dark", "Rose Pine Dawn"];
-type Screen = "root" | "theme" | "contents";
+type Screen = "root" | "theme" | "contents" | "idle" | "idle_colors";
 
 function TestReader() {
   const [kind, setKind] = useState<ReaderKind>("pdf");
@@ -84,10 +88,18 @@ function TestReader() {
     navigatePageWithBoundary: (direction) => { routed.push(direction > 0 ? "next_page" : "previous_page"); },
     setOverlay: next => { if (next === "commands") { setScreen("root"); setQuery(""); setPreview(currentPaletteSettings().tabPreview); } setOverlay(next); },
   });
-  const root: PaletteEntry[] = (idle ? paletteRoot("pdf").filter(e => e.id === "open" || e.id === "reopen_tab") : paletteRoot("pdf")).map(entry => ({
+  // The idle lists, as PdfReader builds them: rows run in place with persistIdleSettings.
+  const idleSettings = useIdleSettings();
+  const ramp = useMetalRamp();
+  const idleEntry = (entry: IdlePaletteEntry): PaletteEntry => ({
+    row: { key: entry.key, label: entry.label, right: entry.right, current: entry.current },
+    run: () => { if (entry.opens) open(entry.opens); else if (entry.settings) persistIdleSettings(entry.settings); },
+  });
+  const root: PaletteEntry[] = (idle ? idleRoot() : paletteRoot("pdf")).map(entry => ({
     row: { key: entry.id, label: entry.label, right: entry.key || undefined, disabled: idle && entry.id === "reopen_tab" },
     aliases: entry.aliases,
     run: entry.id === "theme" ? () => open("theme") : entry.id === "contents" ? () => open("contents") : entry.id === "tabs" ? () => setQuery("@")
+      : entry.id === "idle_screen" ? () => open("idle")
       : () => { ran.push(entry.id); closeOverlay(); },
   }));
   // Searchable beyond the root: "zed" matches 3, "alpha" 10.
@@ -115,11 +127,13 @@ function TestReader() {
     onSwitch: id => { ran.push(`tab:${id}`); closeOverlay(); },
   } : null;
   const entries = screen === "theme" ? rankPalette(query, themes) : screen === "contents" ? rankPalette(query, contents)
+    : screen === "idle" ? rankPalette(query, idleScreenEntries(idleSettings).map(idleEntry))
+    : screen === "idle_colors" ? rankPalette(query, idleColorEntries(idleSettings).map(idleEntry))
     : parsed.kind === "contents" ? rankPalette(parsed.text, contents)
     : parsed.kind === "tabs" ? []
     : query.trim() ? rankPalette(query, [...root, ...extra]) : root;
   const filtered = screen === "root" ? parsed.kind === "contents" ? parsed.text.trim().length > 0 : query.trim().length > 0 : query.trim().length > 0;
-  return <main className="clio-app">
+  return <main className="clio-app" style={ramp as CSSProperties}>
     <button id="background-button">Background action</button>
     <div id="reading-area" tabIndex={-1}>Reading area</div>
     <input id="ordinary-input" aria-label="Ordinary input" />
@@ -127,8 +141,9 @@ function TestReader() {
     <footer className="status-bar" aria-label="Reading status"><span className="status-page">12 / 120</span></footer>
     {overlay === "commands" && <ReaderCommandPalette
       rows={entries.map(entry => entry.row)} listKey={`${screen}|${query}`} query={query} onQueryChange={setQuery}
-      crumb={screen === "root" ? undefined : screen} onBack={screen === "root" ? undefined : () => open("root")}
-      onClose={closeOverlay} onRun={(_row, index) => entries[index]?.run()} filtered={filtered} idle={idle}
+      crumb={screen === "root" ? undefined : screen === "idle" ? "idle screen" : screen === "idle_colors" ? "colors" : screen}
+      onBack={screen === "root" ? undefined : () => open(screen === "idle_colors" ? "idle" : "root")}
+      onClose={closeOverlay} onRun={(_row, index) => entries[index]?.run()} filtered={filtered} compact={screen === "idle" || screen === "idle_colors" ? "two" : idle && screen === "root" ? "one" : undefined}
       ariaLabel={screen === "contents" ? "Contents" : screen === "theme" ? "Document themes" : "Reader commands"}
       switcher={switcher} switcherFilter={parsed.kind === "tabs" ? parsed.text : ""}
     />}
@@ -481,12 +496,38 @@ async function run() {
   check(getComputedStyle(document.documentElement).getPropertyValue("--clio-chrome-size").trim() === "11px", "chrome size went below 11");
   await key("Escape");
 
-  // The idle palette: one column of Open and Reopen tab.
+  // The idle palette: one column of Open, Reopen tab and Idle screen.
   updateIdle(true); await settle();
   await openPalette();
-  check(shape() === "1x2" && JSON.stringify(labels()) === JSON.stringify(["Open", "Reopen tab"]), `idle: ${shape()} ${labels()}`);
+  check(shape() === "1x3" && JSON.stringify(labels()) === JSON.stringify(["Open", "Reopen tab", "Idle screen"]), `idle: ${shape()} ${labels()}`);
   check(rows()[1]!.getAttribute("aria-disabled") === "true", "Reopen tab is not disabled with nothing closed");
   checkPlacement("idle");
+  // Idle screen: 2 × 3, the current style marked; Streaks runs in place and is saved.
+  const themeBefore = currentIdleSettings().theme;
+  await key("ArrowDown"); await key("ArrowDown"); await key("Enter");
+  check(shape() === "2x3" && JSON.stringify(labels()) === JSON.stringify(["Living contours", "Streaks", "Hair", "Dense flow", "Off", "Colors"]), `idle screen list: ${shape()} ${labels()}`);
+  check(document.querySelector(".command-crumb")?.textContent === "idle screen ›", `idle crumb: ${document.querySelector(".command-crumb")?.textContent}`);
+  check(rows()[0]!.dataset.applied === "true" && !rows()[1]!.dataset.applied, "the current style is not marked");
+  await key("ArrowDown"); await key("Enter");
+  check(JSON.stringify(currentIdleSettings()) === JSON.stringify({ enabled: true, style: "streaks", theme: themeBefore }), `Streaks saved ${JSON.stringify(currentIdleSettings())}`);
+  check(document.querySelector(".command-palette") && rows()[1]!.dataset.applied === "true" && !rows()[0]!.dataset.applied, "the palette closed or the mark did not move to Streaks");
+  // Colors: 2 × 3 sliding over four columns with the hairline; a pick recolours the sheet at once.
+  rows()[5]!.click(); await settle();
+  check(shape() === "2x3" && rows().length === 6 && document.querySelector(".command-hairline"), `colors: ${shape()}, ${rows().length} rows, hairline ${!!document.querySelector(".command-hairline")}`);
+  check(document.querySelector(".command-crumb")?.textContent === "colors ›", "colors crumb");
+  const sheetColour = () => getComputedStyle(sheet()).borderTopColor;
+  const before = sheetColour();
+  for (let i = 0; i < 9; i++) await key("ArrowDown");
+  check(labels().at(-1) === "Copper" && document.querySelector('.command-row[data-focused="true"] .command-label')?.textContent === "Copper", `colors did not slide to Copper: ${labels()}`);
+  await key("Enter");
+  check(currentIdleSettings().theme === "copper" && currentIdleSettings().enabled, `Copper saved ${JSON.stringify(currentIdleSettings())}`);
+  check(sheetColour() !== before, `the sheet was not recoloured: ${before} → ${sheetColour()}`);
+  // Back one level per Escape: Colors → Idle screen (its Colors row shows Copper) → root.
+  await key("Escape");
+  check(shape() === "2x3" && rows()[5]!.querySelector(".command-shortcut")?.textContent === "Copper", `back to the Idle screen list: ${shape()} ${rows()[5]?.textContent}`);
+  await key("Escape");
+  check(shape() === "1x3", `back to the idle root: ${shape()}`);
+  persistIdleSettings({ enabled: true, style: "contours", theme: themeBefore });
   await key("Escape");
   updateIdle(false); await settle();
 
