@@ -172,6 +172,39 @@ describe("idle screen settings", () => {
     expect(currentIdleSettings()).toEqual(DEFAULT_IDLE_SETTINGS);
   });
 
+  test("listeners subscribed before the store loads hear the loaded settings once, without a save", async () => {
+    const { backend, calls } = fakeBackend({
+      migrate_local_settings: () => ({ imported: [] }),
+      load_settings: () => ({ revision: 2, pdfRecolor: stored, idle: { enabled: false, style: "streaks", theme: "bronze" } }),
+    });
+    const heard: unknown[] = [];
+    subscribeIdleSettings(settings => heard.push(settings));
+    const loading = initGlobalSettings(backend);
+    expect(heard).toEqual([]);
+    await loading;
+    expect(heard).toEqual([{ enabled: false, style: "streaks", theme: "bronze" }]);
+    expect(calls.map(call => call.command)).toEqual(["migrate_local_settings", "load_settings"]);
+    // A copy: changing it does not change the stored settings.
+    (heard[0] as { enabled: boolean }).enabled = true;
+    expect(currentIdleSettings().enabled).toBe(false);
+  });
+
+  test("on the fallback path the listeners hear the defaults once, without a save", async () => {
+    const { backend, calls } = fakeBackend({ migrate_local_settings: () => ({}), load_settings: () => { throw new Error("gone"); } });
+    const heard: unknown[] = [];
+    subscribeIdleSettings(settings => heard.push(settings));
+    await initGlobalSettings(backend);
+    expect(heard).toEqual([DEFAULT_IDLE_SETTINGS]);
+    expect(calls.map(call => call.command)).toEqual(["migrate_local_settings", "load_settings"]);
+  });
+
+  test("without a backend, init notifies no one", async () => {
+    const heard: unknown[] = [];
+    subscribeIdleSettings(settings => heard.push(settings));
+    await initGlobalSettings(null);
+    expect(heard).toEqual([]);
+  });
+
   test("saves go to the idle section, one at a time, newest last; listeners hear each change; a failed save is kept", async () => {
     const sent: unknown[] = [];
     const releases: (() => void)[] = [];

@@ -106,18 +106,23 @@ export function planTabList(input: TabListInput, measure: (text: string) => numb
   };
   const fits = (plan: TabListPlan) => widthOf(plan) <= width;
 
-  // The lit tab and as many neighbours as fit, one at a time, nearest first
-  // (the next tab before the previous one at the same distance).
+  // The lit tab and as many neighbours as fit, one at a time, always
+  // contiguous: each step adds the next unnamed tab on one side, nearest first
+  // (the next side before the previous one at the same distance). A side whose
+  // next tab does not fit stops growing; the other side keeps growing while its
+  // tabs fit. Done when both sides are blocked or at the ends.
   const neighbours = (litFull: boolean): TabListPlan => {
     let lo = lit, hi = lit;
     let best = span(lo, hi, litFull);
-    for (let distance = 1; lo > 0 || hi < count - 1; distance++) {
-      for (const index of [lit + distance, lit - distance]) {
-        if (index < 0 || index >= count) continue;
-        const next = span(Math.min(lo, index), Math.max(hi, index), litFull);
-        if (!fits(next)) return best;
-        best = next;
-        lo = Math.min(lo, index); hi = Math.max(hi, index);
+    let nextOpen = hi < count - 1, previousOpen = lo > 0;
+    while (nextOpen || previousOpen) {
+      if (nextOpen) {
+        const next = span(lo, hi + 1, litFull);
+        if (fits(next)) { best = next; hi++; nextOpen = hi < count - 1; } else nextOpen = false;
+      }
+      if (previousOpen) {
+        const next = span(lo - 1, hi, litFull);
+        if (fits(next)) { best = next; lo--; previousOpen = lo > 0; } else previousOpen = false;
       }
     }
     return best;

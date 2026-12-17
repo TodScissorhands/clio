@@ -151,6 +151,10 @@ export function initGlobalSettings(run: SettingsBackend | null = isTauriRuntime(
       console.warn("Settings unavailable; using this window's old values for the session", error);
       cache = { pdfRecolor: loadRecolorSettings(), idle: DEFAULT_IDLE_SETTINGS, hints: DEFAULT_HINTS, chrome: { size: DEFAULT_CHROME_SIZE } };
     }
+    // The idle screen and the metal ramp mount before the store loads and read
+    // the defaults: hand them the loaded settings (nothing is saved).
+    const idle = cache.idle;
+    for (const listener of [...idleListeners]) listener({ ...idle });
   })();
   return initialization;
 }
