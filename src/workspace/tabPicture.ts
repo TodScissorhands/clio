@@ -157,25 +157,21 @@ export function pictureFits(picture: TabPicture, appearance: string | null): boo
   return appearance === picture.appearance && Math.abs(picture.windowWidth - window.innerWidth) <= 1 && Math.abs(picture.windowHeight - window.innerHeight) <= 1;
 }
 
-/** Ctrl+Tab tile size in CSS pixels at the 11 px chrome size, 16:10 (docs/DESIGN.md, Ctrl+Tab previews). */
-export const THUMB_WIDTH = 192, THUMB_HEIGHT = 120;
 /**
- * The picture's drawn size in CSS pixels at 11 px chrome, 16:10: the
- * Ctrl+Tab tile's, the larger of its two uses (the palette preview shows it
- * at 184 × 115, tabSwitcherModel.PREVIEW_PICTURE), so neither stretches it up.
+ * The picture's size in CSS pixels at the 11 px chrome size, 16:10: the
+ * palette preview's (as tall as the tab switcher's sheet, 160 px) and the
+ * Ctrl+Tab tile's, drawn once and shown at that size in both
+ * (docs/DESIGN.md, Document tabs and Ctrl+Tab previews).
  */
-export const PREVIEW_PICTURE_WIDTH = THUMB_WIDTH, PREVIEW_PICTURE_HEIGHT = THUMB_HEIGHT;
+export const THUMB_WIDTH = 256, THUMB_HEIGHT = 160;
 /** The picture's shape, height over width. */
 export const PICTURE_ASPECT = 10 / 16;
-/** Margin trim (trimColumns): scan width, colour distance, share of content pixels ignored at each edge. */
-export const TRIM_SCAN_WIDTH = 128, TRIM_DISTANCE = 24, TRIM_IGNORE = 0.005;
-/** CSS px kept beside the trimmed content, and the narrowest trimmed share of the page width. */
-export const TRIM_PAD = 8, TRIM_MIN_SHARE = 0.5;
 
 /**
  * A tab's picture, shared by the Ctrl+Tab tiles and the palette's preview
- * panel: a landscape strip of what was on screen, the page width across,
- * drawn at the preview's size times the screen's pixel density.
+ * panel: a landscape strip of what was on screen, the full page width across,
+ * drawn at THUMB_WIDTH × THUMB_HEIGHT times the chrome scale and the screen's
+ * pixel density.
  */
 export type TabThumb = {
   /** A PNG data URL, or JPEG 0.92 at 2× density and above (thumbEncoding). */
@@ -186,9 +182,6 @@ export type TabThumb = {
   density: number;
   /** The strip drawn, in CSS px relative to the viewport (thumbArea). */
   area: Box;
-  /** The margin trim: the content's columns in CSS px relative to the viewport (null: none found), and its cost. */
-  trim: { left: number; right: number } | null;
-  trimMs: number;
 };
 
 export type CanvasRect = { x: number; y: number; width: number; height: number };
@@ -197,8 +190,8 @@ export type Box = { left: number; top: number; width: number; height: number };
 /** The picture's size in image pixels at chrome `scale` and `density`. */
 export function thumbSize(scale: number, density: number): { width: number; height: number } {
   return {
-    width: Math.max(1, Math.round(PREVIEW_PICTURE_WIDTH * scale * density)),
-    height: Math.max(1, Math.round(PREVIEW_PICTURE_HEIGHT * scale * density)),
+    width: Math.max(1, Math.round(THUMB_WIDTH * scale * density)),
+    height: Math.max(1, Math.round(THUMB_HEIGHT * scale * density)),
   };
 }
 
@@ -208,74 +201,21 @@ const overlaps = (box: Box, view: Box) =>
 
 /**
  * The strip of the screen a tab's picture shows, in the same CSS px as its
- * inputs: across, the visible pages' left and right edges inside the viewport
- * (so the dark sides beside narrow pages stay out; a spread covers both
- * pages); down, from the viewport's top, or the first visible page's top if
- * that is lower, for a 16:10 height. What lies below the viewport was not on
- * screen and is drawn as background. With `content` (trimColumns, in the same
- * px), the sides narrow to it plus TRIM_PAD each side, never below
- * TRIM_MIN_SHARE of the pages' width. Null when no page is in view.
+ * inputs: across, the visible pages' left and right edges inside the viewport,
+ * untrimmed (so the dark sides beside narrow pages stay out; a spread covers
+ * both pages); down, from the viewport's top, or the first visible page's top
+ * if that is lower, for a 16:10 height, cut only at the bottom. What lies
+ * below the viewport was not on screen and is drawn as background. Null when
+ * no page is in view.
  */
-export function thumbArea(pages: readonly Box[], view: Box, content: { left: number; right: number } | null = null): Box | null {
+export function thumbArea(pages: readonly Box[], view: Box): Box | null {
   const visible = pages.filter(page => overlaps(page, view));
   if (!visible.length) return null;
   const left = Math.max(view.left, Math.min(...visible.map(page => page.left)));
   const right = Math.min(view.left + view.width, Math.max(...visible.map(page => page.left + page.width)));
   const top = Math.max(view.top, Math.min(...visible.map(page => page.top)));
-  let from = left, to = right;
-  if (content && content.right > content.left) {
-    from = Math.max(left, content.left - TRIM_PAD);
-    to = Math.min(right, content.right + TRIM_PAD);
-    const least = (right - left) * TRIM_MIN_SHARE;
-    if (to - from < least) {
-      from = Math.min(Math.max((from + to) / 2 - least / 2, left), right - least);
-      to = from + least;
-    }
-  }
-  const width = to - from;
-  return { left: from, top, width, height: width * PICTURE_ASPECT };
-}
-
-/**
- * The content's columns in a small RGBA scan of the strip: the background is
- * the most common colour on its border, content is any pixel with a channel
- * more than TRIM_DISTANCE from it, and TRIM_IGNORE of the content pixels at
- * each side are ignored (specks, page edges). Columns are [left, right)
- * in scan px; null when there is no content.
- */
-export function trimColumns(image: { data: ArrayLike<number>; width: number; height: number }): { left: number; right: number } | null {
-  const { data, width, height } = image;
-  if (width < 1 || height < 1) return null;
-  const counts = new Map<number, number>();
-  const count = (x: number, y: number) => {
-    const i = (y * width + x) * 4;
-    const key = (data[i] << 16) | (data[i + 1] << 8) | data[i + 2];
-    counts.set(key, (counts.get(key) ?? 0) + 1);
-  };
-  for (let x = 0; x < width; x++) { count(x, 0); count(x, height - 1); }
-  for (let y = 1; y < height - 1; y++) { count(0, y); count(width - 1, y); }
-  let background = 0, best = -1;
-  for (const [key, n] of counts) if (n > best) { best = n; background = key; }
-  const br = background >> 16, bg = (background >> 8) & 255, bb = background & 255;
-  const columns = new Array<number>(width).fill(0);
-  let total = 0;
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      const i = (y * width + x) * 4;
-      if (Math.abs(data[i] - br) > TRIM_DISTANCE || Math.abs(data[i + 1] - bg) > TRIM_DISTANCE || Math.abs(data[i + 2] - bb) > TRIM_DISTANCE) {
-        columns[x]++;
-        total++;
-      }
-    }
-  }
-  if (!total) return null;
-  const skip = total * TRIM_IGNORE;
-  let left = 0, seen = 0;
-  while (left < width - 1 && seen + columns[left] <= skip) seen += columns[left++];
-  let right = width - 1;
-  seen = 0;
-  while (right > left && seen + columns[right] <= skip) seen += columns[right--];
-  return { left, right: right + 1 };
+  const width = right - left;
+  return { left, top, width, height: width * PICTURE_ASPECT };
 }
 
 /**
@@ -330,8 +270,8 @@ function shrinkInSteps(source: CanvasImageSource, crop: CanvasRect, width: numbe
  * How a picture is kept: PNG below 2× density, where every image pixel is a
  * screen pixel and JPEG's soft letter edges would show; JPEG at 0.92 from 2×
  * up, where PNG of a text strip more than doubles (measured in WebKitGTK on a
- * dense text page: 192 × 120 at 1×, PNG 32 KB and JPEG 13 KB; 384 × 240 at 2×,
- * PNG 125 KB and JPEG 50 KB), so 64 tabs stay near 2–3 MB.
+ * dense text page: 256 × 160 at 1×, PNG 39 KB and JPEG 16 KB; 512 × 320 at 2×,
+ * PNG 157 KB and JPEG 62 KB), so 64 tabs stay near 2.5–4 MB.
  */
 export function thumbEncoding(density: number): ["image/png"] | ["image/jpeg", number] {
   return density >= 2 ? ["image/jpeg", 0.92] : ["image/png"];
@@ -342,13 +282,13 @@ const COMPOSITE_LIMIT = 2048;
 
 /**
  * Tab `slot`'s picture for the Ctrl+Tab tiles and the palette preview: the
- * strip thumbArea picks of what `viewport` shows, its side margins trimmed
- * (trimColumns), drawn the way the wake picture is (every visible page canvas
- * at its place, onto the reader's background) at thumbSize for chrome
- * `scale` and the pixel density, via halving steps, with the SVG recolor
- * matrix baked in after the last shrink. A strip with fewer pixels than that
- * is drawn at its own size (the boxes then stretch it a little). Null when
- * nothing is drawn.
+ * strip thumbArea picks of what `viewport` shows (the full width of the
+ * visible pages, no trim), drawn the way the wake picture is (every visible
+ * page canvas at its place, onto the reader's background) at thumbSize for
+ * chrome `scale` and the pixel density, via halving steps, with the SVG
+ * recolor matrix baked in after the last shrink. A strip with fewer pixels
+ * than that is drawn at its own size (the boxes then stretch it a little).
+ * Null when nothing is drawn.
  */
 export function drawTabThumb(slot: HTMLElement, viewport: HTMLElement, scale = 1): TabThumb | null {
   const appearance = readAppearance(slot);
@@ -394,56 +334,16 @@ export function drawTabThumb(slot: HTMLElement, viewport: HTMLElement, scale = 1
     target.globalCompositeOperation = "source-over";
   };
 
-  // Shrink the whole strip once, in halving steps, to twice the picture's width
-  // (or less if it is smaller): the trimmed part, at least half of it, then
-  // still has the picture's pixels, and the trim scans this small copy.
+  // Shrink the strip to the picture's size in halving steps; a strip with
+  // fewer pixels than that is drawn at its own size, never scaled up.
   const wanted = thumbSize(scale, density());
-  const midWidth = Math.min(composite.width, 2 * wanted.width);
-  let mid: HTMLCanvasElement | null;
-  try {
-    mid = shrinkInSteps(composite, { x: 0, y: 0, width: composite.width, height: composite.height },
-      midWidth, Math.max(1, Math.round(composite.height * midWidth / composite.width)));
-  } catch { mid = null; }
-  release(composite);
-  if (!mid) return null;
-
-  // Trim the side margins on a small scan of the strip. Canvas drawing may be
-  // deferred: one pixel read makes the copy draw now, so trimMs is the trim's own cost.
-  try { mid.getContext("2d")?.getImageData(0, 0, 1, 1); } catch { /* measured either way */ }
-  const trimStart = performance.now();
-  let area = full, trim: { left: number; right: number } | null = null;
-  try {
-    const scan = document.createElement("canvas");
-    scan.width = TRIM_SCAN_WIDTH; scan.height = Math.max(1, Math.round(TRIM_SCAN_WIDTH * PICTURE_ASPECT));
-    const scanContext = scan.getContext("2d", { willReadFrequently: true });
-    if (scanContext) {
-      scanContext.imageSmoothingEnabled = true;
-      scanContext.imageSmoothingQuality = "high";
-      scanContext.drawImage(mid, 0, 0, scan.width, scan.height);
-      underlay(scanContext, scan.width, scan.height);
-      const columns = trimColumns(scanContext.getImageData(0, 0, scan.width, scan.height));
-      if (columns) {
-        const unit = full.width / TRIM_SCAN_WIDTH;
-        trim = { left: full.left + columns.left * unit, right: full.left + columns.right * unit };
-        area = thumbArea(pages.map(page => page.box), view, trim) ?? full;
-      }
-    }
-    release(scan);
-  } catch { area = full; }
-  const trimMs = performance.now() - trimStart;
-
-  const m = mid.width / full.width;
-  const source: CanvasRect = {
-    x: Math.round((area.left - full.left) * m), y: 0,
-    width: Math.max(1, Math.min(mid.width, Math.round(area.width * m))), height: Math.max(1, Math.min(mid.height, Math.round(area.height * m))),
-  };
-  const size = source.width >= wanted.width ? wanted
-    : { width: source.width, height: Math.max(1, Math.round(source.width * wanted.height / wanted.width)) };
+  const size = composite.width >= wanted.width ? wanted
+    : { width: composite.width, height: Math.max(1, Math.round(composite.width * wanted.height / wanted.width)) };
   let work: HTMLCanvasElement | null;
   try {
-    work = shrinkInSteps(mid, source, size.width, size.height);
+    work = shrinkInSteps(composite, { x: 0, y: 0, width: composite.width, height: composite.height }, size.width, size.height);
   } catch { work = null; }
-  release(mid);
+  release(composite);
   const workContext = work?.getContext("2d");
   if (!work || !workContext) { release(work); return null; }
   // SVG recolor mode filters only the page canvases in CSS: bake the same matrix into their pixels, then the background goes behind.
@@ -452,10 +352,7 @@ export function drawTabThumb(slot: HTMLElement, viewport: HTMLElement, scale = 1
   const [type, quality] = thumbEncoding(density());
   const url = work.toDataURL(type, quality);
   const relative = (box: Box): Box => ({ ...box, left: box.left - view.left, top: box.top - view.top });
-  const thumb: TabThumb = {
-    url, width: work.width, height: work.height, density: density(), area: relative(area),
-    trim: trim && { left: trim.left - view.left, right: trim.right - view.left }, trimMs,
-  };
+  const thumb: TabThumb = { url, width: work.width, height: work.height, density: density(), area: relative(full) };
   release(work);
   return thumb;
 }

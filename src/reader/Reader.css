@@ -518,54 +518,50 @@
   color: var(--palette-s2);
 }
 
-/* Recent spans the sheet above; the columns and the preview stand side by side below it. */
-.switcher-body {
+/*
+ * The sheet and, when on, the preview panel flush against its right rule,
+ * anchored where the sheet alone would be (bottom-left, over the footer).
+ */
+.switcher-frame {
+  position: absolute;
+  left: 0;
+  bottom: var(--clio-footer-height);
   display: flex;
-  align-items: flex-start;
+  align-items: flex-end;
+  max-width: calc(100% - var(--palette-margin));
+  max-height: calc(100% - var(--clio-footer-height) - var(--palette-margin));
+  overflow: hidden;
+}
+
+.switcher-frame > .command-sheet {
+  position: relative;
+  bottom: auto;
+  flex: none;
+  max-width: none;
+  max-height: none;
 }
 
 /*
- * Beside the rows only: 8 px from the last column, the sheet's 6 px padding at
- * its right, its top level with the first row's (the list's 3 px padding).
- * PREVIEW_WIDTH and previewPictureBox (tabSwitcherModel.ts) mirror these sizes.
+ * The preview panel: exactly the sheet's height, top and bottom level with it;
+ * no gap, the sheet's 1 px right rule the only separator; the sheet's top and
+ * right rules and nothing else. Its inner box (set from previewPanel in
+ * tabSwitcherModel.ts, 256 × 160 at 11 px chrome) is the picture's.
  */
 .switcher-preview {
-  display: flex;
   flex: none;
-  flex-direction: column;
-  gap: calc(4px * var(--clio-chrome-scale));
-  box-sizing: border-box;
-  width: calc(184px * var(--clio-chrome-scale));
-  height: calc(var(--palette-rows) * var(--palette-row) + 2 * var(--palette-pad));
-  margin-left: var(--palette-gap);
-  padding: var(--palette-pad) 0;
+  box-sizing: content-box;
   overflow: hidden;
-  color: var(--palette-s3);
+  background: color-mix(in srgb, var(--palette-s4) 30%, #000);
+  border-top: 1px solid color-mix(in srgb, var(--palette-s3) 55%, transparent);
+  border-right: 1px solid color-mix(in srgb, var(--palette-s3) 55%, transparent);
 }
 
-/* The picture's box is set from previewPictureBox: 184 × 115 at most, 16:10. */
+/* Edge to edge, no padding, frame or caption; the picture is 16:10 like the panel, so nothing is cropped. */
 .switcher-picture {
-  flex: none;
-  overflow: hidden;
-}
-
-/* Fills its box from the 192 × 120 picture drawn for it and the tiles: shrunk a little, never stretched. */
-.switcher-picture img {
   display: block;
   width: 100%;
   height: 100%;
-  object-fit: cover;
-  object-position: top center;
-}
-
-/* One dim line under the picture, left-aligned with it: the page and the state. */
-.switcher-preview-meta {
-  flex: none;
-  height: calc(13px * var(--clio-chrome-scale));
-  line-height: calc(13px * var(--clio-chrome-scale));
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  object-fit: fill;
 }
 
 .loading-indicator {

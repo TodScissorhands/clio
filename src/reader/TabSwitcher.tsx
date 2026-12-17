@@ -2,14 +2,15 @@
  * The palette's tab switcher (docs/DESIGN.md, Document tabs), opened by the
  * Tabs row, `b` or `@` in the palette input. It replaces the palette's list
  * while the input starts with `@`: a Recent line over a fixed 2 × 6 grid of
- * the open tabs, and, when turned on with Tab, a preview panel on the right.
+ * the open tabs, and, when turned on with Tab, a preview panel flush against
+ * the sheet's right, the sheet's height, filled by the tab's picture.
  * The rules live in tabSwitcherModel.ts. No animation, no scrollbars.
  */
 import { useLayoutEffect, useRef, useState } from "react";
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
 import type { Direction, MatchRange } from "./paletteModel";
 import {
-  filterCount, initialSwitcherFocus, moveSwitcherFocus, previewPictureBox, recentEntries, switcherEntries, switcherLayout,
+  filterCount, initialSwitcherFocus, moveSwitcherFocus, recentEntries, switcherEntries, switcherLayout,
   switcherHairline, switcherViewStart,
 } from "./tabSwitcherModel";
 import type { SwitcherEntry, SwitcherInput } from "./tabSwitcherModel";
@@ -76,7 +77,7 @@ export function useTabSwitcher(source: TabSwitcherSource | null, filter: string,
   // Titles are matched and shown without their file extension.
   const input: SwitcherInput | null = source ? { ...source.input, tabs: source.input.tabs.map(tab => ({ ...tab, name: fullTitle(tab.name) })) } : null;
   const entries = input ? switcherEntries(input, filter) : [];
-  // With the preview shown, six tabs or fewer take one column beside it.
+  // The sheet is the same with the preview on or off; the panel only adds width beside it.
   const layout = switcherLayout(entries.length, filtered, !!source?.preview, { width: room.width, height: room.height, scale });
   const shape = layout.shape;
   // The Recent tabs that fit on their line, measured after layout (fewer at large chrome sizes).
@@ -116,7 +117,7 @@ export function useTabSwitcher(source: TabSwitcherSource | null, filter: string,
   const entryAt = (index: number): SwitcherEntry | undefined => index < recent.length ? recent[index] : entries[index - recent.length];
   const focused = entryAt(focus);
   const optionId = (index: number) => `${listId}-tab-${index}`;
-  const showPreview = !!source && layout.preview;
+  const panel = source ? layout.panel : null;
 
   const onKey = (event: ReactKeyboardEvent): boolean => {
     if (!source) return false;
@@ -144,12 +145,9 @@ export function useTabSwitcher(source: TabSwitcherSource | null, filter: string,
   const line = switcherHairline(entries.length, shape, start);
   const first = start * shape.rows;
   const shown = entries.slice(first, first + shape.rows * shape.cols);
-  const previewed = focused ? input.tabs.find(tab => tab.id === focused.id) : undefined;
-  const previewState = (entry: SwitcherEntry) => entry.id === input.activeId ? "current" : entry.asleep ? "asleep" : "awake";
-  const pictureBox = showPreview ? previewPictureBox(shape.rows, scale) : null;
-  const thumb = pictureBox && previewed ? source.thumb(previewed.id) : null;
+  const thumb = panel && focused ? source.thumb(focused.id) : null;
 
-  const sheet = (
+  const list = (
     <div
       id={listId}
       role="listbox"
@@ -157,10 +155,10 @@ export function useTabSwitcher(source: TabSwitcherSource | null, filter: string,
       className="command-sheet tab-switcher"
       data-rows={shape.rows}
       data-cols={shape.cols}
-      data-preview={showPreview || undefined}
+      data-preview={panel ? true : undefined}
       style={{ "--palette-rows": shape.rows, "--palette-cols": shape.cols } as CSSProperties}
     >
-      {/* Recent spans the whole sheet, over the columns and the preview. */}
+      {/* Recent spans the sheet's two columns, never the preview. */}
       <div ref={recentRef} className="switcher-recent" data-hairline={line ? "true" : undefined}>
         {recent.length ? <>
           <span className="switcher-recent-label">Recent</span>
@@ -174,33 +172,35 @@ export function useTabSwitcher(source: TabSwitcherSource | null, filter: string,
         </> : <span className="switcher-recent-label">{filtered ? filterCount(entries.length, input.tabs.length) : filterCount(input.tabs.length, input.tabs.length).replace(/^\d+ of /, "")}</span>}
         {line && <div className="command-hairline switcher-hairline" aria-hidden="true"><i style={{ left: `${line.left * 100}%`, width: `${line.width * 100}%` }} /></div>}
       </div>
-      <div className="switcher-body">
-        <div className="command-list switcher-list" role="presentation">
-          {shown.map((entry, offset) => {
-            const index = recent.length + first + offset;
-            const isFocused = index === focus;
-            return (
-              <div key={entry.id} id={optionId(index)} role="option" className="command-row switcher-row" data-key={`tab:${entry.id}`}
-                data-asleep={entry.asleep || undefined} aria-selected={isFocused} data-focused={isFocused || undefined}
-                aria-current={entry.flag === "*" || undefined} aria-label={`${entry.number} ${entry.name}${entry.flag === "*" ? ", current" : entry.flag === "-" ? ", previous" : ""}`}
-                onMouseMove={event => { if ((event.movementX || event.movementY) && !isFocused) setFocus(index); }}
-                onMouseDown={event => event.preventDefault()}
-                onClick={() => source.onSwitch(entry.id)}>
-                <span className="switcher-number">{entry.number}</span>
-                <span className="command-label">{marked(entry.name, entry.ranges)}</span>
-                {entry.flag && <span className="switcher-flag">{entry.flag}</span>}
-              </div>
-            );
-          })}
-          {!entries.length && <p className="command-empty" role="status">No tab matches</p>}
-        </div>
-        {/* Beside the rows only, its top level with the first row's; the focused row already shows the title. */}
-        {showPreview && <div className="switcher-preview" aria-hidden="true">
-          {pictureBox && <div className="switcher-picture" style={{ width: pictureBox.width, height: pictureBox.height }}>
-            {thumb ? <img src={thumb.url} alt="" draggable={false} /> : null}</div>}
-          {focused && <span className="switcher-preview-meta">{[previewed?.page != null ? `p. ${previewed.page}` : null, previewState(focused)].filter(Boolean).join(" · ")}</span>}
-        </div>}
+      <div className="command-list switcher-list" role="presentation">
+        {shown.map((entry, offset) => {
+          const index = recent.length + first + offset;
+          const isFocused = index === focus;
+          return (
+            <div key={entry.id} id={optionId(index)} role="option" className="command-row switcher-row" data-key={`tab:${entry.id}`}
+              data-asleep={entry.asleep || undefined} aria-selected={isFocused} data-focused={isFocused || undefined}
+              aria-current={entry.flag === "*" || undefined} aria-label={`${entry.number} ${entry.name}${entry.flag === "*" ? ", current" : entry.flag === "-" ? ", previous" : ""}`}
+              onMouseMove={event => { if ((event.movementX || event.movementY) && !isFocused) setFocus(index); }}
+              onMouseDown={event => event.preventDefault()}
+              onClick={() => source.onSwitch(entry.id)}>
+              <span className="switcher-number">{entry.number}</span>
+              <span className="command-label">{marked(entry.name, entry.ranges)}</span>
+              {entry.flag && <span className="switcher-flag">{entry.flag}</span>}
+            </div>
+          );
+        })}
+        {!entries.length && <p className="command-empty" role="status">No tab matches</p>}
       </div>
+    </div>
+  );
+  // The panel stands flush against the sheet's right rule, the sheet's height;
+  // the picture fills it edge to edge with no caption (the focused row names the tab).
+  const sheet = (
+    <div className="switcher-frame">
+      {list}
+      {panel && <div className="switcher-preview" aria-hidden="true" style={{ width: panel.width, height: panel.height }}>
+        {thumb && <img className="switcher-picture" src={thumb.url} alt="" draggable={false} />}
+      </div>}
     </div>
   );
   return { onKey, sheet, activeId: focused ? optionId(focus) : undefined, active: true };

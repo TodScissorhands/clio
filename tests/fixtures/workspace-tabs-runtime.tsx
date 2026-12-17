@@ -4,7 +4,7 @@ import App from "../../src/App";
 import type { ReaderFileSource } from "../../src/platform/tauriReaderFiles";
 import type { ReadingPosition } from "../../src/platform/readingPosition";
 import { applyChromeSize, LOCAL_SETTINGS_KEYS } from "../../src/settings/globalSettings";
-import { drawTabThumb, livePicturesForTests, PICTURE_ASPECT, PREVIEW_PICTURE_HEIGHT, PREVIEW_PICTURE_WIDTH, THUMB_HEIGHT, THUMB_WIDTH } from "../../src/workspace/tabPicture";
+import { drawTabThumb, livePicturesForTests, PICTURE_ASPECT, THUMB_HEIGHT, THUMB_WIDTH } from "../../src/workspace/tabPicture";
 import type { TabPicture } from "../../src/workspace/tabPicture";
 import { PICTURE_FADE_MS } from "../../src/workspace/TabPictureCover";
 import "../../src/index.css";
@@ -392,19 +392,31 @@ async function run() {
   const box = tiles[0].getBoundingClientRect();
   check(Math.round(box.width) === THUMB_WIDTH && Math.round(box.height) === THUMB_HEIGHT, `tile size ${box.width}×${box.height}`);
   check(Math.round(tiles[1].getBoundingClientRect().left - box.right) === 18, "tile gap");
-  // Scaled with the chrome size: 14 px chrome.
-  applyChromeSize(14); await settled(() => tiles[0].getBoundingClientRect().width);
-  {
-    const big = tiles[0].getBoundingClientRect();
-    check(Math.abs(big.width - 192 * 14 / 11) < 0.6 && Math.abs(big.height - 120 * 14 / 11) < 0.6, `tile size at 14 px chrome ${big.width}×${big.height}`);
-    check(Math.abs(tiles[1].getBoundingClientRect().left - big.right - 18 * 14 / 11) < 0.6, "tile gap at 14 px chrome");
+  // Scaled with the chrome size. One formula: 256 × scale, shrunk to fit three
+  // tiles across the window (less 60 × scale + 8 px), never below 192 × scale.
+  const tileWidth = (scale: number) => Math.min(256 * scale, Math.max(192 * scale, (innerWidth - 60 * scale - 8) / 3));
+  for (const size of [13, 14]) {
+    applyChromeSize(size); await settled(() => tiles[0].getBoundingClientRect().width);
+    const scale = size / 11, big = tiles[0].getBoundingClientRect(), want = tileWidth(scale);
+    check(Math.abs(big.width - want) < 0.6 && Math.abs(big.height - want * 10 / 16) < 0.6, `tile size at ${size} px chrome ${big.width}×${big.height}, want ${want}×${want * 10 / 16}`);
+    check(Math.abs(tiles[1].getBoundingClientRect().left - big.right - 18 * scale) < 0.6, `tile gap at ${size} px chrome`);
+    evidence[`tile${size}`] = `${big.width.toFixed(1)}×${big.height.toFixed(1)} in ${innerWidth} px`;
   }
+  // At 13 px chrome three fit across 1000 px unshrunk: 256 × 160 × 13/11 exactly.
+  check(Math.abs(tileWidth(13 / 11) - 256 * 13 / 11) < 0.01, `three 13 px tiles do not fit ${innerWidth} px`);
   applyChromeSize(11); await settled(() => tiles[0].getBoundingClientRect().width);
-  // Pictures are drawn at the preview's size (228 × 143) at this density, so a tile only ever shrinks them.
+  // Pictures are drawn at the tile's size (256 × 160) at this density, so a tile never stretches them.
   const thumbImage = tiles.map(tile => tile.querySelector("img")).find(Boolean);
   await until(() => thumbImage?.complete && thumbImage.naturalWidth >= THUMB_WIDTH * devicePixelRatio && thumbImage.naturalHeight >= THUMB_HEIGHT * devicePixelRatio,
     () => `thumbnail drawn at ${thumbImage?.naturalWidth}×${thumbImage?.naturalHeight}`);
   check(getComputedStyle(thumbImage!).imageRendering !== "pixelated", "tile pictures are pixelated");
+  {
+    // Not cropped: the picture's box is the tile's, and the picture itself is 16:10 like the tile.
+    const tile = thumbImage!.closest(".tab-tile")!.getBoundingClientRect(), image = thumbImage!.getBoundingClientRect();
+    check(["left", "top", "width", "height"].every(side => Math.abs(tile[side as "left"] - image[side as "left"]) < 0.5), `the tile picture's box ${JSON.stringify(image)} is not the tile's ${JSON.stringify(tile)}`);
+    check(Math.abs(thumbImage!.naturalWidth / thumbImage!.naturalHeight - 1.6) < 0.01, `the tile picture is not 16:10: ${thumbImage!.naturalWidth}×${thumbImage!.naturalHeight}`);
+    check(getComputedStyle(thumbImage!).objectFit === "fill", `the tile picture is fitted with ${getComputedStyle(thumbImage!).objectFit}`);
+  }
   check(tiles.filter(tile => tile.querySelector("img")).length >= 3, "the previews of awake tabs have no picture");
   await holdCtrlTab([-1]);
   together("b", 1);
@@ -551,8 +563,8 @@ async function run() {
   await press({ key: "Alt", code: "AltLeft" });
 
   // The tab picture is a landscape strip of what was on screen: scrolled into
-  // page 2, it starts at the viewport's top, spans the page across (its side
-  // margins perhaps trimmed), 16:10, drawn at the preview's size.
+  // page 2, it starts at the viewport's top, spans the visible page's full
+  // width (no trim), 16:10, drawn at the tile's 256 × 160.
   await goToPage(2);
   {
     const slot = shownSlot()!;
@@ -580,37 +592,36 @@ async function run() {
     check(thumb, "no tab picture drawn");
     const visibleLeft = Math.max(rect.left, bounds.left) - bounds.left, visibleRight = Math.min(rect.right, bounds.right) - bounds.left;
     const { area } = thumb;
-    const state = JSON.stringify({ area, trim: thumb.trim, visible: [visibleLeft, visibleRight], trimMs: thumb.trimMs, size: [thumb.width, thumb.height] });
+    const state = JSON.stringify({ area, visible: [visibleLeft, visibleRight], size: [thumb.width, thumb.height] });
     check(Math.abs(area.top) < 0.5, `the strip does not start at the viewport's top: ${state}`);
-    check(area.left >= visibleLeft - 0.5 && area.left + area.width <= visibleRight + 0.5, `the strip leaves the page: ${state}`);
-    check(area.width >= (visibleRight - visibleLeft) / 2 - 0.5, `the strip is narrower than half the page: ${state}`);
-    if (!thumb.trim) check(Math.abs(area.width - (visibleRight - visibleLeft)) < 0.5, `untrimmed, the strip is not the page width: ${state}`);
+    check(Math.abs(area.left - visibleLeft) < 0.5 && Math.abs(area.width - (visibleRight - visibleLeft)) < 0.5, `the strip is not the visible page's full width: ${state}`);
     check(Math.abs(area.height - area.width * PICTURE_ASPECT) < 0.01, `the strip is not 16:10: ${state}`);
-    check(thumb.width === Math.round(PREVIEW_PICTURE_WIDTH * devicePixelRatio) && thumb.height === Math.round(PREVIEW_PICTURE_HEIGHT * devicePixelRatio), `picture size: ${state}`);
+    check(thumb.width === Math.round(THUMB_WIDTH * devicePixelRatio) && thumb.height === Math.round(THUMB_HEIGHT * devicePixelRatio), `picture size: ${state}`);
     evidence.strip = state;
   }
 
-  // A window too narrow for three 192 px tiles: they shrink to fit three, down to 128 × 80.
+  // A window too narrow for three 256 px tiles: they shrink to fit three, down to 192 × 120.
   const narrowTo = async (width: number) => {
     bridge({ resize: [width, 700], scale: devicePixelRatio });
     await until(() => innerWidth === width, () => `the window did not narrow to ${width}: ${innerWidth}`);
     await settled(() => document.querySelector(".tab-tile")?.getBoundingClientRect().width ?? 0);
   };
-  await narrowTo(560);
+  await narrowTo(740);
   await holdCtrlTab([1, 1]);
   await until(() => document.querySelector('.tab-tiles[data-visible="true"]'), () => "the previews did not show in a narrow window");
   await settled(() => document.querySelector(".tab-tile")!.getBoundingClientRect().height);
   {
     const narrow = [...document.querySelectorAll<HTMLElement>(".tab-tile")].map(tile => tile.getBoundingClientRect());
-    const want = (560 - 60 - 8) / 3;
+    const want = (740 - 60 - 8) / 3;
     check(Math.abs(narrow[0].width - want) < 0.6 && Math.abs(narrow[0].height - want * 10 / 16) < 0.6, `narrow tile ${narrow[0].width}×${narrow[0].height}, want ${want}×${want * 10 / 16}`);
     check(Math.abs(narrow[1].left - narrow[0].right - 18) < 0.6, "narrow tile gap");
     evidence.narrowTile = `${narrow[0].width.toFixed(1)}×${narrow[0].height.toFixed(1)}`;
   }
-  await narrowTo(300);
+  await narrowTo(560);
   {
     const smallest = document.querySelector<HTMLElement>(".tab-tile")!.getBoundingClientRect();
-    check(Math.abs(smallest.width - 128) < 0.6 && Math.abs(smallest.height - 80) < 0.6, `the smallest tile is ${smallest.width}×${smallest.height}, want 128×80`);
+    check(Math.abs(smallest.width - 192) < 0.6 && Math.abs(smallest.height - 120) < 0.6, `the smallest tile is ${smallest.width}×${smallest.height}, want 192×120`);
+    evidence.smallestTile = `${smallest.width.toFixed(1)}×${smallest.height.toFixed(1)} in 560 px`;
   }
   await press({ key: "Escape", code: "Escape", ctrlKey: true });
   await releaseCtrl();
