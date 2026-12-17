@@ -15,7 +15,8 @@
  * Smoothness: drawing runs on display frames (frame-paced scheduler, `maxFps`, 30 by default, an integer
  * divisor of the refresh rate); heavy work (contour keyframes, particle steps) runs on its own
  * clock inside those frames. The art has its own clock: after `settleMs` without `wake()` it
- * eases to a stop and holds (zero frames), and `wake()` eases it back.
+ * eases to a stop and holds (zero frames), and `wake()` eases it back. While the window is
+ * unfocused it settles sooner, UNFOCUSED_SETTLE_MS after the blur, and focus wakes it.
  *
  * The window is a frame onto one fixed scene anchored at the host's top-left corner: resizing
  * shows more or less of the same scene and never restarts it (see frame.ts and layers.ts).
@@ -23,9 +24,12 @@
  * Pausing has one owner, the core scheduler: zero frames while the document is hidden, the
  * art settled or finished, the host off screen, or on battery (animated styles, where
  * reported). Losing focus does not pause it (idleSchedulerOptions): the idle screen is the
- * window's whole content, meant to be seen beside other windows, and it settles on its own
- * within the settle time (at most 3 min by default) whether focused or not. The stage is aria-hidden, takes no pointer events and registers no
- * input listeners; the host element must be positioned (the stage fills it absolutely).
+ * window's whole content, meant to be seen beside other windows. But some compositors (niri)
+ * never report a window hidden when it is on another workspace, scrolled off or covered, so
+ * an unfocused idle screen settles after UNFOCUSED_SETTLE_MS instead of `settleMs` (whichever
+ * comes sooner), and focus wakes it like any other wake. The stage is aria-hidden, takes no
+ * pointer events and registers no input listeners; the host element must be positioned (the
+ * stage fills it absolutely).
  */
 import { createRichPalette } from "../core/palette";
 import { createScheduler, type Scheduler, type SchedulerOptions, type SchedulerState } from "../core/scheduler";
@@ -39,6 +43,8 @@ export { IDLE_DEFAULTS, IDLE_LIBRARY, IDLE_STYLES, IDLE_THEMES, parseIdleOptions
 /** Settling: the motion eases to a stop over this long, and back to full speed on wake. */
 export const EASE_OUT_MS = 4000;
 export const EASE_IN_MS = 1500;
+/** While the window is unfocused the art starts to settle this long after the blur (normally `settleMs`). */
+export const UNFOCUSED_SETTLE_MS = 30_000;
 
 const smoothstep = (x: number) => {
   const c = Math.min(1, Math.max(0, x));
@@ -98,11 +104,12 @@ function intervalStats(values: number[]) {
 
 /**
  * The idle screen's pause policy for the scheduler: it keeps drawing when the window loses
- * focus (another window beside it) and stops only when the document is hidden, as well as
- * on settle, reduced motion and the other scheduler reasons.
+ * focus (another window beside it), but settles UNFOCUSED_SETTLE_MS after the blur (plus the
+ * ease-out) unless the normal settle comes sooner; it stops at once only when the document is
+ * hidden, as well as on settle, reduced motion and the other scheduler reasons.
  */
-export function idleSchedulerOptions(): Pick<SchedulerOptions, "pauseOnBlur"> {
-  return { pauseOnBlur: false };
+export function idleSchedulerOptions(): Pick<SchedulerOptions, "pauseOnBlur" | "blurSettleMs"> {
+  return { pauseOnBlur: false, blurSettleMs: UNFOCUSED_SETTLE_MS + EASE_OUT_MS };
 }
 
 export function mountIdleScreen(host: HTMLElement, options?: unknown): IdleScreen {
@@ -222,7 +229,17 @@ export function mountIdleScreen(host: HTMLElement, options?: unknown): IdleScree
     if (costs.length > 600) costs.shift();
   };
 
-  const settleSeconds = () => (settings.settleMs > 0 ? settings.settleMs / 1000 : Infinity);
+  // Where the ease-out starts, in seconds since the last wake: the scheduler's settle point
+  // (normal, or sooner while unfocused) less the ease-out it includes.
+  const settleSeconds = () => {
+    const at = scheduler.getState().settleAtMs;
+    return Number.isFinite(at) ? Math.max(0, at - EASE_OUT_MS) / 1000 : Infinity;
+  };
+  /** Restart the art clock for a wake: ease in from the current speed on the next frame. */
+  const restartArtClock = () => {
+    speedFrom = speed;
+    wakeAt = null;
+  };
 
   const scheduler: Scheduler = createScheduler({
     updateHz: settings.maxFps,
@@ -231,6 +248,9 @@ export function mountIdleScreen(host: HTMLElement, options?: unknown): IdleScree
     settleMs: settings.settleMs > 0 ? settings.settleMs + EASE_OUT_MS : Infinity,
     reducedMotion: settings.reducedMotion,
     ...idleSchedulerOptions(),
+    onRefocus() {
+      if (!disposed && !fade) restartArtClock();
+    },
     onFrame(t) {
       const started = performance.now();
       if (wakeAt === null) wakeAt = t;
@@ -323,8 +343,7 @@ export function mountIdleScreen(host: HTMLElement, options?: unknown): IdleScree
     },
     wake() {
       if (disposed || fade) return;
-      speedFrom = speed;
-      wakeAt = null;
+      restartArtClock();
       scheduler.wake();
     },
     fadeOut(toColor, ms) {

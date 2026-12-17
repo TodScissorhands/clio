@@ -55,6 +55,15 @@ export interface SchedulerOptions {
   settleMs: number;
   reducedMotion: ReducedMotionMode;
   pauseOnBlur: boolean;
+  /**
+   * Optional shorter settle while the window is unfocused: drawing settles at most this much
+   * running time after the blur (or after a wake while unfocused), or at the normal settle if
+   * that comes sooner. Focus cancels it and wakes, so the normal settle period starts over.
+   * Leave it out (or `Infinity`) for no change on blur or focus.
+   */
+  blurSettleMs?: number;
+  /** Called on that wake at focus, just before it, so the host can restart its own clocks as on wake(). */
+  onRefocus?(): void;
   /** Advance and draw one animated frame at field time `t` (seconds). */
   onFrame(t: number): void;
   /** Draw a single still frame at field time `t`. */
@@ -79,6 +88,8 @@ export interface SchedulerState {
   reducedMotion: boolean;
   fieldTime: number;
   activeSinceWakeMs: number;
+  /** Running time since the last wake at which drawing settles now: the normal settle, or sooner while unfocused (blurSettleMs). */
+  settleAtMs: number;
   frames: number;
   scheduledCallbacks: number;
   firedCallbacks: number;
@@ -97,7 +108,7 @@ export interface Scheduler {
   wake(): void;
   /** Synchronously redraw the current state (e.g. after resize); never schedules. */
   renderNow(): void;
-  setOptions(patch: Partial<Pick<SchedulerOptions, "updateHz" | "settleMs" | "reducedMotion" | "pauseOnBlur" | "framePaced">>): void;
+  setOptions(patch: Partial<Pick<SchedulerOptions, "updateHz" | "settleMs" | "reducedMotion" | "pauseOnBlur" | "framePaced" | "blurSettleMs">>): void;
   getState(): SchedulerState;
   dispose(): void;
 }
@@ -132,6 +143,8 @@ export function createScheduler(initial: SchedulerOptions, env: SchedulerEnv = b
   let lastFrameAt = 0;
   let accumulatedMs = 0; // running time before the current run segment
   let settleBaseMs = 0; // accumulatedMs at the last wake/start
+  let focused = true;
+  let blurSettleAt: number | null = null; // running time since wake at which the unfocused settle falls
   let stillDrawn = false;
   let frames = 0;
   let scheduledCallbacks = 0;
@@ -168,6 +181,13 @@ export function createScheduler(initial: SchedulerOptions, env: SchedulerEnv = b
     lastRafAt = now;
   };
   const activeMs = () => accumulatedMs + (running ? env.now() - resumedAt : 0);
+  const blurSettles = () => options.blurSettleMs !== undefined && Number.isFinite(options.blurSettleMs);
+  /** The settle point in running time since the last wake: the sooner of the normal and the unfocused one. */
+  const settleAt = () => Math.min(options.settleMs, blurSettleAt ?? Infinity);
+  /** While unfocused, (re)start the unfocused countdown from now. */
+  const armBlurSettle = () => {
+    blurSettleAt = !focused && blurSettles() ? activeMs() - settleBaseMs + options.blurSettleMs! : null;
+  };
   const fieldTime = () => activeMs() / 1000;
 
   const isReduced = () =>
@@ -180,6 +200,7 @@ export function createScheduler(initial: SchedulerOptions, env: SchedulerEnv = b
       reducedMotion: isReduced(),
       fieldTime: fieldTime(),
       activeSinceWakeMs: activeMs() - settleBaseMs,
+      settleAtMs: settleAt(),
       frames,
       scheduledCallbacks,
       firedCallbacks,
@@ -247,7 +268,7 @@ export function createScheduler(initial: SchedulerOptions, env: SchedulerEnv = b
       reconcile();
       return;
     }
-    if (activeMs() - settleBaseMs >= options.settleMs) {
+    if (activeMs() - settleBaseMs >= settleAt()) {
       reasons.add("settled");
       reconcile();
       return;
@@ -337,13 +358,31 @@ export function createScheduler(initial: SchedulerOptions, env: SchedulerEnv = b
     reconcile();
   };
   const onBlur = () => {
+    const wasFocused = focused;
+    focused = false;
+    if (wasFocused && !reasons.has("inactive")) armBlurSettle();
     setReason("blurred", options.pauseOnBlur);
     reconcile();
   };
   const onFocus = () => {
+    const wasFocused = focused;
+    focused = true;
+    blurSettleAt = null;
     setReason("blurred", false);
+    // Back in focus: wake as any other wake does, so the normal settle period starts over.
+    if (!wasFocused && blurSettles() && !reasons.has("inactive") && !reasons.has("disposed")) {
+      options.onRefocus?.();
+      wakeNow();
+    }
     reconcile();
   };
+
+  function wakeNow() {
+    reasons.delete("settled");
+    reasons.delete("finished");
+    settleBaseMs = activeMs();
+    armBlurSettle();
+  }
   const onMotionChange = () => {
     setReason("reduced-motion", isReduced());
     stillDrawn = false;
@@ -362,6 +401,8 @@ export function createScheduler(initial: SchedulerOptions, env: SchedulerEnv = b
       reasons.delete("settled");
       settleBaseMs = activeMs();
       syncEnvironment();
+      focused = env.document === null || env.document.hasFocus();
+      armBlurSettle();
       stillDrawn = false;
       if (reasons.size > 0) {
         // Paused from the outset: present one still frame instead of an empty surface.
@@ -380,9 +421,7 @@ export function createScheduler(initial: SchedulerOptions, env: SchedulerEnv = b
     },
     wake() {
       if (reasons.has("disposed") || reasons.has("inactive")) return;
-      reasons.delete("settled");
-      reasons.delete("finished");
-      settleBaseMs = activeMs();
+      wakeNow();
       reconcile();
     },
     renderNow() {
@@ -394,6 +433,7 @@ export function createScheduler(initial: SchedulerOptions, env: SchedulerEnv = b
       if (reasons.has("disposed")) return;
       Object.assign(options, patch);
       if (!reasons.has("inactive")) syncEnvironment();
+      if ("blurSettleMs" in patch && !reasons.has("inactive")) armBlurSettle();
       stillDrawn = false;
       reconcile();
     },
