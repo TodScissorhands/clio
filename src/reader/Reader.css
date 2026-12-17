@@ -365,6 +365,23 @@
   color: var(--palette-s3);
 }
 
+/*
+ * The alias a filter found the entry by: " · toc" after the label (and its
+ * `*`), stop 3, the matched letters stop 2. It ellipsizes before the label
+ * does, and the right side keeps its place.
+ */
+.command-alias {
+  flex: 0 100 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--palette-s3);
+}
+
+.command-alias .command-match {
+  color: var(--palette-s2);
+}
+
 /* The current marker: `*` right after the label, like the tab switcher's flag (.switcher-flag). */
 .command-current {
   flex: none;

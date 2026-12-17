@@ -29,6 +29,9 @@ export type PaletteRow = {
   depth?: number;
   /** The letters the filter matched in `label`. */
   ranges?: readonly MatchRange[];
+  /** The alias the filter found the entry by, shown dim after the name (`Contents · toc`), and its matched letters. */
+  alias?: string;
+  aliasRanges?: readonly MatchRange[];
   /** Read to assistive technology only. */
   description?: string;
 };
@@ -122,7 +125,7 @@ export function useTextMeasure(layerRef: RefObject<HTMLElement | null>, size: nu
 
 /** A row as measured for a column's width. */
 export function rowText(row: PaletteRow): EntryText {
-  return { label: row.label, right: row.right, current: row.current, depth: row.depth };
+  return { label: row.label, right: row.right, current: row.current, depth: row.depth, alias: row.alias };
 }
 
 /** The window size and chrome size, current on every resize and chrome change. */
@@ -292,7 +295,7 @@ export function ReaderCommandPalette({
               aria-disabled={row.disabled || undefined}
               aria-current={row.current || undefined}
               aria-labelledby={`${rowId}-label`}
-              aria-describedby={row.description ? `${rowId}-state` : undefined}
+              aria-describedby={[row.description && `${rowId}-state`, row.alias && `${rowId}-alias`].filter(Boolean).join(" ") || undefined}
               data-focused={focused || undefined}
               data-applied={row.current || undefined}
               style={{ gridColumn: place.col + 1, gridRow: place.row + 1,
@@ -306,7 +309,9 @@ export function ReaderCommandPalette({
             >
               <span id={`${rowId}-label`} className="command-label">{marked(row.label, row.ranges)}</span>
               {row.current && <span className="command-current" aria-hidden="true">*</span>}
+              {row.alias && <span className="command-alias" aria-hidden="true">· {marked(row.alias, row.aliasRanges)}</span>}
               {row.description && <span id={`${rowId}-state`} className="command-state visually-hidden">{row.description}</span>}
+              {row.alias && <span id={`${rowId}-alias`} className="visually-hidden">matched {row.alias}</span>}
               {row.right && <span className="command-shortcut">{row.right}</span>}
             </div>;
           })}

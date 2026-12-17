@@ -64,12 +64,46 @@ export function matchText(query: string, text: string): TextMatch | null {
   return next === letters.length ? { tier: 3, ranges } : null;
 }
 
-export type Ranked<T> = { item: T; tier: MatchTier; ranges: MatchRange[] };
+export type Ranked<T> = {
+  item: T;
+  tier: MatchTier;
+  /** The matched letters of the label. */
+  ranges: MatchRange[];
+  /** The alias the entry was found by, shown dim after the name (`Contents · toc`), and its matched letters. */
+  alias?: string;
+  aliasRanges?: MatchRange[];
+};
+
+/** Aliases count from the second typed letter. */
+const ALIAS_MIN_QUERY = 2;
+/** A name's letters and digits only: `add_mark`, `Add mark` and `add-mark` are the same name. */
+const bare = (text: string) => fold(text).replace(/[^\p{L}\p{N}]+/gu, "");
+
+/**
+ * The alias to show after an entry's name, or null: only when the label
+ * itself did not match, the query is at least two letters, and an alias
+ * matched exactly, by prefix or by containing it (not letters in order).
+ * Of several, the best tier, then the shortest. Never an alias ending in "…"
+ * or one that only repeats the label (the same letters and digits, like `add_mark`).
+ */
+export function shownAlias(query: string, label: string, aliases: readonly string[]): { alias: string; ranges: MatchRange[] } | null {
+  if (fold(query).trim().length < ALIAS_MIN_QUERY || matchText(query, label)) return null;
+  const name = bare(label);
+  let best: { alias: string; ranges: MatchRange[]; tier: MatchTier } | null = null;
+  for (const alias of aliases) {
+    if (alias.trimEnd().endsWith("…") || bare(alias) === name) continue;
+    const match = matchText(query, alias);
+    if (!match || match.tier > 2) continue;
+    if (!best || match.tier < best.tier || (match.tier === best.tier && alias.length < best.alias.length)) best = { alias, ranges: match.ranges, tier: match.tier };
+  }
+  return best && { alias: best.alias, ranges: best.ranges };
+}
 
 /**
  * Filters and ranks `items`: exact name first, then prefix, then contains,
  * then letters in order; the original order within a tier. Aliases (command
- * names, old labels) match too, but only a match on the shown label is marked.
+ * names, old labels) match and rank too; a match on the shown label is
+ * marked, and an alias match is shown after the name (shownAlias).
  */
 export function rankEntries<T>(query: string, items: readonly T[], names: (item: T) => { label: string; aliases?: readonly string[] }): Ranked<T>[] {
   const ranked: (Ranked<T> & { order: number })[] = [];
@@ -80,10 +114,12 @@ export function rankEntries<T>(query: string, items: readonly T[], names: (item:
       const match = matchText(query, alias);
       if (match && (!best || match.tier < best.tier)) best = { tier: match.tier, ranges: [] };
     }
-    if (best) ranked.push({ item, tier: best.tier, ranges: best.ranges, order });
+    if (!best) return;
+    const shown = shownAlias(query, label, aliases);
+    ranked.push({ item, tier: best.tier, ranges: best.ranges, order, ...(shown ? { alias: shown.alias, aliasRanges: shown.ranges } : {}) });
   });
   ranked.sort((a, b) => a.tier - b.tier || a.order - b.order);
-  return ranked.map(({ item, tier, ranges }) => ({ item, tier, ranges }));
+  return ranked.map(({ order: _order, ...entry }) => entry);
 }
 
 // ---------------------------------------------------------------- prefixes
@@ -231,7 +267,7 @@ export function entryWidth(entry: EntryText, measure: (text: string) => number, 
   let width = 2 * (side + inset) + inset * Math.min(entry.depth ?? 0, 4);
   if (entry.number) width += measure(entry.number) + inset;
   width += measure(entry.label);
-  if (entry.alias) width += measure(` · ${entry.alias}`);
+  if (entry.alias) width += inset + measure(`· ${entry.alias}`);
   const mark = entry.current ? "*" : entry.flag;
   if (mark) width += inset - 3 * scale + measure(mark);
   if (entry.right) width += 2 * inset + measure(entry.right);

@@ -446,6 +446,23 @@ async function run() {
   check(labels()[0] === "Theme", `prefix ranking: ${labels()}`);
   await type("bookmarks");
   check(labels()[0] === "Marks", `alias ranking: ${labels()}`);
+  // A matched alias shows dim after the name, its letters marked; the key keeps its place; it is read as "matched toc".
+  await type("toc");
+  {
+    const row = rows()[0]!, alias = row.querySelector<HTMLElement>(".command-alias");
+    check(labels()[0] === "Contents" && alias?.textContent === "· toc" && alias.offsetWidth > 0 && alias.scrollWidth <= alias.clientWidth,
+      `toc: ${labels()[0]}, alias ${alias?.textContent} ${alias?.offsetWidth}`);
+    check(alias!.querySelector(".command-match")?.textContent === "toc" && box(alias!).left >= box(row.querySelector(".command-label")!).right,
+      "the alias's letters are not marked, or it is not after the name");
+    const shortcut = box(row.querySelector(".command-shortcut")!);
+    check(near(shortcut.right, box(row).right - 12, .5), `the key moved: ${JSON.stringify(shortcut)} in ${JSON.stringify(box(row))}`);
+    const described = (row.getAttribute("aria-describedby") ?? "").split(" ").map(id => document.getElementById(id)?.textContent);
+    check(described.includes("matched toc"), `the alias is not described: ${described}`);
+    const colours = { alias: getComputedStyle(alias!).color, letters: getComputedStyle(alias!.querySelector(".command-match")!).color, label: getComputedStyle(row.querySelector(".command-label")!).color };
+    check(colours.alias !== colours.letters && colours.alias !== colours.label, `the alias is not dim with lit letters: ${JSON.stringify(colours)}`);
+  }
+  await type("t");
+  check(!document.querySelector(".command-alias"), "an alias shows for one letter");
   await type("");
 
   // Arrows flow down a column into the next; right and left jump a column.

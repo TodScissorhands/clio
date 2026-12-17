@@ -16,11 +16,11 @@ export type PaletteEntry = {
   hint?: { id: string; key: string };
 };
 
-/** Filters and ranks entries, marking the matched letters of each label. */
+/** Filters and ranks entries, marking the matched letters of each label and the alias an entry was found by. */
 export function rankPalette(query: string, entries: readonly PaletteEntry[]): PaletteEntry[] {
   if (!query.trim()) return [...entries];
   return rankEntries(query, entries, entry => ({ label: entry.row.label, aliases: entry.aliases }))
-    .map(({ item, ranges }) => ({ ...item, row: { ...item.row, ranges } }));
+    .map(({ item, ranges, alias, aliasRanges }) => ({ ...item, row: { ...item.row, ranges, ...(alias ? { alias, aliasRanges } : {}) } }));
 }
 
 /** The names a catalog command is found by: its `:` alias, its id and its label. */

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import {
   columnWidth, entryWidth, fitShape, firstEnabled, GRID_ROWS, hairline, idleRoot, isFiltering, matchText, moveFocus, nextTimeHint, paletteRoot, parsePaletteQuery,
-  helpEntries, listDirection, numberHint, placeEntry, positionLine, rankEntries, ROOT_KEYS, rootPlaceholder, resetNextTimeHintsForTests, roomFor, rowViewStart, sheetShape, viewStart,
+  helpEntries, listDirection, shownAlias, numberHint, placeEntry, positionLine, rankEntries, ROOT_KEYS, rootPlaceholder, resetNextTimeHintsForTests, roomFor, rowViewStart, sheetShape, viewStart,
 } from "../src/reader/paletteModel";
 
 const label = (text: string) => ({ label: text });
@@ -13,13 +13,36 @@ describe("ranking", () => {
     expect(rankEntries("page", items, label).map(r => r.tier)).toEqual([0, 2, 2, 3]);
     expect(rankEntries("pa", items, label).map(r => r.item)).toEqual(["Page", "Pane", "Fit page", "Go to page", "Sparse guide", "Spread"]);
   });
-  test("an alias ranks the entry but marks nothing; the label's match is marked", () => {
+  test("an alias ranks the entry and shows after the name; only the label's own match is marked in it", () => {
     const ranked = rankEntries("bookmarks", [{ label: "Marks", aliases: ["bookmarks"] }, { label: "Add mark" }], item => item);
-    expect(ranked).toEqual([{ item: { label: "Marks", aliases: ["bookmarks"] }, tier: 0, ranges: [] }]);
+    expect(ranked).toEqual([{ item: { label: "Marks", aliases: ["bookmarks"] }, tier: 0, ranges: [], alias: "bookmarks", aliasRanges: [[0, 9]] }]);
     expect(matchText("the", "Theme")).toEqual({ tier: 1, ranges: [[0, 3]] });
     expect(matchText("lgdk", "Light/dark")).toEqual({ tier: 3, ranges: [[0, 1], [2, 3], [6, 7], [9, 10]] });
     expect(matchText("fit wd", "Fit width")?.tier).toBe(3);
     expect(matchText("zz", "Theme")).toBeNull();
+  });
+  test("a matched alias shows after the name: two letters or more, exact, prefix or contains, never when the label matched", () => {
+    const root = [{ label: "Contents", aliases: ["toc", "contents…"] }, { label: "Marks", aliases: ["bookmarks", "bookmarks…"] }, { label: "Theme", aliases: ["theme", "document theme"] }];
+    const shown = (query: string) => rankEntries(query, root, item => item).map(r => [r.item.label, r.alias ?? null, r.aliasRanges ?? null]);
+    expect(shown("toc")).toEqual([["Contents", "toc", [[0, 3]]]]);
+    // One letter: ranked by the alias, no alias shown.
+    expect(rankEntries("t", root, item => item).find(r => r.item.label === "Contents")?.alias).toBeUndefined();
+    expect(shownAlias("t", "Contents", ["toc"])).toBeNull();
+    // "contents…" ends in an ellipsis; the label matched anyway.
+    expect(shownAlias("conte", "Foo", ["contents…"])).toBeNull();
+    expect(shown("conte")).toEqual([["Contents", null, null]]);
+    // Letters in order rank the entry but show nothing.
+    expect(shown("bkm")).toEqual([["Marks", null, null]]);
+    // An alias that only repeats the label is never shown.
+    expect(shownAlias("add_", "Add mark", ["add_mark", "bookmark here"])).toBeNull();
+    expect(shownAlias("light_d", "Light/dark", ["light_dark", "night mode"])).toBeNull();
+    expect(shownAlias("night", "Light/dark", ["light_dark", "night mode"])).toEqual({ alias: "night mode", ranges: [[0, 5]] });
+    expect(shownAlias("doc", "Theme", ["theme", "document theme"])).toEqual({ alias: "document theme", ranges: [[0, 3]] });
+    // Best tier, then the shortest.
+    expect(shownAlias("chap", "Contents", ["go to chapter", "chapter", "chapters list"])?.alias).toBe("chapter");
+    expect(shownAlias("chap", "Contents", ["chapters list", "chapter"])?.alias).toBe("chapter");
+    expect(shownAlias("apter", "Contents", ["go to chapter", "chapter"])?.alias).toBe("chapter");
+    expect(shown("bookm")).toEqual([["Marks", "bookmarks", [[0, 5]]]]);
   });
   test("an empty query keeps everything in order", () => {
     expect(rankEntries(" ", ["b", "a"], label).map(r => r.item)).toEqual(["b", "a"]);
@@ -157,7 +180,7 @@ describe("two shapes by kind", () => {
     expect(entryWidth({ label: "Intro", current: true }, measure, 1)).toBe(24 + 35 + 3 + 7);
     expect(entryWidth({ label: "Intro", number: "12", flag: "-" }, measure, 1)).toBe(24 + 14 + 6 + 35 + 3 + 7);
     expect(entryWidth({ label: "Intro", depth: 2 }, measure, 1)).toBe(24 + 12 + 35);
-    expect(entryWidth({ label: "Contents", alias: "toc" }, measure, 1)).toBe(24 + 56 + 6 * 7);
+    expect(entryWidth({ label: "Contents", alias: "toc" }, measure, 1)).toBe(24 + 56 + 6 + 5 * 7);
     expect(entryWidth({ label: "Intro" }, measure, 2)).toBe(48 + 35);
   });
   test("a column slides one row at a time, keeps focus in view and stops at the ends", () => {
