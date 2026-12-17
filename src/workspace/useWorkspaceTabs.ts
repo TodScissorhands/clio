@@ -32,6 +32,10 @@ import { drawTabPicture, drawTabThumb, encodeTabPicture, pictureFits, releaseTab
 import type { TabThumb } from "./tabPicture";
 import { currentChromeSize, DEFAULT_CHROME_SIZE } from "../settings/globalSettings";
 import type { TabPicture } from "./tabPicture";
+import { PICTURE_FADE_MS } from "./TabPictureCover";
+
+/** After the cover's fade, a little margin before its picture is freed. */
+const PICTURE_RELEASE_MARGIN_MS = 80;
 
 type PdfSource = PdfReaderOpenRequest["source"];
 export type OpenMode = "replace" | "new";
@@ -141,6 +145,8 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
   const prewakeTimer = useRef<{ timeout?: number; idle?: number }>({});
   // Each tab's last view, taken when it stops being shown; memory only.
   const pictures = useRef(new Map<TabId, TabPicture>());
+  // Per slot: frees a woken tab's picture once its cover has faded.
+  const releaseTimers = useRef(new Map<number, number>());
   // Each tab's page picture for the Ctrl+Tab tiles and the palette preview (a PNG data URL), memory only.
   const thumbs = useRef(new Map<TabId, TabThumb>());
   /** The previously active tab (flag "-" in the palette's tab switcher). */
@@ -237,6 +243,24 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
     window.clearTimeout(dwellTimer.current);
     dwellTimer.current = id === null ? undefined : window.setTimeout(() => promote(id), RECENT_DWELL_MS);
   };
+  /**
+   * Frees a woken tab's picture once its cover has faded out
+   * (TabPictureCover: PICTURE_FADE_MS, instant under reduced motion), never
+   * at first paint, so the shown image never loses its URL. Skipped if the
+   * slot slept, closed or changed tab or picture first.
+   */
+  const scheduleReleasePicture = (key: number, picture: TabPicture) => {
+    window.clearTimeout(releaseTimers.current.get(key));
+    releaseTimers.current.set(key, window.setTimeout(() => {
+      releaseTimers.current.delete(key);
+      const current = modelRef.current;
+      const slot = current.slots.find(other => other.key === key);
+      if (!slot || slot.sleeping || !slot.painted || slot.picture !== picture || slot.tabId === null) return;
+      commit({ ...current, slots: withSlot(current.slots, key, { picture: null }) });
+      if (pictures.current.get(slot.tabId) === picture) pictures.current.delete(slot.tabId);
+      releaseTabPicture(picture);
+    }, PICTURE_FADE_MS + PICTURE_RELEASE_MARGIN_MS));
+  };
   /** Drops the pictures of closed tabs. */
   const dropPictures = (tabs: TabsState) => {
     for (const id of thumbs.current.keys()) if (!tabs.tabs.some(tab => tab.id === id)) thumbs.current.delete(id);
@@ -312,6 +336,10 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
     if (drawn) void encodeTabPicture(drawn).then(schedulePrewake);
   };
   useEffect(() => () => {
+    for (const timer of releaseTimers.current.values()) window.clearTimeout(timer);
+    // Unmounting drops every picture: release them, so none outlives the workspace.
+    for (const picture of pictures.current.values()) releaseTabPicture(picture);
+    pictures.current.clear();
     window.clearTimeout(prewakeTimer.current.timeout);
     if (prewakeTimer.current.idle !== undefined) window.cancelIdleCallback?.(prewakeTimer.current.idle);
   }, []);
@@ -330,6 +358,12 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
     let slot = current.slots.find(other => other.role === "tab" && other.tabId === id);
     const stored = pictures.current.get(id);
     const picture = stored && pictureFits(stored, optionsRef.current.currentAppearance()) ? stored : null;
+    // A picture that no longer lines up with the window or colours is never shown again: free it,
+    // unless a cover still shows it.
+    if (stored && !picture && !current.slots.some(other => other.picture === stored)) {
+      pictures.current.delete(id);
+      releaseTabPicture(stored);
+    }
     if (slot) {
       commit({ ...current, slots: withSlot(current.slots, slot.key, { wakeGeneration: generation, request: null, picture: slot.picture ?? picture }) });
     } else {
@@ -481,6 +515,7 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
         if (!slot) return;
         markPainted(slot.tabId);
         if (!slot.painted) commit({ ...current, slots: withSlot(current.slots, key, { painted: true }) });
+        if (slot.picture) scheduleReleasePicture(key, slot.picture);
         if (shownSlotKey(current) === key) optionsRef.current.onShownFirstPaint();
         schedulePrewake();
       },

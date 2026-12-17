@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
-  filterCount, fitSwitcher, initialSwitcherFocus, moveSwitcherFocus, previewFits, recentEntries, sheetWidth, switcherEntries,
+  filterCount, fitSwitcher, initialSwitcherFocus, moveSwitcherFocus, PREVIEW_MIN_HEIGHT, previewPanel, recentEntries, sheetHeight, sheetWidth, switcherEntries, switcherLayout,
   switcherHairline, switcherShape, switcherViewStart,
 } from "../src/reader/tabSwitcherModel";
 import type { SwitcherInput } from "../src/reader/tabSwitcherModel";
@@ -78,13 +78,40 @@ describe("the sheet", () => {
     expect(switcherHairline(15, shape, 1)).toEqual({ left: 1 / 3, width: 2 / 3 });
     expect(switcherHairline(40, shape, 5)).toEqual({ left: 5 / 7, width: 2 / 7 });
   });
-  test("the preview panel needs room for the columns and 180 px", () => {
+  test("the preview needs room for the sheet, the 256 px panel, their two 1 px rules and the margin", () => {
     expect(sheetWidth(2, 1)).toBe(374);
-    expect(previewFits(false, 2, { width: 1000, scale: 1 })).toBe(false);
-    expect(previewFits(true, 2, { width: 1000, scale: 1 })).toBe(true);
-    expect(previewFits(true, 2, { width: 374 + 180 + 12, scale: 1 })).toBe(true);
-    expect(previewFits(true, 2, { width: 374 + 180 + 11, scale: 1 })).toBe(false);
-    expect(previewFits(true, 2, { width: 700, scale: 16 / 11 })).toBe(false);
+    expect(sheetWidth(1, 1)).toBe(189);
+    const six = { rows: 6, cols: 2 };
+    expect(previewPanel(false, six, { width: 1000, scale: 1 })).toBeNull();
+    expect(previewPanel(true, six, { width: 1000, scale: 1 })).toEqual({ width: 256, height: 160 });
+    expect(previewPanel(true, six, { width: 374 + 1 + 256 + 1 + 12, scale: 1 })).toEqual({ width: 256, height: 160 });
+    expect(previewPanel(true, six, { width: 374 + 1 + 256 + 1 + 11, scale: 1 })).toBeNull();
+    expect(previewPanel(true, six, { width: 800, scale: 16 / 11 })).toBeNull();
+  });
+  test("with the preview on or off, the sheet is 2 × 6 for 1, 6, 7 and 12 tabs", () => {
+    for (const count of [1, 6, 7, 12]) {
+      expect(switcherLayout(count, false, true, window)).toEqual({ shape: { rows: 6, cols: 2 }, panel: { width: 256, height: 160 } });
+      expect(switcherLayout(count, false, false, window)).toEqual({ shape: { rows: 6, cols: 2 }, panel: null });
+    }
+    // Filtering shrinks the sheet as before; the panel follows its height and hides below 120 px.
+    expect(switcherLayout(9, true, true, window)).toEqual({ shape: { rows: 6, cols: 2 }, panel: { width: 256, height: 160 } });
+    expect(switcherLayout(5, true, true, window)).toEqual({ shape: { rows: 5, cols: 1 }, panel: { width: 138 * 1.6, height: 138 } });
+    expect(switcherLayout(4, true, true, window)).toEqual({ shape: { rows: 4, cols: 1 }, panel: null });
+  });
+  test("the panel is the sheet's height, flush with it: the picture box is 256 × 160 at six rows, no padding", () => {
+    // Recent line 22 (its rule inside), six rows of 22, the list's 3 px above and below: 160.
+    expect(sheetHeight(6, 1)).toBe(160);
+    expect(previewPanel(true, { rows: 6, cols: 2 }, window)).toEqual({ width: 256, height: sheetHeight(6, 1) });
+    const at14 = previewPanel(true, { rows: 6, cols: 2 }, { width: 2000, scale: 14 / 11 })!;
+    expect(at14.height).toBeCloseTo(160 * 14 / 11, 9);
+    expect(at14.width).toBeCloseTo(256 * 14 / 11, 9);
+    // A short window: fewer rows fit, the panel follows the shorter sheet at 16:10 and hides below 120 px.
+    const five = fitSwitcher(15, false, { width: 1000, height: 24 + 12 + 6 + 22 + 5 * 22, scale: 1 });
+    expect(five).toEqual({ rows: 5, cols: 2 });
+    expect(previewPanel(true, five, window)).toEqual({ width: 138 * 1.6, height: 138 });
+    expect(PREVIEW_MIN_HEIGHT).toBe(120);
+    expect(sheetHeight(4, 1)).toBeLessThan(120);
+    expect(previewPanel(true, { rows: 4, cols: 2 }, window)).toBeNull();
   });
 });
 

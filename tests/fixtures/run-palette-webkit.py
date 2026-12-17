@@ -128,8 +128,14 @@ def receive(_manager, message):
         view.get_snapshot(WebKit2.SnapshotRegion.VISIBLE, WebKit2.SnapshotOptions.NONE, None, captured, None)
     elif "resize" in payload:
         width, height = payload["resize"]
-        window.set_size_request(round(width * payload["scale"]), round(height * payload["scale"]))
-        window.set_default_size(round(width * payload["scale"]), round(height * payload["scale"]))
+        size = (round(width * payload["scale"]), round(height * payload["scale"]))
+        if persistent is not None:
+            # The view lives in the mapped native host window: resize that one.
+            persistent.set_size_request(*size)
+            persistent.resize(*size)
+        else:
+            window.set_size_request(*size)
+            window.set_default_size(*size)
     else:
         result = payload
         Gtk.main_quit()

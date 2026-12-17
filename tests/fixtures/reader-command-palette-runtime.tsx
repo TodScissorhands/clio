@@ -8,7 +8,8 @@ import { rankPalette } from "../../src/reader/paletteEntries";
 import type { PaletteEntry } from "../../src/reader/paletteEntries";
 import { applyChromeSize, currentChromeSize, currentPaletteSettings, setTabPreview, subscribeChromeSize } from "../../src/settings/globalSettings";
 import type { TabSwitcherSource } from "../../src/reader/TabSwitcher";
-import { drawTabThumb } from "../../src/workspace/tabPicture";
+import { sheetWidth } from "../../src/reader/tabSwitcherModel";
+import { drawTabThumb, THUMB_HEIGHT, THUMB_WIDTH } from "../../src/workspace/tabPicture";
 import type { TabThumb } from "../../src/workspace/tabPicture";
 
 // The real palette component and keyboard router in WebKitGTK, not a DOM mock:
@@ -585,34 +586,82 @@ async function run() {
   check(!document.querySelector(".command-palette"), "Esc did not close the switcher");
   updateTabs(15); await settle();
 
-  // Preview: Tab turns it on and saves the choice; the picture fills the panel's width.
+  // Preview: Tab turns it on and saves the choice. The sheet stays the fixed 2 × 6
+  // with Recent across its two columns only; the panel stands flush against its
+  // right rule, its top and bottom level with the sheet's, and the picture fills
+  // the panel's inner box: no gap, padding, frame or caption.
+  const previewGeometry = (label: string, cols: number) => {
+    const sheetEl = switcherSheet()!, panelEl = document.querySelector<HTMLElement>(".switcher-preview");
+    check(panelEl, `${label}: no preview`);
+    check(sheetEl.dataset.cols === String(cols), `${label}: ${sheetEl.dataset.cols} columns, want ${cols}`);
+    const scale = currentChromeSize() / 11;
+    const sheetBox = box(sheetEl), panelBox = box(panelEl!), recentBox = box(sheetEl.querySelector(".switcher-recent")!);
+    const pictureEl = panelEl!.querySelector<HTMLElement>(".switcher-picture");
+    check(pictureEl, `${label}: no picture in the panel`);
+    const pictureBox = box(pictureEl!);
+    const panelStyle = getComputedStyle(panelEl!), pictureStyle = getComputedStyle(pictureEl!);
+    const px = (value: string) => parseFloat(value) || 0;
+    const inner = {
+      left: panelBox.left + px(panelStyle.borderLeftWidth) + px(panelStyle.paddingLeft),
+      top: panelBox.top + px(panelStyle.borderTopWidth) + px(panelStyle.paddingTop),
+      right: panelBox.right - px(panelStyle.borderRightWidth) - px(panelStyle.paddingRight),
+      bottom: panelBox.bottom - px(panelStyle.borderBottomWidth) - px(panelStyle.paddingBottom),
+    };
+    const state = JSON.stringify({ sheetBox, panelBox, recentBox, pictureBox, inner });
+    // Recent spans the sheet (inside its 6 px sides), never the panel; the sheet is as wide as without the preview.
+    check(near(sheetBox.width, sheetWidth(cols, scale) + 1, .5), `${label}: the sheet is ${sheetBox.width} wide, not its columns': ${state}`);
+    check(near(recentBox.width, sheetWidth(cols, scale) - 12 * scale, .5) && recentBox.right <= panelBox.left + .5, `${label}: Recent is ${recentBox.width} wide, not the sheet's: ${state}`);
+    check(near(panelBox.left, sheetBox.right, .5), `${label}: the panel's left ${panelBox.left} is not the sheet's right ${sheetBox.right}: ${state}`);
+    check(near(panelBox.top, sheetBox.top, .5) && near(panelBox.bottom, sheetBox.bottom, .5), `${label}: the panel is not the sheet's height: ${state}`);
+    check(px(panelStyle.borderLeftWidth) === 0 && px(panelStyle.borderBottomWidth) === 0 && px(panelStyle.borderTopWidth) === 1 && px(panelStyle.borderRightWidth) === 1,
+      `${label}: the panel's rules are not the sheet's top and right only`);
+    check(near(pictureBox.left, inner.left, .5) && near(pictureBox.top, inner.top, .5) && near(pictureBox.right, inner.right, .5) && near(pictureBox.bottom, inner.bottom, .5),
+      `${label}: the picture does not fill the panel's inner box: ${state}`);
+    check(["Top", "Right", "Bottom", "Left"].every(side => px(pictureStyle.getPropertyValue(`border-${side.toLowerCase()}-width`)) === 0) && pictureStyle.outlineStyle === "none" && pictureStyle.objectFit === "fill",
+      `${label}: the picture has a border, outline or crop (${pictureStyle.objectFit})`);
+    check(panelEl!.children.length === 1 && !panelEl!.textContent?.trim() && !document.querySelector(".switcher-preview-meta"), `${label}: the panel has a caption: ${panelEl!.textContent}`);
+    if (sheetEl.dataset.rows === "6") check(near(pictureBox.width, THUMB_WIDTH * scale, .5) && near(pictureBox.height, THUMB_HEIGHT * scale, .5), `${label}: the picture is ${pictureBox.width}×${pictureBox.height}, want 256 × 160 × ${scale}`);
+    return sheetBox;
+  };
   await openTabs();
   await key("Tab", { code: "Tab" });
   const panel = document.querySelector<HTMLElement>(".switcher-preview");
   check(panel && currentPaletteSettings().tabPreview === true, "Tab did not turn the preview on and save it");
-  check(near(box(switcherSheet()!).width, at15.width + 180, 1) && near(box(switcherSheet()!).height, at15.height, .5), `preview sheet ${JSON.stringify(box(switcherSheet()!))}`);
-  check(near(box(panel!).width, 180, .5), `preview panel is ${box(panel!).width} wide`);
-  const picture = panel!.querySelector("img");
-  check(picture && near(box(picture).width, 180 - 12, .5) && near(box(picture).left, box(panel!).left + 6, .5) && box(picture.parentElement!).bottom <= box(panel!).bottom + .5, `the picture does not fill the panel width: ${picture && JSON.stringify(box(picture))}`);
+  const with15 = previewGeometry("15 tabs", 2);
+  check(JSON.stringify(with15) === JSON.stringify(at15), `the sheet changed with the preview: ${JSON.stringify(with15)}, without ${JSON.stringify(at15)}`);
+  checkPlacement("preview");
+  await key("Escape");
+  // Four and ten tabs: the same two-column sheet, the unused column empty.
+  for (const count of [4, 10]) {
+    updateTabs(count); await settle();
+    await openTabs();
+    const sheetAt = previewGeometry(`${count} tabs`, 2);
+    check(JSON.stringify(sheetAt) === JSON.stringify(at15), `${count} tabs with the preview: sheet ${JSON.stringify(sheetAt)}, not ${JSON.stringify(at15)}`);
+    await key("Escape");
+  }
+  updateTabs(15); await settle();
+  await openTabs();
+  check(document.querySelector(".switcher-preview"), "the preview is not on after reopening");
   const sharp = async (where: string) => {
-    const image = document.querySelector<HTMLImageElement>(".switcher-picture img")!;
+    const image = document.querySelector<HTMLImageElement>("img.switcher-picture")!;
     for (let attempt = 0; !image.complete || !image.naturalWidth; attempt++) { check(attempt < 120, `${where}: picture did not load`); await settle(); }
     const css = image.getBoundingClientRect();
-    const inner = box(document.querySelector(".switcher-preview")!).width - 12 * currentChromeSize() / 11;
-    check(image.naturalWidth >= Math.floor(css.width * devicePixelRatio) && image.naturalHeight >= Math.floor(css.height * devicePixelRatio),
+    const scale = currentChromeSize() / 11;
+    check(image.naturalWidth >= css.width * devicePixelRatio - .01 && image.naturalHeight >= css.height * devicePixelRatio - .01,
       `${where}: the picture is stretched: ${image.naturalWidth}×${image.naturalHeight} shown at ${css.width}×${css.height} (density ${devicePixelRatio})`);
-    check(near(css.width, inner, 1), `${where}: the picture is ${css.width} px wide in a ${inner} px panel`);
+    check(near(css.width, THUMB_WIDTH * scale, .5) && near(css.height, THUMB_HEIGHT * scale, .5), `${where}: the picture is ${css.width}×${css.height}, want 256 × 160 × ${scale}`);
+    check(near(image.naturalWidth / image.naturalHeight, 1.6, .01), `${where}: the picture is not 16:10: ${image.naturalWidth}×${image.naturalHeight}`);
     check(getComputedStyle(image).imageRendering !== "pixelated", `${where}: pixelated`);
     return { natural: [image.naturalWidth, image.naturalHeight], css: [css.width, css.height], bytes: image.src.length };
   };
   const sharp11 = await sharp("chrome 11");
-  check(panel!.querySelector(".switcher-preview-title")?.textContent === "Gödel, Escher, Bach" && panel!.querySelector(".switcher-preview-meta")?.textContent === "7 · p. 16 · awake", `preview caption: ${panel!.textContent}`);
   await key("ArrowDown");
-  check(panel!.querySelector(".switcher-preview-meta")?.textContent === "1 · p. 10 · awake", "the preview does not follow focus");
+  check(document.querySelector("img.switcher-picture"), "the preview lost its picture when focus moved");
   checkNoAnimation("preview"); checkFont(); checkNoScrollbars("preview");
-  // At 14 px chrome the panel is wider; the picture is redrawn for it, still never stretched.
+  // At 14 px chrome the sheet and the panel scale; the picture is redrawn for it, still never stretched.
   await chrome("up", 3);
   const sharp14 = await sharp("chrome 14");
+  previewGeometry("chrome 14", 2);
   await chrome("reset");
   // Picture bytes (memory only) at 1× and 2× pixel density, chrome 11, for this text-dense page.
   const bytesAt = (density: number) => {
@@ -620,12 +669,15 @@ async function run() {
     Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: density });
     try {
       const drawn = drawTabThumb(thumbPage!.slot, thumbPage!.viewport, 1)!;
-      return { size: [drawn.width, drawn.height], bytes: Math.round((drawn.url.length - drawn.url.indexOf(",") - 1) * 3 / 4), url: drawn.url };
+      return { size: [drawn.width, drawn.height], bytes: Math.round((drawn.url.length - drawn.url.indexOf(",") - 1) * 3 / 4), url: drawn.url, area: drawn.area };
     } finally {
       if (real) Object.defineProperty(window, "devicePixelRatio", real); else delete (window as { devicePixelRatio?: number }).devicePixelRatio;
     }
   };
   const measured = { x1: bytesAt(1), x2: bytesAt(2) };
+  // The full page width (400 px), from the viewport's top, untrimmed.
+  const area = measured.x1.area;
+  check(near(area.left, 0, .01) && near(area.top, 0, .01) && near(area.width, 400, .01) && near(area.height, 250, .01), `the picture is not the full page width: ${JSON.stringify(area)}`);
   // The same pixels as JPEG 0.92, for comparison only.
   const encoded = async (url: string, type: string, quality?: number) => {
     const image = new Image(); image.src = url; await image.decode();
@@ -638,18 +690,30 @@ async function run() {
     x1: { size: measured.x1.size, kept: measured.x1.url.slice(5, 15), keptBytes: measured.x1.bytes, png: await encoded(measured.x1.url, "image/png"), jpeg92: await encoded(measured.x1.url, "image/jpeg", .92) },
     x2: { size: measured.x2.size, kept: measured.x2.url.slice(5, 15), keptBytes: measured.x2.bytes, png: await encoded(measured.x2.url, "image/png"), jpeg92: await encoded(measured.x2.url, "image/jpeg", .92) },
   };
-  check(bytes.x1.size[0] === 168 && bytes.x2.size[0] === 336, `picture sizes ${JSON.stringify(bytes)}`);
-  results.picture = { sharp11, sharp14, density: devicePixelRatio, bytes };
+  check(bytes.x1.size[0] === 256 && bytes.x1.size[1] === 160 && bytes.x2.size[0] === 512 && bytes.x2.size[1] === 320, `picture sizes ${JSON.stringify(bytes)}`);
+  check(bytes.x1.kept === "image/png;" && bytes.x2.kept === "image/jpeg", `picture encodings ${JSON.stringify(bytes)}`);
+  results.picture = { sharp11, sharp14, density: devicePixelRatio, bytes, area };
   await key("Tab", { code: "Tab" });
   check(!document.querySelector(".switcher-preview") && currentPaletteSettings().tabPreview === false, "Tab did not turn the preview off");
   await key("Escape");
-  // On through the setting: it opens with the preview; a narrow window hides it and drops to one column.
+  // On through the setting: it opens with the preview. A window too narrow for the
+  // sheet and the panel hides the panel; narrower still, the sheet drops to one column.
   setTabPreview(true);
   await openTabs();
   check(document.querySelector(".switcher-preview"), "the saved setting did not turn the preview on");
+  await resize(600, 700);
+  check(!document.querySelector(".switcher-preview") && shape() === "2x6", `600 px window: ${shape()}, preview ${!!document.querySelector(".switcher-preview")}`);
   await resize(380, 300);
   check(!document.querySelector(".switcher-preview") && sheet().dataset.cols === "1" && Number(sheet().dataset.rows) >= 3, `narrow window: ${shape()}, preview ${!!document.querySelector(".switcher-preview")}`);
   checkPlacement("narrow switcher"); checkNoScrollbars("narrow switcher");
+  // A short window: five rows fit, the panel follows the shorter sheet at 16:10; four, it hides (below 120 px).
+  await resize(1000, 180);
+  check(shape() === "2x5", `180 px tall window: ${shape()}`);
+  const short = previewGeometry("five rows", 2);
+  const shortPicture = box(document.querySelector(".switcher-picture")!);
+  check(near(shortPicture.height, 138, .5) && near(shortPicture.width, 138 * 1.6, .5), `five rows: the picture is ${shortPicture.width}×${shortPicture.height}, want 220.8 × 138 (sheet ${JSON.stringify(short)})`);
+  await resize(1000, 160);
+  check(shape() === "2x4" && !document.querySelector(".switcher-preview"), `160 px tall window: ${shape()}, preview ${!!document.querySelector(".switcher-preview")}`);
   await resize(1000, 700);
   check(document.querySelector(".switcher-preview"), "the preview did not come back with room");
   setTabPreview(false);

@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { PREVIEW_PICTURE_WIDTH, shrinkSteps, thumbEncoding, thumbSize, THUMB_HEIGHT, THUMB_WIDTH } from "../src/workspace/tabPicture";
+import { PICTURE_ASPECT, shrinkSteps, thumbArea, thumbEncoding, thumbSize, THUMB_HEIGHT, THUMB_WIDTH } from "../src/workspace/tabPicture";
+import { PREVIEW_ASPECT, previewPanel } from "../src/reader/tabSwitcherModel";
 
 // Page pictures for the Ctrl+Tab tiles and the palette preview: drawn at the
 // shown size times the pixel density, shrunk in halving steps.
@@ -20,18 +21,50 @@ test("the shrink plan halves, never more than 2× per step, and ends on the targ
   }
 });
 
-test("the picture is the preview's width times the density, and covers a tile", () => {
-  const page = 2200 / 1600;
-  expect(PREVIEW_PICTURE_WIDTH).toBe(168);
-  expect(thumbSize(page, 1, 1)).toEqual({ width: 168, height: 231 });
-  expect(thumbSize(page, 1, 2)).toEqual({ width: 336, height: 462 });
-  expect(thumbSize(page, 14 / 11, 1).width).toBe(Math.round(168 * 14 / 11));
-  // A landscape page still covers the 96 × 132 tile without stretching.
-  const landscape = thumbSize(0.5, 1, 1);
-  expect(landscape.height).toBeGreaterThanOrEqual(THUMB_HEIGHT);
-  expect(landscape.width).toBeGreaterThanOrEqual(THUMB_WIDTH);
-  // Junk aspect falls back to the tile's shape.
-  expect(thumbSize(Number.NaN, 1, 1).width).toBe(168);
+test("one 256 × 160 picture (16:10) times the density serves the tiles and the preview at its own size", () => {
+  expect([THUMB_WIDTH, THUMB_HEIGHT]).toEqual([256, 160]);
+  expect(THUMB_HEIGHT / THUMB_WIDTH).toBe(PICTURE_ASPECT);
+  expect(1 / PREVIEW_ASPECT).toBe(PICTURE_ASPECT);
+  // The palette preview's box beside six rows is the picture's own size.
+  expect(previewPanel(true, { rows: 6, cols: 2 }, { width: 1000, scale: 1 })).toEqual({ width: THUMB_WIDTH, height: THUMB_HEIGHT });
+  expect(thumbSize(1, 1)).toEqual({ width: 256, height: 160 });
+  expect(thumbSize(1, 2)).toEqual({ width: 512, height: 320 });
+  expect(thumbSize(14 / 11, 1)).toEqual({ width: Math.round(256 * 14 / 11), height: Math.round(160 * 14 / 11) });
+});
+
+// A 1000 × 700 viewport at the window's top left, in CSS px.
+const view = { left: 0, top: 0, width: 1000, height: 700 };
+const strip = (left: number, top: number, width: number) => ({ left, top, width, height: width * 10 / 16 });
+
+test("a page fit to width: the page's width, from the viewport's top, 16:10", () => {
+  // Scrolled into the page: its top is above the viewport.
+  expect(thumbArea([{ left: 0, top: -300, width: 1000, height: 1294 }], view)).toEqual(strip(0, 0, 1000));
+});
+
+test("a page wider than the window (zoomed in): the visible part", () => {
+  expect(thumbArea([{ left: -400, top: -500, width: 1800, height: 2330 }], view)).toEqual(strip(0, 0, 1000));
+});
+
+test("a page narrower than the window: the dark sides stay out", () => {
+  expect(thumbArea([{ left: 250, top: -100, width: 500, height: 647 }], view)).toEqual(strip(250, 0, 500));
+});
+
+test("the first page's top lower than the viewport's: no dark band above it", () => {
+  expect(thumbArea([{ left: 250, top: 40, width: 500, height: 647 }], view)).toEqual(strip(250, 40, 500));
+});
+
+test("a continuous page break inside the strip: both pages, one strip", () => {
+  const pages = [{ left: 250, top: -500, width: 500, height: 647 }, { left: 250, top: 157, width: 500, height: 647 }];
+  expect(thumbArea(pages, view)).toEqual(strip(250, 0, 500));
+});
+
+test("a spread: across both pages; pages out of view do not count", () => {
+  const pages = [
+    { left: 80, top: 20, width: 410, height: 530 }, { left: 510, top: 20, width: 410, height: 530 },
+    { left: -900, top: 20, width: 410, height: 530 }, { left: 80, top: 900, width: 410, height: 530 },
+  ];
+  expect(thumbArea(pages, view)).toEqual(strip(80, 20, 840));
+  expect(thumbArea([{ left: 0, top: 800, width: 500, height: 600 }], view)).toBeNull();
 });
 
 test("PNG below 2× density, JPEG at 0.92 or better from 2×", () => {

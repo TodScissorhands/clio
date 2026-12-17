@@ -111,9 +111,19 @@
 
 .tab-tile {
   flex: none;
-  /* THUMB_WIDTH × THUMB_HEIGHT (tabPicture.ts), drawn at 2×. */
-  width: calc(96px * var(--clio-chrome-scale));
-  height: calc(132px * var(--clio-chrome-scale));
+  /*
+   * THUMB_WIDTH × THUMB_HEIGHT (tabPicture.ts), 256 × 160 at 11 px chrome,
+   * 16:10, the palette preview's picture at its own size. In a window too
+   * narrow for three of them (the row is the window less 12 px each side and
+   * 4 px outline room each side, with two 18 px gaps), they shrink to fit
+   * three, down to 192 × 120. Width and height both come from the formula:
+   * aspect-ratio alone keeps min-height: auto.
+   */
+  --tile-width: clamp(calc(192px * var(--clio-chrome-scale)),
+    calc((100vw - 60px * var(--clio-chrome-scale) - 8px) / 3),
+    calc(256px * var(--clio-chrome-scale)));
+  width: var(--tile-width);
+  height: calc(var(--tile-width) * 10 / 16);
   outline: 1px solid transparent;
   outline-offset: 3px;
   transition: outline-color 120ms linear;
@@ -124,8 +134,8 @@
   display: block;
   width: 100%;
   height: 100%;
-  object-fit: cover;
-  object-position: top;
+  /* The picture and the tile are both 16:10: nothing is cropped. */
+  object-fit: fill;
   /* A ramp tone, never a white rectangle on dark themes. */
   background: var(--tab-s4, #222);
   filter: brightness(.8);
