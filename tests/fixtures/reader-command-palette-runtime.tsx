@@ -7,7 +7,7 @@ import type { IdlePaletteEntry } from "../../src/reader/idlePaletteEntries";
 import { useMetalRamp } from "../../src/workspace/TabChrome";
 import { useReaderKeyboard } from "../../src/reader/interactions";
 import type { ReaderKind, ReaderOverlay } from "../../src/reader/interactions";
-import { idleRoot, paletteRoot, parsePaletteQuery } from "../../src/reader/paletteModel";
+import { idleRoot, NO_CONTENTS_MESSAGE, paletteRoot, parsePaletteQuery } from "../../src/reader/paletteModel";
 import { rankPalette } from "../../src/reader/paletteEntries";
 import type { PaletteEntry } from "../../src/reader/paletteEntries";
 import { applyChromeSize, currentChromeSize, currentIdleSettings, currentPaletteSettings, persistIdleSettings, setTabPreview, subscribeChromeSize } from "../../src/settings/globalSettings";
@@ -31,6 +31,7 @@ let updateOverlay: (overlay: ReaderOverlay) => void;
 let updateIdle: (idle: boolean) => void;
 let updateTabs: (count: number) => void;
 let updateJump: (value: string) => void;
+let updateNoContents: (none: boolean) => void;
 /**
  * The preview's page picture, drawn by the real drawTabThumb from a 1600 px
  * page canvas (as PDF.js renders one), once per chrome size as the shell
@@ -66,6 +67,8 @@ function TestReader() {
   updateContinuous = setContinuous;
   updateOverlay = setOverlay;
   updateIdle = setIdle;
+  const [noContents, setNoContents] = useState(false);
+  updateNoContents = setNoContents;
   useEffect(() => { applyChromeSize(currentChromeSize()); return subscribeChromeSize(applyChromeSize); }, []);
   const closeOverlay = () => {
     setOverlay(null); setScreen("root"); setQuery("");
@@ -108,7 +111,7 @@ function TestReader() {
     ...Array.from({ length: 10 }, (_, i) => ({ row: { key: `alpha${i}`, label: `Alpha ${i + 1}` }, run: () => { ran.push(`alpha${i + 1}`); closeOverlay(); } })),
   ];
   const themes: PaletteEntry[] = THEMES.map(label => ({ row: { key: label, label, current: label === theme }, run: () => setTheme(label) }));
-  const contents: PaletteEntry[] = Array.from({ length: 48 }, (_, i) => ({
+  const contents: PaletteEntry[] = Array.from({ length: noContents ? 0 : 48 }, (_, i) => ({
     row: { key: `s${i}`, label: `Section ${i + 1}`, right: String(1 + i * 9) }, run: () => { ran.push(`section${i + 1}`); closeOverlay(); },
   }));
   const parsed = parsePaletteQuery(screen === "root" ? query : "");
@@ -146,6 +149,7 @@ function TestReader() {
       onClose={closeOverlay} onRun={(_row, index) => entries[index]?.run()} filtered={filtered} compact={screen === "idle" || screen === "idle_colors" ? "two" : idle && screen === "root" ? "one" : undefined}
       ariaLabel={screen === "contents" ? "Contents" : screen === "theme" ? "Document themes" : "Reader commands"}
       switcher={switcher} switcherFilter={parsed.kind === "tabs" ? parsed.text : ""}
+      emptyMessage={noContents && (screen === "contents" || parsed.kind === "contents") && !filtered ? NO_CONTENTS_MESSAGE : undefined}
     />}
   </main>;
 }
@@ -504,6 +508,19 @@ async function run() {
   await chrome("down");
   check(getComputedStyle(document.documentElement).getPropertyValue("--clio-chrome-size").trim() === "11px", "chrome size went below 11");
   await key("Escape");
+
+  // A PDF with no outline: `#` shows the empty message whole in the one-column sheet, at 11 and 16 px.
+  updateNoContents(true); await settle();
+  for (const size of [11, 16]) {
+    if (size === 16) await chrome("up", 4);
+    await openPalette(); await type("#");
+    const empty = document.querySelector<HTMLElement>(".command-empty");
+    check(empty?.textContent === NO_CONTENTS_MESSAGE && sheet().dataset.cols === "1", `no contents at ${size} px: ${empty?.textContent}, ${shape()}`);
+    check(empty!.scrollWidth <= empty!.clientWidth, `the empty message overflows at ${size} px: ${empty!.scrollWidth} > ${empty!.clientWidth}`);
+    await key("Escape");
+  }
+  await chrome("reset");
+  updateNoContents(false); await settle();
 
   // The idle palette: one column of Open, Reopen tab and Idle screen.
   updateIdle(true); await settle();

@@ -69,7 +69,7 @@ Theme, Size, View, typography and colour choices apply at once and keep their li
 
 ## Contents, links and back/forward
 
-Open the contents from the palette: Contents in the root, `#` in the input, or type `contents` / `toc`. Rows are nested; the section being read is marked **Current section** and has focus when the list opens. Type to filter by title, use the arrows to move, Enter to jump, Escape or Backspace (empty filter) to go back. A PDF without an outline shows "This PDF has no table of contents".
+Open the contents from the palette: Contents in the root, `#` in the input, or type `contents` / `toc`. Rows are nested; the section being read is marked **Current section** and has focus when the list opens. Type to filter by title, use the arrows to move, Enter to jump, Escape or Backspace (empty filter) to go back. A PDF without an outline shows "No contents".
 
 Click a link in a PDF to follow it. Links inside the document jump there and keep the current zoom and layout. Web and mail links (`http`, `https`, `mailto`) open in the system browser, never inside Clio; other kinds of link do nothing. EPUB in-book links jump inside the book; EPUB external links stay inert.
 
