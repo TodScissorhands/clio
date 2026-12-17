@@ -32,6 +32,7 @@
  * stage fills it absolutely).
  */
 import { createRichPalette } from "../core/palette";
+import { createLayerFade } from "./crossfade";
 import { createScheduler, type Scheduler, type SchedulerOptions, type SchedulerState } from "../core/scheduler";
 import { themeFor, type AmbientTheme } from "../core/themes";
 import type { Size } from "./frame";
@@ -133,10 +134,8 @@ export function mountIdleScreen(host: HTMLElement, options?: unknown): IdleScree
   let webglFailed = false;
   let fallback = "";
   let disposed = false;
-  let current: Layer | null = null; // shown (opacity 1)
-  let incoming: Layer | null = null; // building, waits for ready() before fading in
-  const outgoing = new Map<Layer, ReturnType<typeof setTimeout>>();
-  const shownTimers = new Set<ReturnType<typeof setTimeout>>();
+  // The layer shown, the one building (it fades in once ready) and the ones fading out.
+  const layers = createLayerFade<Layer>({ set: (callback, ms) => setTimeout(callback, ms), clear: (timer) => clearTimeout(timer as ReturnType<typeof setTimeout>) }, () => reduced);
   let hostSize: Size = { width: host.clientWidth, height: host.clientHeight };
   let offscreen = false;
   let battery: BatteryLike | null = null;
@@ -150,7 +149,7 @@ export function mountIdleScreen(host: HTMLElement, options?: unknown): IdleScree
   let wakeAt: number | null = null; // field time of the last wake (set on the next frame)
   let speedFrom = 0; // speed when the last wake happened
 
-  const live = (): Layer[] => [...outgoing.keys(), ...(current ? [current] : []), ...(incoming ? [incoming] : [])];
+  const live = (): Layer[] => layers.live();
   const effectiveStyle = (): IdleStyle => (reduced || webglFailed ? "dense" : settings.style);
 
   const context = (): LayerContext => ({
@@ -187,31 +186,17 @@ export function mountIdleScreen(host: HTMLElement, options?: unknown): IdleScree
     return layer;
   };
 
-  const retire = (layer: Layer, ms: number) => {
-    if (ms <= 0) { layer.dispose(); return; }
-    outgoing.set(layer, setTimeout(() => { outgoing.delete(layer); layer.dispose(); }, ms));
-  };
+  /** Fade the incoming layer in once it has something to show (crossfade.ts). */
+  const promote = () => { layers.promote(); };
 
-  /** Fade the incoming layer in once it has something to show. */
-  const promote = () => {
-    if (!incoming || !incoming.ready()) return;
-    const ms = reduced ? 0 : settings.crossfadeMs;
-    const next = incoming;
-    incoming = null;
-    next.el.style.transition = ms > 0 ? `opacity ${ms}ms linear` : "";
-    void next.el.offsetWidth; // start the transition from opacity 0
-    next.el.style.opacity = "1";
-    if (current) retire(current, ms);
-    current = next;
-    const timer = setTimeout(() => { shownTimers.delete(timer); if (current === next) next.shown?.(); }, ms + 250);
-    shownTimers.add(timer);
-  };
-
-  /** Build a new layer for the current settings and crossfade to it (`now`: replace at once). */
-  function rebuild(now: boolean) {
-    if (incoming) { incoming.dispose(); incoming = null; }
-    if (now && current) { current.dispose(); current = null; }
-    incoming = build();
+  /**
+   * Build a new layer for the current settings and crossfade to it over `fadeMs` (`now`:
+   * replace at once).
+   */
+  function rebuild(now: boolean, fadeMs = settings.crossfadeMs) {
+    layers.dropIncoming();
+    if (now) layers.dropCurrent();
+    layers.begin(build(), fadeMs);
     scheduler.wake();
     scheduler.renderNow();
     promote();
@@ -266,7 +251,7 @@ export function mountIdleScreen(host: HTMLElement, options?: unknown): IdleScree
       for (const layer of live()) layer.still(artTime);
       promote();
     },
-    isFinished: () => incoming === null && outgoing.size === 0 && live().every((l) => l.finished()),
+    isFinished: () => layers.incoming === null && layers.outgoingCount === 0 && live().every((l) => l.finished()),
     prepareStill: {
       ready: () => live().every((l) => l.stillReady?.() ?? true),
       step: () => {
@@ -280,7 +265,7 @@ export function mountIdleScreen(host: HTMLElement, options?: unknown): IdleScree
       if (state.reducedMotion !== reduced && !disposed) {
         reduced = state.reducedMotion;
         // Reduced motion shows the dense still only; leaving it brings the chosen style back.
-        if (current || incoming) queueMicrotask(() => { if (!disposed && (incoming ?? current)?.style !== effectiveStyle()) rebuild(false); });
+        if (layers.current || layers.incoming) queueMicrotask(() => { if (!disposed && (layers.incoming ?? layers.current)?.style !== effectiveStyle()) rebuild(false); });
       }
     },
   });
@@ -323,7 +308,7 @@ export function mountIdleScreen(host: HTMLElement, options?: unknown): IdleScree
     }, () => { /* unavailable: never pause for battery */ });
   }
 
-  incoming = build();
+  layers.begin(build(), settings.crossfadeMs);
   syncRunning();
   promote();
 
@@ -331,15 +316,21 @@ export function mountIdleScreen(host: HTMLElement, options?: unknown): IdleScree
     setStyle(style) {
       if (disposed || fade || !isIdleStyle(style) || style === settings.style) return;
       settings = { ...settings, style };
-      if ((incoming ?? current)?.style !== effectiveStyle()) rebuild(false);
+      if ((layers.incoming ?? layers.current)?.style !== effectiveStyle()) rebuild(false, settings.settingsCrossfadeMs);
       syncRunning();
     },
     setTheme(theme) {
       if (disposed || fade || !isIdleTheme(theme) || theme === settings.theme) return;
       settings = { ...settings, theme };
       stage.style.background = themeOf().background;
-      const layer = incoming ?? current;
-      if (!layer || !layer.setTheme(themeOf())) rebuild(false);
+      const layer = layers.incoming ?? layers.current;
+      if (!layer || !layer.setTheme(themeOf())) rebuild(false, settings.settingsCrossfadeMs);
+      else {
+        // Recoloured in place (contours; particle trails start afresh): wake, as a rebuild does,
+        // so settled art shows the new colours moving rather than an empty or stale frame.
+        restartArtClock();
+        scheduler.wake();
+      }
     },
     wake() {
       if (disposed || fade) return;
@@ -380,19 +371,13 @@ export function mountIdleScreen(host: HTMLElement, options?: unknown): IdleScree
       resizeObserver.disconnect();
       intersection?.disconnect();
       battery?.removeEventListener("chargingchange", onCharging);
-      for (const [layer, timer] of outgoing) { clearTimeout(timer); layer.dispose(); }
-      outgoing.clear();
-      for (const timer of shownTimers) clearTimeout(timer);
-      shownTimers.clear();
       if (fade?.timer) { clearTimeout(fade.timer); fade.timer = null; }
-      current?.dispose();
-      incoming?.dispose();
-      current = incoming = null;
+      layers.dispose();
       stage.remove();
     },
     getState() {
       const sorted = costs.slice().sort((a, b) => a - b);
-      const shown = current ?? incoming;
+      const shown = layers.current ?? layers.incoming;
       return {
         requested: settings.style,
         effective: shown?.style ?? null,

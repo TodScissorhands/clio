@@ -337,7 +337,10 @@ export function createParticleLayer(ctx: LayerContext, style: "streaks" | "hair"
       if (lost) return false;
       look = lookOf(theme);
       applyLook(look);
-      wind.presentLatest(); // the background changes at once; existing trails fade out as they are
+      // Old-colour trails would linger for seconds over the new ground: clear them, so the
+      // new colours show at once and the same particles draw fresh trails from where they are.
+      wind.clear();
+      wind.presentLatest();
       return true;
     },
     dispose() {

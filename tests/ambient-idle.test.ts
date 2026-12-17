@@ -6,6 +6,7 @@ import { IDLE_DEFAULTS, IDLE_LIBRARY, IDLE_STYLES, IDLE_THEMES, parseIdleOptions
 import { hairLook, themeLook } from "../src/ambient/idle/streaks";
 import { stillKey, STILL_VERSION, validStoredStill } from "../src/ambient/idle/stillCache";
 import { createScheduler } from "../src/ambient/core/scheduler";
+import { createLayerFade, SHOWN_MARGIN_MS } from "../src/ambient/idle/crossfade";
 import { createRichPalette } from "../src/ambient/core/palette";
 import { themeFor } from "../src/ambient/core/themes";
 import { createDriftField } from "../src/ambient/idle/field";
@@ -446,6 +447,104 @@ describe("unfocused settle", () => {
     w.advance(20_000 + 200);
     expect(settled()).toBe(true);
     s.dispose();
+  });
+});
+
+describe("crossfade", () => {
+  /** A fake clock for the layer stack's timers. */
+  function fakeTimers() {
+    let clock = 0, id = 1;
+    const timers = new Map<number, { at: number; cb: () => void }>();
+    return {
+      timers: { set: (cb: () => void, ms: number) => { timers.set(id, { at: clock + ms, cb }); return id++; }, clear: (n: unknown) => { timers.delete(n as number); } },
+      advance(ms: number) {
+        const end = clock + ms;
+        for (;;) {
+          const due = [...timers.entries()].filter(([, t]) => t.at <= end).sort((x, y) => x[1].at - y[1].at)[0];
+          if (!due) break;
+          timers.delete(due[0]);
+          clock = due[1].at;
+          due[1].cb();
+        }
+        clock = end;
+      },
+    };
+  }
+  function layer(name: string, log: string[]) {
+    let ready = false;
+    return {
+      name, el: { style: { transition: "", opacity: "0" }, offsetWidth: 0 },
+      ready: () => ready, makeReady() { ready = true; },
+      dispose: () => log.push(`dispose ${name}`), shown: () => log.push(`shown ${name}`),
+    };
+  }
+
+  test("the first show fades in over crossfadeMs (3000 ms); a setTheme rebuild over settingsCrossfadeMs (400 ms)", () => {
+    expect(IDLE_DEFAULTS.crossfadeMs).toBe(3000);
+    expect(IDLE_DEFAULTS.settingsCrossfadeMs).toBe(400);
+    const log: string[] = [];
+    const clock = fakeTimers();
+    const fade = createLayerFade<ReturnType<typeof layer>>(clock.timers, () => false);
+    // First show: waits for ready(), then fades in over 3000 ms.
+    const first = layer("steel", log);
+    fade.begin(first, IDLE_DEFAULTS.crossfadeMs);
+    expect(fade.promote()).toBeNull();
+    first.makeReady();
+    expect(fade.promote()).toBe(3000);
+    expect(first.el.style).toEqual({ transition: "opacity 3000ms linear", opacity: "1" });
+    clock.advance(3000 + SHOWN_MARGIN_MS);
+    expect(log).toEqual(["shown steel"]);
+    // A palette pick (setTheme that rebuilds): the new layer fades in over 400 ms, the old one
+    // is disposed when that fade ends; the whole change is done within 400 ms.
+    const next = layer("gold", log);
+    fade.begin(next, IDLE_DEFAULTS.settingsCrossfadeMs);
+    next.makeReady();
+    expect(fade.promote()).toBe(400);
+    expect(next.el.style.transition).toBe("opacity 400ms linear");
+    expect(fade.current).toBe(next);
+    expect(fade.outgoingCount).toBe(1);
+    clock.advance(399);
+    expect(log).toEqual(["shown steel"]);
+    clock.advance(1);
+    expect(log).toEqual(["shown steel", "dispose steel"]);
+    expect(fade.outgoingCount).toBe(0);
+    clock.advance(SHOWN_MARGIN_MS);
+    expect(log.at(-1)).toBe("shown gold");
+    fade.dispose();
+  });
+
+  test("a new still for a grown window keeps crossfadeMs; under reduced motion every change is instant", () => {
+    const log: string[] = [];
+    const clock = fakeTimers();
+    let reduced = false;
+    const fade = createLayerFade<ReturnType<typeof layer>>(clock.timers, () => reduced);
+    const a = layer("a", log), b = layer("b", log), c = layer("c", log);
+    fade.begin(a, 3000); a.makeReady(); fade.promote();
+    fade.begin(b, IDLE_DEFAULTS.crossfadeMs); b.makeReady();
+    expect(fade.promote()).toBe(3000);
+    clock.advance(3000);
+    expect(log).toContain("dispose a");
+    reduced = true;
+    fade.begin(c, IDLE_DEFAULTS.settingsCrossfadeMs); c.makeReady();
+    expect(fade.promote()).toBe(0);
+    expect(c.el.style.transition).toBe("");
+    expect(log).toContain("dispose b");
+    fade.dispose();
+  });
+
+  test("a layer still building is replaced by the next pick; settingsCrossfadeMs is validated like crossfadeMs", () => {
+    const log: string[] = [];
+    const fade = createLayerFade<ReturnType<typeof layer>>(fakeTimers().timers, () => false);
+    const a = layer("a", log), b = layer("b", log);
+    fade.begin(a, 400);
+    fade.begin(b, 400);
+    expect(log).toEqual(["dispose a"]);
+    expect(fade.incoming).toBe(b);
+    fade.dispose();
+    expect(parseIdleOptions({ settingsCrossfadeMs: 250 }).settingsCrossfadeMs).toBe(250);
+    expect(parseIdleOptions({ settingsCrossfadeMs: -5 }).settingsCrossfadeMs).toBe(0);
+    expect(parseIdleOptions({ settingsCrossfadeMs: 1e9 }).settingsCrossfadeMs).toBe(10_000);
+    expect(parseIdleOptions({ settingsCrossfadeMs: "fast" }).settingsCrossfadeMs).toBe(400);
   });
 });
 

@@ -112,7 +112,7 @@
 .tab-tile {
   flex: none;
   /*
-   * THUMB_WIDTH × THUMB_HEIGHT (tabPicture.ts), 282 × 176 at 11 px chrome,
+   * THUMB_WIDTH × THUMB_HEIGHT (tabPicture.ts), 247 × 154 at 11 px chrome,
    * 16:10, the palette preview's picture at its own size. In a window too
    * narrow for three of them (the row is the window less 12 px each side and
    * 4 px outline room each side, with two 18 px gaps), they shrink to fit
@@ -121,7 +121,7 @@
    */
   --tile-width: clamp(calc(192px * var(--clio-chrome-scale)),
     calc((100vw - 60px * var(--clio-chrome-scale) - 8px) / 3),
-    calc(282px * var(--clio-chrome-scale)));
+    calc(247px * var(--clio-chrome-scale)));
   width: var(--tile-width);
   height: calc(var(--tile-width) * 10 / 16);
   outline: 1px solid transparent;

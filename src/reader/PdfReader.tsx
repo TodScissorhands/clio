@@ -61,7 +61,7 @@ import { idleColorEntries, idleScreenEntries } from "./idlePaletteEntries";
 import type { IdlePaletteEntry } from "./idlePaletteEntries";
 import type { ShellTabs, TabSwitcherSource } from "./TabSwitcher";
 import type { SwitcherInput } from "./tabSwitcherModel";
-import { IDLE_SCREEN_ALIASES, idleRoot, isFiltering, nextTimeHint, paletteRoot, parsePaletteQuery } from "./paletteModel";
+import { IDLE_SCREEN_ALIASES, idleRoot, isFiltering, nextTimeHint, NO_CONTENTS_MESSAGE, paletteRoot, parsePaletteQuery } from "./paletteModel";
 import type { CompactShape } from "./paletteModel";
 import type { RootEntry, RootId } from "./paletteModel";
 import { commandAliases, firstKey, rankPalette } from "./paletteEntries";
@@ -1675,7 +1675,7 @@ function PdfReaderView({
     if (!document) return;
     const pages = loadedContents ? chapterPages(loadedContents) : [];
     // A short footer hint instead of silence: no outline, or no chapter that way.
-    if (!pages.length) { setPaletteHint("No contents"); return; }
+    if (!pages.length) { setPaletteHint(NO_CONTENTS_MESSAGE); return; }
     const current = pageNumberRef.current;
     const page = direction > 0 ? pages.filter(p => p > current).sort((a, b) => a - b)[0] : pages.filter(p => p < current).sort((a, b) => b - a)[0];
     if (page === undefined) setPaletteHint(direction > 0 ? "Last chapter" : "First chapter");
@@ -1822,7 +1822,7 @@ function PdfReaderView({
     ];
 
     const query = parsePaletteQuery(paletteScreen === "root" ? commandQuery : "");
-    const contentsEmpty = !loadedContents ? "Reading contents…" : loadedContents.entries.length ? "No match" : "This PDF has no table of contents";
+    const contentsEmpty = !loadedContents ? "Reading contents…" : loadedContents.entries.length ? "No match" : NO_CONTENTS_MESSAGE;
     let entries: PaletteEntry[];
     let filtered = commandQuery.trim().length > 0;
     let emptyMessage = "No match";

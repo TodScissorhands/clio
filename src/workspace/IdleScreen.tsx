@@ -132,7 +132,7 @@ export function IdleScreen({ bookOpen, ready, paintSignal, readerColor, readerKe
     live.timer = setTimeout(() => dispose(live), ms);
   };
 
-  // Settings changes: style and theme crossfade in place; `enabled` shows or removes it.
+  // Settings changes: style and theme crossfade in place within 400 ms (settingsCrossfadeMs); `enabled` shows or removes it.
   useEffect(() => {
     setEnabled(currentIdleSettings().enabled);
     return subscribeIdleSettings(settings => {

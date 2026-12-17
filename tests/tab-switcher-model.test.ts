@@ -1,13 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import {
-  filterCount, fitSwitcher, initialSwitcherFocus, moveSwitcherFocus, PREVIEW_MIN_HEIGHT, previewPanel, recentEntries, recentLimit, sheetHeight, sheetWidth, SWITCHER_ROWS, switcherEntries, switcherLayout,
+  filterCount, fitSwitcher, initialSwitcherFocus, moveSwitcherFocus, PREVIEW_MIN_HEIGHT, previewPanel, recentEntries, RECENT_LIMIT, sheetHeight, sheetWidth, SWITCHER_ALL_ROWS, SWITCHER_ROWS, switcherEntries, switcherLayout,
   switcherHairline, switcherShape, switcherViewStart,
 } from "../src/reader/tabSwitcherModel";
 import type { SwitcherInput } from "../src/reader/tabSwitcherModel";
 import { THUMB_HEIGHT, THUMB_WIDTH } from "../src/workspace/tabPicture";
 
-// The palette's tab switcher (docs/DESIGN.md, Document tabs): Recent over a
-// fixed 2 × 6 grid of the tabs in tab order, filled column by column.
+// The palette's tab switcher (docs/DESIGN.md, Document tabs): 7 rows in all,
+// one column up to 7 tabs; past 7, Recent over 2 × 6, filled column by column.
 const NAMES = ["Bringhurst", "Technical English", "Envisioning Information", "Structure and Interpretation", "Middlemarch",
   "Typographie", "Gödel, Escher, Bach", "Ulysses", "Bauhaus", "Mrs Dalloway"];
 function tabs(count: number, active = Math.min(7, count - 1)): SwitcherInput {
@@ -42,81 +42,82 @@ describe("entries", () => {
     expect(middle[0]!.ranges).toEqual([[0, 11]]);
     expect(switcherEntries(tabs(15), "zzz")).toEqual([]);
   });
-  test("Recent: up to four recently used tabs, never the current one, hidden while filtering", () => {
+  test("Recent: four recently used tabs past 7 open tabs, never the current one, hidden while filtering", () => {
+    expect(RECENT_LIMIT).toBe(4);
     expect(ids(recentEntries(tabs(15), ""))).toEqual([6, 2, 0, 1]);
+    expect(ids(recentEntries(tabs(8), ""))).toEqual([6, 2, 0, 1]);
     expect(recentEntries(tabs(15), "ul")).toEqual([]);
-    expect(ids(recentEntries(tabs(5, 4), ""))).toEqual([3, 2, 0, 1]);
-    // Three over one column, four over two.
-    expect(recentLimit(1)).toBe(3);
-    expect(recentLimit(2)).toBe(4);
-    expect(ids(recentEntries(tabs(15), "", recentLimit(1)))).toEqual([6, 2, 0]);
+    // 7 open tabs or fewer: no Recent line.
+    for (const count of [1, 3, 7]) expect(recentEntries(tabs(count), "")).toEqual([]);
     expect(filterCount(2, 15)).toBe("2 of 15 tabs");
     expect(filterCount(1, 1)).toBe("1 of 1 tab");
   });
 });
 
 describe("the sheet", () => {
-  test("7 rows under Recent: one column up to 7 open tabs, two past 7, whatever the preview", () => {
-    expect(SWITCHER_ROWS).toBe(7);
-    for (const count of [1, 5, 7]) expect(fitSwitcher(count, false, window)).toEqual({ rows: 7, cols: 1 });
-    for (const count of [8, 14, 15, 40]) expect(fitSwitcher(count, false, window)).toEqual({ rows: 7, cols: 2 });
-    for (const count of [7, 8]) expect(switcherLayout(count, false, true, window).shape).toEqual(switcherLayout(count, false, false, window).shape);
+  /** The switcher's shape as the view picks it: Recent shows past 7 tabs, unfiltered. */
+  const shapeFor = (count: number, filter = "") => {
+    const input = tabs(count), recentLine = recentEntries(input, filter).length > 0;
+    return { shape: fitSwitcher(switcherEntries(input, filter).length, filter.trim().length > 0, window, recentLine), recentLine };
+  };
+  test("never more than 7 rows in all: one column of 7 up to 7 tabs, Recent over 2 × 6 past 7", () => {
+    expect(SWITCHER_ALL_ROWS).toBe(7);
+    expect(SWITCHER_ROWS).toBe(6);
+    for (const count of [1, 3, 7]) expect(shapeFor(count)).toEqual({ shape: { rows: 7, cols: 1 }, recentLine: false });
+    for (const count of [8, 13, 20]) expect(shapeFor(count)).toEqual({ shape: { rows: 6, cols: 2 }, recentLine: true });
+    // More than 7 tabs but no recent one: 2 × 7.
+    expect(switcherShape(8, false, false)).toEqual({ rows: 7, cols: 2 });
+    // The preview never changes the sheet.
+    for (const count of [3, 8]) expect(switcherLayout(count, false, true, window, count > 7).shape).toEqual(switcherLayout(count, false, false, window, count > 7).shape);
   });
-  test("filtering: up to seven matches are one column of that many rows, more fill 2 × 7", () => {
-    expect(switcherShape(1, true)).toEqual({ rows: 1, cols: 1 });
+  test("filtering: no Recent; up to seven matches are one column of that many rows, more fill 2 × 7", () => {
+    expect(shapeFor(20, "1")).toEqual({ shape: { rows: 7, cols: 2 }, recentLine: false }); // 1, 10–19, 20
+    expect(shapeFor(13, "1")).toEqual({ shape: { rows: 5, cols: 1 }, recentLine: false }); // 1, 10–13
+    expect(shapeFor(8, "ulysses")).toEqual({ shape: { rows: 1, cols: 1 }, recentLine: false });
+    expect(shapeFor(3, "zzz")).toEqual({ shape: { rows: 1, cols: 1 }, recentLine: false });
     expect(switcherShape(7, true)).toEqual({ rows: 7, cols: 1 });
     expect(switcherShape(8, true)).toEqual({ rows: 7, cols: 2 });
-    expect(switcherShape(0, true)).toEqual({ rows: 1, cols: 1 });
   });
-  test("the Recent line takes one row of the room; without it the rows get it", () => {
-    const short = { width: 1000, height: 24 + 12 + 7 * 22, scale: 1 };
-    expect(fitSwitcher(15, false, short)).toEqual({ rows: 6, cols: 2 });
-    expect(fitSwitcher(15, false, short, false)).toEqual({ rows: 7, cols: 2 });
-    expect(fitSwitcher(15, false, { width: 1000, height: 24 + 12 + 8 * 22, scale: 1 })).toEqual({ rows: 7, cols: 2 });
+  test("every unfiltered sheet is the root's height: 154 px at 11 px chrome", () => {
+    expect(sheetHeight(6, 1, true)).toBe(154);
+    expect(sheetHeight(7, 1, false)).toBe(154);
+    expect(sheetHeight(7, 1)).toBe(7 * 22);
   });
-  test("a small window: one column when two do not fit, fewer rows but never fewer than three", () => {
-    expect(fitSwitcher(15, false, { width: 380, height: 700, scale: 1 })).toEqual({ rows: 7, cols: 1 });
-    expect(fitSwitcher(15, false, { width: 1000, height: 140, scale: 1 })).toEqual({ rows: 3, cols: 2 });
-    expect(fitSwitcher(15, false, { width: 1000, height: 24 + 12 + 22 + 4 * 22, scale: 1 })).toEqual({ rows: 4, cols: 2 });
+  test("the Recent line takes one row of the room; fewer rows in a short window, never fewer than three", () => {
+    const short = { width: 1000, height: 24 + 12 + 5 * 22, scale: 1 };
+    expect(fitSwitcher(20, false, short, true)).toEqual({ rows: 4, cols: 2 });
+    expect(fitSwitcher(5, false, short, false)).toEqual({ rows: 5, cols: 1 });
+    expect(fitSwitcher(20, false, { width: 1000, height: 100, scale: 1 }, true)).toEqual({ rows: 3, cols: 2 });
+    expect(fitSwitcher(20, false, { width: 380, height: 700, scale: 1 }, true)).toEqual({ rows: 6, cols: 1 });
   });
-  test("the hairline shows only past 14 tabs, its segment on the columns in view", () => {
-    const shape = { rows: 7, cols: 2 };
-    expect(switcherHairline(5, shape, 0)).toBeNull();
-    expect(switcherHairline(14, shape, 0)).toBeNull();
-    expect(switcherHairline(15, shape, 0)).toEqual({ left: 0, width: 2 / 3 });
-    expect(switcherHairline(15, shape, 1)).toEqual({ left: 1 / 3, width: 2 / 3 });
-    expect(switcherHairline(40, shape, 4)).toEqual({ left: 4 / 6, width: 2 / 6 });
+  test("the hairline shows only past 12 tabs under Recent, its segment on the columns in view", () => {
+    const shape = { rows: 6, cols: 2 };
+    expect(switcherHairline(12, shape, 0)).toBeNull();
+    expect(switcherHairline(13, shape, 0)).toEqual({ left: 0, width: 2 / 3 });
+    expect(switcherHairline(13, shape, 1)).toEqual({ left: 1 / 3, width: 2 / 3 });
+    expect(switcherHairline(7, { rows: 7, cols: 1 }, 0)).toBeNull();
   });
-  test("the preview needs room for the sheet, the 281.6 px panel, their two 1 px rules and the margin", () => {
+  test("the panel is the sheet's height at 16:10: 246.4 × 154 at 11 px chrome, and the picture is that size rounded up", () => {
+    for (const [count, recentLine] of [[3, false], [8, true], [20, true]] as const) {
+      expect(switcherLayout(count, false, true, window, recentLine).panel).toEqual({ width: 154 * 1.6, height: 154 });
+    }
+    expect(THUMB_HEIGHT).toBe(sheetHeight(SWITCHER_ROWS, 1, true));
+    expect(THUMB_HEIGHT).toBe(sheetHeight(SWITCHER_ALL_ROWS, 1));
+    expect(THUMB_WIDTH).toBe(Math.ceil(sheetHeight(SWITCHER_ROWS, 1, true) * 1.6));
+    expect([THUMB_WIDTH, THUMB_HEIGHT]).toEqual([247, 154]);
+    const at14 = previewPanel(true, { rows: 6, cols: 2 }, { width: 2000, scale: 14 / 11 }, true)!;
+    expect(at14.height).toBeCloseTo(154 * 14 / 11, 9);
+    expect(at14.width).toBeCloseTo(154 * 1.6 * 14 / 11, 9);
+    // Room: the sheet, the panel, their two 1 px rules and the margin.
     expect(sheetWidth(2, 1)).toBe(374);
     expect(sheetWidth(1, 1)).toBe(189);
-    const seven = { rows: 7, cols: 2 };
-    expect(previewPanel(false, seven, { width: 1000, scale: 1 })).toBeNull();
-    expect(previewPanel(true, seven, { width: 1000, scale: 1 })).toEqual({ width: 176 * 1.6, height: 176 });
-    expect(previewPanel(true, seven, { width: 374 + 1 + 281.6 + 1 + 12, scale: 1 })).not.toBeNull();
-    expect(previewPanel(true, seven, { width: 374 + 1 + 281.6 + 1 + 11, scale: 1 })).toBeNull();
-    expect(previewPanel(true, { rows: 7, cols: 1 }, { width: 189 + 1 + 281.6 + 1 + 12, scale: 1 })).not.toBeNull();
-    expect(previewPanel(true, seven, { width: 800, scale: 16 / 11 })).toBeNull();
-  });
-  test("the panel is the sheet's height, flush with it: Recent + 7 rows = 176, the picture box 281.6 × 176, the tab picture's size", () => {
-    // Recent line 22 (its rule inside) and seven rows of 22, no padding: 176.
-    expect(sheetHeight(7, 1)).toBe(176);
-    expect(sheetHeight(7, 1, false)).toBe(154);
-    // The tab picture is drawn at this panel's size (rounded up), so it is never shown larger than drawn.
-    expect(THUMB_HEIGHT).toBe(sheetHeight(SWITCHER_ROWS, 1));
-    expect(THUMB_WIDTH).toBe(Math.ceil(sheetHeight(SWITCHER_ROWS, 1) * 1.6));
-    for (const count of [1, 7, 8, 15]) expect(switcherLayout(count, false, true, window).panel).toEqual({ width: 176 * 1.6, height: 176 });
-    const at14 = previewPanel(true, { rows: 7, cols: 2 }, { width: 2000, scale: 14 / 11 })!;
-    expect(at14.height).toBeCloseTo(176 * 14 / 11, 9);
-    expect(at14.width).toBeCloseTo(176 * 1.6 * 14 / 11, 9);
-    // Filtering (no Recent line) and short windows: the panel follows the sheet at 16:10, hiding below 120 px.
-    expect(switcherLayout(9, true, true, window, false)).toEqual({ shape: { rows: 7, cols: 2 }, panel: { width: 154 * 1.6, height: 154 } });
-    expect(switcherLayout(5, true, true, window, false)).toEqual({ shape: { rows: 5, cols: 1 }, panel: null });
-    const five = fitSwitcher(15, false, { width: 1000, height: 24 + 12 + 22 + 5 * 22, scale: 1 });
-    expect(five).toEqual({ rows: 5, cols: 2 });
-    expect(previewPanel(true, five, window)).toEqual({ width: 132 * 1.6, height: 132 });
+    expect(previewPanel(true, { rows: 7, cols: 1 }, { width: 189 + 1 + 246.4 + 1 + 12, scale: 1 })).not.toBeNull();
+    expect(previewPanel(true, { rows: 6, cols: 2 }, { width: 374 + 1 + 246.4 + 1 + 11, scale: 1 }, true)).toBeNull();
+    // A shorter sheet: the panel follows at 16:10 and hides below 120 px.
+    expect(previewPanel(true, { rows: 6, cols: 1 }, window)).toEqual({ width: 132 * 1.6, height: 132 });
     expect(PREVIEW_MIN_HEIGHT).toBe(120);
-    expect(previewPanel(true, { rows: 4, cols: 2 }, window)).toBeNull();
+    expect(previewPanel(true, { rows: 5, cols: 1 }, window)).toBeNull();
+    expect(previewPanel(true, { rows: 4, cols: 2 }, window, true)).toBeNull();
   });
 });
 
@@ -165,33 +166,47 @@ describe("movement with 15 tabs (Recent holds 4)", () => {
   });
 });
 
-describe("5 and 40 tabs", () => {
-  test("5 tabs: one column of 7 rows, three Recent tabs, no hairline, no sliding", () => {
+describe("initial focus and few tabs", () => {
+  test("3 tabs: one column, focus on the previous tab (-), so b then Enter flips back", () => {
+    const input = tabs(3);
+    const entries = switcherEntries(input, "");
+    expect(entries.find(entry => entry.flag === "-")!.id).toBe(input.previousId!);
+    expect(initialSwitcherFocus(recentEntries(input, ""), entries, input.activeId, false, input.previousId)).toBe(1);
+  });
+  test("1 tab: no previous tab, focus on the current one", () => {
+    const input = { ...tabs(1), previousId: null };
+    expect(initialSwitcherFocus(recentEntries(input, ""), switcherEntries(input, ""), input.activeId, false, input.previousId)).toBe(0);
+  });
+  test("8 tabs: focus on Recent's first cell", () => {
+    const input = tabs(8);
+    const recent = recentEntries(input, "");
+    expect(recent.length).toBe(4);
+    expect(initialSwitcherFocus(recent, switcherEntries(input, ""), input.activeId, false, input.previousId)).toBe(0);
+  });
+  test("5 tabs: no hairline, no sliding", () => {
     const shape = fitSwitcher(5, false, window);
     expect(shape).toEqual({ rows: 7, cols: 1 });
-    expect(recentLimit(shape.cols)).toBe(3);
     expect(switcherHairline(5, shape, 0)).toBeNull();
-    expect(moveSwitcherFocus(3 + 4, "down", 3, 5, 7)).toBe(3 + 4);
-    expect(moveSwitcherFocus(3 + 2, "right", 3, 5, 7)).toBe(3 + 2);
-    expect(switcherViewStart(3 + 4, 3, 0, 5, shape)).toBe(0);
+    expect(moveSwitcherFocus(4, "down", 0, 5, 7)).toBe(4);
+    expect(moveSwitcherFocus(2, "right", 0, 5, 7)).toBe(2);
+    expect(switcherViewStart(4, 0, 0, 5, shape)).toBe(0);
   });
   test("40 tabs: the view slides one column at a time to the sixth column and stops", () => {
-    const shape = fitSwitcher(40, false, window);
-    expect(shape).toEqual({ rows: 7, cols: 2 });
+    const shape = fitSwitcher(40, false, window, true);
+    expect(shape).toEqual({ rows: 6, cols: 2 });
     let focus = 4, start = 0;
     const starts: number[] = [];
     for (let i = 0; i < 8; i++) {
-      focus = moveSwitcherFocus(focus, "right", 4, 40, 7);
+      focus = moveSwitcherFocus(focus, "right", 4, 40, 6);
       start = switcherViewStart(focus, 4, start, 40, shape);
       starts.push(start);
     }
-    expect(starts).toEqual([0, 1, 2, 3, 4, 4, 4, 4]);
-    expect(focus).toBe(4 + 35); // the top of the last column (tabs 36–40)
-    expect(switcherHairline(40, shape, start)).toEqual({ left: 4 / 6, width: 2 / 6 });
-    // Flowing down through all 40 reaches the last tab and stops there.
+    expect(starts).toEqual([0, 1, 2, 3, 4, 5, 5, 5]);
+    expect(focus).toBe(4 + 36); // the top of the last column (tabs 37–40)
+    expect(switcherHairline(40, shape, start)).toEqual({ left: 5 / 7, width: 2 / 7 });
     let down = 4;
-    for (let i = 0; i < 50; i++) down = moveSwitcherFocus(down, "down", 4, 40, 7);
+    for (let i = 0; i < 50; i++) down = moveSwitcherFocus(down, "down", 4, 40, 6);
     expect(down).toBe(4 + 39);
-    expect(switcherViewStart(down, 4, 0, 40, shape)).toBe(4);
+    expect(switcherViewStart(down, 4, 0, 40, shape)).toBe(5);
   });
 });

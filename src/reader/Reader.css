@@ -381,6 +381,10 @@
   padding: 0 calc(var(--palette-side) + var(--palette-inset));
   line-height: var(--palette-row);
   color: var(--palette-s3);
+  /* A safety net: messages are short enough for one column, and never wrap or overflow. */
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* The input bar lies over the reader footer: the footer's height and ground. */

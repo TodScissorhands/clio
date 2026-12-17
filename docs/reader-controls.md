@@ -28,13 +28,13 @@ The root has 14 commands, the key to use next time dim on the right: Open (Ctrl+
 
 ### Tab switcher
 
-`b` while reading, the palette's Tabs row or `@` in the palette input opens the open tabs ([design](DESIGN.md#document-tabs-workspace-w0)): a Recent line (three or four recently used tabs, no label), then the tabs in tab order in seven rows (one column up to seven tabs, two past seven), each as its number and full title, `*` on the current tab and `-` on the previous one, asleep tabs darker. Typing filters by title or by number prefix (Recent hides). A line under Recent shows where you are when there are more than 14 tabs.
+`b` while reading, the palette's Tabs row or `@` in the palette input opens the open tabs ([design](DESIGN.md#document-tabs-workspace-w0)): seven rows in all, like the root: up to seven tabs in one column, focus on the previous tab; past seven, a Recent line (four recently used tabs, no label), then the tabs in tab order in two columns of six, each as its number and full title, `*` on the current tab and `-` on the previous one, asleep tabs darker. Typing filters by title or by number prefix (Recent hides). A line under Recent shows where you are when there are more than 12 tabs.
 
 | Keys | Tab switcher |
 | --- | --- |
 | typing | Filter by title, or by number prefix |
 | Up / Down, Ctrl+K / Ctrl+J | Move; from the bottom of a column to the top of the next. Up from the first tab enters Recent |
-| Left / Right, Ctrl+H / Ctrl+L | Jump a column (in Recent: move along it); past 14 tabs the view slides one column, stopping at the ends |
+| Left / Right, Ctrl+H / Ctrl+L | Jump a column (in Recent: move along it); past 12 tabs the view slides one column, stopping at the ends |
 | Tab | Preview panel on/off (a picture of the focused tab's last view, beside the sheet); remembered |
 | Enter, click | Switch to the focused tab |
 | Escape | Close |
@@ -69,7 +69,7 @@ Theme, Size, View, typography and colour choices apply at once and keep their li
 
 ## Contents, links and back/forward
 
-Open the contents from the palette: Contents in the root, `#` in the input, or type `contents` / `toc`. Rows are nested; the section being read is marked **Current section** and has focus when the list opens. Type to filter by title, use the arrows to move, Enter to jump, Escape or Backspace (empty filter) to go back. A PDF without an outline shows "This PDF has no table of contents".
+Open the contents from the palette: Contents in the root, `#` in the input, or type `contents` / `toc`. Rows are nested; the section being read is marked **Current section** and has focus when the list opens. Type to filter by title, use the arrows to move, Enter to jump, Escape or Backspace (empty filter) to go back. A PDF without an outline shows "No contents".
 
 Click a link in a PDF to follow it. Links inside the document jump there and keep the current zoom and layout. Web and mail links (`http`, `https`, `mailto`) open in the system browser, never inside Clio; other kinds of link do nothing. EPUB in-book links jump inside the book; EPUB external links stay inert.
 

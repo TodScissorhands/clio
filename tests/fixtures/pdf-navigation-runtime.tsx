@@ -211,7 +211,7 @@ async function run() {
   await shown("B.pdf");
   viewport().focus(); await altLeft(); await stays(1, "new tab used another tab's history");
   await contents();
-  check(rows().length === 0 && document.querySelector(".command-empty")?.textContent === "This PDF has no table of contents", "no-outline message missing");
+  check(rows().length === 0 && document.querySelector(".command-empty")?.textContent === "No contents", "no-outline message missing");
   await indexClose();
   // The Ctrl+Tab switcher changes the tab when Ctrl is released.
   await press({ key: "Tab", code: "Tab", ctrlKey: true });

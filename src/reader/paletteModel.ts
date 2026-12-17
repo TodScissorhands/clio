@@ -112,6 +112,13 @@ export type Shape = { rows: number; cols: number };
 
 /** The idle lists' sheets have at most this many rows (the one exception to the fixed grid). */
 export const COMPACT_ROWS = 3;
+
+/**
+ * The empty contents list's text (a PDF with no outline). Every empty message fits one
+ * column: about 24 characters after the row inset at 11 px chrome (189 px); `.command-empty`
+ * ends anything longer with an ellipsis.
+ */
+export const NO_CONTENTS_MESSAGE = "No contents";
 /**
  * The idle lists' shapes: "one" is one column (the idle-screen root), "two" a
  * fixed two-column sheet (the Idle screen and Colors lists), both at most
