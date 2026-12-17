@@ -311,7 +311,7 @@ export function ReaderCommandPalette({
               {row.current && <span className="command-current" aria-hidden="true">*</span>}
               {row.alias && <span className="command-alias" aria-hidden="true">· {marked(row.alias, row.aliasRanges)}</span>}
               {row.description && <span id={`${rowId}-state`} className="command-state visually-hidden">{row.description}</span>}
-              {row.alias && <span id={`${rowId}-alias`} className="visually-hidden">matched {row.alias}</span>}
+              {row.alias && <span id={`${rowId}-alias`} className="command-alias-state visually-hidden">matched {row.alias}</span>}
               {row.right && <span className="command-shortcut">{row.right}</span>}
             </div>;
           })}
