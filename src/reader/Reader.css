@@ -284,7 +284,8 @@
   max-width: calc(100% - var(--palette-margin));
   max-height: calc(100% - var(--clio-footer-height) - var(--palette-margin));
   overflow: hidden;
-  padding: 0 var(--palette-side);
+  /* No side padding: the rows carry the sheet's 6 px sides, so the focused row runs edge to edge. */
+  padding: 0;
   background: color-mix(in srgb, var(--palette-s4) 30%, #000);
   border-top: 1px solid color-mix(in srgb, var(--palette-s3) 55%, transparent);
   border-right: 1px solid color-mix(in srgb, var(--palette-s3) 55%, transparent);
@@ -307,15 +308,22 @@
   background: var(--palette-s2);
 }
 
+/*
+ * No frame around the rows: no padding and no column gap outside them. The
+ * sheet's 6 px sides and the 8 px gap live inside the columns: two columns
+ * of 177 + 6 + 4 = 187 px (374 in all, as before), or one of 177 + 2 × 6 =
+ * 189 px; the rows' padding keeps the text where it was.
+ */
 .command-list {
+  --palette-cell: calc(var(--palette-column) + var(--palette-side) + var(--palette-gap) / 2);
   display: grid;
   grid-auto-flow: column;
   grid-template-rows: repeat(var(--palette-rows), var(--palette-row));
-  grid-template-columns: repeat(var(--palette-cols), minmax(0, var(--palette-column)));
-  column-gap: var(--palette-gap);
+  grid-template-columns: repeat(var(--palette-cols), minmax(0, var(--palette-cell)));
+  column-gap: 0;
   align-content: start;
-  height: calc(var(--palette-rows) * var(--palette-row) + 2 * var(--palette-pad));
-  padding: var(--palette-pad) 0;
+  height: calc(var(--palette-rows) * var(--palette-row));
+  padding: 0;
   overflow: hidden;
   outline: none;
 }
@@ -326,7 +334,7 @@
   gap: var(--palette-inset);
   min-width: 0;
   height: var(--palette-row);
-  padding: 0 var(--palette-inset);
+  padding: 0 calc(var(--palette-side) + var(--palette-inset));
   cursor: pointer;
 }
 
@@ -364,9 +372,13 @@
   color: var(--palette-s2);
 }
 
+.command-sheet[data-cols="1"] .command-list {
+  --palette-cell: calc(var(--palette-column) + 2 * var(--palette-side));
+}
+
 .command-empty {
   margin: 0;
-  padding: 0 var(--palette-inset);
+  padding: 0 calc(var(--palette-side) + var(--palette-inset));
   line-height: var(--palette-row);
   color: var(--palette-s3);
 }
@@ -460,7 +472,8 @@
   width: 0;
   min-width: 100%;
   height: var(--palette-row);
-  padding: 0 var(--palette-inset);
+  /* No side padding: the first item carries the sheet's side and inset (12 px at 11 px chrome). */
+  padding: 0;
   overflow: hidden;
   border-bottom: 1px solid color-mix(in srgb, var(--palette-s3) 55%, transparent);
 }
@@ -476,6 +489,7 @@
 
 .switcher-recent-label {
   flex: none;
+  padding-left: calc(var(--palette-side) + var(--palette-inset));
   line-height: calc(var(--palette-row) - 1px);
   color: var(--palette-s2);
 }

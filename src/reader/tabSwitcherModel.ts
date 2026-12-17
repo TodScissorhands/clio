@@ -118,7 +118,7 @@ export function sheetWidth(cols: number, scale: number): number {
  */
 export function sheetHeight(rows: number, scale: number): number {
   const g = CHROME_GEOMETRY;
-  return (g.row + rows * g.row + 2 * g.pad) * scale;
+  return (g.row + rows * g.row) * scale;
 }
 
 /**

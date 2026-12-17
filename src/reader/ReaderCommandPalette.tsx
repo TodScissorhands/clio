@@ -236,7 +236,7 @@ export function ReaderCommandPalette({
               aria-describedby={row.description ? `${rowId}-state` : undefined}
               data-focused={focused || undefined}
               data-applied={row.current || undefined}
-              style={row.depth ? { paddingInlineStart: `calc(var(--palette-inset) * ${1 + Math.min(row.depth, 4)})` } : undefined}
+              style={row.depth ? { paddingInlineStart: `calc(var(--palette-side) + var(--palette-inset) * ${1 + Math.min(row.depth, 4)})` } : undefined}
               onMouseMove={event => {
                 // Only a moving pointer takes focus from the keyboard.
                 if ((event.movementX || event.movementY) && index !== focus && !row.disabled) setFocus(index);

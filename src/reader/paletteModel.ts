@@ -18,9 +18,8 @@ export const CHROME_GEOMETRY = {
   row: 22,
   column: 177,
   gap: 8,
+  /** The sheet's sides, inside the first and last columns' rows (no padding outside the rows). */
   side: 6,
-  /** Space above and below the rows inside the sheet. */
-  pad: 3,
   /** Kept free between the sheet and the window's top and right edges. */
   margin: 12,
 } as const;
@@ -142,7 +141,7 @@ export function roomFor({ width, height, scale, extraRows = 0 }: { width: number
   const s = scale;
   const twoColumns = 2 * g.column * s + g.gap * s + 2 * g.side * s;
   const cols = width - g.margin * s >= twoColumns ? 2 : 1;
-  const free = height - g.footer * s - g.margin * s - 2 * g.pad * s - extraRows * g.row * s;
+  const free = height - g.footer * s - g.margin * s - extraRows * g.row * s;
   return { cols, rows: Math.max(0, Math.floor(free / (g.row * s))) };
 }
 

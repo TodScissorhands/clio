@@ -12,8 +12,8 @@ import { rankPalette } from "../../src/reader/paletteEntries";
 import type { PaletteEntry } from "../../src/reader/paletteEntries";
 import { applyChromeSize, currentChromeSize, currentIdleSettings, currentPaletteSettings, persistIdleSettings, setTabPreview, subscribeChromeSize } from "../../src/settings/globalSettings";
 import type { TabSwitcherSource } from "../../src/reader/TabSwitcher";
-import { sheetWidth } from "../../src/reader/tabSwitcherModel";
-import { drawTabThumb, THUMB_HEIGHT, THUMB_WIDTH } from "../../src/workspace/tabPicture";
+import { sheetHeight, sheetWidth } from "../../src/reader/tabSwitcherModel";
+import { drawTabThumb, THUMB_WIDTH } from "../../src/workspace/tabPicture";
 import type { TabThumb } from "../../src/workspace/tabPicture";
 
 // The real palette component and keyboard router in WebKitGTK, not a DOM mock:
@@ -380,7 +380,15 @@ async function run() {
   check(shape() === "2x7", `root shape ${shape()}`);
   checkPlacement("root"); checkNoScrollbars("root"); checkNoAnimation("open"); checkFont();
   const rootBox = box(sheet());
-  check(near(rootBox.width, 374 + 1) && near(rootBox.height, 7 * 22 + 6 + 1), `root sheet is ${rootBox.width}x${rootBox.height}`);
+  check(near(rootBox.width, 374 + 1) && near(rootBox.height, 7 * 22 + 1), `root sheet is ${rootBox.width}x${rootBox.height}`);
+  {
+    // Edge to edge: the first row meets the sheet's left edge and top rule, the 7th the footer; columns are 187 px, no gap.
+    const first = box(rows()[0]!), seventh = box(rows()[6]!), eighth = box(rows()[7]!);
+    check(near(first.left, rootBox.left, .5) && near(first.top, rootBox.top + 1, .5) && near(first.width, 187, .5) && near(seventh.bottom, rootBox.bottom, .5)
+      && near(eighth.left, first.right, .5) && near(eighth.right, rootBox.right - 1, .5), `rows are framed: ${JSON.stringify({ rootBox, first, seventh, eighth })}`);
+    const label = box(rows()[0]!.querySelector(".command-label")!);
+    check(near(label.left - first.left, 12, .5), `the label is ${label.left - first.left} px in, not 12`);
+  }
   check(!document.querySelector(".command-hairline"), "a 14-entry list shows a hairline");
   check(rows()[0]!.dataset.focused === "true", "focus does not start on Open");
   check(document.querySelector(".command-keys")?.textContent === "↵ run · esc", "footer keys missing");
@@ -390,7 +398,7 @@ async function run() {
   await type("zed");
   check(JSON.stringify(labels()) === JSON.stringify(["Zed one", "Zed two", "Zed three"]), `zed: ${labels()}`);
   check(shape() === "1x3", `3 matches shape ${shape()}`);
-  check(near(box(sheet()).height, 3 * 22 + 6 + 1) && near(box(sheet()).width, 177 + 12 + 1), `3-match sheet ${JSON.stringify(box(sheet()))}`);
+  check(near(box(sheet()).height, 3 * 22 + 1) && near(box(sheet()).width, 177 + 12 + 1), `3-match sheet ${JSON.stringify(box(sheet()))}`);
   checkPlacement("3 matches");
   check(document.querySelector(".command-match")?.textContent?.toLowerCase() === "zed", "matched letters are not marked");
   await type("alpha");
@@ -475,7 +483,7 @@ async function run() {
   const scale = 14 / 11;
   check(near(box(footer()).height, 24 * scale, 1), `footer at 14 px is ${box(footer()).height}`);
   check(shape() === "2x7" && near(rows()[0]!.getBoundingClientRect().height, 22 * scale, 1), `14 px grid ${shape()}, row ${rows()[0]!.getBoundingClientRect().height}`);
-  check(near(box(sheet()).width, 374 * scale + 1, 2) && near(box(sheet()).height, (7 * 22 + 6) * scale + 1, 2), `14 px sheet ${JSON.stringify(box(sheet()))}`);
+  check(near(box(sheet()).width, 374 * scale + 1, 2) && near(box(sheet()).height, 7 * 22 * scale + 1, 2), `14 px sheet ${JSON.stringify(box(sheet()))}`);
   checkPlacement("14 px"); checkFont();
   results.chrome14 = box(sheet());
 
@@ -652,7 +660,7 @@ async function run() {
     const state = JSON.stringify({ sheetBox, panelBox, recentBox, pictureBox, inner });
     // Recent spans the sheet (inside its 6 px sides), never the panel; the sheet is as wide as without the preview.
     check(near(sheetBox.width, sheetWidth(cols, scale) + 1, .5), `${label}: the sheet is ${sheetBox.width} wide, not its columns': ${state}`);
-    check(near(recentBox.width, sheetWidth(cols, scale) - 12 * scale, .5) && recentBox.right <= panelBox.left + .5, `${label}: Recent is ${recentBox.width} wide, not the sheet's: ${state}`);
+    check(near(recentBox.width, sheetWidth(cols, scale), .5) && recentBox.right <= panelBox.left + .5, `${label}: Recent is ${recentBox.width} wide, not the sheet's: ${state}`);
     check(near(panelBox.left, sheetBox.right, .5), `${label}: the panel's left ${panelBox.left} is not the sheet's right ${sheetBox.right}: ${state}`);
     check(near(panelBox.top, sheetBox.top, .5) && near(panelBox.bottom, sheetBox.bottom, .5), `${label}: the panel is not the sheet's height: ${state}`);
     check(px(panelStyle.borderLeftWidth) === 0 && px(panelStyle.borderBottomWidth) === 0 && px(panelStyle.borderTopWidth) === 1 && px(panelStyle.borderRightWidth) === 1,
@@ -662,7 +670,8 @@ async function run() {
     check(["Top", "Right", "Bottom", "Left"].every(side => px(pictureStyle.getPropertyValue(`border-${side.toLowerCase()}-width`)) === 0) && pictureStyle.outlineStyle === "none" && pictureStyle.objectFit === "fill",
       `${label}: the picture has a border, outline or crop (${pictureStyle.objectFit})`);
     check(panelEl!.children.length === 1 && !panelEl!.textContent?.trim() && !document.querySelector(".switcher-preview-meta"), `${label}: the panel has a caption: ${panelEl!.textContent}`);
-    if (sheetEl.dataset.rows === "6") check(near(pictureBox.width, THUMB_WIDTH * scale, .5) && near(pictureBox.height, THUMB_HEIGHT * scale, .5), `${label}: the picture is ${pictureBox.width}×${pictureBox.height}, want 256 × 160 × ${scale}`);
+    const want = sheetHeight(Number(sheetEl.dataset.rows), scale);
+    check(near(pictureBox.width, want * 1.6, .5) && near(pictureBox.height, want, .5), `${label}: the picture is ${pictureBox.width}×${pictureBox.height}, want the sheet's height ${want} at 16:10`);
     return sheetBox;
   };
   await openTabs();
@@ -688,10 +697,11 @@ async function run() {
     const image = document.querySelector<HTMLImageElement>("img.switcher-picture")!;
     for (let attempt = 0; !image.complete || !image.naturalWidth; attempt++) { check(attempt < 120, `${where}: picture did not load`); await settle(); }
     const css = image.getBoundingClientRect();
-    const scale = currentChromeSize() / 11;
+    const scale = currentChromeSize() / 11, want = sheetHeight(Number(sheet().dataset.rows), scale);
     check(image.naturalWidth >= css.width * devicePixelRatio - .01 && image.naturalHeight >= css.height * devicePixelRatio - .01,
       `${where}: the picture is stretched: ${image.naturalWidth}×${image.naturalHeight} shown at ${css.width}×${css.height} (density ${devicePixelRatio})`);
-    check(near(css.width, THUMB_WIDTH * scale, .5) && near(css.height, THUMB_HEIGHT * scale, .5), `${where}: the picture is ${css.width}×${css.height}, want 256 × 160 × ${scale}`);
+    check(near(css.width, want * 1.6, .5) && near(css.height, want, .5), `${where}: the picture is ${css.width}×${css.height}, want ${want * 1.6} × ${want} (scale ${scale})`);
+    check(image.naturalWidth >= THUMB_WIDTH * scale * devicePixelRatio - 1, `${where}: the picture is not drawn at its full size: ${image.naturalWidth}`);
     check(near(image.naturalWidth / image.naturalHeight, 1.6, .01), `${where}: the picture is not 16:10: ${image.naturalWidth}×${image.naturalHeight}`);
     check(getComputedStyle(image).imageRendering !== "pixelated", `${where}: pixelated`);
     return { natural: [image.naturalWidth, image.naturalHeight], css: [css.width, css.height], bytes: image.src.length };
@@ -753,7 +763,7 @@ async function run() {
   check(shape() === "2x5", `180 px tall window: ${shape()}`);
   const short = previewGeometry("five rows", 2);
   const shortPicture = box(document.querySelector(".switcher-picture")!);
-  check(near(shortPicture.height, 138, .5) && near(shortPicture.width, 138 * 1.6, .5), `five rows: the picture is ${shortPicture.width}×${shortPicture.height}, want 220.8 × 138 (sheet ${JSON.stringify(short)})`);
+  check(near(shortPicture.height, sheetHeight(5, 1), .5) && near(shortPicture.width, sheetHeight(5, 1) * 1.6, .5), `five rows: the picture is ${shortPicture.width}×${shortPicture.height}, want ${sheetHeight(5, 1) * 1.6} × ${sheetHeight(5, 1)} (sheet ${JSON.stringify(short)})`);
   await resize(1000, 160);
   check(shape() === "2x4" && !document.querySelector(".switcher-preview"), `160 px tall window: ${shape()}, preview ${!!document.querySelector(".switcher-preview")}`);
   await resize(1000, 700);
