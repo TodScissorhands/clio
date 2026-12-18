@@ -1,16 +1,24 @@
 /**
  * The palette's pure rules (docs/DESIGN.md, Commands and focus): how typing
- * ranks entries, what the input's prefixes mean, the fixed two-column grid,
- * focus movement and the sliding view, and how the sheet fits the window.
+ * ranks entries, what the input's prefixes mean, the two shapes (a grid for
+ * commands and short choices, one wide column for lists of text), focus
+ * movement and the sliding view, and how the sheet fits the window.
  * No React and no DOM, so every rule is tested on its own.
  */
 import type { ReaderKind } from "./interactions";
 
-/** Lists of more than 7 entries are this grid; the view slides one column at a time. */
+/**
+ * N: the one height of every book-open list. No sheet is taller than N rows; a
+ * list of N entries or fewer is exactly as tall as its entries. A grid of more
+ * than N entries is 2 × N, sliding one column at a time.
+ */
 export const GRID_ROWS = 7;
 export const GRID_COLS = 2;
 /** The fewest rows a list keeps when the window is short. */
 export const MIN_ROWS = 3;
+/** A column list is at most this wide at 11 px chrome (scaled), and at most COLUMN_WINDOW_SHARE of the window. */
+export const MAX_COLUMN_WIDTH = 560;
+export const COLUMN_WINDOW_SHARE = 0.6;
 
 /** Chrome geometry at the 11 px chrome size; every value scales by size / 11. */
 export const CHROME_GEOMETRY = {
@@ -56,12 +64,46 @@ export function matchText(query: string, text: string): TextMatch | null {
   return next === letters.length ? { tier: 3, ranges } : null;
 }
 
-export type Ranked<T> = { item: T; tier: MatchTier; ranges: MatchRange[] };
+export type Ranked<T> = {
+  item: T;
+  tier: MatchTier;
+  /** The matched letters of the label. */
+  ranges: MatchRange[];
+  /** The alias the entry was found by, shown dim after the name (`Contents · toc`), and its matched letters. */
+  alias?: string;
+  aliasRanges?: MatchRange[];
+};
+
+/** Aliases count from the second typed letter. */
+const ALIAS_MIN_QUERY = 2;
+/** A name's letters and digits only: `add_mark`, `Add mark` and `add-mark` are the same name. */
+const bare = (text: string) => fold(text).replace(/[^\p{L}\p{N}]+/gu, "");
+
+/**
+ * The alias to show after an entry's name, or null: only when the label
+ * itself did not match, the query is at least two letters, and an alias
+ * matched exactly, by prefix or by containing it (not letters in order).
+ * Of several, the best tier, then the shortest. Never an alias ending in "…"
+ * or one that only repeats the label (the same letters and digits, like `add_mark`).
+ */
+export function shownAlias(query: string, label: string, aliases: readonly string[]): { alias: string; ranges: MatchRange[] } | null {
+  if (fold(query).trim().length < ALIAS_MIN_QUERY || matchText(query, label)) return null;
+  const name = bare(label);
+  let best: { alias: string; ranges: MatchRange[]; tier: MatchTier } | null = null;
+  for (const alias of aliases) {
+    if (alias.trimEnd().endsWith("…") || bare(alias) === name) continue;
+    const match = matchText(query, alias);
+    if (!match || match.tier > 2) continue;
+    if (!best || match.tier < best.tier || (match.tier === best.tier && alias.length < best.alias.length)) best = { alias, ranges: match.ranges, tier: match.tier };
+  }
+  return best && { alias: best.alias, ranges: best.ranges };
+}
 
 /**
  * Filters and ranks `items`: exact name first, then prefix, then contains,
  * then letters in order; the original order within a tier. Aliases (command
- * names, old labels) match too, but only a match on the shown label is marked.
+ * names, old labels) match and rank too; a match on the shown label is
+ * marked, and an alias match is shown after the name (shownAlias).
  */
 export function rankEntries<T>(query: string, items: readonly T[], names: (item: T) => { label: string; aliases?: readonly string[] }): Ranked<T>[] {
   const ranked: (Ranked<T> & { order: number })[] = [];
@@ -72,21 +114,24 @@ export function rankEntries<T>(query: string, items: readonly T[], names: (item:
       const match = matchText(query, alias);
       if (match && (!best || match.tier < best.tier)) best = { tier: match.tier, ranges: [] };
     }
-    if (best) ranked.push({ item, tier: best.tier, ranges: best.ranges, order });
+    if (!best) return;
+    const shown = shownAlias(query, label, aliases);
+    ranked.push({ item, tier: best.tier, ranges: best.ranges, order, ...(shown ? { alias: shown.alias, aliasRanges: shown.ranges } : {}) });
   });
   ranked.sort((a, b) => a.tier - b.tier || a.order - b.order);
-  return ranked.map(({ item, tier, ranges }) => ({ item, tier, ranges }));
+  return ranked.map(({ order: _order, ...entry }) => entry);
 }
 
 // ---------------------------------------------------------------- prefixes
 
 /**
- * What the input asks for at the root: `#` contents, `'` bookmarks, `@` tabs
- * (the tab switcher), a bare number a page (PDF) or percent
- * (EPUB), anything else a command filter.
+ * What the input asks for at the root: `?` the prefixes, `#` contents, `'`
+ * bookmarks, `@` tabs (the tab switcher), a bare number a page (PDF) or
+ * percent (EPUB), anything else a command filter.
  */
 export type PaletteQuery =
   | { kind: "text"; text: string }
+  | { kind: "help"; text: string }
   | { kind: "contents"; text: string }
   | { kind: "marks"; text: string }
   | { kind: "tabs"; text: string }
@@ -94,12 +139,44 @@ export type PaletteQuery =
 
 export function parsePaletteQuery(raw: string): PaletteQuery {
   const head = raw.trimStart();
+  if (head.startsWith("?")) return { kind: "help", text: head.slice(1) };
   if (head.startsWith("#")) return { kind: "contents", text: head.slice(1) };
   if (head.startsWith("'")) return { kind: "marks", text: head.slice(1) };
   if (head.startsWith("@")) return { kind: "tabs", text: head.slice(1) };
   if (/^\d+$/.test(raw.trim())) return { kind: "number", value: Number(raw.trim()), text: raw.trim() };
   return { kind: "text", text: raw };
 }
+
+/** A row of the `?` list: what to type (dim at the right), and what Enter puts in the input (null: it clears it and says what to type). */
+export type HelpEntry = { id: "contents" | "marks" | "tabs" | "page" | "commands"; label: string; right: string; prefix: string | null };
+
+/**
+ * The `?` list: the prefixes and what they open, in a grid. Enter on a
+ * prefix row types it; Page (Percent) clears the input and says what to
+ * type; Commands clears the input to the root. An EPUB window has no tabs.
+ */
+export function helpEntries(kind: ReaderKind): HelpEntry[] {
+  return [
+    { id: "contents", label: "Contents", right: "#", prefix: "#" },
+    { id: "marks", label: "Marks", right: "'", prefix: "'" },
+    ...(kind === "pdf" ? [{ id: "tabs", label: "Tabs", right: "@", prefix: "@" } as const] : []),
+    kind === "pdf" ? { id: "page", label: "Page", right: "12", prefix: null } : { id: "page", label: "Percent", right: "45", prefix: null },
+    { id: "commands", label: "Commands", right: "a–z", prefix: "" },
+  ];
+}
+
+/** The footer's message after Enter on the `?` list's Page (PDF) or Percent (EPUB) row. */
+export function numberHint(kind: ReaderKind): string {
+  return kind === "pdf" ? "Type a page number" : "Type a percent";
+}
+
+/** The input's placeholder at the root with a book open; sub-lists and the idle palette say "type to filter". */
+export function rootPlaceholder(kind: ReaderKind): string {
+  return kind === "pdf" ? "type to filter · ? for # ' @ and pages" : "type to filter · ? for # ' and percent";
+}
+
+/** The footer's keys while the input is empty at the root with a book open. */
+export const ROOT_KEYS = "? prefixes · ↵ run · esc";
 
 /** True when the query narrows its list (a prefix alone does not). */
 export function isFiltering(query: PaletteQuery): boolean {
@@ -109,6 +186,15 @@ export function isFiltering(query: PaletteQuery): boolean {
 // ---------------------------------------------------------------- the grid
 
 export type Shape = { rows: number; cols: number };
+
+/**
+ * The two shapes, chosen by the kind of list, not its length: "grid" for
+ * commands and short choices (the root, Size, Theme, View, typography,
+ * advanced colours, the ? list, a bare number), "column" for lists of text
+ * (Contents, Marks, Highlights, the tab switcher): one column as wide as its
+ * longest entry, never split, sliding one row at a time.
+ */
+export type ShapeKind = "grid" | "column";
 
 /** The idle lists' sheets have at most this many rows (the one exception to the fixed grid). */
 export const COMPACT_ROWS = 3;
@@ -127,21 +213,65 @@ export const NO_CONTENTS_MESSAGE = "No contents";
 export type CompactShape = "one" | "two";
 
 /**
- * The sheet's grid before fitting the window, one rule for every book-open
- * list, filtered or not: up to 7 entries are one column of that many rows;
- * more are 2 columns × 7 rows, filled column by column and sliding one column
- * at a time past 14. The sheet is never wider than the columns it fills. A
- * compact list (the idle lists) has min(3, entries) rows: one column for
- * "one", two columns for "two" (one column while filtering down to 3 matches
- * or fewer).
+ * The sheet's shape before fitting the window, filtered or not: never more
+ * than N (GRID_ROWS) rows, and a list of N entries or fewer exactly as tall
+ * as its entries. A grid of more than N entries is 2 columns × N, filled
+ * column by column and sliding one column at a time; the sheet is never wider
+ * than the columns it fills. A column is one column of min(N, entries) rows,
+ * sliding one row at a time. A compact list (the idle lists) has
+ * min(3, entries) rows: one column for "one", two columns for "two" (one
+ * column while filtering down to 3 matches or fewer).
  */
-export function sheetShape({ count, filtered, compact }: { count: number; filtered: boolean; compact?: CompactShape }): Shape {
+export function sheetShape({ count, filtered, compact, kind = "grid" }: { count: number; filtered: boolean; compact?: CompactShape; kind?: ShapeKind }): Shape {
   if (compact) {
     const rows = Math.max(1, Math.min(COMPACT_ROWS, count));
     return { rows, cols: compact === "one" || (filtered && count <= COMPACT_ROWS) ? 1 : GRID_COLS };
   }
-  if (count <= GRID_ROWS) return { rows: Math.max(1, count), cols: 1 };
+  if (count <= GRID_ROWS || kind === "column") return { rows: Math.max(1, Math.min(GRID_ROWS, count)), cols: 1 };
   return { rows: GRID_ROWS, cols: GRID_COLS };
+}
+
+/** A one-column sheet's width in px at a chrome scale (189 at 11 px chrome), without its 1 px right rule. */
+export function oneColumnWidth(scale: number): number {
+  const g = CHROME_GEOMETRY;
+  return (g.column + 2 * g.side) * scale;
+}
+
+/**
+ * A column list's width in px (without the sheet's 1 px right rule): its
+ * longest entry, at least one grid column (189 × scale), and at most the
+ * smallest of 560 × scale, 60 % of the window and the room left after the
+ * margin and the sheet's rule (and after the preview panel, `panel` px with
+ * its rule, when it shows). In a window too narrow even for the floor, the
+ * floor wins and the sheet's max-width cuts it.
+ */
+export function columnWidth({ longest, window, scale, panel = 0 }: { longest: number; window: { width: number }; scale: number; panel?: number }): number {
+  const floor = oneColumnWidth(scale);
+  const room = window.width - CHROME_GEOMETRY.margin * scale - 1 - panel;
+  const cap = Math.min(MAX_COLUMN_WIDTH * scale, COLUMN_WINDOW_SHARE * window.width, room);
+  return Math.max(floor, Math.min(Math.ceil(longest), cap));
+}
+
+/** What a row shows, for measuring its width. */
+export type EntryText = { label: string; number?: string; right?: string; current?: boolean; flag?: string; depth?: number; alias?: string };
+
+/**
+ * A row's natural width in px: its padding (side + inset each end), the
+ * contents indent, the number and the label, the `*` or flag, the matched
+ * alias, and the right-side value with its gap, at a chrome scale. `measure`
+ * gives a string's width in the chrome font at the chrome size.
+ */
+export function entryWidth(entry: EntryText, measure: (text: string) => number, scale: number): number {
+  const g = CHROME_GEOMETRY;
+  const inset = 6 * scale, side = g.side * scale;
+  let width = 2 * (side + inset) + inset * Math.min(entry.depth ?? 0, 4);
+  if (entry.number) width += measure(entry.number) + inset;
+  width += measure(entry.label);
+  if (entry.alias) width += inset + measure(`· ${entry.alias}`);
+  const mark = entry.current ? "*" : entry.flag;
+  if (mark) width += inset - 3 * scale + measure(mark);
+  if (entry.right) width += 2 * inset + measure(entry.right);
+  return width;
 }
 
 /** The columns and rows that fit a window, at a chrome scale (size / 11). */
@@ -206,6 +336,47 @@ export function viewStart(focus: number, start: number, count: number, { rows, c
   if (column < first) first = column;
   if (column > first + cols - 1) first = column - cols + 1;
   return Math.max(0, Math.min(first, lastColumn - cols + 1));
+}
+
+/**
+ * A column list's first row in view: it slides by as little as keeps `focus`
+ * in view, one row at a time, and stops at the ends.
+ */
+export function rowViewStart(focus: number, start: number, count: number, rows: number): number {
+  return viewStart(focus, start, count, { rows: 1, cols: rows });
+}
+
+/**
+ * The vertical position line along a column list's right rule when it has
+ * more entries than it shows: the brighter segment's top and height as
+ * fractions of the rows' height. Null when everything shows. While filtering
+ * (`reversed`) the list reads from the bottom, and so does the line.
+ */
+export function positionLine(count: number, rows: number, start: number, reversed = false): { top: number; height: number } | null {
+  if (count <= rows) return null;
+  return { top: (reversed ? count - start - rows : start) / count, height: rows / count };
+}
+
+/**
+ * Where an entry sits in the sheet, `index` counted from the first entry in
+ * view: its column and row from the top. Unfiltered, a list reads top-down;
+ * while filtering (`reversed`) the best match sits in the bottom row, right
+ * above the input, and later matches stack upwards: a column fills from the
+ * bottom, and a grid fills each column bottom-up, the first column first.
+ */
+export function placeEntry(index: number, rows: number, reversed: boolean): { col: number; row: number } {
+  const at = index % rows;
+  return { col: Math.floor(index / rows), row: reversed ? rows - 1 - at : at };
+}
+
+/**
+ * The arrow as the list's order reads it. While filtering the order runs
+ * upwards from the input, so ↑ goes to the next match and ↓ back towards the
+ * input; ← and → are unchanged. The list itself is never reversed.
+ */
+export function listDirection(direction: Direction, reversed: boolean): Direction {
+  if (!reversed) return direction;
+  return direction === "up" ? "down" : direction === "down" ? "up" : direction;
 }
 
 /**

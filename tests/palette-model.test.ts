@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import {
-  fitShape, firstEnabled, hairline, idleRoot, isFiltering, matchText, moveFocus, nextTimeHint, paletteRoot, parsePaletteQuery,
-  rankEntries, resetNextTimeHintsForTests, roomFor, sheetShape, viewStart,
+  columnWidth, entryWidth, fitShape, firstEnabled, GRID_ROWS, hairline, idleRoot, isFiltering, matchText, moveFocus, nextTimeHint, paletteRoot, parsePaletteQuery,
+  helpEntries, listDirection, shownAlias, numberHint, placeEntry, positionLine, rankEntries, ROOT_KEYS, rootPlaceholder, resetNextTimeHintsForTests, roomFor, rowViewStart, sheetShape, viewStart,
 } from "../src/reader/paletteModel";
 
 const label = (text: string) => ({ label: text });
@@ -13,13 +13,36 @@ describe("ranking", () => {
     expect(rankEntries("page", items, label).map(r => r.tier)).toEqual([0, 2, 2, 3]);
     expect(rankEntries("pa", items, label).map(r => r.item)).toEqual(["Page", "Pane", "Fit page", "Go to page", "Sparse guide", "Spread"]);
   });
-  test("an alias ranks the entry but marks nothing; the label's match is marked", () => {
+  test("an alias ranks the entry and shows after the name; only the label's own match is marked in it", () => {
     const ranked = rankEntries("bookmarks", [{ label: "Marks", aliases: ["bookmarks"] }, { label: "Add mark" }], item => item);
-    expect(ranked).toEqual([{ item: { label: "Marks", aliases: ["bookmarks"] }, tier: 0, ranges: [] }]);
+    expect(ranked).toEqual([{ item: { label: "Marks", aliases: ["bookmarks"] }, tier: 0, ranges: [], alias: "bookmarks", aliasRanges: [[0, 9]] }]);
     expect(matchText("the", "Theme")).toEqual({ tier: 1, ranges: [[0, 3]] });
     expect(matchText("lgdk", "Light/dark")).toEqual({ tier: 3, ranges: [[0, 1], [2, 3], [6, 7], [9, 10]] });
     expect(matchText("fit wd", "Fit width")?.tier).toBe(3);
     expect(matchText("zz", "Theme")).toBeNull();
+  });
+  test("a matched alias shows after the name: two letters or more, exact, prefix or contains, never when the label matched", () => {
+    const root = [{ label: "Contents", aliases: ["toc", "contents…"] }, { label: "Marks", aliases: ["bookmarks", "bookmarks…"] }, { label: "Theme", aliases: ["theme", "document theme"] }];
+    const shown = (query: string) => rankEntries(query, root, item => item).map(r => [r.item.label, r.alias ?? null, r.aliasRanges ?? null]);
+    expect(shown("toc")).toEqual([["Contents", "toc", [[0, 3]]]]);
+    // One letter: ranked by the alias, no alias shown.
+    expect(rankEntries("t", root, item => item).find(r => r.item.label === "Contents")?.alias).toBeUndefined();
+    expect(shownAlias("t", "Contents", ["toc"])).toBeNull();
+    // "contents…" ends in an ellipsis; the label matched anyway.
+    expect(shownAlias("conte", "Foo", ["contents…"])).toBeNull();
+    expect(shown("conte")).toEqual([["Contents", null, null]]);
+    // Letters in order rank the entry but show nothing.
+    expect(shown("bkm")).toEqual([["Marks", null, null]]);
+    // An alias that only repeats the label is never shown.
+    expect(shownAlias("add_", "Add mark", ["add_mark", "bookmark here"])).toBeNull();
+    expect(shownAlias("light_d", "Light/dark", ["light_dark", "night mode"])).toBeNull();
+    expect(shownAlias("night", "Light/dark", ["light_dark", "night mode"])).toEqual({ alias: "night mode", ranges: [[0, 5]] });
+    expect(shownAlias("doc", "Theme", ["theme", "document theme"])).toEqual({ alias: "document theme", ranges: [[0, 3]] });
+    // Best tier, then the shortest.
+    expect(shownAlias("chap", "Contents", ["go to chapter", "chapter", "chapters list"])?.alias).toBe("chapter");
+    expect(shownAlias("chap", "Contents", ["chapters list", "chapter"])?.alias).toBe("chapter");
+    expect(shownAlias("apter", "Contents", ["go to chapter", "chapter"])?.alias).toBe("chapter");
+    expect(shown("bookm")).toEqual([["Marks", "bookmarks", [[0, 5]]]]);
   });
   test("an empty query keeps everything in order", () => {
     expect(rankEntries(" ", ["b", "a"], label).map(r => r.item)).toEqual(["b", "a"]);
@@ -36,6 +59,22 @@ describe("prefixes", () => {
     expect(isFiltering(parsePaletteQuery("#"))).toBe(false);
     expect(isFiltering(parsePaletteQuery("#a"))).toBe(true);
     expect(isFiltering(parsePaletteQuery("7"))).toBe(true);
+  });
+  test("? lists the prefixes; text after it filters", () => {
+    expect(parsePaletteQuery("?")).toEqual({ kind: "help", text: "" });
+    expect(parsePaletteQuery(" ?pa")).toEqual({ kind: "help", text: "pa" });
+    expect(isFiltering(parsePaletteQuery("?"))).toBe(false);
+    expect(isFiltering(parsePaletteQuery("?c"))).toBe(true);
+    expect(helpEntries("pdf").map(entry => [entry.label, entry.right, entry.prefix])).toEqual([
+      ["Contents", "#", "#"], ["Marks", "'", "'"], ["Tabs", "@", "@"], ["Page", "12", null], ["Commands", "a–z", ""],
+    ]);
+    expect(helpEntries("epub").map(entry => [entry.label, entry.right, entry.prefix])).toEqual([
+      ["Contents", "#", "#"], ["Marks", "'", "'"], ["Percent", "45", null], ["Commands", "a–z", ""],
+    ]);
+    expect([numberHint("pdf"), numberHint("epub")]).toEqual(["Type a page number", "Type a percent"]);
+    expect(rootPlaceholder("pdf")).toBe("type to filter · ? for # ' @ and pages");
+    expect(rootPlaceholder("epub")).toBe("type to filter · ? for # ' and percent");
+    expect(ROOT_KEYS).toBe("? prefixes · ↵ run · esc");
   });
 });
 
@@ -103,6 +142,93 @@ describe("the grid", () => {
     expect(hairline(14, shape, 0)).toBeNull();
     expect(hairline(15, shape, 0)).toEqual({ left: 0, width: 2 / 3 });
     expect(hairline(48, shape, 2)).toEqual({ left: 2 / 7, width: 2 / 7 });
+  });
+});
+
+describe("two shapes by kind", () => {
+  test("N is 7: a grid of 1–7 entries is one column of that many rows, more 2 × N; a column never splits", () => {
+    expect(GRID_ROWS).toBe(7);
+    for (const filtered of [false, true]) {
+      for (const [count, grid, column] of [[1, [1, 1], [1, 1]], [7, [7, 1], [7, 1]], [8, [7, 2], [7, 1]], [40, [7, 2], [7, 1]]] as const) {
+        expect(sheetShape({ count, filtered, kind: "grid" })).toEqual({ rows: grid[0], cols: grid[1] });
+        expect(sheetShape({ count, filtered, kind: "column" })).toEqual({ rows: column[0], cols: column[1] });
+      }
+    }
+    // The grid is the default kind; the idle lists keep their compact shapes whatever the kind.
+    expect(sheetShape({ count: 40, filtered: false })).toEqual({ rows: 7, cols: 2 });
+    expect(sheetShape({ count: 6, filtered: false, compact: "two", kind: "column" })).toEqual({ rows: 3, cols: 2 });
+    // Fitting: a column keeps one column and loses rows down to three.
+    expect(fitShape(sheetShape({ count: 40, filtered: false, kind: "column" }), roomFor({ width: 300, height: 24 + 12 + 4 * 22, scale: 1 }))).toEqual({ rows: 4, cols: 1 });
+  });
+  test("a column's width: its longest entry, at least 189 × scale, at most 560 × scale, 60 % of the window and the room", () => {
+    const wide = { width: 2000 };
+    expect(columnWidth({ longest: 50, window: wide, scale: 1 })).toBe(189);
+    expect(columnWidth({ longest: 50, window: wide, scale: 16 / 11 })).toBeCloseTo(189 * 16 / 11, 9);
+    expect(columnWidth({ longest: 300.4, window: wide, scale: 1 })).toBe(301);
+    expect(columnWidth({ longest: 900, window: wide, scale: 1 })).toBe(560);
+    expect(columnWidth({ longest: 900, window: wide, scale: 2 })).toBe(900);
+    expect(columnWidth({ longest: 900, window: { width: 700 }, scale: 1 })).toBe(420);
+    // The panel takes its share first: 600 − 12 margin − 1 rule − 247.4 panel and rule.
+    expect(columnWidth({ longest: 900, window: { width: 600 }, scale: 1, panel: 247.4 })).toBeCloseTo(339.6, 9);
+    // Narrower than the floor allows: the floor wins (the sheet's max-width cuts it).
+    expect(columnWidth({ longest: 900, window: { width: 200 }, scale: 1 })).toBe(189);
+  });
+  test("an entry's width: the row's padding, number, label, flag, alias and right value with its gap", () => {
+    const measure = (text: string) => text.length * 7;
+    expect(entryWidth({ label: "Intro" }, measure, 1)).toBe(24 + 35);
+    expect(entryWidth({ label: "Intro", right: "12" }, measure, 1)).toBe(24 + 35 + 12 + 14);
+    expect(entryWidth({ label: "Intro", current: true }, measure, 1)).toBe(24 + 35 + 3 + 7);
+    expect(entryWidth({ label: "Intro", number: "12", flag: "-" }, measure, 1)).toBe(24 + 14 + 6 + 35 + 3 + 7);
+    expect(entryWidth({ label: "Intro", depth: 2 }, measure, 1)).toBe(24 + 12 + 35);
+    expect(entryWidth({ label: "Contents", alias: "toc" }, measure, 1)).toBe(24 + 56 + 6 + 5 * 7);
+    expect(entryWidth({ label: "Intro" }, measure, 2)).toBe(48 + 35);
+  });
+  test("a column slides one row at a time, keeps focus in view and stops at the ends", () => {
+    expect(rowViewStart(6, 0, 40, 7)).toBe(0);
+    expect(rowViewStart(7, 0, 40, 7)).toBe(1);
+    expect(rowViewStart(20, 3, 40, 7)).toBe(14);
+    expect(rowViewStart(16, 14, 40, 7)).toBe(14);
+    expect(rowViewStart(10, 14, 40, 7)).toBe(10);
+    expect(rowViewStart(39, 0, 40, 7)).toBe(33);
+    expect(rowViewStart(3, 9, 5, 7)).toBe(0);
+  });
+  test("the position line: null when everything shows, else the rows in view as fractions", () => {
+    expect(positionLine(7, 7, 0)).toBeNull();
+    expect(positionLine(3, 7, 0)).toBeNull();
+    expect(positionLine(40, 7, 0)).toEqual({ top: 0, height: 7 / 40 });
+    expect(positionLine(40, 7, 33)).toEqual({ top: 33 / 40, height: 7 / 40 });
+  });
+});
+
+describe("the best match next to the input", () => {
+  test("a column: index 0 in the bottom row while filtering, top-down otherwise", () => {
+    expect([0, 1, 2].map(i => placeEntry(i, 3, true))).toEqual([{ col: 0, row: 2 }, { col: 0, row: 1 }, { col: 0, row: 0 }]);
+    expect([0, 1, 2].map(i => placeEntry(i, 3, false))).toEqual([{ col: 0, row: 0 }, { col: 0, row: 1 }, { col: 0, row: 2 }]);
+    expect(placeEntry(6, 7, true)).toEqual({ col: 0, row: 0 });
+  });
+  test("a grid of more than N matches fills each column bottom-up, the first column first", () => {
+    expect(placeEntry(0, 7, true)).toEqual({ col: 0, row: 6 });
+    expect(placeEntry(7, 7, true)).toEqual({ col: 1, row: 6 });
+    expect(placeEntry(9, 7, true)).toEqual({ col: 1, row: 4 });
+    expect(placeEntry(9, 7, false)).toEqual({ col: 1, row: 2 });
+  });
+  test("↑ is the next match and ↓ comes back while filtering; ← → and the unfiltered keys are unchanged", () => {
+    expect(listDirection("up", true)).toBe("down");
+    expect(listDirection("down", true)).toBe("up");
+    expect(listDirection("left", true)).toBe("left");
+    expect(listDirection("right", true)).toBe("right");
+    for (const direction of ["up", "down", "left", "right"] as const) expect(listDirection(direction, false)).toBe(direction);
+    // Three matches, focus on the first (bottom): ↑ ↑ ↑ stops at the third, ↓ goes back.
+    let focus = 0;
+    for (let i = 0; i < 3; i++) focus = moveFocus(focus, listDirection("up", true), 3, 3);
+    expect(focus).toBe(2);
+    expect(moveFocus(focus, listDirection("down", true), 3, 3)).toBe(1);
+    expect(moveFocus(0, listDirection("down", true), 3, 3)).toBe(0);
+  });
+  test("the position line is measured from the bottom while filtering", () => {
+    expect(positionLine(40, 7, 0, true)).toEqual({ top: 33 / 40, height: 7 / 40 });
+    expect(positionLine(40, 7, 33, true)).toEqual({ top: 0, height: 7 / 40 });
+    expect(positionLine(5, 7, 0, true)).toBeNull();
   });
 });
 

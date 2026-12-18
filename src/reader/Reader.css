@@ -365,6 +365,23 @@
   color: var(--palette-s3);
 }
 
+/*
+ * The alias a filter found the entry by: " · toc" after the label (and its
+ * `*`), stop 3, the matched letters stop 2. It ellipsizes before the label
+ * does, and the right side keeps its place.
+ */
+.command-alias {
+  flex: 0 100 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--palette-s3);
+}
+
+.command-alias .command-match {
+  color: var(--palette-s2);
+}
+
 /* The current marker: `*` right after the label, like the tab switcher's flag (.switcher-flag). */
 .command-current {
   flex: none;
@@ -374,6 +391,35 @@
 
 .command-sheet[data-cols="1"] .command-list {
   --palette-cell: calc(var(--palette-column) + 2 * var(--palette-side));
+}
+
+/*
+ * A column list (Contents, Marks, Highlights, the tab switcher): one column as
+ * wide as its longest entry (--palette-column-width, set from columnWidth in
+ * paletteModel.ts: 189 px × scale to 560 px × scale, at most 60 % of the
+ * window); a longer label ends with an ellipsis.
+ */
+.command-sheet[data-kind="column"] .command-list {
+  --palette-cell: var(--palette-column-width);
+  position: relative;
+}
+
+/* The position line: 1 px along the right rule, over the rows; the brighter segment marks the rows in view. */
+.command-position {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 1px;
+  background: color-mix(in srgb, var(--palette-s3) 35%, transparent);
+  pointer-events: none;
+}
+
+.command-position i {
+  position: absolute;
+  left: 0;
+  width: 1px;
+  background: var(--palette-s2);
 }
 
 .command-empty {
@@ -460,12 +506,13 @@
 }
 
 /*
- * The tab switcher (docs/DESIGN.md, Document tabs): the Recent line, then the
- * fixed grid (Recent + 6 rows is the height of every other list's 7 rows) and,
- * when on and there is room, the preview panel on the right.
+ * The tab switcher (docs/DESIGN.md, Document tabs): a column list. The Recent
+ * line past 7 tabs, then one wide column (Recent + 6 rows is the height of
+ * every other list's 7 rows) and, when on and there is room, the preview
+ * panel on the right.
  */
 /*
- * The Recent line: no label; its tabs (3 over one column, 4 over two) share
+ * The Recent line: no label; its 4 tabs share
  * the whole line in equal cells, edge to edge, the first meeting the sheet's
  * left edge and the last its right rule. Text is inset like the rows'.
  */
@@ -477,22 +524,13 @@
   grid-auto-columns: minmax(0, 1fr);
   align-items: stretch;
   box-sizing: border-box;
-  /* As wide as the grid: the line never widens the sheet. */
+  /* As wide as the column: the line never widens the sheet. */
   width: 0;
   min-width: 100%;
   height: var(--palette-row);
   padding: 0;
   overflow: hidden;
   border-bottom: 1px solid color-mix(in srgb, var(--palette-s3) 55%, transparent);
-}
-
-.switcher-recent[data-hairline="true"] {
-  border-bottom-color: transparent;
-}
-
-.switcher-recent .switcher-hairline {
-  top: auto;
-  bottom: -1px;
 }
 
 /* An equal cell; its name is cut with an ellipsis at the cell's real width. */

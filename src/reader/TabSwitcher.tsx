@@ -1,10 +1,10 @@
 /**
  * The palette's tab switcher (docs/DESIGN.md, Document tabs), opened by the
  * Tabs row, `b` or `@` in the palette input. It replaces the palette's list
- * while the input starts with `@`: 7 rows in all, like every list (up to 7
- * tabs one column; past 7 a Recent line over 2 columns of 6 rows), and, when
- * turned on with Tab, a preview panel flush against
- * the sheet's right, the sheet's height, filled by the tab's picture.
+ * while the input starts with `@`: one column as wide as its longest tab,
+ * 7 rows in all, like every list (past 7 tabs a Recent line over 6 rows,
+ * sliding by row), and, when turned on with Tab, a preview panel flush
+ * against the sheet's right, the sheet's height, filled by the tab's picture.
  * The rules live in tabSwitcherModel.ts. No animation, no scrollbars.
  */
 import { useRef, useState } from "react";
@@ -12,10 +12,11 @@ import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, ReactNode } fr
 import type { Direction, MatchRange } from "./paletteModel";
 import {
   initialSwitcherFocus, moveSwitcherFocus, recentEntries, switcherEntries, switcherLayout,
-  switcherHairline, switcherViewStart,
+  switcherPositionLine, switcherViewStart,
 } from "./tabSwitcherModel";
 import type { SwitcherEntry, SwitcherInput } from "./tabSwitcherModel";
-import { viewStart } from "./paletteModel";
+import { entryWidth, listDirection, placeEntry, rowViewStart } from "./paletteModel";
+import { PositionLine } from "./PositionLine";
 import { fullTitle, shortTitle } from "../workspace/tabTitles";
 import type { TabThumb } from "../workspace/tabPicture";
 
@@ -69,7 +70,7 @@ function marked(label: string, ranges: readonly MatchRange[]): ReactNode {
  * The switcher's state and view for the palette. Called on every palette
  * render; with no source it shows nothing and handles no keys.
  */
-export function useTabSwitcher(source: TabSwitcherSource | null, filter: string, room: { width: number; height: number; size: number }, listId: string) {
+export function useTabSwitcher(source: TabSwitcherSource | null, filter: string, room: { width: number; height: number; size: number }, listId: string, measure: ((text: string) => number) | null = null) {
   const scale = room.size / 11;
   const filtered = filter.trim().length > 0;
   // Titles are matched and shown without their file extension.
@@ -78,16 +79,19 @@ export function useTabSwitcher(source: TabSwitcherSource | null, filter: string,
   // Recent shows only past 7 open tabs, unfiltered, with a recent tab: 4 equal cells.
   const recent = input ? recentEntries(input, filter) : [];
   const recentLine = recent.length > 0;
-  // The sheet is the same with the preview on or off; the panel only adds width beside it.
-  const layout = switcherLayout(entries.length, filtered, !!source?.preview, { width: room.width, height: room.height, scale }, recentLine);
+  // As wide as the longest of all the tabs, so the sheet stays put while filtering.
+  const longest = input && measure ? Math.max(0, ...switcherEntries(input, "").map(entry =>
+    entryWidth({ number: String(entry.number), label: entry.name, flag: entry.flag }, measure, scale))) : 0;
+  // The sheet is the same height with the preview on or off; the panel only adds width beside it.
+  const layout = switcherLayout(entries.length, filtered, !!source?.preview, { width: room.width, height: room.height, scale }, recentLine, longest);
   const shape = layout.shape;
   const listKey = source ? `@${filter}|${input!.tabs.map(tab => tab.id).join(",")}|${recent.length}` : "";
   const fresh = () => {
     const focus = initialSwitcherFocus(recent, entries, input?.activeId ?? null, filtered, input?.previousId ?? null);
-    // The view opens on the current tab's column.
+    // The view opens on the current tab's row.
     const current = entries.findIndex(entry => entry.id === input?.activeId);
     const anchor = focus >= recent.length ? focus - recent.length : Math.max(0, current);
-    return { key: listKey, focus, start: viewStart(anchor, 0, entries.length, shape) };
+    return { key: listKey, focus, start: rowViewStart(anchor, 0, entries.length, shape.rows) };
   };
   const [view, setView] = useState(fresh);
   const state = view.key === listKey ? view : fresh();
@@ -113,7 +117,8 @@ export function useTabSwitcher(source: TabSwitcherSource | null, filter: string,
     const direction = plain && !event.shiftKey ? ARROWS[event.key] : ctrlOnly ? CTRL_MOVES[event.code] ?? CTRL_MOVES[event.key.toLowerCase()] : undefined;
     if (direction) {
       const from = latest.current.key === listKey ? latest.current.focus : focus;
-      setFocus(moveSwitcherFocus(from, direction, recent.length, entries.length, shape.rows));
+      // While filtering the first match sits right above the input: ↑ goes to the next.
+      setFocus(moveSwitcherFocus(from, listDirection(direction, filtered), recent.length, entries.length, shape.rows));
       return true;
     }
     if (event.key === "Enter" && plain) {
@@ -129,9 +134,9 @@ export function useTabSwitcher(source: TabSwitcherSource | null, filter: string,
 
   if (!source || !input) return { onKey, sheet: null, activeId: undefined, active: false };
 
-  const line = switcherHairline(entries.length, shape, start);
-  const first = start * shape.rows;
-  const shown = entries.slice(first, first + shape.rows * shape.cols);
+  const line = switcherPositionLine(entries.length, shape, start, filtered);
+  const first = start;
+  const shown = entries.slice(first, first + shape.rows);
   const thumb = panel && focused ? source.thumb(focused.id) : null;
 
   const list = (
@@ -142,11 +147,12 @@ export function useTabSwitcher(source: TabSwitcherSource | null, filter: string,
       className="command-sheet tab-switcher"
       data-rows={shape.rows}
       data-cols={shape.cols}
+      data-kind="column"
       data-preview={panel ? true : undefined}
-      style={{ "--palette-rows": shape.rows, "--palette-cols": shape.cols } as CSSProperties}
+      style={{ "--palette-rows": shape.rows, "--palette-cols": shape.cols, "--palette-column-width": `${layout.width}px` } as CSSProperties}
     >
-      {/* Recent spans the sheet's columns, never the preview: equal cells, no label; hidden while filtering or with no recent tab. */}
-      {recent.length > 0 && <div className="switcher-recent" role="group" aria-label="Recent tabs" data-hairline={line ? "true" : undefined}>
+      {/* Recent spans the sheet's width, never the preview: equal cells, no label; hidden while filtering or with no recent tab. */}
+      {recent.length > 0 && <div className="switcher-recent" role="group" aria-label="Recent tabs">
         {recent.map((entry, index) => (
           <span key={entry.id} id={optionId(index)} role="option" className="switcher-recent-item" data-key={`tab:${entry.id}`}
             aria-selected={index === focus} data-focused={index === focus || undefined} aria-label={`${entry.number} ${entry.name}`}
@@ -154,17 +160,16 @@ export function useTabSwitcher(source: TabSwitcherSource | null, filter: string,
             <span className="switcher-number">{entry.number}</span>{recentName(entry.name)}
           </span>
         ))}
-        {line && <div className="command-hairline switcher-hairline" aria-hidden="true"><i style={{ left: `${line.left * 100}%`, width: `${line.width * 100}%` }} /></div>}
       </div>}
-      {/* Without the Recent line the hairline sits at the sheet's top, as in every list. */}
-      {!recent.length && line && <div className="command-hairline" aria-hidden="true"><i style={{ left: `${line.left * 100}%`, width: `${line.width * 100}%` }} /></div>}
       <div className="command-list switcher-list" role="presentation">
         {shown.map((entry, offset) => {
           const index = recent.length + first + offset;
           const isFocused = index === focus;
+          const place = placeEntry(offset, shape.rows, filtered);
           return (
             <div key={entry.id} id={optionId(index)} role="option" className="command-row switcher-row" data-key={`tab:${entry.id}`}
               data-asleep={entry.asleep || undefined} aria-selected={isFocused} data-focused={isFocused || undefined}
+              style={{ gridRow: place.row + 1, gridColumn: 1 }}
               aria-current={entry.flag === "*" || undefined} aria-label={`${entry.number} ${entry.name}${entry.flag === "*" ? ", current" : entry.flag === "-" ? ", previous" : ""}`}
               onMouseMove={event => { if ((event.movementX || event.movementY) && !isFocused) setFocus(index); }}
               onMouseDown={event => event.preventDefault()}
@@ -176,6 +181,7 @@ export function useTabSwitcher(source: TabSwitcherSource | null, filter: string,
           );
         })}
         {!entries.length && <p className="command-empty" role="status">No tab matches</p>}
+        {line && <PositionLine line={line} />}
       </div>
     </div>
   );

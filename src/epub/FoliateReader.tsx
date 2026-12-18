@@ -27,7 +27,7 @@ import { getEpubCommandStates } from "../reader/commandState";
 import { EPUB_READER_COMMANDS, useReaderKeyboard } from "../reader/interactions";
 import type { ReaderCommand, ReaderCommandId, ReaderOverlay } from "../reader/interactions";
 import { MARK_LIST_KEYS, ReaderCommandPalette, useChromeSize } from "../reader/ReaderCommandPalette";
-import { isFiltering, nextTimeHint, paletteRoot, parsePaletteQuery } from "../reader/paletteModel";
+import { helpEntries, isFiltering, nextTimeHint, numberHint, paletteRoot, parsePaletteQuery, ROOT_KEYS, rootPlaceholder } from "../reader/paletteModel";
 import type { RootEntry, RootId } from "../reader/paletteModel";
 import { commandAliases, firstKey, rankPalette } from "../reader/paletteEntries";
 import type { PaletteEntry } from "../reader/paletteEntries";
@@ -542,6 +542,11 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       if (parsed.kind === "contents") { entries = rankPalette(parsed.text, contentsEntries); if (!parsed.text.trim()) initialFocus = Math.max(0, currentToc); }
       else if (parsed.kind === "marks") { entries = rankPalette(parsed.text, markEntries); emptyMessage = markEntries.length ? "No match" : "No bookmarks"; }
       else if (parsed.kind === "tabs") { entries = []; emptyMessage = "No tabs in this window"; }
+      else if (parsed.kind === "help") entries = rankPalette(parsed.text, helpEntries("epub").map((entry): PaletteEntry => ({
+        row: { key: `help:${entry.id}`, label: entry.label, right: entry.right },
+        // A prefix row types its prefix; Percent clears the input and says what to type.
+        run: () => { setQuery(entry.prefix ?? ""); if (entry.prefix === null) setPaletteHint(numberHint("epub")); },
+      })));
       else if (parsed.kind === "number") entries = [percentEntry(parsed.value)];
       else entries = parsed.text.trim() ? rankPalette(parsed.text, [...rootEntries, ...catalogEntries]) : rootEntries;
     } else if (menu === "page") {
@@ -566,8 +571,14 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       root: "", contents: "contents", marks: "marks", highlights: "highlights", theme: "theme", size: "size", view: "view", page: "page",
       preferences: "typography", "preference-field": "typography",
     };
-    const listName = menu === "root" && parsed.kind === "contents" ? "Choose a chapter" : menu === "root" && parsed.kind === "marks" ? "Bookmarks" : names[menu];
-    return { entries, filtered, emptyMessage, initialFocus, listKey, listName, crumb: crumbs[menu] || undefined };
+    const listName = menu === "root" && parsed.kind === "contents" ? "Choose a chapter" : menu === "root" && parsed.kind === "marks" ? "Bookmarks"
+      : menu === "root" && parsed.kind === "help" ? "Prefixes" : names[menu];
+    // Lists of text are one column as wide as the whole list's longest entry.
+    const textList = menu === "root" ? (parsed.kind === "contents" ? "contents" : parsed.kind === "marks" ? "marks" : null)
+      : menu === "contents" || menu === "marks" || menu === "highlights" ? menu : null;
+    const measureRows = textList ? { contents: contentsEntries, marks: markEntries, highlights: highlightEntries }[textList].map(entry => entry.row) : undefined;
+    return { entries, filtered, emptyMessage, initialFocus, listKey, listName, crumb: crumbs[menu] || undefined,
+      kind: textList ? "column" as const : "grid" as const, measureRows };
   }
   // Marks are listed for the ' prefix too, once per opening.
   const marksListed = useRef(false);
@@ -898,6 +909,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       query={query} onQueryChange={value => { setSelectedMarks(new Set()); setQuery(value); }}
       crumb={palette.crumb} onBack={menu === "root" ? undefined : menuBack} onClose={closeOverlay}
       onRun={(_row, index) => palette.entries[index]?.run()} filtered={palette.filtered}
+      kind={palette.kind} measureRows={palette.measureRows}
       ariaLabel={palette.listName} inputLabel={`Filter ${palette.listName.toLowerCase()}`} emptyMessage={palette.emptyMessage}
       feedback={bookmarkFeedback || paletteHint || undefined}
       onListKey={(event, row) => {
@@ -907,6 +919,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
         }
         return markList && bookmarkListKey(event.nativeEvent, row?.key, bookmarkAction);
       }}
-      keys={markList ? MARK_LIST_KEYS : undefined} />}
+      keys={markList ? MARK_LIST_KEYS : menu === "root" && !query ? ROOT_KEYS : undefined}
+      placeholder={menu === "root" ? rootPlaceholder("epub") : undefined} />}
   </>, mounted.chrome);
 }

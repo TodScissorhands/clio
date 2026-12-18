@@ -107,7 +107,8 @@ function isCurrent(id: ReaderCommandId) {
 async function state(id: ReaderCommandId, active: boolean, ...meaning: RegExp[]) {
   const option = await show(id);
   const description = option.querySelector<HTMLElement>(".command-state");
-  check(description && option.getAttribute("aria-describedby") === description.id, `${id} lacks its accessible setting description`);
+  // The row can also be described by the alias it was found by ("matched theme_light").
+  check(description && option.getAttribute("aria-describedby")?.split(" ").includes(description.id), `${id} lacks its accessible setting description`);
   // A root entry keeps its key on the right; its state is announced only.
   if (!option.dataset.key!.startsWith("root:")) {
     check(isCurrent(id) === active, `${id} has the wrong application-state mark: ${description!.textContent}`);
@@ -160,10 +161,13 @@ async function executeRow(id: ReaderCommandId, pointer: boolean) {
     target.dispatchEvent(new MouseEvent("click", init));
     await settle();
   } else {
-    // Several rows can match one query; arrows walk the grid to the target.
+    // Several rows can match one query; arrows walk the list to the target. While
+    // filtering the best match sits next to the input and ↑ goes to the next one.
     for (let step = 0; selectedVisible() !== target; step++) {
       check(step < 40, `keyboard could not reach ${id}`);
-      await key(rows().indexOf(target) < rows().indexOf(selectedVisible()) ? "ArrowUp" : "ArrowDown");
+      const list = rows(), reversed = list.length > 1 && list[1]!.getBoundingClientRect().top < list[0]!.getBoundingClientRect().top;
+      const forward = list.indexOf(target) > list.indexOf(selectedVisible());
+      await key(forward !== reversed ? "ArrowDown" : "ArrowUp");
     }
     await key("Enter");
   }
@@ -278,20 +282,24 @@ function paletteLayout() {
       "command row exceeds the sheet");
     for (const child of option.children) {
       const childRect = child.getBoundingClientRect();
-      if (child.classList.contains("command-state")) continue;
+      if (child.classList.contains("command-state") || child.classList.contains("command-alias-state")) continue;
       check(childRect.left >= rect.left - 1 && childRect.right <= rect.right + 1 && childRect.top >= rect.top - 1 && childRect.bottom <= rect.bottom + 1,
         "row content escapes its row");
     }
     if (option.getAttribute("aria-disabled") !== "true") check(textContrast(option) >= 4.5, `row text contrast too low: ${label.textContent} ${textContrast(option).toFixed(2)}`);
     const description = option.querySelector<HTMLElement>(".command-state");
+    // Besides its setting, a row found by an alias is described by it ("matched toc").
+    const alias = option.querySelector<HTMLElement>(".command-alias-state");
+    const describedBy = (option.getAttribute("aria-describedby") ?? "").split(" ").filter(Boolean);
+    check(!alias || (describedBy.includes(alias.id) && alias.textContent?.startsWith("matched ")), "a matched alias is not described");
     if (description) {
       describedSettings += 1;
-      check(option.getAttribute("aria-describedby") === description.id && !labelledBy.includes(description.id),
+      check(JSON.stringify(describedBy.filter(id => id !== alias?.id)) === JSON.stringify([description.id]) && !labelledBy.includes(description.id),
         "setting is not exposed separately from the accessible command name");
       check(description.textContent?.trim() && getComputedStyle(description).clipPath === "inset(50%)",
         "full setting description must remain accessible without visible subtext");
     } else {
-      check(!option.hasAttribute("aria-describedby"), "one-shot command has a spurious setting description");
+      check(describedBy.every(id => id === alias?.id), "one-shot command has a spurious setting description");
     }
     check(!option.hasAttribute("aria-checked"), "command row gained checkbox semantics");
   }
@@ -367,8 +375,9 @@ async function indexRoot(format: "pdf" | "epub", width: number, height: number) 
   check(labels.includes(rows()[0]!.querySelector(".command-label")!.textContent!) && rows()[0]!.dataset.key === "root:theme", "prefix ranking lost Theme");
   if (format === "epub" && width === 1000) {
     const before = selectedVisible().id;
-    await native("Down"); check(document.activeElement === filter() && selectedVisible().id !== before, "Native App Down did not move in input focus");
-    await native("Up"); check(document.activeElement === filter() && selectedVisible().id === before, "Native App Up did not return selection");
+    // While filtering the first match sits next to the input: Up goes to the next match, Down comes back.
+    await native("Up"); check(document.activeElement === filter() && selectedVisible().id !== before, "Native App Up did not move in input focus");
+    await native("Down"); check(document.activeElement === filter() && selectedVisible().id === before, "Native App Down did not return selection");
   }
   await value(filter(), "theme gru");
   check(rows()[0]?.dataset.key === "theme_gruvbox_dark", "theme alias search lost Gruvbox");
