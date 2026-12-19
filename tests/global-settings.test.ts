@@ -6,6 +6,8 @@ import {
   DEFAULT_PALETTE_SETTINGS, initGlobalSettings, markCommandsSeen, normalizeHints, normalizeIdleSettings, normalizePaletteSettings,
   persistIdleSettings, setTabPreview,
   persistRecolorSettings, resetGlobalSettingsForTests, settledSettingsSavesForTests, subscribeIdleSettings,
+  adoptChromeSettings, currentAppearance, currentChromeSize, normalizeAppearance, normalizeChromeSettings, persistAppearance, persistChromeSize,
+  resolveNightMode, setChromeSessionSaver, subscribeAppearance, toggleAppearance, toggledAppearance,
 } from "../src/settings/globalSettings";
 
 const EPUB_KEY = "clio:epub-reading-preferences";
@@ -318,5 +320,70 @@ describe("palette settings (palette.tabPreview)", () => {
     setTabPreview(true);
     expect(currentPaletteSettings()).toEqual({ tabPreview: true });
     expect(local.data).toEqual(before);
+  });
+});
+
+describe("Light/dark (chrome.appearance)", () => {
+  test("system by default; read as unknown, like Rust", () => {
+    expect(["system", "light", "dark"].map(normalizeAppearance)).toEqual(["system", "light", "dark"]);
+    for (const junk of [undefined, null, "Dark", "night", true, 1, ["dark"], {}]) expect(normalizeAppearance(junk)).toBe("system");
+    expect(normalizeChromeSettings({ size: 14 })).toEqual({ size: 14, appearance: "system" });
+    expect(normalizeChromeSettings({ size: 14, appearance: "dark", extra: 1 })).toEqual({ size: 14, appearance: "dark" });
+  });
+
+  test("the resolver: system follows the desktop, a stored choice wins over it", () => {
+    expect(resolveNightMode("system", true)).toBe(true);
+    expect(resolveNightMode("system", false)).toBe(false);
+    expect(resolveNightMode("light", true)).toBe(false);
+    expect(resolveNightMode("dark", false)).toBe(true);
+    // The first press stores the opposite of what shows; later presses flip between light and dark.
+    expect([toggledAppearance("system", true), toggledAppearance("system", false)]).toEqual(["light", "dark"]);
+    expect([toggledAppearance("light", true), toggledAppearance("dark", true)]).toEqual(["dark", "light"]);
+  });
+
+  test("loads from the store, listeners subscribed before the load hear it, and a toggle saves only the appearance", async () => {
+    const saves: unknown[] = [];
+    const { backend } = fakeBackend({
+      migrate_local_settings: () => ({ imported: [] }),
+      load_settings: () => ({ revision: 0, chrome: { size: 14, appearance: "dark" } }),
+      save_settings: args => { saves.push(args); return { value: args?.value }; },
+    });
+    const heard: string[] = [];
+    subscribeAppearance(appearance => heard.push(appearance));
+    expect(currentAppearance()).toBe("system");
+    await initGlobalSettings(backend);
+    expect(heard).toEqual(["dark"]);
+    expect(currentAppearance()).toBe("dark");
+    expect(toggleAppearance(false)).toBe("light");
+    persistAppearance("light"); // unchanged: no save
+    await settledSettingsSavesForTests();
+    expect(saves).toEqual([{ section: "chrome", value: { appearance: "light" } }]);
+    expect(currentChromeSize()).toBe(14);
+    expect(heard).toEqual(["dark", "light"]);
+  });
+
+  test("an EPUB window saves through its session, one save at a time; changes made meanwhile go out as one merged save", async () => {
+    await initGlobalSettings(null);
+    adoptChromeSettings({ size: 12, appearance: "system" });
+    const patches: unknown[] = [];
+    let release: () => void = () => {};
+    setChromeSessionSaver(patch => { patches.push(patch); return new Promise<void>(resolve => { release = resolve; }); });
+    persistChromeSize(13);
+    // While the size is being saved: two appearance changes, of which only the newest is sent.
+    expect(toggleAppearance(true)).toBe("light");
+    persistAppearance("dark");
+    expect(currentAppearance()).toBe("dark");
+    adoptChromeSettings({ appearance: "system" }); // a stale re-read while saving cannot undo it
+    expect(currentAppearance()).toBe("dark");
+    release();
+    await Promise.resolve(); await Promise.resolve();
+    release();
+    await settledSettingsSavesForTests();
+    expect(patches).toEqual([{ size: 13 }, { appearance: "dark" }]);
+    // Afterwards a change made elsewhere is taken without a save, and fields it lacks are kept.
+    adoptChromeSettings({ appearance: "light" });
+    expect(currentAppearance()).toBe("light");
+    expect(currentChromeSize()).toBe(13);
+    expect(patches).toHaveLength(2);
   });
 });

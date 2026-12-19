@@ -13,7 +13,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { closeWithin, createReaderSession } from "./reader/session";
 import type { ReaderSession } from "./reader/session";
-import { adoptChromeSize, applyChromeSize, currentChromeSize, currentRecolorSettings, initGlobalSettings, subscribeChromeSize } from "./settings/globalSettings";
+import { adoptChromeSettings, applyChromeSize, currentChromeSize, currentRecolorSettings, initGlobalSettings, subscribeChromeSize } from "./settings/globalSettings";
+import { useNightMode } from "./settings/useNightMode";
 import { useWorkspaceTabs } from "./workspace/useWorkspaceTabs";
 import { TabPictureCover } from "./workspace/TabPictureCover";
 import { recolorAppearanceKey } from "./workspace/tabPicture";
@@ -34,7 +35,8 @@ type PendingPdfOwnership = {
 };
 
 function App() {
-  const [nightMode, setNightMode] = useState(() => window.matchMedia("(prefers-color-scheme: dark)").matches);
+  // Light/dark: the desktop's until the store loads, then the stored choice (or the desktop's, live, while it is "system").
+  const { nightMode, toggleNightMode } = useNightMode();
   const [activeEpub, setActiveEpub] = useState<ActiveEpub | null>(null);
   // In the app, readers mount only after the Rust settings store has loaded,
   // so the PDF reader never paints default recoloring first.
@@ -78,7 +80,6 @@ function App() {
   const openDocumentRef = useRef<(restoreReaderFocus?: () => void, mode?: OpenMode) => void>(() => {});
   const workspaceRef = useRef<{ flushAll: () => Promise<void>; closeAll: () => void } | null>(null);
   useDocumentTitle(documentName);
-  const toggleNightMode = useCallback(() => setNightMode((current) => !current), []);
   const cancelPendingPdf = useCallback(() => {
     const pending = pendingPdfOwnershipRef.current;
     pendingPdfOwnershipRef.current = null;
@@ -339,8 +340,8 @@ function App() {
       }),
       // From an EPUB window a PDF opens in a new tab, never over the active one.
       listen("epub-request-open", () => openDocument(undefined, "new")),
-      // An EPUB window saved a chrome-size change: take it without saving again.
-      listen<unknown>("chrome-size-changed", event => adoptChromeSize(event.payload)),
+      // An EPUB window saved a chrome change (size or Light/dark): take it without saving again.
+      listen<unknown>("chrome-changed", event => adoptChromeSettings(event.payload)),
     ];
     return () => { void Promise.all(subscriptions).then(unlisten => unlisten.forEach(stop => stop())); };
   }, [openDocument, closeCommittedDocument]);

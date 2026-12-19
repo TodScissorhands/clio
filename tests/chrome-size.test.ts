@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
-  adoptChromeSize, changeChromeSize, currentChromeSize, initGlobalSettings, normalizeChromeSettings, normalizeChromeSize,
+  adoptChromeSettings, adoptChromeSize, changeChromeSize, currentChromeSize, initGlobalSettings, normalizeChromeSettings, normalizeChromeSize,
   persistChromeSize, resetGlobalSettingsForTests, setChromeSessionSaver, settledSettingsSavesForTests, stepChromeSize, subscribeChromeSize,
 } from "../src/settings/globalSettings";
 import { resolveChromeSizeKey, resolvePdfControlCommand } from "../src/reader/interactions";
@@ -54,8 +54,8 @@ describe("chrome size settings", () => {
     expect([11, 12, 15, 15.5, 12.4, 9, 40, -3].map(normalizeChromeSize)).toEqual([11, 12, 14, 16, 12, 11, 16, 11]);
     expect(normalizeChromeSize("14")).toBe(11);
     expect(normalizeChromeSize(Number.NaN)).toBe(11);
-    expect(normalizeChromeSettings({ size: 13.2, extra: 1 })).toEqual({ size: 13 });
-    expect(normalizeChromeSettings(null)).toEqual({ size: 11 });
+    expect(normalizeChromeSettings({ size: 13.2, extra: 1 })).toEqual({ size: 13, appearance: "system" });
+    expect(normalizeChromeSettings(null)).toEqual({ size: 11, appearance: "system" });
   });
   test("round-trips through the store: loaded, saved once per change, listeners told", async () => {
     const saves: unknown[] = [];
@@ -76,24 +76,24 @@ describe("chrome size settings", () => {
     unsubscribe();
   });
   test("an EPUB window's change reaches the store and the shell's currentChromeSize()", async () => {
-    // A fake settings.json shared by both windows; Rust saves only the chrome section, normalised.
-    const store: { chrome: { size: number }; epub: { theme: string } } = { chrome: { size: 11 }, epub: { theme: "sepia" } };
-    const emitted: unknown[] = [];
-    const saveEpubSessionChrome = async (sessionId: string, size: unknown) => {
+    // A fake settings.json shared by both windows; Rust merges into the chrome section only, normalised.
+    const store: { chrome: { size: number; appearance: string }; epub: { theme: string } } = { chrome: { size: 11, appearance: "dark" }, epub: { theme: "sepia" } };
+    const emitted: { size: number; appearance: string }[] = [];
+    const saveEpubSessionChrome = async (sessionId: string, patch: object) => {
       expect(sessionId).toBe("7");
-      store.chrome = { size: normalizeChromeSize(size) };
-      emitted.push(store.chrome.size); // emit_to("main", "chrome-size-changed", size)
+      store.chrome = normalizeChromeSettings({ ...store.chrome, ...patch });
+      emitted.push(store.chrome); // emit_to("main", "chrome-changed", section)
       return { revision: 2, value: store.chrome };
     };
 
     // The EPUB window: no settings backend; opening read, then a change saved through its session.
     adoptChromeSize(store.chrome.size);
-    setChromeSessionSaver(size => saveEpubSessionChrome("7", size));
+    setChromeSessionSaver(patch => saveEpubSessionChrome("7", patch));
     expect(changeChromeSize(1)).toBe(12);
     expect(changeChromeSize(1)).toBe(13);
     await settledSettingsSavesForTests();
-    expect(store).toEqual({ chrome: { size: 13 }, epub: { theme: "sepia" } });
-    expect(emitted.at(-1)).toBe(13);
+    expect(store).toEqual({ chrome: { size: 13, appearance: "dark" }, epub: { theme: "sepia" } });
+    expect(emitted.at(-1)).toEqual({ size: 13, appearance: "dark" });
     // A stale re-read while a save is in flight cannot undo the change.
     changeChromeSize(1);
     adoptChromeSize(11);
@@ -112,7 +112,7 @@ describe("chrome size settings", () => {
     });
     const seen: number[] = [];
     subscribeChromeSize(size => seen.push(size));
-    adoptChromeSize(emitted.at(-1));
+    adoptChromeSettings(emitted.at(-1));
     expect(currentChromeSize()).toBe(14);
     expect(seen).toEqual([14]);
     await settledSettingsSavesForTests();

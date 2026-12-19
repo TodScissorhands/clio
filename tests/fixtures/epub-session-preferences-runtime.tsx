@@ -14,6 +14,11 @@ const until=async(f:()=>unknown,m:string)=>{for(let i=0;i<200;i++){if(f())return
 const key=async(key:string)=>{document.activeElement!.dispatchEvent(new KeyboardEvent("keydown",{key,bubbles:true,cancelable:true}));await sleep()};
 let storageTouches=0;
 Object.defineProperty(window,"localStorage",{configurable:true,get(){storageTouches++;throw new Error("A session reader must not use localStorage")}});
+// The desktop prefers light; the store says dark (Light/dark, chrome.appearance).
+const lightDesktop={matches:false,media:"(prefers-color-scheme: dark)",addEventListener(){},removeEventListener(){},addListener(){},removeListener(){},onchange:null,dispatchEvent:()=>false};
+const nativeMatchMedia=window.matchMedia.bind(window);
+window.matchMedia=(query:string)=>query.includes("prefers-color-scheme")?lightDesktop as unknown as MediaQueryList:nativeMatchMedia(query);
+let chrome:any={size:13,appearance:"dark"};const chromeSaves:any[]=[];
 const stored={version:1,theme:"sepia",fontFamily:"serif",fontScale:140,lineHeight:null,alignment:"publisher",margins:"publisher",columnWidth:"publisher"};
 const saves:any[]=[];const order:string[]=[];
 let bytes:ArrayBuffer;
@@ -21,9 +26,12 @@ const callbacks=new Map<number,(value:unknown)=>void>();let nextCallback=1;
 w.__TAURI_INTERNALS__={transformCallback:(callback:(value:unknown)=>void)=>{const id=nextCallback++;callbacks.set(id,callback);return id},unregisterCallback:(id:number)=>callbacks.delete(id),invoke:async(cmd:string,args:any)=>{
  order.push(cmd);
  if(cmd==="ready_epub_session"){const id=args.lifecycle?.id;if(typeof id==="number")queueMicrotask(()=>callbacks.get(id)?.({message:"committed",index:0}));return}
- if(cmd==="load_epub_session_position")return {position:null,snapshot:null,preferences:{...stored,unknown:true}};
+ if(cmd==="load_epub_session_position")return {position:null,snapshot:null,preferences:{...stored,unknown:true},chrome:{...chrome}};
  if(cmd==="read_epub_session")return bytes.slice(0);
  if(cmd==="save_epub_session_preferences"){check(args.sessionId==="4","preferences saved through another session");saves.push(args.preferences);return {revision:saves.length,value:args.preferences}}
+ // Rust merges a chrome save into the stored section.
+ if(cmd==="save_epub_session_chrome"){check(args.sessionId==="4","chrome saved through another session");const {sessionId:_,...patch}=args;chromeSaves.push(patch);chrome={...chrome,...patch};return {revision:9,value:{...chrome}}}
+ if(cmd==="load_epub_session_chrome")return {...chrome};
  if(cmd==="epub_bookmarks"||cmd==="epub_highlights")return {records:[],changed:false,warning:null};
 }};
 async function command(name:string){
@@ -45,6 +53,16 @@ const sepiaSurface=()=>[...document.querySelectorAll<HTMLElement>('*')].some(e=>
  const last=saves.at(-1);
  check(last.fontScale===150&&last.theme==="sepia"&&last.fontFamily==="serif",`saved ${JSON.stringify(last)}`);
  check(!("unknown" in last),"unvalidated fields sent back");
+ // Light/dark: the stored dark wins over the light desktop; i stores light and keeps the size.
+ const night=()=>document.querySelector<HTMLElement>('[data-night-mode]')?.dataset.nightMode;
+ check(night()==="true",`stored dark did not open dark: ${night()}`);
+ check(chromeSaves.length===0,`opening saved the chrome section back: ${JSON.stringify(chromeSaves)}`);
+ document.querySelector<HTMLElement>('[aria-label="EPUB reading area"]')!.focus();await key('i');
+ await until(()=>night()==="false","i shows light");
+ await until(()=>chromeSaves.length>0,"appearance save");
+ check(JSON.stringify(chromeSaves)==='[{"appearance":"light"}]',`saved ${JSON.stringify(chromeSaves)}`);
+ check(chrome.size===13&&chrome.appearance==="light",`stored chrome ${JSON.stringify(chrome)}`);
+ check(getComputedStyle(document.documentElement).getPropertyValue('--clio-chrome-size').trim()==="13px","the stored chrome size was not kept");
  check(storageTouches===0,`session reader touched localStorage ${storageTouches} times`);
- bridge({passed:true,cases:['opening-preferences-before-preparation','stored-theme-applied','no-save-on-open','save-through-session','no-localStorage'],errors:[]});
+ bridge({passed:true,cases:['opening-preferences-before-preparation','stored-theme-applied','no-save-on-open','save-through-session','stored-dark-over-light-desktop','i-saves-light-keeps-size','no-localStorage'],errors:[]});
 })().catch(e=>bridge({passed:false,error:String(e),storageTouches,order:order.slice(0,30)}));

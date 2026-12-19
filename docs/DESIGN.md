@@ -12,7 +12,7 @@ Publication typography defaults to Publisher. Preserve hierarchy, emphasis, inde
 
 ## Independent appearance layers
 
-**Application appearance** controls Light/Dark chrome. **Document theme** controls page colors. **EPUB reading preferences** control typography and column geometry. PDF and EPUB remember document appearance independently.
+**Application appearance** controls Light/Dark chrome: it follows the desktop until first toggled, then the choice is remembered for the whole app (`chrome.appearance`). **Document theme** controls page colors. **EPUB reading preferences** control typography and column geometry. PDF and EPUB remember document appearance independently.
 
 **Compatibility decision:** `i` toggles application chrome only, in both formats; it no longer inverts unrecolored PDF pages. Document themes alone change page appearance. Preserve all other accepted Task 08 shortcuts. PDF `r` toggles saved recoloring without discarding the remembered theme, custom colors or advanced settings.
 
