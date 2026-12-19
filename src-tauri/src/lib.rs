@@ -447,7 +447,6 @@ pub fn run() {
             epub_session::epub_highlights,
             pdf_bookmarks::pdf_highlights,
             epub_session::create_epub_session,
-            epub_session::read_epub_session,
             epub_session::load_epub_session_position,
             epub_session::save_epub_session_position,
             epub_session::save_epub_session_preferences,

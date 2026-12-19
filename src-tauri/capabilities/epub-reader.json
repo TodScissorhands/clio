@@ -4,7 +4,6 @@
   "description": "Only the live publication session; no path, dialog, opener or shell access",
   "webviews": ["epub-*"],
   "permissions": [
-    "allow-read-epub-session",
     "allow-epub-bookmarks",
     "allow-epub-highlights",
     "allow-ready-epub-session",

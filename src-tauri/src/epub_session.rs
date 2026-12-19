@@ -293,13 +293,6 @@ pub fn request_epub_open(app: AppHandle, window: WebviewWindow, sessions: State<
     app.emit_to("main", "epub-request-open", ()).map_err(|e| e.to_string())
 }
 
-#[tauri::command]
-pub fn read_epub_session(window: WebviewWindow, sessions: State<'_, Sessions>, session_id: String) -> Result<tauri::ipc::Response, String> {
-    let sessions = authorized_sessions(&sessions, super::caller::webview_label(&window), &session_id)?;
-    let session = sessions.get(&session_id).ok_or("Closed EPUB session")?;
-    Ok(tauri::ipc::Response::new(session.bytes.to_vec()))
-}
-
 /// The reader's opening state: its saved position and any snapshot the shell
 /// handed over with the session.
 #[derive(serde::Serialize)]

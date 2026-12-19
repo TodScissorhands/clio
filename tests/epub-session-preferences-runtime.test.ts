@@ -38,7 +38,8 @@ test("session EPUB reader takes preferences from Rust and never uses localStorag
       assets.set("/" + output.fileName, content);
       if (output.fileName.endsWith(".html")) html = String(content);
     }
-    assets.set("/book.epub",new Uint8Array(await readFile(join(directory,"acquisition-a.epub"))));
+    // The reader fetches its publication from its own origin (item 9B).
+    assets.set("/publication",new Uint8Array(await readFile(join(directory,"acquisition-a.epub"))));
     server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
       const path = new URL(request.url).pathname;
       if (path === "/") return new Response(html, { headers: { "content-type": "text/html" } });

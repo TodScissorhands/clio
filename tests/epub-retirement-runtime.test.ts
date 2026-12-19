@@ -40,7 +40,8 @@ test("native App and EPUB reader keep pending opens and drain retired readers in
       assets.set("/" + output.fileName, content);
       if (output.fileName.endsWith(".html")) html = String(content);
     }
-    assets.set("/status.epub", new Uint8Array(await readFile(join(directory, "status.epub"))));
+    // Readers fetch their publication from their own origin (item 9B).
+    assets.set("/publication", new Uint8Array(await readFile(join(directory, "status.epub"))));
     server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
       const path = new URL(request.url).pathname;
       const value = path === "/" ? html : assets.get(path);
