@@ -78,20 +78,31 @@ export type Ranked<T> = {
 const ALIAS_MIN_QUERY = 2;
 /** A name's letters and digits only: `add_mark`, `Add mark` and `add-mark` are the same name. */
 const bare = (text: string) => fold(text).replace(/[^\p{L}\p{N}]+/gu, "");
+/** A name's words, split on spaces and punctuation (`_ - / :`), case-folded. */
+const words = (text: string) => fold(text).split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+/** True when `alias` only rewords `label`: its words include every word of the label (`Document theme: Sepia` for `Theme: Sepia`). */
+const rewords = (alias: string, label: string) => {
+  const have = new Set(words(alias));
+  const need = words(label);
+  return need.length > 0 && need.every(word => have.has(word));
+};
 
 /**
  * The alias to show after an entry's name, or null: only when the label
  * itself did not match, the query is at least two letters, and an alias
  * matched exactly, by prefix or by containing it (not letters in order).
- * Of several, the best tier, then the shortest. Never an alias ending in "…"
- * or one that only repeats the label (the same letters and digits, like `add_mark`).
+ * Of several, the best tier, then the shortest. Never an alias ending in "…",
+ * one that only repeats the label (the same letters and digits, like `add_mark`)
+ * or one that only rewords it (its words include all the label's words, like
+ * `Document theme: Sepia` for `Theme: Sepia`). Match-only names (command ids)
+ * are never passed here, so they never show.
  */
 export function shownAlias(query: string, label: string, aliases: readonly string[]): { alias: string; ranges: MatchRange[] } | null {
   if (fold(query).trim().length < ALIAS_MIN_QUERY || matchText(query, label)) return null;
   const name = bare(label);
   let best: { alias: string; ranges: MatchRange[]; tier: MatchTier } | null = null;
   for (const alias of aliases) {
-    if (alias.trimEnd().endsWith("…") || bare(alias) === name) continue;
+    if (alias.trimEnd().endsWith("…") || bare(alias) === name || rewords(alias, label)) continue;
     const match = matchText(query, alias);
     if (!match || match.tier > 2) continue;
     if (!best || match.tier < best.tier || (match.tier === best.tier && alias.length < best.alias.length)) best = { alias, ranges: match.ranges, tier: match.tier };
@@ -102,15 +113,16 @@ export function shownAlias(query: string, label: string, aliases: readonly strin
 /**
  * Filters and ranks `items`: exact name first, then prefix, then contains,
  * then letters in order; the original order within a tier. Aliases (command
- * names, old labels) match and rank too; a match on the shown label is
- * marked, and an alias match is shown after the name (shownAlias).
+ * names, old labels) and match-only names (command ids) match and rank too;
+ * a match on the shown label is marked, and an alias match is shown after the
+ * name (shownAlias). A match-only name is never shown.
  */
-export function rankEntries<T>(query: string, items: readonly T[], names: (item: T) => { label: string; aliases?: readonly string[] }): Ranked<T>[] {
+export function rankEntries<T>(query: string, items: readonly T[], names: (item: T) => { label: string; aliases?: readonly string[]; matchOnly?: readonly string[] }): Ranked<T>[] {
   const ranked: (Ranked<T> & { order: number })[] = [];
   items.forEach((item, order) => {
-    const { label, aliases = [] } = names(item);
+    const { label, aliases = [], matchOnly = [] } = names(item);
     let best = matchText(query, label);
-    for (const alias of aliases) {
+    for (const alias of [...aliases, ...matchOnly]) {
       const match = matchText(query, alias);
       if (match && (!best || match.tier < best.tier)) best = { tier: match.tier, ranges: [] };
     }

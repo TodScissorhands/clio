@@ -29,7 +29,7 @@ import type { ReaderCommand, ReaderCommandId, ReaderOverlay } from "../reader/in
 import { MARK_LIST_KEYS, ReaderCommandPalette, useChromeSize } from "../reader/ReaderCommandPalette";
 import { helpEntries, isFiltering, nextTimeHint, numberHint, paletteRoot, parsePaletteQuery, ROOT_KEYS, rootPlaceholder } from "../reader/paletteModel";
 import type { RootEntry, RootId } from "../reader/paletteModel";
-import { commandAliases, firstKey, rankPalette } from "../reader/paletteEntries";
+import { commandNames, firstKey, rankPalette } from "../reader/paletteEntries";
 import type { PaletteEntry } from "../reader/paletteEntries";
 import { adoptChromeSize, applyChromeSize, CHROME_SIZES, currentChromeSize, persistChromeSize, setChromeSessionSaver, subscribeChromeSize } from "../settings/globalSettings";
 import { useNavigationHistory } from "../reader/navigationHistory";
@@ -419,7 +419,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       return {
         row: { key: command.key ?? command.id, label, right: firstKey(command.shortcut) || undefined, disabled: command.disabled,
           current: !!(command.current || state?.active), description: state?.text },
-        run: () => run(hint), aliases: commandAliases(command), hint,
+        run: () => run(hint), ...commandNames(command), hint,
       };
     };
     /** Applies a choice and keeps the list open. */
@@ -510,12 +510,13 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     };
     const rootEntries = paletteRoot("epub").map((entry): PaletteEntry => {
       const command = covered[entry.id] && root.find(c => c.id === covered[entry.id]);
+      const found = command ? commandNames(command) : undefined;
       return {
         // An EPUB window has no tabs: Tabs and Reopen tab stay disabled.
         row: { key: `root:${entry.id}`, label: entry.label, right: entry.id === "reopen_tab" ? undefined : entry.key || undefined,
           disabled: entry.id === "tabs" || entry.id === "reopen_tab",
           description: command ? stateOf(command)?.text : undefined },
-        run: rootRun(entry), aliases: [...entry.aliases, ...(command ? commandAliases(command) : [])],
+        run: rootRun(entry), aliases: [...entry.aliases, ...(found?.aliases ?? [])], matchOnly: found?.matchOnly,
       };
     });
     const coveredIds = new Set(Object.values(covered));
@@ -526,7 +527,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
             : commandEntry(command, hint => runAndClose(command.id, hint))),
       commandEntry({ id: "highlight_selection", scope: "epub", label: "Highlight selection", shortcut: "", disabled: !highlights.ready || highlights.pending },
         () => { void highlights.create().then(saved => { if (saved) closeOverlay(); }); }),
-      ...themes.filter(command => command.id !== "back_to_commands").map(command => ({ ...leaf(command, `Theme: ${command.label}`), aliases: [...commandAliases(command), `Document theme: ${command.label}`] })),
+      ...themes.filter(command => command.id !== "back_to_commands").map(command => { const entry = leaf(command, `Theme: ${command.label}`); return { ...entry, aliases: [...entry.aliases ?? [], `Document theme: ${command.label}`] }; }),
       ...preferenceChoices.map(command => leaf(command)),
       ...chromeEntries,
     ];
