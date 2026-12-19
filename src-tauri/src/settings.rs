@@ -51,9 +51,10 @@ fn default_hints() -> Value {
 /// Mirror `CHROME_SIZES` in `src/settings/globalSettings.ts`; 11 is the default and the smallest.
 const CHROME_SIZES: [u64; 5] = [11, 12, 13, 14, 16];
 
-/// The chrome (footer, palette) font size in px.
+/// The chrome (footer, palette) font size in px, and Light/dark: `system`
+/// follows the desktop until the first toggle stores `light` or `dark`.
 fn default_chrome() -> Value {
-    json!({"size":11})
+    json!({"size":11,"appearance":"system"})
 }
 
 /// Palette choices: the tab switcher's page preview, off by default.
@@ -157,9 +158,27 @@ pub(crate) fn normalize_chrome_size(value: Option<&Value>) -> u64 {
     best
 }
 
+/// Mirror `APPEARANCES` in `src/settings/globalSettings.ts`.
+const APPEARANCES: [&str; 3] = ["system", "light", "dark"];
+
 /// Mirrors `normalizeChromeSettings` in `src/settings/globalSettings.ts`.
 pub(crate) fn normalize_chrome(input: &Value) -> Value {
-    json!({ "size": normalize_chrome_size(input.as_object().and_then(|value| value.get("size"))) })
+    let value = input.as_object();
+    json!({
+        "size": normalize_chrome_size(value.and_then(|value| value.get("size"))),
+        "appearance": choice(value.and_then(|value| value.get("appearance")), &APPEARANCES, &json!("system")),
+    })
+}
+
+/// A `chrome` save is a partial update: the fields it carries over the stored
+/// section (normalised), so a size change keeps the appearance and the other
+/// way round. Anything but an object changes nothing.
+fn merge_chrome(stored: Option<&Value>, patch: &Value) -> Value {
+    let mut merged = normalize_chrome(stored.unwrap_or(&Value::Null));
+    if let (Some(target), Some(fields)) = (merged.as_object_mut(), patch.as_object()) {
+        for (key, value) in fields { target.insert(key.clone(), value.clone()); }
+    }
+    normalize_chrome(&merged)
 }
 
 /// Mirrors `normalizePaletteSettings` in `src/settings/globalSettings.ts`.
@@ -318,10 +337,13 @@ pub(crate) fn import_local(path: &Path, origin: &str, entries: &std::collections
 }
 
 /// Validates and stores one section; returns it normalized with the new revision.
-/// Last write wins. Other sections, and unknown top-level keys, are kept as stored.
+/// Last write wins, except that `chrome` merges its fields into the stored
+/// section (`merge_chrome`). Other sections, and unknown top-level keys, are
+/// kept as stored.
 pub(crate) fn save(path: &Path, section: &str, value: &Value) -> Result<Value, String> {
     let normalized = normalize_section(section, value)?;
     let mut root = root_for_write(path)?;
+    let normalized = if section == "chrome" { merge_chrome(root.get("chrome"), value) } else { normalized };
     let revision = revision(&root) + 1;
     root.insert("version".into(), json!(VERSION));
     root.insert("revision".into(), json!(revision));
@@ -676,16 +698,42 @@ mod tests {
     fn chrome_size_goes_to_the_nearest_step_and_round_trips() {
         for (input, size) in [(json!(11), 11), (json!(12), 12), (json!(14), 14), (json!(16), 16), (json!(15), 14), (json!(15.5), 16),
             (json!(12.4), 12), (json!(9), 11), (json!(40), 16), (json!(-3), 11), (json!("14"), 11), (json!(null), 11)] {
-            assert_eq!(normalize_chrome(&json!({"size": input})), json!({"size": size}), "{input}");
+            assert_eq!(normalize_chrome(&json!({"size": input})), json!({"size": size, "appearance": "system"}), "{input}");
         }
         for junk in [json!(null), json!(7), json!("big"), json!([])] { assert_eq!(normalize_chrome(&junk), default_chrome()); }
         let path = temp_store();
-        assert_eq!(load(&path).unwrap()["chrome"], json!({"size":11}), "a store without the section loads the default");
+        assert_eq!(load(&path).unwrap()["chrome"], json!({"size":11,"appearance":"system"}), "a store without the section loads the default");
         save(&path, "hints", &json!({"commandsSeen":true})).unwrap();
         let saved = save(&path, "chrome", &json!({"size":13.2,"extra":true})).unwrap();
-        assert_eq!(saved["value"], json!({"size":13}));
+        assert_eq!(saved["value"], json!({"size":13,"appearance":"system"}));
         let loaded = load(&path).unwrap();
-        assert_eq!(loaded["chrome"], json!({"size":13}));
+        assert_eq!(loaded["chrome"], json!({"size":13,"appearance":"system"}));
         assert_eq!(loaded["hints"]["commandsSeen"], true, "other sections are kept");
+    }
+
+    #[test]
+    fn chrome_appearance_falls_back_to_system() {
+        for (input, appearance) in [(json!("light"), "light"), (json!("dark"), "dark"), (json!("system"), "system"),
+            (json!("Dark"), "system"), (json!("night"), "system"), (json!(true), "system"), (json!(1), "system"), (json!(null), "system"), (json!(["dark"]), "system")] {
+            assert_eq!(normalize_chrome(&json!({"size": 12, "appearance": input}))["appearance"], appearance, "{input}");
+        }
+        assert_eq!(normalize_chrome(&json!({"size": 12})), json!({"size":12,"appearance":"system"}), "a missing field");
+        let path = temp_store();
+        fs::write(&path, br#"{"version":1,"revision":3,"chrome":{"size":14}}"#).unwrap();
+        assert_eq!(load(&path).unwrap()["chrome"], json!({"size":14,"appearance":"system"}), "an old file with only the size");
+    }
+
+    #[test]
+    fn chrome_saves_merge_into_the_stored_section() {
+        let path = temp_store();
+        fs::write(&path, br#"{"version":1,"revision":3,"chrome":{"size":14}}"#).unwrap();
+        let saved = save(&path, "chrome", &json!({"appearance":"dark"})).unwrap();
+        assert_eq!(saved["value"], json!({"size":14,"appearance":"dark"}), "an appearance change keeps the stored size");
+        let saved = save(&path, "chrome", &json!({"size":16})).unwrap();
+        assert_eq!(saved["value"], json!({"size":16,"appearance":"dark"}), "a size change keeps the stored appearance");
+        save(&path, "chrome", &json!({"appearance":"sideways"})).unwrap();
+        assert_eq!(load(&path).unwrap()["chrome"], json!({"size":16,"appearance":"system"}), "a bad value given falls back to its default");
+        save(&path, "chrome", &json!("junk")).unwrap();
+        assert_eq!(load(&path).unwrap()["chrome"], json!({"size":16,"appearance":"system"}), "anything but an object changes nothing");
     }
 }

@@ -25,7 +25,10 @@ function observationPlugin() {
         return replace(source, anchor, `${anchor}\n      window.__preferencesView?.(view);`);
       }
       if (id.endsWith("/src/App.tsx")) {
-        return replace(source, "  return (\n    <main", "  window.__preferencesApp?.({ open: openReaderSource, appearance: setNightMode });\n  return (\n    <main");
+        source = replace(source,
+          'import { useNightMode } from "./settings/useNightMode";',
+          'import { useNightMode } from "./settings/useNightMode";\nimport { persistAppearance } from "./settings/globalSettings";');
+        return replace(source, "  return (\n    <main", '  window.__preferencesApp?.({ open: openReaderSource, appearance: (dark: boolean) => persistAppearance(dark ? "dark" : "light") });\n  return (\n    <main');
       }
       if (id.endsWith("/src/platform/readingPosition.ts")) {
         source = replace(source,

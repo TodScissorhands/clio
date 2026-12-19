@@ -31,7 +31,8 @@ import { helpEntries, isFiltering, nextTimeHint, numberHint, paletteRoot, parseP
 import type { RootEntry, RootId } from "../reader/paletteModel";
 import { commandNames, firstKey, rankPalette } from "../reader/paletteEntries";
 import type { PaletteEntry } from "../reader/paletteEntries";
-import { adoptChromeSize, applyChromeSize, CHROME_SIZES, currentChromeSize, persistChromeSize, setChromeSessionSaver, subscribeChromeSize } from "../settings/globalSettings";
+import { adoptChromeSettings, applyChromeSize, CHROME_SIZES, currentChromeSize, persistChromeSize, setChromeSessionSaver, subscribeChromeSize, type Appearance, type ChromeSize } from "../settings/globalSettings";
+import { useNightMode } from "../settings/useNightMode";
 import { useNavigationHistory } from "../reader/navigationHistory";
 import { closeWithin, createReaderSession, guard, onAbort } from "../reader/session";
 import type { ReaderSession } from "../reader/session";
@@ -59,7 +60,8 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   const [mounted, setMounted] = useState<FoliateSession | null>(null);
   const [message, setMessage] = useState("Opening publication…");
   const [location, setLocation] = useState("");
-  const [nativeNightMode, setNativeNightMode] = useState(() => window.matchMedia("(prefers-color-scheme: dark)").matches);
+  // Embedded in the shell, Light/dark comes as a prop; in its own window it is the stored choice (or the desktop's).
+  const { nightMode: nativeNightMode, toggleNightMode: toggleNativeNightMode } = useNightMode();
   const effectiveNightMode = nightMode ?? nativeNightMode;
   const [progress, setProgress] = useState<number | null>(null);
   // A session reader (its own window, roadmap item 10C) never touches
@@ -86,18 +88,19 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   }, [paletteHint]);
   const chromeSize = useChromeSize();
   // An EPUB window has no shell to set the chrome tokens: it sets its own.
-  // Its changes are saved through its own session, and it re-reads the stored
-  // size when shown again, so a change made elsewhere appears here too.
+  // Its changes (size, Light/dark) are saved through its own session, and it
+  // re-reads the stored section when shown again, so a change made elsewhere
+  // appears here too.
   useEffect(() => {
     if (!sessionId) return;
     applyChromeSize(currentChromeSize());
     const unsubscribe = subscribeChromeSize(applyChromeSize);
-    setChromeSessionSaver(size => invoke("save_epub_session_chrome", { sessionId, size }));
+    setChromeSessionSaver((patch: { size?: ChromeSize; appearance?: Appearance }) => invoke("save_epub_session_chrome", { sessionId, ...patch }));
     const reread = () => {
       if (document.visibilityState !== "visible") return;
-      void invoke<{ size?: unknown }>("load_epub_session_chrome", { sessionId })
-        .then(chrome => { if (chrome?.size != null) adoptChromeSize(chrome.size); })
-        .catch((error: unknown) => console.warn("The chrome size was not re-read", error));
+      void invoke<{ size?: unknown; appearance?: unknown }>("load_epub_session_chrome", { sessionId })
+        .then(chrome => { if (chrome != null) adoptChromeSettings(chrome); })
+        .catch((error: unknown) => console.warn("The chrome settings were not re-read", error));
     };
     window.addEventListener("focus", reread);
     document.addEventListener("visibilitychange", reread);
@@ -366,7 +369,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
         break;
       case "toggle_night_mode":
         if (onToggleNightMode) onToggleNightMode();
-        else setNativeNightMode(current => !current);
+        else toggleNativeNightMode();
         break;
     }
   };
@@ -657,7 +660,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       if (opening) {
         const result = await guard(alive, opening.then(value => value, () => null));
         if (result?.preferences != null) stored = normalizeEpubPreferences(result.preferences);
-        if (result?.chrome != null) adoptChromeSize((result.chrome as { size?: unknown }).size);
+        if (result?.chrome != null) adoptChromeSettings(result.chrome);
       }
       if (stored) { loadedPreferences.current = stored; setPreferences(stored); }
       if (prepared) owned = prepared;

@@ -39,7 +39,10 @@ function observationPlugin() {
         return replace(source, "const pdf = await task.promise;", 'const pdf = await task.promise;\n  await window.__readerStatusGate?.("pdf", task);');
       }
       if (id.endsWith("/src/App.tsx")) {
-        return replace(source, "  return (\n    <main", "  window.__readerStatusApp?.({ open: openReaderSource, appearance: setNightMode });\n  return (\n    <main");
+        source = replace(source,
+          'import { useNightMode } from "./settings/useNightMode";',
+          'import { useNightMode } from "./settings/useNightMode";\nimport { persistAppearance } from "./settings/globalSettings";');
+        return replace(source, "  return (\n    <main", '  window.__readerStatusApp?.({ open: openReaderSource, appearance: (dark: boolean) => persistAppearance(dark ? "dark" : "light") });\n  return (\n    <main');
       }
       if (id.endsWith("/src/platform/readingPosition.ts")) {
         source = replace(source,
