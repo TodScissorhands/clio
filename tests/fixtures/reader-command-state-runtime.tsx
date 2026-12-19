@@ -107,8 +107,9 @@ function isCurrent(id: ReaderCommandId) {
 async function state(id: ReaderCommandId, active: boolean, ...meaning: RegExp[]) {
   const option = await show(id);
   const description = option.querySelector<HTMLElement>(".command-state");
-  // The row can also be described by the alias it was found by ("matched theme_light").
-  check(description && option.getAttribute("aria-describedby")?.split(" ").includes(description.id), `${id} lacks its accessible setting description`);
+  // Found by its command id, which matches but never shows: no alias, so the setting is the only description.
+  check(!option.querySelector(".command-alias-state"), `${id} shows its command id as an alias`);
+  check(description && option.getAttribute("aria-describedby") === description.id, `${id} lacks its accessible setting description`);
   // A root entry keeps its key on the right; its state is announced only.
   if (!option.dataset.key!.startsWith("root:")) {
     check(isCurrent(id) === active, `${id} has the wrong application-state mark: ${description!.textContent}`);

@@ -64,7 +64,7 @@ import type { SwitcherInput } from "./tabSwitcherModel";
 import { helpEntries, IDLE_SCREEN_ALIASES, idleRoot, isFiltering, nextTimeHint, NO_CONTENTS_MESSAGE, numberHint, paletteRoot, parsePaletteQuery, ROOT_KEYS, rootPlaceholder } from "./paletteModel";
 import type { CompactShape } from "./paletteModel";
 import type { RootEntry, RootId } from "./paletteModel";
-import { commandAliases, firstKey, rankPalette } from "./paletteEntries";
+import { commandNames, firstKey, rankPalette } from "./paletteEntries";
 import type { PaletteEntry } from "./paletteEntries";
 import { getPdfCommandStates } from "./commandState";
 import { deferPdfOpen } from "./deferPdfOpen";
@@ -1715,7 +1715,7 @@ function PdfReaderView({
         row: { key: command.key ?? command.id, label, right: firstKey(command.shortcut) || undefined, disabled: command.disabled,
           current: !!(command.current || state?.active),
           description: state?.text },
-        run: () => run(hint), aliases: commandAliases(command), hint,
+        run: () => run(hint), ...commandNames(command), hint,
       };
     };
     const catalogCommand = (id: ReaderCommandId) => READER_COMMANDS.find(command => command.id === id)!;
@@ -1769,7 +1769,7 @@ function PdfReaderView({
     });
     const idleScreenList = idleScreenEntries(idleSettings).map(idleEntry);
     const idleColorList = idleColorEntries(idleSettings).map(idleEntry);
-    themeEntries.push({ row: { key: "advanced", label: "Advanced colors" }, run: () => openList("advanced"), aliases: ["advanced pdf appearance", "pdf advanced appearance"] });
+    themeEntries.push({ row: { key: "advanced", label: "Advanced colors" }, run: () => openList("advanced"), aliases: ["advanced pdf appearance"], matchOnly: ["pdf_advanced_appearance", "pdf advanced appearance"] });
 
     const rootRun = (entry: RootEntry): (() => void) => {
       const hint = hintOf(entry.key, entry.id);
@@ -1799,11 +1799,12 @@ function PdfReaderView({
     };
     const rootEntries = (hasDocument ? paletteRoot("pdf") : idleRoot()).map((entry): PaletteEntry => {
       const command = covered[entry.id] && catalogCommand(covered[entry.id]!);
+      const found = command ? commandNames(command) : undefined;
       return {
         row: { key: `root:${entry.id}`, label: entry.label, right: entry.key || undefined,
           disabled: (entry.id === "tabs" && !tabs) || (entry.id === "reopen_tab" && !canReopenTab),
           description: command ? (command.state ?? commandStates[command.id])?.text : undefined },
-        run: rootRun(entry), aliases: [...entry.aliases, ...(command ? commandAliases(command) : [])],
+        run: rootRun(entry), aliases: [...entry.aliases, ...(found?.aliases ?? [])], matchOnly: found?.matchOnly,
       };
     });
     const coveredIds = new Set(Object.values(covered));
@@ -1813,8 +1814,8 @@ function PdfReaderView({
           ? commandEntry(command, () => { void highlights.create().then(saved => { if (saved) closeOverlay(); }); })
           : ["single_page_view", "two_page_spread", "toggle_continuous_scrolling", "zoom_in", "zoom_out", "fit_to_page_width", "fit_to_page", "fit_to_spread"].includes(command.id)
             ? leaf(command) : closing(command)),
-      { row: { key: "pdf_advanced_appearance", label: "Advanced colors" }, run: () => openList("advanced"), aliases: commandAliases(catalogCommand("pdf_advanced_appearance")) },
-      ...themes.filter(command => command.id !== "back_to_commands").map(command => ({ ...leaf(command, `Theme: ${command.label}`), aliases: [...commandAliases(command), `Document theme: ${command.label}`] })),
+      { row: { key: "pdf_advanced_appearance", label: "Advanced colors" }, run: () => openList("advanced"), ...commandNames(catalogCommand("pdf_advanced_appearance")) },
+      ...themes.filter(command => command.id !== "back_to_commands").map(command => { const entry = leaf(command, `Theme: ${command.label}`); return { ...entry, aliases: [...entry.aliases ?? [], `Document theme: ${command.label}`] }; }),
       ...advancedEntries.filter(entry => entry.row.key !== "back_to_commands"),
       ...chromeEntries,
       // Found by typing only, like the chrome sizes; changes show the next time the idle screen does.

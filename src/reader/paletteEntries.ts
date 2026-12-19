@@ -10,8 +10,10 @@ import type { PaletteRow } from "./ReaderCommandPalette";
 export type PaletteEntry = {
   row: PaletteRow;
   run: () => void;
-  /** Names the filter matches besides the label (command names, older labels). */
+  /** Names the filter matches besides the label (command names, older labels); a matched one shows dim after the name. */
   aliases?: readonly string[];
+  /** Names the filter matches and ranks by but never shows (command ids). */
+  matchOnly?: readonly string[];
   /** The direct key behind this command, for the one-time "Next time" hint. */
   hint?: { id: string; key: string };
 };
@@ -19,14 +21,25 @@ export type PaletteEntry = {
 /** Filters and ranks entries, marking the matched letters of each label and the alias an entry was found by. */
 export function rankPalette(query: string, entries: readonly PaletteEntry[]): PaletteEntry[] {
   if (!query.trim()) return [...entries];
-  return rankEntries(query, entries, entry => ({ label: entry.row.label, aliases: entry.aliases }))
+  return rankEntries(query, entries, entry => ({ label: entry.row.label, aliases: entry.aliases, matchOnly: entry.matchOnly }))
     .map(({ item, ranges, alias, aliasRanges }) => ({ ...item, row: { ...item.row, ranges, ...(alias ? { alias, aliasRanges } : {}) } }));
 }
 
-/** The names a catalog command is found by: its `:` alias, its id and its label. */
-export function commandAliases(command: ReaderCommand): string[] {
+/**
+ * The names a catalog command is found by. Its `:` alias and its label are
+ * aliases (shown when matched); its id and the id with spaces match and rank
+ * but never show. A `:` alias that is only the id with spaces (the default
+ * for commands without an authored alias) is match-only too; one that is the
+ * id itself (`search`) is an authored alias and may show.
+ */
+export function commandNames(command: ReaderCommand): { aliases: string[]; matchOnly: string[] } {
   const label = (command.label ?? "").replace(/…$/, "");
-  return [commandAlias(command), command.id, command.id.replace(/_/g, " "), label].filter(Boolean);
+  const spaced = command.id.replace(/_/g, " ");
+  const alias = commandAlias(command);
+  return {
+    aliases: [alias === spaced && alias !== command.id ? "" : alias, label].filter(Boolean),
+    matchOnly: [command.id, spaced],
+  };
 }
 
 /** The first key of a catalog shortcut ("/ · Ctrl+F" → "/"), or "". */

@@ -37,12 +37,33 @@ describe("ranking", () => {
     expect(shownAlias("add_", "Add mark", ["add_mark", "bookmark here"])).toBeNull();
     expect(shownAlias("light_d", "Light/dark", ["light_dark", "night mode"])).toBeNull();
     expect(shownAlias("night", "Light/dark", ["light_dark", "night mode"])).toEqual({ alias: "night mode", ranges: [[0, 5]] });
-    expect(shownAlias("doc", "Theme", ["theme", "document theme"])).toEqual({ alias: "document theme", ranges: [[0, 3]] });
+    // "document theme" only rewords "Theme": its words include the label's only word.
+    expect(shownAlias("doc", "Theme", ["theme", "document theme"])).toBeNull();
     // Best tier, then the shortest.
     expect(shownAlias("chap", "Contents", ["go to chapter", "chapter", "chapters list"])?.alias).toBe("chapter");
     expect(shownAlias("chap", "Contents", ["chapters list", "chapter"])?.alias).toBe("chapter");
     expect(shownAlias("apter", "Contents", ["go to chapter", "chapter"])?.alias).toBe("chapter");
     expect(shown("bookm")).toEqual([["Marks", "bookmarks", [[0, 5]]]]);
+  });
+  test("an alias whose words include all of the label's words only rewords it, and is hidden", () => {
+    expect(shownAlias("docu", "Theme: Sepia", ["Document theme: Sepia"])).toBeNull();
+    expect(shownAlias("night", "Light/dark", ["light_dark", "night mode"])?.alias).toBe("night mode");
+    // "bookmarks" is one word, not "marks".
+    expect(shownAlias("book", "Marks", ["bookmarks"])?.alias).toBe("bookmarks");
+    expect(shownAlias("chap", "Contents", ["go to chapter", "chapter"])?.alias).toBe("chapter");
+    // Some of the label's words are not enough.
+    expect(shownAlias("advanced pdf", "Advanced colors", ["advanced pdf appearance"])?.alias).toBe("advanced pdf appearance");
+  });
+  test("match-only names (command ids) rank the entry but never show", () => {
+    const items = [
+      { label: "Theme: Light", matchOnly: ["theme_light", "theme light"] },
+      { label: "Advanced colors", aliases: ["advanced pdf appearance"], matchOnly: ["pdf_advanced_appearance", "pdf advanced appearance"] },
+      { label: "Marks", aliases: ["bookmarks"] },
+    ];
+    const found = (query: string) => rankEntries(query, items, item => item).map(r => [r.item.label, r.tier, r.alias ?? null]);
+    expect(found("theme_l")).toEqual([["Theme: Light", 1, null]]);
+    expect(found("pdf adv")).toEqual([["Advanced colors", 1, null]]);
+    expect(found("pdf_advanced_appearance")).toEqual([["Advanced colors", 0, null]]);
   });
   test("an empty query keeps everything in order", () => {
     expect(rankEntries(" ", ["b", "a"], label).map(r => r.item)).toEqual(["b", "a"]);
