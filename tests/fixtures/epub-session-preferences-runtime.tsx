@@ -21,19 +21,20 @@ window.matchMedia=(query:string)=>query.includes("prefers-color-scheme")?lightDe
 let chrome:any={size:13,appearance:"dark"};const chromeSaves:any[]=[];
 const stored={version:1,theme:"sepia",fontFamily:"serif",fontScale:140,lineHeight:null,alignment:"publisher",margins:"publisher",columnWidth:"publisher"};
 const saves:any[]=[];const order:string[]=[];
-let bytes:ArrayBuffer;
 const callbacks=new Map<number,(value:unknown)=>void>();let nextCallback=1;
 w.__TAURI_INTERNALS__={transformCallback:(callback:(value:unknown)=>void)=>{const id=nextCallback++;callbacks.set(id,callback);return id},unregisterCallback:(id:number)=>callbacks.delete(id),invoke:async(cmd:string,args:any)=>{
  order.push(cmd);
  if(cmd==="ready_epub_session"){const id=args.lifecycle?.id;if(typeof id==="number")queueMicrotask(()=>callbacks.get(id)?.({message:"committed",index:0}));return}
  if(cmd==="load_epub_session_position")return {position:null,snapshot:null,preferences:{...stored,unknown:true},chrome:{...chrome}};
- if(cmd==="read_epub_session")return bytes.slice(0);
  if(cmd==="save_epub_session_preferences"){check(args.sessionId==="4","preferences saved through another session");saves.push(args.preferences);return {revision:saves.length,value:args.preferences}}
  // Rust merges a chrome save into the stored section.
  if(cmd==="save_epub_session_chrome"){check(args.sessionId==="4","chrome saved through another session");const {sessionId:_,...patch}=args;chromeSaves.push(patch);chrome={...chrome,...patch};return {revision:9,value:{...chrome}}}
  if(cmd==="load_epub_session_chrome")return {...chrome};
  if(cmd==="epub_bookmarks"||cmd==="epub_highlights")return {records:[],changed:false,warning:null};
 }};
+// The publication comes over the reader's own origin, not IPC (item 9B).
+const nativeFetch=window.fetch.bind(window);
+w.fetch=(input:RequestInfo|URL,init?:RequestInit)=>{if(String(input)==="/publication")order.push("publication");return nativeFetch(input,init)};
 async function command(name:string){
  if(!document.querySelector('.command-palette')){document.querySelector<HTMLElement>('[aria-label="EPUB reading area"]')!.focus();await key(':')}
  await key(':');const input=document.querySelector<HTMLInputElement>('.command-filter')!;
@@ -41,10 +42,9 @@ async function command(name:string){
 }
 const sepiaSurface=()=>[...document.querySelectorAll<HTMLElement>('*')].some(e=>e.style.background.includes('251, 240, 217'));
 (async()=>{
- bytes=await(await fetch('/book.epub')).arrayBuffer();
  createRoot(document.getElementById('root')!).render(<StrictMode><FoliateReader sessionId="4"/></StrictMode>);
  await until(()=>document.querySelector('.status-commands'),"reader ready");
- check(order.indexOf("load_epub_session_position")<order.indexOf("read_epub_session"),"preferences must arrive before preparation");
+ check(order.includes("publication")&&order.indexOf("load_epub_session_position")<order.indexOf("publication"),`preferences must arrive before preparation: ${order}`);
  await until(sepiaSurface,"stored sepia theme applied");
  await sleep(300);await settledSessionPreferenceSaves();
  check(saves.length===0,`opening saved preferences back: ${JSON.stringify(saves)}`);

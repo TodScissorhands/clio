@@ -145,11 +145,9 @@ async function search(query: string) {
 /** Mounts a native-mode reader whose load reply is `opening`; saves resolve at once unless `saves` holds them. */
 async function mountReader(id: string, opening: { position: unknown; snapshot: unknown }, saves?: Held<void>[]) {
   root?.unmount(); root = null;
-  const bytes = await (await fetch("/status.epub")).arrayBuffer();
   let channel: { id: number } | undefined;
   readerBackend = async (command, args) => {
     switch (command) {
-      case "read_epub_session": return bytes.slice(0);
       case "load_epub_session_position": return opening;
       case "ready_epub_session": channel = args.lifecycle as { id: number } | undefined; return null;
       case "save_epub_session_position": {
@@ -238,13 +236,11 @@ const cases: Record<string, () => Promise<unknown>> = {
   // before the reader closes its own session.
   async "R5 reader drains queued saves before closing itself"() {
     root?.unmount(); root = null;
-    const bytes = await (await fetch("/status.epub")).arrayBuffer();
     const saves: Held<void>[] = [];
     let retire: { id: number } | undefined;
     let ready = false;
     readerBackend = async (command, args) => {
       switch (command) {
-        case "read_epub_session": return bytes.slice(0);
         case "load_epub_session_position": return null;
         case "ready_epub_session": retire = args.lifecycle as { id: number } | undefined; ready = true; return null;
         case "save_epub_session_position": { const save = Promise.withResolvers<void>(); saves.push(save); return save.promise; }
@@ -351,14 +347,12 @@ const cases: Record<string, () => Promise<unknown>> = {
   // reader's channel; nothing polls or reaches the uncommitted session.
   async "R3 reader waits for the commit signal instead of polling"() {
     root?.unmount(); root = null;
-    const bytes = await (await fetch("/status.epub")).arrayBuffer();
     let channel: { id: number } | undefined;
     let ready = false, committed = false, listed = 0;
     const rejected: string[] = [];
     const marks: unknown[] = [];
     readerBackend = async (command, args) => {
       switch (command) {
-        case "read_epub_session": return bytes.slice(0);
         case "load_epub_session_position": return null;
         case "ready_epub_session":
           channel = Object.values(args).find((value): value is { id: number } => typeof (value as { id?: unknown } | null)?.id === "number");

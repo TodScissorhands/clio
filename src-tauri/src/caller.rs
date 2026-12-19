@@ -103,7 +103,7 @@ mod tests {
             "opener:default", "dialog:allow-open",
         ]);
         assert_eq!(strings(&reader["permissions"]), [
-            "allow-read-epub-session", "allow-epub-bookmarks", "allow-epub-highlights",
+            "allow-epub-bookmarks", "allow-epub-highlights",
             "allow-ready-epub-session", "allow-request-epub-open",
             "allow-load-epub-session-position", "allow-save-epub-session-position", "allow-save-epub-session-preferences",
             "allow-save-epub-session-chrome", "allow-load-epub-session-chrome", "allow-close-epub-session",

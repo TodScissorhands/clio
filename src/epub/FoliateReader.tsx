@@ -665,7 +665,11 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       if (stored) { loadedPreferences.current = stored; setPreferences(stored); }
       if (prepared) owned = prepared;
       else if (sessionId) {
-        const bytes = await guard(alive, invoke<ArrayBuffer>("read_epub_session", { sessionId }));
+        // The publication comes from this book's own origin, served only to this reader (item 9B).
+        const bytes = await guard(alive, fetch("/publication", { cache: "no-store", signal: alive }).then(response => {
+          if (!response.ok) throw new Error(`Publication unavailable (${response.status})`);
+          return response.arrayBuffer();
+        }));
         owned = await prepareFoliateSession(new File([bytes], "publication.epub", { type: "application/epub+zip" }), alive, stored ?? DEFAULT_EPUB_PREFERENCES);
       }
       if (!owned || alive.aborted) return;
