@@ -24,29 +24,6 @@ const mainPolicy = parsePolicy(security.csp as string);
 const epubMeta = read("epub-reader.html").match(/<meta http-equiv="Content-Security-Policy" content="([^"]+)"/);
 const epubPolicy = parsePolicy(epubMeta?.[1] ?? "");
 
-// CSP Level 3 fallback chains for fetch directives.
-const fallbacks: Record<string, string[]> = {
-  script: ["script-src", "default-src"],
-  style: ["style-src", "default-src"],
-  img: ["img-src", "default-src"],
-  font: ["font-src", "default-src"],
-  connect: ["connect-src", "default-src"],
-  media: ["media-src", "default-src"],
-  object: ["object-src", "default-src"],
-  frame: ["frame-src", "child-src", "default-src"],
-  worker: ["worker-src", "child-src", "script-src", "default-src"],
-  "base-uri": ["base-uri"],
-  "form-action": ["form-action"],
-};
-
-function effective(policy: Policy, type: string): string[] | null {
-  for (const directive of fallbacks[type]) {
-    const sources = policy.get(directive);
-    if (sources) return sources.filter(source => source !== "'none'");
-  }
-  return null; // unrestricted
-}
-
 test("the main window CSP is the reviewed policy", () => {
   expect(Object.fromEntries(mainPolicy)).toEqual({
     "default-src": ["'self'"],
@@ -81,20 +58,47 @@ test("dev mode has no separate, looser CSP", () => {
   expect(security.dangerousDisableAssetCspModification ?? false).toBe(false);
 });
 
-test("the main CSP allows every resource the EPUB window's own CSP allows", () => {
-  // Tauri's csp is served for epub-reader.html too, and publication blob: frames inherit it.
-  // Both policies are enforced, so the main policy must not be narrower than the EPUB one.
-  expect(epubPolicy.size).toBeGreaterThan(0);
-  expect(epubPolicy.has("connect-src")).toBe(true);
-  for (const type of Object.keys(fallbacks)) {
-    const epub = effective(epubPolicy, type);
-    const main = effective(mainPolicy, type);
-    if (main === null) continue;
-    expect({ type, missing: (epub ?? ["*"]).filter(source => !main.includes(source)) }).toEqual({ type, missing: [] });
-  }
+// Since item 9B the reader page is served by Clio's clio-epub:// handler, not by
+// Tauri, so the main policy no longer applies to it: the reader's own policy is
+// the whole of it, sent as a header and repeated in the page's <meta>.
+const readerCsp = read("src-tauri/src/epub_origin.rs").match(/pub\(crate\) const READER_CSP: &str = "([^"]+)";/)?.[1];
+
+test("the EPUB reader page's CSP meta is the policy its handler sends", () => {
+  expect(readerCsp).toBeTruthy();
+  expect(epubMeta?.[1]).toBe(readerCsp!);
+  expect(read("epub-reader.html").match(/Content-Security-Policy/g)).toHaveLength(1);
 });
 
-test("HTML entry points have no inline script or style, so Tauri adds no nonce that would void 'unsafe-inline'", () => {
+test("the EPUB reader CSP is the reviewed policy", () => {
+  expect(Object.fromEntries(epubPolicy)).toEqual({
+    "default-src": ["'none'"],
+    "script-src": ["'self'"],
+    "style-src": ["'self'", "'unsafe-inline'", "blob:"],
+    "img-src": ["blob:", "data:"],
+    "font-src": ["blob:", "data:"],
+    // 'self' is the book's own clio-epub:// origin: the reader fetches /publication.
+    "connect-src": ["'self'", "ipc:", "http://ipc.localhost"],
+    "frame-src": ["blob:", "about:"],
+    "child-src": ["blob:", "about:"],
+    "worker-src": ["'none'"],
+    "object-src": ["'none'"],
+    "form-action": ["'none'"],
+    "base-uri": ["'none'"],
+  });
+});
+
+test("the EPUB reader CSP never allows script evaluation, inline script or foreign script", () => {
+  const scriptSources = epubPolicy.get("script-src") ?? [];
+  for (const forbidden of ["'unsafe-eval'", "'wasm-unsafe-eval'", "'unsafe-inline'", "'unsafe-hashes'", "*", "data:", "blob:"]) {
+    expect(scriptSources).not.toContain(forbidden);
+  }
+  expect(epubPolicy.has("script-src-elem")).toBe(false);
+  expect(epubPolicy.has("script-src-attr")).toBe(false);
+});
+
+// The shell page is served by Tauri, which would add a nonce voiding 'unsafe-inline';
+// the reader page is served by Clio's handler, and its CSP allows no inline script.
+test("HTML entry points have no inline script or style", () => {
   for (const page of ["index.html", "epub-reader.html"]) {
     const html = read(page);
     expect(html).not.toMatch(/<style[\s>]/i);

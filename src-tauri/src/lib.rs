@@ -6,6 +6,7 @@ mod pdf_bookmarks;
 mod settings;
 mod data_migration;
 mod navigation;
+mod epub_origin;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
@@ -417,6 +418,8 @@ pub fn run() {
             create_shell_window(app)?;
             Ok(())
         })
+        // Each book's reader page and publication, served only to its own reader (item 9B).
+        .register_asynchronous_uri_scheme_protocol(epub_origin::SCHEME, epub_origin::serve)
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(Arc::new(Mutex::new(())))
