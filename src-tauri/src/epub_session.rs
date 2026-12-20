@@ -1,7 +1,7 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering};
-use tauri::{AppHandle, Emitter, Manager, Runtime, State, Webview, WebviewWindowBuilder, WebviewUrl};
+use tauri::{AppHandle, Emitter, EventTarget, Manager, Runtime, State, Webview, WebviewWindowBuilder, WebviewUrl};
 use tauri::ipc::{Channel, JavaScriptChannelId};
 
 #[derive(Default)]
@@ -107,23 +107,49 @@ fn reader_labels<'a>(labels: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
     labels.filter(|label| super::caller::Caller::from_label(label).is_reader()).collect()
 }
 
-/// The reader webview of session `id`, if it is open.
-///
-/// Readers live in their own windows today, and without Tauri's `unstable`
-/// feature only lone-webview windows can be looked up by label. When
-/// Workspace hosts readers as child webviews (and enables `unstable`), this
-/// and [`reader_webviews`] switch to `get_webview` / `webviews`; no caller changes.
+/// The reader webview of session `id`, if it is open, in its own window or
+/// hosted inside another. Looked up by webview label (`get_webview`):
+/// `get_webview_window` finds nothing once a window holds a second webview.
 fn reader_webview<R: Runtime>(app: &AppHandle<R>, id: &str) -> Option<Webview<R>> {
     let label = format!("epub-{id}");
     if !super::caller::Caller::from_label(&label).is_reader() { return None; }
-    app.get_webview_window(&label).map(|reader| reader.as_ref().clone())
+    app.get_webview(&label)
 }
 
-/// Every open reader webview (see [`reader_webview`]).
+/// Every open reader webview, wherever it is hosted (see [`reader_webview`]).
 fn reader_webviews<R: Runtime>(app: &AppHandle<R>) -> Vec<Webview<R>> {
-    let readers = app.webview_windows();
-    reader_labels(readers.keys().map(String::as_str)).into_iter()
-        .filter_map(|label| readers.get(label)).map(|reader| reader.as_ref().clone()).collect()
+    let webviews = app.webviews();
+    reader_labels(webviews.keys().map(String::as_str)).into_iter()
+        .filter_map(|label| webviews.get(label)).cloned().collect()
+}
+
+/// Events for the shell go to its webview by label. Delivery does not depend
+/// on it (a JS `listen` with the default `Any` target receives every event);
+/// what keeps them from a reader is that the reader capability grants no
+/// event permission, so a reader cannot listen at all.
+fn shell_target() -> EventTarget {
+    EventTarget::webview(super::caller::SHELL)
+}
+
+/// The open readers by session id, each until its one cleanup ([`reader_closed`]).
+#[derive(Default)]
+pub struct Readers(pub Mutex<HashSet<String>>);
+
+/// Takes `id` out of the open readers: true only the first time.
+fn take_reader(readers: &Readers, id: &str) -> bool {
+    readers.0.lock().map(|mut open| open.remove(id)).unwrap_or(false)
+}
+
+/// The one cleanup for a reader that is gone, whichever way it closed: its
+/// session and bookmark undo state go, and the shell is told. Runs once per
+/// reader: a reader in its own window calls it from the window's `Destroyed`
+/// event; a webview hosted inside another window has no such event, so
+/// [`close_reader`] calls it when it closes the webview.
+fn reader_closed<R: Runtime>(app: &AppHandle<R>, id: &str) {
+    if !take_reader(&app.state::<Readers>(), id) { return; }
+    if let Ok(mut sessions) = app.state::<Sessions>().0.lock() { sessions.remove(id); }
+    if let Ok(mut undo) = app.state::<super::bookmarks::Bookmarks>().0.lock() { undo.remove(id); }
+    let _ = app.emit_to(shell_target(), "epub-session-closed", id);
 }
 
 /// Whether closing webview `own` should close its whole window: true when it
@@ -134,15 +160,21 @@ fn closes_window<'a>(own: &str, mut labels: impl Iterator<Item = &'a str>) -> bo
     labels.all(|label| label == own)
 }
 
-/// Closes a reader: its window when it is that window's only webview (today's
-/// behaviour), otherwise only the webview.
+/// Closes a reader: its window when it is that window's only webview (its
+/// `Destroyed` event then cleans up), otherwise only the webview, cleaning up
+/// here since a webview has no event of its own.
 fn close_reader<R: Runtime>(reader: &Webview<R>) -> tauri::Result<()> {
     let window = reader.window();
     let hosted = window.webviews();
-    if closes_window(reader.label(), hosted.iter().map(|webview| webview.label())) { window.close() } else { reader.close() }
+    if closes_window(reader.label(), hosted.iter().map(|webview| webview.label())) { return window.close(); }
+    reader.close()?;
+    if let super::caller::Caller::Reader(id) = super::caller::Caller::from_label(reader.label()) { reader_closed(reader.app_handle(), id); }
+    Ok(())
 }
 
 pub(crate) fn shutdown_sessions(app: &AppHandle) {
+    // The shell is gone: no reader cleans up or tells it anything after this.
+    if let Ok(mut readers) = app.state::<Readers>().0.lock() { readers.clear(); }
     if let Ok(mut undo) = app.state::<super::bookmarks::Bookmarks>().0.lock() { undo.clear(); }
     OPEN_GENERATION.fetch_add(1, Ordering::SeqCst);
     if let Ok(mut sessions) = app.state::<Sessions>().0.lock() { sessions.clear(); }
@@ -206,6 +238,7 @@ pub async fn create_epub_session(app: AppHandle, webview: Webview, sessions: Sta
     let (ready, receiver) = std::sync::mpsc::channel();
     sessions.0.lock().map_err(|e| e.to_string())?.insert(id.clone(), Session { path, bytes, ready: Some(ready), generation, committed: false, lifecycle: None, snapshot, host });
     let label = format!("epub-{id}");
+    if let Ok(mut readers) = app.state::<Readers>().0.lock() { readers.insert(id.clone()); }
     let initial = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let nav_initial = initial.clone();
     let result = WebviewWindowBuilder::new(&app, &label, WebviewUrl::CustomProtocol(reader_url))
@@ -225,11 +258,7 @@ pub async fn create_epub_session(app: AppHandle, webview: Webview, sessions: Sta
             let id_on_close = id.clone();
             let app_on_close = app.clone();
             reader.on_window_event(move |event| {
-                if matches!(event, tauri::WindowEvent::Destroyed) {
-                    if let Ok(mut sessions) = app_on_close.state::<Sessions>().0.lock() { sessions.remove(&id_on_close); }
-                    if let Ok(mut undo) = app_on_close.state::<super::bookmarks::Bookmarks>().0.lock() { undo.remove(&id_on_close); }
-                    let _ = app_on_close.emit_to("main", "epub-session-closed", &id_on_close);
-                }
+                if matches!(event, tauri::WindowEvent::Destroyed) { reader_closed(&app_on_close, &id_on_close); }
             });
             let result = super::blocking_io(move || receiver.recv_timeout(std::time::Duration::from_secs(60))
                 .map_err(|e| format!("EPUB reader did not become ready: {e}"))?).await;
@@ -237,12 +266,16 @@ pub async fn create_epub_session(app: AppHandle, webview: Webview, sessions: Sta
                 Ok(()) => Ok(id),
                 Err(error) => {
                     sessions.0.lock().map_err(|e| e.to_string())?.remove(&id);
-                    let _ = reader.close();
+                    let _ = close_reader(reader.as_ref());
                     Err(error)
                 }
             }
         }
-        Err(e) => { sessions.0.lock().map_err(|e| e.to_string())?.remove(&id); Err(e.to_string()) }
+        Err(e) => {
+            take_reader(&app.state::<Readers>(), &id);
+            sessions.0.lock().map_err(|e| e.to_string())?.remove(&id);
+            Err(e.to_string())
+        }
     }
 }
 
@@ -328,9 +361,11 @@ pub fn retire_epub_session(app: AppHandle, webview: Webview, sessions: State<'_,
 #[tauri::command]
 pub fn request_epub_open(app: AppHandle, webview: Webview, sessions: State<'_, Sessions>, session_id: String) -> Result<(), String> {
     drop(authorized_sessions(&sessions, super::caller::webview_label(&webview), &session_id)?);
-    let main = app.get_webview_window("main").ok_or("Missing application shell")?;
+    // The shell window, whatever webviews it hosts (`get_webview_window`
+    // finds nothing once it holds a reader as well).
+    let main = app.get_window(super::caller::SHELL).ok_or("Missing application shell")?;
     main.set_focus().map_err(|e| e.to_string())?;
-    app.emit_to("main", "epub-request-open", ()).map_err(|e| e.to_string())
+    app.emit_to(shell_target(), "epub-request-open", ()).map_err(|e| e.to_string())
 }
 
 /// The reader's opening state: its saved position and any snapshot the shell
@@ -410,7 +445,7 @@ pub async fn save_epub_session_chrome(app: AppHandle, webview: Webview, sessions
     let caller = super::caller::webview_label(&webview).to_owned();
     let store = app.clone();
     let saved = super::blocking_io(move || save_session_chrome(&Sessions(state), &caller, &session_id, size.as_ref(), appearance.as_ref(), &super::settings::settings_file(&store)?, &settings_lock.0)).await?;
-    let _ = app.emit_to("main", "chrome-changed", &saved["value"]);
+    let _ = app.emit_to(shell_target(), "chrome-changed", &saved["value"]);
     Ok(saved)
 }
 
@@ -460,6 +495,21 @@ mod tests {
         // `epub-7 ` is a reader of session "7 ", as Caller says; no such session exists.
         assert_eq!(reader_labels(labels.into_iter()), ["epub-7", "epub-7 ", "epub-12"]);
         assert!(reader_labels(["main", "epub-", "epub"].into_iter()).is_empty());
+    }
+
+    #[test]
+    fn a_reader_is_cleaned_up_once() {
+        let readers = Readers::default();
+        readers.0.lock().unwrap().extend(["7".to_string(), "8".to_string()]);
+        assert!(take_reader(&readers, "7"));
+        assert!(!take_reader(&readers, "7"), "a second close of the same reader does nothing");
+        assert!(!take_reader(&readers, "9"), "an unknown reader does nothing");
+        assert!(take_reader(&readers, "8"));
+    }
+
+    #[test]
+    fn shell_events_target_the_shell_webview() {
+        assert_eq!(shell_target(), EventTarget::Webview { label: "main".into() });
     }
 
     #[test]
