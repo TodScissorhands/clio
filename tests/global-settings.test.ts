@@ -8,6 +8,7 @@ import {
   persistRecolorSettings, resetGlobalSettingsForTests, settledSettingsSavesForTests, subscribeIdleSettings,
   adoptChromeSettings, currentAppearance, currentChromeSize, normalizeAppearance, normalizeChromeSettings, persistAppearance, persistChromeSize,
   resolveNightMode, setChromeSessionSaver, subscribeAppearance, toggleAppearance, toggledAppearance,
+  currentWorkspaceSettings, DEFAULT_WORKSPACE_SETTINGS, normalizeWorkspaceSettings, setEpubPlacement,
 } from "../src/settings/globalSettings";
 
 const EPUB_KEY = "clio:epub-reading-preferences";
@@ -319,6 +320,49 @@ describe("palette settings (palette.tabPreview)", () => {
     const before = new Map(local.data);
     setTabPreview(true);
     expect(currentPaletteSettings()).toEqual({ tabPreview: true });
+    expect(local.data).toEqual(before);
+  });
+});
+
+describe("workspace settings (workspace.epubPlacement)", () => {
+  test("EPUBs open in their own window by default; read as unknown, like Rust", () => {
+    expect(DEFAULT_WORKSPACE_SETTINGS).toEqual({ epubPlacement: "window" });
+    for (const junk of [undefined, null, 3, [], {}, { epubPlacement: "Main" }, { epubPlacement: "tab" }, { epubPlacement: true }]) {
+      expect(normalizeWorkspaceSettings(junk)).toEqual(DEFAULT_WORKSPACE_SETTINGS);
+    }
+    expect(normalizeWorkspaceSettings({ epubPlacement: "main", extra: 1 })).toEqual({ epubPlacement: "main" });
+  });
+
+  test("loads from the store and saves the workspace section, newest last; a failed save is kept for the session", async () => {
+    const saves: unknown[] = [];
+    const { backend } = fakeBackend({
+      migrate_local_settings: () => ({ imported: [] }),
+      load_settings: () => ({ revision: 0, pdfRecolor: stored, workspace: { epubPlacement: "sideways" } }),
+      save_settings: args => { saves.push(args); throw new Error("read-only"); },
+    });
+    await initGlobalSettings(backend);
+    expect(currentWorkspaceSettings()).toEqual({ epubPlacement: "window" });
+    setEpubPlacement("main");
+    setEpubPlacement("window");
+    setEpubPlacement("main");
+    await settledSettingsSavesForTests();
+    expect(saves).toEqual([{ section: "workspace", value: { epubPlacement: "main" } }, { section: "workspace", value: { epubPlacement: "main" } }]);
+    expect(currentWorkspaceSettings()).toEqual({ epubPlacement: "main" });
+    resetGlobalSettingsForTests();
+    await initGlobalSettings(fakeBackend({ migrate_local_settings: () => ({}), load_settings: () => ({ revision: 1, workspace: { epubPlacement: "main" } }) }).backend);
+    expect(currentWorkspaceSettings()).toEqual({ epubPlacement: "main" });
+  });
+
+  test("an unavailable store opens EPUBs in their own window", async () => {
+    await initGlobalSettings(fakeBackend({ migrate_local_settings: () => ({}), load_settings: () => { throw new Error("gone"); } }).backend);
+    expect(currentWorkspaceSettings()).toEqual({ epubPlacement: "window" });
+  });
+
+  test("outside the app it lasts for the session and never touches localStorage", async () => {
+    await initGlobalSettings(null);
+    const before = new Map(local.data);
+    setEpubPlacement("main");
+    expect(currentWorkspaceSettings()).toEqual({ epubPlacement: "main" });
     expect(local.data).toEqual(before);
   });
 });

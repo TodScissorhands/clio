@@ -16,7 +16,7 @@ use tauri::{AppHandle, Manager, State, Webview};
 
 const VERSION: u64 = 1;
 const FILE_NAME: &str = "settings.json";
-pub(crate) const SECTIONS: [&str; 6] = ["epub", "pdfRecolor", "idle", "hints", "chrome", "palette"];
+pub(crate) const SECTIONS: [&str; 7] = ["epub", "pdfRecolor", "idle", "hints", "chrome", "palette", "workspace"];
 
 /// Serializes every read-modify-write of `settings.json`.
 #[derive(Clone, Default)]
@@ -62,11 +62,21 @@ fn default_palette() -> Value {
     json!({"tabPreview":false})
 }
 
+/// Where a native EPUB opens: its own window (the default) or inside the main
+/// window. Mirror `EPUB_PLACEMENTS` in `src/settings/globalSettings.ts`.
+pub(crate) const EPUB_PLACEMENTS: [&str; 2] = ["window", "main"];
+
+/// Workspace choices. Only the shell writes this section (`save_settings`); a
+/// reader's own saves are fixed to `epub` and `chrome`.
+fn default_workspace() -> Value {
+    json!({"epubPlacement":"window"})
+}
+
 pub(crate) fn default_section(section: &str) -> Option<Value> {
     match section {
         "epub" => Some(default_epub()), "pdfRecolor" => Some(default_pdf_recolor()), "idle" => Some(default_idle()),
         "hints" => Some(default_hints()), "chrome" => Some(default_chrome()),
-        "palette" => Some(default_palette()), _ => None,
+        "palette" => Some(default_palette()), "workspace" => Some(default_workspace()), _ => None,
     }
 }
 
@@ -188,6 +198,13 @@ pub(crate) fn normalize_palette(input: &Value) -> Value {
     json!({ "tabPreview": boolean(value.get("tabPreview"), &defaults["tabPreview"]) })
 }
 
+/// Mirrors `normalizeWorkspaceSettings` in `src/settings/globalSettings.ts`.
+pub(crate) fn normalize_workspace(input: &Value) -> Value {
+    let defaults = default_workspace();
+    let Some(value) = input.as_object() else { return defaults };
+    json!({ "epubPlacement": choice(value.get("epubPlacement"), &EPUB_PLACEMENTS, &defaults["epubPlacement"]) })
+}
+
 pub(crate) fn normalize_section(section: &str, value: &Value) -> Result<Value, String> {
     match section {
         "epub" => Ok(normalize_epub(value)),
@@ -196,6 +213,7 @@ pub(crate) fn normalize_section(section: &str, value: &Value) -> Result<Value, S
         "hints" => Ok(normalize_hints(value)),
         "chrome" => Ok(normalize_chrome(value)),
         "palette" => Ok(normalize_palette(value)),
+        "workspace" => Ok(normalize_workspace(value)),
         _ => Err(format!("Unknown settings section: {section}")),
     }
 }
@@ -692,6 +710,23 @@ mod tests {
         assert_eq!(load(&path).unwrap()["palette"], json!({"tabPreview":false}), "off by default");
         save(&path, "palette", &json!({"tabPreview":true})).unwrap();
         assert_eq!(load(&path).unwrap()["palette"], json!({"tabPreview":true}));
+    }
+
+    #[test]
+    fn workspace_epub_placement_saves_and_falls_back() {
+        assert_eq!(normalize_workspace(&json!({"epubPlacement":"main","extra":1})), json!({"epubPlacement":"main"}));
+        for junk in [json!(null), json!(7), json!([]), json!({"epubPlacement":"Main"}), json!({"epubPlacement":"tab"}), json!({"epubPlacement":true})] {
+            assert_eq!(normalize_workspace(&junk), json!({"epubPlacement":"window"}), "{junk}");
+        }
+        let path = temp_store();
+        assert_eq!(load(&path).unwrap()["workspace"], json!({"epubPlacement":"window"}), "a store without the section opens EPUBs in their own window");
+        save(&path, "palette", &json!({"tabPreview":true})).unwrap();
+        save(&path, "workspace", &json!({"epubPlacement":"main"})).unwrap();
+        let loaded = load(&path).unwrap();
+        assert_eq!(loaded["workspace"], json!({"epubPlacement":"main"}));
+        assert_eq!(loaded["palette"], json!({"tabPreview":true}), "other sections are kept");
+        save(&path, "workspace", &json!({"epubPlacement":"sideways"})).unwrap();
+        assert_eq!(load(&path).unwrap()["workspace"], json!({"epubPlacement":"window"}));
     }
 
     #[test]

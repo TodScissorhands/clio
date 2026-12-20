@@ -582,6 +582,27 @@ mod tests {
     }
 
     #[test]
+    fn a_reader_cannot_change_where_epubs_open() {
+        let sessions = Sessions::default();
+        sessions.0.lock().unwrap().insert("7".into(), Session { path: "/book.epub".into(), bytes: Arc::from([]), ready: None, generation: 1, committed: true, lifecycle: None, snapshot: None, host: String::new() });
+        let directory = std::env::temp_dir().join(format!("clio-epub-placement-{}-{}", std::process::id(), NEXT_SESSION.fetch_add(1, Ordering::Relaxed)));
+        std::fs::create_dir_all(&directory).unwrap();
+        let destination = directory.join("settings.json");
+        let lock = Mutex::new(());
+        std::fs::write(&destination, br#"{"version":1,"revision":1,"workspace":{"epubPlacement":"window"}}"#).unwrap();
+        // Whatever a reader sends, its saves land in `epub` or `chrome` only.
+        let smuggled = serde_json::json!({"version":1,"theme":"sepia","workspace":{"epubPlacement":"main"},"epubPlacement":"main"});
+        save_session_preferences(&sessions, "epub-7", "7", &smuggled, &destination, &lock).unwrap();
+        let workspace = serde_json::json!({"epubPlacement":"main"});
+        save_session_chrome(&sessions, "epub-7", "7", Some(&workspace), Some(&workspace), &destination, &lock).unwrap();
+        let stored = super::super::settings::load(&destination).unwrap();
+        assert_eq!(stored["workspace"], serde_json::json!({"epubPlacement":"window"}));
+        assert!(stored["epub"].get("workspace").is_none() && stored["epub"].get("epubPlacement").is_none());
+        assert_eq!(stored["chrome"], serde_json::json!({"size":11,"appearance":"system"}), "junk falls back to the chrome defaults");
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn older_committed_session_cannot_save_over_a_newer_one_for_the_same_path() {
         let sessions = Sessions::default();
         {
