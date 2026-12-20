@@ -12,7 +12,7 @@
 //! aside (quarantined) before the first save replaces it.
 use serde_json::{json, Map, Value};
 use std::{fs, io::Write, path::{Path, PathBuf}, sync::{Arc, Mutex}};
-use tauri::{AppHandle, Manager, State, WebviewWindow};
+use tauri::{AppHandle, Manager, State, Webview};
 
 const VERSION: u64 = 1;
 const FILE_NAME: &str = "settings.json";
@@ -362,22 +362,22 @@ pub(crate) fn settings_file(app: &AppHandle) -> Result<PathBuf, String> {
 }
 
 #[tauri::command]
-pub async fn load_settings(app: AppHandle, window: WebviewWindow, lock: State<'_, SettingsLock>) -> Result<Value, String> {
-    super::caller::require_shell(super::caller::webview_label(&window), "load settings")?;
+pub async fn load_settings(app: AppHandle, webview: Webview, lock: State<'_, SettingsLock>) -> Result<Value, String> {
+    super::caller::require_shell(super::caller::webview_label(&webview), "load settings")?;
     let lock = lock.inner().clone();
     super::blocking_io(move || with_lock(&lock.0, || load(&settings_file(&app)?))).await
 }
 
 #[tauri::command]
-pub async fn save_settings(app: AppHandle, window: WebviewWindow, lock: State<'_, SettingsLock>, section: String, value: Value) -> Result<Value, String> {
-    super::caller::require_shell(super::caller::webview_label(&window), "save settings")?;
+pub async fn save_settings(app: AppHandle, webview: Webview, lock: State<'_, SettingsLock>, section: String, value: Value) -> Result<Value, String> {
+    super::caller::require_shell(super::caller::webview_label(&webview), "save settings")?;
     let lock = lock.inner().clone();
     super::blocking_io(move || with_lock(&lock.0, || save(&settings_file(&app)?, &section, &value))).await
 }
 
 #[tauri::command]
-pub async fn migrate_local_settings(app: AppHandle, window: WebviewWindow, lock: State<'_, SettingsLock>, origin: String, entries: std::collections::HashMap<String, Option<String>>) -> Result<Value, String> {
-    super::caller::require_shell(super::caller::webview_label(&window), "import settings")?;
+pub async fn migrate_local_settings(app: AppHandle, webview: Webview, lock: State<'_, SettingsLock>, origin: String, entries: std::collections::HashMap<String, Option<String>>) -> Result<Value, String> {
+    super::caller::require_shell(super::caller::webview_label(&webview), "import settings")?;
     let lock = lock.inner().clone();
     super::blocking_io(move || with_lock(&lock.0, || import_local(&settings_file(&app)?, &origin, &entries))).await
 }
