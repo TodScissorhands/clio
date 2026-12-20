@@ -83,12 +83,15 @@ pub(crate) enum Route {
     Deny(StatusCode),
 }
 
-/// A built asset's file name: one path segment of `[A-Za-z0-9._-]`, starting
-/// with a letter or digit. No `/`, `\`, `%` or leading dot, so no traversal and
-/// no encoded separators (in dev, Tauri joins the path onto `dist/` as given).
+/// A built asset's file name: one path segment of at most 128 characters of
+/// `[A-Za-z0-9._-]`, starting with a letter, digit or `_` (the bundler names
+/// chunks of virtual modules `_<name>-<hash>.js`). No `/`, `\`, `%` or leading
+/// dot, so no traversal and no encoded separators (in dev, Tauri joins the
+/// path onto `dist/` as given). `tests/epub-reader-assets.test.ts` mirrors
+/// this rule and checks every file the built reader page loads against it.
 fn asset_name(name: &str) -> bool {
     name.len() <= 128
-        && name.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && name.chars().next().is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
         && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
@@ -232,6 +235,7 @@ mod tests {
         assert!(matches!(get("epub-7", HOST, "/epub-reader.html"), Route::Page));
         assert!(matches!(get("epub-7", HOST, "/assets/epubReader-C6H7qwYQ.js"), Route::Asset(name) if name == "epubReader-C6H7qwYQ.js"));
         assert!(matches!(get("epub-7", HOST, "/assets/FoliateReader-JVc-3Txv.css"), Route::Asset(_)));
+        assert!(matches!(get("epub-7", HOST, "/assets/_plugin-x.js"), Route::Asset(name) if name == "_plugin-x.js"));
         match get("epub-7", HOST, "/publication") {
             Route::Publication(bytes) => assert_eq!(&*bytes, b"PK publication"),
             other => panic!("{other:?}"),
@@ -278,8 +282,20 @@ mod tests {
             "/assets/", "/assets", "/assets/../index.html", "/assets/%2e%2e/x", "/assets/..%2findex.html",
             "/assets/a%2fb.js", "/assets/sub/x.js", "/assets/.hidden", "/assets/..", "/assets/a\\b.js",
             "/licenses/x", "/src/epub/main.tsx", "//assets/x.js", "/assets//x.js",
+            "/assets/.x", "/assets/-x.js", "/assets/_/../x.js", "/assets/_%2fx.js",
         ] {
             assert_eq!(denied(get("epub-7", HOST, path)), Some(404), "{path:?}");
+        }
+    }
+
+    /// The same samples as tests/epub-reader-assets.test.ts, so both sides agree.
+    #[test]
+    fn asset_names_follow_the_one_rule() {
+        for name in ["epubReader-C6H7qwYQ.js", "_plugin-x.js", "a.b-c_d.css", "tts-LgGAA_mQ.js", &"a".repeat(128)] {
+            assert!(asset_name(name), "{name:?}");
+        }
+        for name in [".x", "..", "a/b.js", "a%2fb.js", "a\\b.js", "", &"a".repeat(129), "-x.js", "a b.js", "a+b.js", "é.js"] {
+            assert!(!asset_name(name), "{name:?}");
         }
     }
 
