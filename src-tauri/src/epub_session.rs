@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering};
 use tauri::{AppHandle, Emitter, EventTarget, Manager, Runtime, State, Webview, WebviewWindowBuilder, WebviewUrl};
@@ -131,25 +131,112 @@ fn shell_target() -> EventTarget {
     EventTarget::webview(super::caller::SHELL)
 }
 
-/// The open readers by session id, each until its one cleanup ([`reader_closed`]).
-#[derive(Default)]
-pub struct Readers(pub Mutex<HashSet<String>>);
+/// Where a reader lives (`workspace.epubPlacement`, passed by the shell for
+/// each open): its own window, or a webview inside the main window. This is
+/// the one place that decides it; the reader's label, origin and authority
+/// are the same either way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Placement { Window, Main }
 
-/// Takes `id` out of the open readers: true only the first time.
-fn take_reader(readers: &Readers, id: &str) -> bool {
-    readers.0.lock().map(|mut open| open.remove(id)).unwrap_or(false)
+impl Placement {
+    /// The shell's `placement` argument: absent or `window` is today's own window.
+    fn parse(value: Option<&str>) -> Result<Self, String> {
+        match value {
+            None | Some("window") => Ok(Placement::Window),
+            Some("main") => Ok(Placement::Main),
+            Some(_) => Err("Invalid EPUB placement".into()),
+        }
+    }
+}
+
+/// The open readers by session id and where each lives, each until its one
+/// cleanup ([`reader_closed`]).
+#[derive(Default)]
+pub struct Readers(pub Mutex<HashMap<String, Placement>>);
+
+/// Takes `id` out of the open readers: its placement the first time, then nothing.
+fn take_reader(readers: &Readers, id: &str) -> Option<Placement> {
+    readers.0.lock().ok().and_then(|mut open| open.remove(id))
+}
+
+fn placement_of<R: Runtime>(app: &AppHandle<R>, id: &str) -> Option<Placement> {
+    app.state::<Readers>().0.lock().ok().and_then(|open| open.get(id).copied())
 }
 
 /// The one cleanup for a reader that is gone, whichever way it closed: its
-/// session and bookmark undo state go, and the shell is told. Runs once per
-/// reader: a reader in its own window calls it from the window's `Destroyed`
-/// event; a webview hosted inside another window has no such event, so
-/// [`close_reader`] calls it when it closes the webview.
+/// session and bookmark undo state go, the main window shows what a hosted
+/// reader covered, and the shell is told. Runs once per reader: a reader in
+/// its own window calls it from the window's `Destroyed` event; a webview
+/// hosted inside another window has no such event, so [`close_reader`] calls
+/// it when it closes the webview.
 fn reader_closed<R: Runtime>(app: &AppHandle<R>, id: &str) {
-    if !take_reader(&app.state::<Readers>(), id) { return; }
+    let Some(placement) = take_reader(&app.state::<Readers>(), id) else { return };
     if let Ok(mut sessions) = app.state::<Sessions>().0.lock() { sessions.remove(id); }
     if let Ok(mut undo) = app.state::<super::bookmarks::Bookmarks>().0.lock() { undo.remove(id); }
+    if placement == Placement::Main { restore_main_view(app); }
     let _ = app.emit_to(shell_target(), "epub-session-closed", id);
+}
+
+/// The newest of `ids` (session ids count up), if any.
+fn newest<'a>(ids: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    ids.max_by_key(|id| id.parse::<u64>().unwrap_or(0))
+}
+
+/// Shows what the main window holds once a hosted reader is gone: the newest
+/// hosted reader still open (one an open that failed or was cancelled had
+/// covered), otherwise the shell, and gives that webview keyboard focus (the
+/// window's focus widget went with the closed one).
+fn restore_main_view<R: Runtime>(app: &AppHandle<R>) {
+    let hosted: Vec<String> = app.state::<Readers>().0.lock()
+        .map(|open| open.iter().filter(|(_, placement)| **placement == Placement::Main).map(|(id, _)| id.clone()).collect())
+        .unwrap_or_default();
+    let shown = newest(hosted.iter().map(String::as_str)).and_then(|id| reader_webview(app, id))
+        .or_else(|| app.get_webview(super::caller::SHELL));
+    if let Some(shown) = shown { let _ = shown.show(); let _ = shown.set_focus(); }
+}
+
+/// The navigation rules every reader webview is built with, in its own window
+/// or inside the main one, so the two cannot drift: its own page once, then
+/// only its own `srcdoc`/blank and `blob:` frames.
+struct ReaderGuards { initial: Arc<std::sync::atomic::AtomicBool>, navigated: tauri::Url }
+
+impl ReaderGuards {
+    fn new(navigated: tauri::Url) -> Self { ReaderGuards { initial: Arc::new(std::sync::atomic::AtomicBool::new(true)), navigated } }
+
+    fn navigation(&self) -> impl Fn(&tauri::Url) -> bool + Send + 'static {
+        let initial = Arc::clone(&self.initial);
+        let navigated = self.navigated.clone();
+        move |url| {
+            // The trusted bootstrap is a one-time transition, never a publication
+            // destination: any other top-level navigation attempt uses it up.
+            let first = !matches!(url.scheme(), "about" | "blob") && initial.swap(false, Ordering::SeqCst);
+            super::navigation::reader_navigation_allowed(url, &navigated, first)
+        }
+    }
+
+    fn page_load<W>(&self) -> impl for<'a> Fn(W, tauri::webview::PageLoadPayload<'a>) + Send + Sync + 'static {
+        let initial = Arc::clone(&self.initial);
+        move |_, _| { initial.store(false, Ordering::SeqCst); }
+    }
+}
+
+/// A reader never opens windows.
+fn deny_new_window<R: Runtime>(_: tauri::Url, _: tauri::webview::NewWindowFeatures) -> tauri::webview::NewWindowResponse<R> {
+    tauri::webview::NewWindowResponse::Deny
+}
+
+/// Builds a reader webview inside the main window, over what that window
+/// shows (the shell, or an earlier hosted reader), which is hidden. On Linux
+/// the webviews of one window are packed in its GTK box, stacked and sharing
+/// its height, never overlapping: the reader fills the window, and follows
+/// its size, only while the others are hidden. A webview cannot be built
+/// hidden, and preparing the publication needs its real size, so the others
+/// are hidden now, at build; a failed open shows them again (`restore_main_view`).
+fn host_in_main<R: Runtime>(app: &AppHandle<R>, builder: tauri::webview::WebviewBuilder<R>) -> tauri::Result<Webview<R>> {
+    let window = app.get_window(super::caller::SHELL).ok_or(tauri::Error::WindowNotFound)?;
+    for shown in window.webviews() { let _ = shown.hide(); }
+    let size = window.inner_size()?;
+    window.add_child(builder.auto_resize(), tauri::LogicalPosition::new(0.0, 0.0), size)
 }
 
 /// Whether closing webview `own` should close its whole window: true when it
@@ -219,8 +306,9 @@ fn save_session_position(sessions: &Sessions, caller: &str, id: &str, cfi: Strin
 }
 
 #[tauri::command]
-pub async fn create_epub_session(app: AppHandle, webview: Webview, sessions: State<'_, Sessions>, canonical_path: String, generation: u64, snapshot: Option<serde_json::Value>) -> Result<String, String> {
+pub async fn create_epub_session(app: AppHandle, webview: Webview, sessions: State<'_, Sessions>, canonical_path: String, generation: u64, snapshot: Option<serde_json::Value>, placement: Option<String>) -> Result<String, String> {
     super::caller::require_shell(super::caller::webview_label(&webview), "open publications")?;
+    let placement = Placement::parse(placement.as_deref())?;
     // An invalid snapshot is dropped: the reader opens at its saved position.
     let snapshot = snapshot.and_then(|value| validate_epub_snapshot(value).ok());
     if generation != OPEN_GENERATION.load(Ordering::SeqCst) { return Err("Superseded EPUB acquisition".into()); }
@@ -238,35 +326,40 @@ pub async fn create_epub_session(app: AppHandle, webview: Webview, sessions: Sta
     let (ready, receiver) = std::sync::mpsc::channel();
     sessions.0.lock().map_err(|e| e.to_string())?.insert(id.clone(), Session { path, bytes, ready: Some(ready), generation, committed: false, lifecycle: None, snapshot, host });
     let label = format!("epub-{id}");
-    if let Ok(mut readers) = app.state::<Readers>().0.lock() { readers.insert(id.clone()); }
-    let initial = Arc::new(std::sync::atomic::AtomicBool::new(true));
-    let nav_initial = initial.clone();
-    let result = WebviewWindowBuilder::new(&app, &label, WebviewUrl::CustomProtocol(reader_url))
-        // Preparation needs a mapped allocation, but only commit takes focus.
-        .title(title).inner_size(900.0, 700.0).focused(false)
-        .on_navigation(move |url| {
-            // The trusted bootstrap is a one-time transition, never a publication
-            // destination: any other top-level navigation attempt uses it up.
-            let first = !matches!(url.scheme(), "about" | "blob") && nav_initial.swap(false, Ordering::SeqCst);
-            super::navigation::reader_navigation_allowed(url, &navigated_url, first)
-        })
-        .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
-        .on_page_load(move |_, _| { initial.store(false, Ordering::SeqCst); })
-        .build();
-    match result {
+    if let Ok(mut readers) = app.state::<Readers>().0.lock() { readers.insert(id.clone(), placement); }
+    let guards = ReaderGuards::new(navigated_url);
+    let built = match placement {
+        Placement::Window => WebviewWindowBuilder::new(&app, &label, WebviewUrl::CustomProtocol(reader_url))
+            // Preparation needs a mapped allocation, but only commit takes focus.
+            .title(title).inner_size(900.0, 700.0).focused(false)
+            .on_navigation(guards.navigation())
+            .on_new_window(deny_new_window)
+            .on_page_load(guards.page_load())
+            .build()
+            .map(|reader| {
+                let id_on_close = id.clone();
+                let app_on_close = app.clone();
+                reader.on_window_event(move |event| {
+                    if matches!(event, tauri::WindowEvent::Destroyed) { reader_closed(&app_on_close, &id_on_close); }
+                });
+                reader.as_ref().clone()
+            }),
+        // Inside the main window: same label, URL and rules; only commit takes focus.
+        Placement::Main => host_in_main(&app, tauri::webview::WebviewBuilder::new(&label, WebviewUrl::CustomProtocol(reader_url))
+            .focused(false)
+            .on_navigation(guards.navigation())
+            .on_new_window(deny_new_window)
+            .on_page_load(guards.page_load())),
+    };
+    match built {
         Ok(reader) => {
-            let id_on_close = id.clone();
-            let app_on_close = app.clone();
-            reader.on_window_event(move |event| {
-                if matches!(event, tauri::WindowEvent::Destroyed) { reader_closed(&app_on_close, &id_on_close); }
-            });
             let result = super::blocking_io(move || receiver.recv_timeout(std::time::Duration::from_secs(60))
                 .map_err(|e| format!("EPUB reader did not become ready: {e}"))?).await;
             match result {
                 Ok(()) => Ok(id),
                 Err(error) => {
                     sessions.0.lock().map_err(|e| e.to_string())?.remove(&id);
-                    let _ = close_reader(reader.as_ref());
+                    let _ = close_reader(&reader);
                     Err(error)
                 }
             }
@@ -274,6 +367,7 @@ pub async fn create_epub_session(app: AppHandle, webview: Webview, sessions: Sta
         Err(e) => {
             take_reader(&app.state::<Readers>(), &id);
             sessions.0.lock().map_err(|e| e.to_string())?.remove(&id);
+            if placement == Placement::Main { restore_main_view(&app); }
             Err(e.to_string())
         }
     }
@@ -303,6 +397,9 @@ pub fn commit_epub_session(app: AppHandle, webview: Webview, sessions: State<'_,
     }
     let reader = reader_webview(&app, &session_id).ok_or("Missing reader window")?;
     let window = reader.window();
+    // A hosted reader was built shown; it is shown again in case a later open
+    // that failed had covered it and its restore has not run yet.
+    if placement_of(&app, &session_id) == Some(Placement::Main) { reader.show().map_err(|e| e.to_string())?; }
     window.show().map_err(|e| e.to_string())?;
     // `focused(false)` defers both window activation and WebView widget focus.
     // Activating the native window alone leaves GTK without a keyboard target.
@@ -500,11 +597,25 @@ mod tests {
     #[test]
     fn a_reader_is_cleaned_up_once() {
         let readers = Readers::default();
-        readers.0.lock().unwrap().extend(["7".to_string(), "8".to_string()]);
-        assert!(take_reader(&readers, "7"));
-        assert!(!take_reader(&readers, "7"), "a second close of the same reader does nothing");
-        assert!(!take_reader(&readers, "9"), "an unknown reader does nothing");
-        assert!(take_reader(&readers, "8"));
+        readers.0.lock().unwrap().extend([("7".to_string(), Placement::Window), ("8".to_string(), Placement::Main)]);
+        assert_eq!(take_reader(&readers, "7"), Some(Placement::Window));
+        assert_eq!(take_reader(&readers, "7"), None, "a second close of the same reader does nothing");
+        assert_eq!(take_reader(&readers, "9"), None, "an unknown reader does nothing");
+        assert_eq!(take_reader(&readers, "8"), Some(Placement::Main));
+    }
+
+    #[test]
+    fn the_shell_chooses_where_a_reader_lives() {
+        assert_eq!(Placement::parse(None), Ok(Placement::Window), "omitted: today's own window");
+        assert_eq!(Placement::parse(Some("window")), Ok(Placement::Window));
+        assert_eq!(Placement::parse(Some("main")), Ok(Placement::Main));
+        for junk in ["", "Main", "tab", "main ", "epub-1"] { assert!(Placement::parse(Some(junk)).is_err(), "{junk:?}"); }
+    }
+
+    #[test]
+    fn the_main_window_shows_the_newest_hosted_reader_left() {
+        assert_eq!(newest(["3", "12", "9"].into_iter()), Some("12"), "ids count up: numeric, not text, order");
+        assert_eq!(newest(std::iter::empty()), None, "none left: the shell shows");
     }
 
     #[test]
@@ -910,4 +1021,108 @@ mod highlight_security_tests {
  sessions.0.lock().unwrap().clear();
  assert!(session_highlights(&sessions,"epub-test","test",&highlights,&path,"list",None).is_err());assert!(!path.exists());
  }
+}
+
+/// A reader hosted inside `main`, under Tauri's mock runtime with Clio's real
+/// capability files: the ACL resolves a command from a child webview by its
+/// own label (`epub-7`) even though its window is `main` (roadmap item 9).
+/// This proves authority and bookkeeping only; GTK layout and focus are not
+/// modelled by the mock runtime.
+#[cfg(test)]
+mod hosted_reader_tests {
+    use super::*;
+    use tauri::test::{get_ipc_response, mock_builder, MockRuntime, INVOKE_KEY};
+    use tauri::webview::{InvokeRequest, WebviewBuilder};
+    use tauri::{App, LogicalPosition, LogicalSize, WebviewWindowBuilder};
+
+    const READER_URL: &str = "clio-epub://b0123456789abcdef0123456789abcdef/epub-reader.html?epubSession=7";
+    const SHELL_URL: &str = "tauri://localhost/";
+
+    fn app() -> App<MockRuntime> {
+        mock_builder()
+            // As in the app: a registered scheme makes the reader's page a local origin.
+            .register_uri_scheme_protocol(super::super::epub_origin::SCHEME, |_, _| tauri::http::Response::new(std::borrow::Cow::Borrowed(&[][..])))
+            .manage(Sessions::default())
+            .manage(Readers::default())
+            .manage(super::super::bookmarks::Bookmarks::default())
+            // Every command "runs" here. The ACL refuses a command before any handler
+            // runs, from the capability files compiled into the context, so a command
+            // that resolves means the caller holds its permission.
+            .invoke_handler(|invoke| { invoke.resolver.resolve("ran"); true })
+            .build(tauri::generate_context!(test = true))
+            .expect("mock app")
+    }
+
+    /// `get_ipc_response` takes `AsRef<Webview>`, which a bare child webview is not.
+    struct Calling<'a>(&'a Webview<MockRuntime>);
+    impl AsRef<Webview<MockRuntime>> for Calling<'_> { fn as_ref(&self) -> &Webview<MockRuntime> { self.0 } }
+
+    fn invoke(webview: &Webview<MockRuntime>, url: &str, cmd: &str) -> Result<tauri::ipc::InvokeResponseBody, serde_json::Value> {
+        get_ipc_response(&Calling(webview), InvokeRequest {
+            cmd: cmd.into(), callback: tauri::ipc::CallbackFn(0), error: tauri::ipc::CallbackFn(1),
+            url: url.parse().unwrap(), body: tauri::ipc::InvokeBody::default(), headers: Default::default(),
+            invoke_key: INVOKE_KEY.to_string(),
+        })
+    }
+
+    /// The shell window `main` with a reader `epub-7` hosted inside it.
+    fn host(app: &App<MockRuntime>) -> (Webview<MockRuntime>, Webview<MockRuntime>) {
+        let main = WebviewWindowBuilder::new(app, "main", WebviewUrl::default()).build().unwrap();
+        let reader = main.as_ref().window().add_child(
+            WebviewBuilder::new("epub-7", WebviewUrl::CustomProtocol(READER_URL.parse().unwrap())),
+            LogicalPosition::new(0.0, 0.0), LogicalSize::new(800.0, 600.0)).unwrap();
+        (main.as_ref().clone(), reader)
+    }
+
+    #[test]
+    fn a_reader_hosted_in_main_gets_only_the_reader_capability() {
+        let app = app();
+        let (shell, reader) = host(&app);
+        assert_eq!(reader.window().label(), "main", "hosted inside the shell's window");
+        for cmd in ["read_pdf_file", "load_settings", "save_settings", "create_epub_session"] {
+            assert!(invoke(&shell, SHELL_URL, cmd).is_ok(), "the shell may call {cmd}");
+            assert!(invoke(&reader, READER_URL, cmd).is_err(), "a reader hosted in main must not call {cmd}");
+        }
+        for cmd in ["close_epub_session", "save_epub_session_preferences", "request_epub_open"] {
+            assert!(invoke(&reader, READER_URL, cmd).is_ok(), "the reader may call {cmd}");
+            assert!(invoke(&shell, SHELL_URL, cmd).is_err(), "the shell must not call reader command {cmd}");
+        }
+        // No core permission at all: a hosted reader cannot listen to the shell's events.
+        assert!(invoke(&reader, READER_URL, "plugin:event|listen").is_err());
+        assert!(invoke(&reader, READER_URL, "plugin:window|set_title").is_err());
+    }
+
+    #[test]
+    fn a_hosted_reader_is_found_by_its_label_and_closed_as_a_webview() {
+        let app = app();
+        let (_shell, reader) = host(&app);
+        let handle = app.handle();
+        assert!(handle.get_webview_window("epub-7").is_none(), "why lookups use get_webview: a child is no webview window");
+        assert!(handle.get_webview_window("main").is_none(), "nor is the shell once it hosts a reader");
+        assert!(handle.get_window("main").is_some());
+        assert_eq!(reader_webview(handle, "7").map(|found| found.label().to_owned()).as_deref(), Some("epub-7"));
+        assert_eq!(reader_webviews(handle).iter().map(|found| found.label().to_owned()).collect::<Vec<_>>(), ["epub-7"]);
+        let window = reader.window();
+        assert!(!closes_window("epub-7", window.webviews().iter().map(|webview| webview.label())), "only the webview closes, never the shell's window");
+    }
+
+    #[test]
+    fn closing_a_hosted_reader_cleans_up_once() {
+        let app = app();
+        let (_shell, reader) = host(&app);
+        let handle = app.handle();
+        handle.state::<Readers>().0.lock().unwrap().insert("7".into(), Placement::Main);
+        handle.state::<Sessions>().0.lock().unwrap().insert("7".into(), Session::served_from("b0123456789abcdef0123456789abcdef", b""));
+        handle.state::<super::super::bookmarks::Bookmarks>().0.lock().unwrap().insert("7".into(), vec![]);
+        close_reader(&reader).unwrap();
+        assert!(handle.get_webview("epub-7").is_none(), "the webview is gone");
+        assert!(handle.get_window("main").is_some(), "the shell's window stays");
+        assert!(handle.state::<Readers>().0.lock().unwrap().is_empty());
+        assert!(handle.state::<Sessions>().0.lock().unwrap().is_empty(), "session removed without a Destroyed event");
+        assert!(handle.state::<super::super::bookmarks::Bookmarks>().0.lock().unwrap().is_empty(), "bookmark undo removed");
+        // A second cleanup of the same reader changes nothing.
+        handle.state::<Sessions>().0.lock().unwrap().insert("7".into(), Session::served_from("b0123456789abcdef0123456789abcdef", b""));
+        reader_closed(handle, "7");
+        assert!(handle.state::<Sessions>().0.lock().unwrap().contains_key("7"), "cleanup ran once only");
+    }
 }
