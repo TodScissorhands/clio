@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering};
-use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, WebviewWindowBuilder, WebviewUrl};
+use tauri::{AppHandle, Emitter, Manager, Runtime, State, Webview, WebviewWindowBuilder, WebviewUrl};
 use tauri::ipc::{Channel, JavaScriptChannelId};
 
 #[derive(Default)]
@@ -101,26 +101,65 @@ fn cancel_pending(state: &mut HashMap<String, Session>) -> Vec<String> {
     ids
 }
 
+/// The labels of `labels` that name a reader webview (`Caller::Reader`), in
+/// order. `epub-` with no id, or anything else, is not a reader.
+fn reader_labels<'a>(labels: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
+    labels.filter(|label| super::caller::Caller::from_label(label).is_reader()).collect()
+}
+
+/// The reader webview of session `id`, if it is open.
+///
+/// Readers live in their own windows today, and without Tauri's `unstable`
+/// feature only lone-webview windows can be looked up by label. When
+/// Workspace hosts readers as child webviews (and enables `unstable`), this
+/// and [`reader_webviews`] switch to `get_webview` / `webviews`; no caller changes.
+fn reader_webview<R: Runtime>(app: &AppHandle<R>, id: &str) -> Option<Webview<R>> {
+    let label = format!("epub-{id}");
+    if !super::caller::Caller::from_label(&label).is_reader() { return None; }
+    app.get_webview_window(&label).map(|reader| reader.as_ref().clone())
+}
+
+/// Every open reader webview (see [`reader_webview`]).
+fn reader_webviews<R: Runtime>(app: &AppHandle<R>) -> Vec<Webview<R>> {
+    let readers = app.webview_windows();
+    reader_labels(readers.keys().map(String::as_str)).into_iter()
+        .filter_map(|label| readers.get(label)).map(|reader| reader.as_ref().clone()).collect()
+}
+
+/// Whether closing webview `own` should close its whole window: true when it
+/// is the window's only webview (`labels` are the window's webviews), as for
+/// a reader in its own window. Closing only the webview would leave that
+/// window open and empty, and its `Destroyed` cleanup would never run.
+fn closes_window<'a>(own: &str, mut labels: impl Iterator<Item = &'a str>) -> bool {
+    labels.all(|label| label == own)
+}
+
+/// Closes a reader: its window when it is that window's only webview (today's
+/// behaviour), otherwise only the webview.
+fn close_reader<R: Runtime>(reader: &Webview<R>) -> tauri::Result<()> {
+    let window = reader.window();
+    let hosted = window.webviews();
+    if closes_window(reader.label(), hosted.iter().map(|webview| webview.label())) { window.close() } else { reader.close() }
+}
+
 pub(crate) fn shutdown_sessions(app: &AppHandle) {
     if let Ok(mut undo) = app.state::<super::bookmarks::Bookmarks>().0.lock() { undo.clear(); }
     OPEN_GENERATION.fetch_add(1, Ordering::SeqCst);
     if let Ok(mut sessions) = app.state::<Sessions>().0.lock() { sessions.clear(); }
     if let Ok(mut retired) = app.state::<RetiredSnapshots>().0.lock() { retired.clear(); }
-    for (label, reader) in app.webview_windows() {
-        if label.starts_with("epub-") { let _ = reader.close(); }
-    }
+    for reader in reader_webviews(app) { let _ = close_reader(&reader); }
 }
 
 #[tauri::command]
-pub fn begin_epub_acquisition(app: AppHandle, window: WebviewWindow, sessions: State<'_, Sessions>) -> Result<u64, String> {
-    super::caller::require_shell(super::caller::webview_label(&window), "acquire publications")?;
+pub fn begin_epub_acquisition(app: AppHandle, webview: Webview, sessions: State<'_, Sessions>) -> Result<u64, String> {
+    super::caller::require_shell(super::caller::webview_label(&webview), "acquire publications")?;
     let generation = OPEN_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
     let ids = {
         let mut state = sessions.0.lock().map_err(|e| e.to_string())?;
         cancel_pending(&mut state)
     };
     for id in ids {
-        if let Some(reader) = app.get_webview_window(&format!("epub-{id}")) { let _ = reader.close(); }
+        if let Some(reader) = reader_webview(&app, &id) { let _ = close_reader(&reader); }
     }
     Ok(generation)
 }
@@ -148,8 +187,8 @@ fn save_session_position(sessions: &Sessions, caller: &str, id: &str, cfi: Strin
 }
 
 #[tauri::command]
-pub async fn create_epub_session(app: AppHandle, window: WebviewWindow, sessions: State<'_, Sessions>, canonical_path: String, generation: u64, snapshot: Option<serde_json::Value>) -> Result<String, String> {
-    super::caller::require_shell(super::caller::webview_label(&window), "open publications")?;
+pub async fn create_epub_session(app: AppHandle, webview: Webview, sessions: State<'_, Sessions>, canonical_path: String, generation: u64, snapshot: Option<serde_json::Value>) -> Result<String, String> {
+    super::caller::require_shell(super::caller::webview_label(&webview), "open publications")?;
     // An invalid snapshot is dropped: the reader opens at its saved position.
     let snapshot = snapshot.and_then(|value| validate_epub_snapshot(value).ok());
     if generation != OPEN_GENERATION.load(Ordering::SeqCst) { return Err("Superseded EPUB acquisition".into()); }
@@ -208,11 +247,11 @@ pub async fn create_epub_session(app: AppHandle, window: WebviewWindow, sessions
 }
 
 #[tauri::command]
-pub fn ready_epub_session(window: WebviewWindow, sessions: State<'_, Sessions>, session_id: String, error: Option<String>, lifecycle: Option<JavaScriptChannelId>) -> Result<(), String> {
-    let mut state = authorized_sessions(&sessions, super::caller::webview_label(&window), &session_id)?;
+pub fn ready_epub_session(webview: Webview, sessions: State<'_, Sessions>, session_id: String, error: Option<String>, lifecycle: Option<JavaScriptChannelId>) -> Result<(), String> {
+    let mut state = authorized_sessions(&sessions, super::caller::webview_label(&webview), &session_id)?;
     if let Some(message) = &error { eprintln!("EPUB session {session_id} failed: {message}"); }
     if let (Some(lifecycle), Some(session)) = (lifecycle, state.get_mut(&session_id)) {
-        register_lifecycle(session, lifecycle.channel_on(window.as_ref().clone()));
+        register_lifecycle(session, lifecycle.channel_on(webview.clone()));
     }
     if let Some(sender) = state.get_mut(&session_id).and_then(|s| s.ready.take()) {
         sender.send(error.map_or(Ok(()), Err)).map_err(|e| e.to_string())?;
@@ -221,20 +260,21 @@ pub fn ready_epub_session(window: WebviewWindow, sessions: State<'_, Sessions>, 
 }
 
 #[tauri::command]
-pub fn commit_epub_session(app: AppHandle, window: WebviewWindow, sessions: State<'_, Sessions>, session_id: String) -> Result<(), String> {
-    super::caller::require_shell(super::caller::webview_label(&window), "commit publications")?;
+pub fn commit_epub_session(app: AppHandle, webview: Webview, sessions: State<'_, Sessions>, session_id: String) -> Result<(), String> {
+    super::caller::require_shell(super::caller::webview_label(&webview), "commit publications")?;
     {
         let mut state = sessions.0.lock().map_err(|e| e.to_string())?;
         let session = state.get_mut(&session_id).ok_or("Closed EPUB session")?;
         if (session.generation != OPEN_GENERATION.load(Ordering::SeqCst) && !session.committed) || session.ready.is_some() { return Err("Superseded or unready EPUB session".into()); }
         commit_session(session);
     }
-    let reader = app.get_webview_window(&format!("epub-{session_id}")).ok_or("Missing reader window")?;
-    reader.show().map_err(|e| e.to_string())?;
+    let reader = reader_webview(&app, &session_id).ok_or("Missing reader window")?;
+    let window = reader.window();
+    window.show().map_err(|e| e.to_string())?;
     // `focused(false)` defers both window activation and WebView widget focus.
     // Activating the native window alone leaves GTK without a keyboard target.
-    reader.as_ref().set_focus().map_err(|e| e.to_string())?;
-    reader.set_focus().map_err(|e| e.to_string())
+    reader.set_focus().map_err(|e| e.to_string())?;
+    window.set_focus().map_err(|e| e.to_string())
 }
 
 /// Registers a reader's lifecycle channel. A session the shell already
@@ -270,8 +310,8 @@ pub struct Retirement { draining: bool, snapshot: Option<serde_json::Value> }
 /// the shell bounds that wait and then retires without `drain`, which also
 /// hands it the reader's snapshot, if any.
 #[tauri::command]
-pub fn retire_epub_session(app: AppHandle, window: WebviewWindow, sessions: State<'_, Sessions>, session_id: String, drain: Option<bool>) -> Result<Retirement, String> {
-    super::caller::require_shell(super::caller::webview_label(&window), "retire publications")?;
+pub fn retire_epub_session(app: AppHandle, webview: Webview, sessions: State<'_, Sessions>, session_id: String, drain: Option<bool>) -> Result<Retirement, String> {
+    super::caller::require_shell(super::caller::webview_label(&webview), "retire publications")?;
     if drain == Some(true) {
         let state = sessions.0.lock().map_err(|e| e.to_string())?;
         return Ok(Retirement { draining: request_drain(&state, &session_id), snapshot: None });
@@ -279,15 +319,15 @@ pub fn retire_epub_session(app: AppHandle, window: WebviewWindow, sessions: Stat
     let snapshot = collect_snapshot(&app.state::<RetiredSnapshots>(), &session_id)?;
     sessions.0.lock().map_err(|e| e.to_string())?.remove(&session_id);
     app.state::<super::bookmarks::Bookmarks>().0.lock().map_err(|e|e.to_string())?.remove(&session_id);
-    if let Some(reader) = app.get_webview_window(&format!("epub-{session_id}")) {
-        reader.close().map_err(|e| e.to_string())?;
+    if let Some(reader) = reader_webview(&app, &session_id) {
+        close_reader(&reader).map_err(|e| e.to_string())?;
     }
     Ok(Retirement { draining: false, snapshot })
 }
 
 #[tauri::command]
-pub fn request_epub_open(app: AppHandle, window: WebviewWindow, sessions: State<'_, Sessions>, session_id: String) -> Result<(), String> {
-    drop(authorized_sessions(&sessions, super::caller::webview_label(&window), &session_id)?);
+pub fn request_epub_open(app: AppHandle, webview: Webview, sessions: State<'_, Sessions>, session_id: String) -> Result<(), String> {
+    drop(authorized_sessions(&sessions, super::caller::webview_label(&webview), &session_id)?);
     let main = app.get_webview_window("main").ok_or("Missing application shell")?;
     main.set_focus().map_err(|e| e.to_string())?;
     app.emit_to("main", "epub-request-open", ()).map_err(|e| e.to_string())
@@ -312,11 +352,11 @@ fn opening_section(path: &std::path::Path, lock: &Mutex<()>, section: &str) -> s
 }
 
 #[tauri::command]
-pub async fn load_epub_session_position(app: AppHandle, window: WebviewWindow, sessions: State<'_, Sessions>, lock: State<'_, Arc<Mutex<()>>>, settings_lock: State<'_, super::settings::SettingsLock>, session_id: String) -> Result<EpubSessionOpening, String> {
+pub async fn load_epub_session_position(app: AppHandle, webview: Webview, sessions: State<'_, Sessions>, lock: State<'_, Arc<Mutex<()>>>, settings_lock: State<'_, super::settings::SettingsLock>, session_id: String) -> Result<EpubSessionOpening, String> {
     let state = Arc::clone(&sessions.0);
     let lock = Arc::clone(lock.inner());
     let settings_lock = settings_lock.inner().clone();
-    let caller = super::caller::webview_label(&window).to_owned();
+    let caller = super::caller::webview_label(&webview).to_owned();
     super::blocking_io(move || {
         let sessions = Sessions(state);
         let state = authorized_sessions(&sessions, &caller, &session_id)?;
@@ -343,10 +383,10 @@ fn save_session_preferences(sessions: &Sessions, caller: &str, id: &str, prefere
 }
 
 #[tauri::command]
-pub async fn save_epub_session_preferences(app: AppHandle, window: WebviewWindow, sessions: State<'_, Sessions>, settings_lock: State<'_, super::settings::SettingsLock>, session_id: String, preferences: serde_json::Value) -> Result<serde_json::Value, String> {
+pub async fn save_epub_session_preferences(app: AppHandle, webview: Webview, sessions: State<'_, Sessions>, settings_lock: State<'_, super::settings::SettingsLock>, session_id: String, preferences: serde_json::Value) -> Result<serde_json::Value, String> {
     let state = Arc::clone(&sessions.0);
     let settings_lock = settings_lock.inner().clone();
-    let caller = super::caller::webview_label(&window).to_owned();
+    let caller = super::caller::webview_label(&webview).to_owned();
     super::blocking_io(move || save_session_preferences(&Sessions(state), &caller, &session_id, &preferences, &super::settings::settings_file(&app)?, &settings_lock.0)).await
 }
 
@@ -364,10 +404,10 @@ fn save_session_chrome(sessions: &Sessions, caller: &str, id: &str, size: Option
 /// Saves the chrome size or appearance a reader changed and tells the shell
 /// window only, with the whole saved section.
 #[tauri::command]
-pub async fn save_epub_session_chrome(app: AppHandle, window: WebviewWindow, sessions: State<'_, Sessions>, settings_lock: State<'_, super::settings::SettingsLock>, session_id: String, size: Option<serde_json::Value>, appearance: Option<serde_json::Value>) -> Result<serde_json::Value, String> {
+pub async fn save_epub_session_chrome(app: AppHandle, webview: Webview, sessions: State<'_, Sessions>, settings_lock: State<'_, super::settings::SettingsLock>, session_id: String, size: Option<serde_json::Value>, appearance: Option<serde_json::Value>) -> Result<serde_json::Value, String> {
     let state = Arc::clone(&sessions.0);
     let settings_lock = settings_lock.inner().clone();
-    let caller = super::caller::webview_label(&window).to_owned();
+    let caller = super::caller::webview_label(&webview).to_owned();
     let store = app.clone();
     let saved = super::blocking_io(move || save_session_chrome(&Sessions(state), &caller, &session_id, size.as_ref(), appearance.as_ref(), &super::settings::settings_file(&store)?, &settings_lock.0)).await?;
     let _ = app.emit_to("main", "chrome-changed", &saved["value"]);
@@ -383,36 +423,55 @@ fn read_session_chrome(sessions: &Sessions, caller: &str, id: &str, path: &std::
 /// Re-read by a reader window when it is shown again, so a change made in the
 /// shell or another reader appears there.
 #[tauri::command]
-pub async fn load_epub_session_chrome(app: AppHandle, window: WebviewWindow, sessions: State<'_, Sessions>, settings_lock: State<'_, super::settings::SettingsLock>, session_id: String) -> Result<serde_json::Value, String> {
+pub async fn load_epub_session_chrome(app: AppHandle, webview: Webview, sessions: State<'_, Sessions>, settings_lock: State<'_, super::settings::SettingsLock>, session_id: String) -> Result<serde_json::Value, String> {
     let state = Arc::clone(&sessions.0);
     let settings_lock = settings_lock.inner().clone();
-    let caller = super::caller::webview_label(&window).to_owned();
+    let caller = super::caller::webview_label(&webview).to_owned();
     super::blocking_io(move || read_session_chrome(&Sessions(state), &caller, &session_id, &super::settings::settings_file(&app)?, &settings_lock.0)).await
 }
 
 #[tauri::command]
-pub async fn save_epub_session_position(app: AppHandle, window: WebviewWindow, sessions: State<'_, Sessions>, lock: State<'_, Arc<Mutex<()>>>, session_id: String, cfi: String) -> Result<(), String> {
+pub async fn save_epub_session_position(app: AppHandle, webview: Webview, sessions: State<'_, Sessions>, lock: State<'_, Arc<Mutex<()>>>, session_id: String, cfi: String) -> Result<(), String> {
     let state = Arc::clone(&sessions.0);
     let lock = Arc::clone(lock.inner());
-    let caller = super::caller::webview_label(&window).to_owned();
+    let caller = super::caller::webview_label(&webview).to_owned();
     super::blocking_io(move || save_session_position(&Sessions(state), &caller, &session_id, cfi, &super::positions_file(&app)?, &lock)).await
 }
 
 #[tauri::command]
-pub fn close_epub_session(window: WebviewWindow, sessions: State<'_, Sessions>, session_id: String, snapshot: Option<serde_json::Value>) -> Result<(), String> {
-    let mut state = authorized_sessions(&sessions, super::caller::webview_label(&window), &session_id)?;
+pub fn close_epub_session(webview: Webview, sessions: State<'_, Sessions>, session_id: String, snapshot: Option<serde_json::Value>) -> Result<(), String> {
+    let mut state = authorized_sessions(&sessions, super::caller::webview_label(&webview), &session_id)?;
     // The reader's snapshot is kept for the shell; a rejected one is dropped
     // without blocking the close.
-    let _ = deposit_snapshot(&window.app_handle().state::<RetiredSnapshots>(), &session_id, snapshot);
+    let _ = deposit_snapshot(&webview.app_handle().state::<RetiredSnapshots>(), &session_id, snapshot);
     state.remove(&session_id);
     drop(state);
-    window.app_handle().state::<super::bookmarks::Bookmarks>().0.lock().map_err(|e|e.to_string())?.remove(&session_id);
-    window.close().map_err(|e| e.to_string())
+    webview.app_handle().state::<super::bookmarks::Bookmarks>().0.lock().map_err(|e|e.to_string())?.remove(&session_id);
+    close_reader(&webview).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_reader_labels_are_looked_up_and_shut_down() {
+        let labels = ["main", "epub-7", "epub-", "epub", "xepub-1", "epub-7 ", "epub-12", "workspace"];
+        // `epub-7 ` is a reader of session "7 ", as Caller says; no such session exists.
+        assert_eq!(reader_labels(labels.into_iter()), ["epub-7", "epub-7 ", "epub-12"]);
+        assert!(reader_labels(["main", "epub-", "epub"].into_iter()).is_empty());
+    }
+
+    #[test]
+    fn closing_a_reader_closes_its_window_only_when_it_is_alone_there() {
+        // A reader in its own window: the window closes (and its Destroyed cleanup runs).
+        assert!(closes_window("epub-7", ["epub-7"].into_iter()));
+        // A reader hosted inside `main` beside the shell: only the webview closes.
+        assert!(!closes_window("epub-7", ["main", "epub-7"].into_iter()));
+        assert!(!closes_window("epub-7", ["epub-7", "epub-8"].into_iter()));
+        // Already gone from its window's list: closing the window is the only way left.
+        assert!(closes_window("epub-7", std::iter::empty()));
+    }
 
     #[test]
     fn a_reader_saves_only_its_own_sessions_epub_preferences() {
@@ -700,9 +759,9 @@ mod tests {
 }
 
 #[tauri::command]
-pub async fn epub_bookmarks(app: AppHandle, window: WebviewWindow, sessions: State<'_, Sessions>, session_id: String, action: String, cfi: Option<String>, label: Option<String>, ids: Vec<String>) -> Result<serde_json::Value, String> {
+pub async fn epub_bookmarks(app: AppHandle, webview: Webview, sessions: State<'_, Sessions>, session_id: String, action: String, cfi: Option<String>, label: Option<String>, ids: Vec<String>) -> Result<serde_json::Value, String> {
     let state = Arc::clone(&sessions.0);
-    let caller = super::caller::webview_label(&window).to_owned();
+    let caller = super::caller::webview_label(&webview).to_owned();
     super::blocking_io(move || {
         let path = app.path().app_data_dir().map_err(|e|e.to_string())?.join("bookmarks.json");
         session_bookmarks(&Sessions(state), &caller, &session_id, &app.state::<super::bookmarks::Bookmarks>(), &path, &action, cfi, label, ids)
@@ -746,8 +805,8 @@ mod bookmark_security_tests {
 }
 
 #[tauri::command]
-pub async fn epub_highlights(app: AppHandle, window: WebviewWindow, sessions: State<'_, Sessions>, session_id: String, action: String, draft: Option<serde_json::Value>) -> Result<serde_json::Value, String> {
-    let caller = super::caller::webview_label(&window).to_owned();
+pub async fn epub_highlights(app: AppHandle, webview: Webview, sessions: State<'_, Sessions>, session_id: String, action: String, draft: Option<serde_json::Value>) -> Result<serde_json::Value, String> {
+    let caller = super::caller::webview_label(&webview).to_owned();
     let state = Sessions(Arc::clone(&sessions.0));
     super::blocking_io(move || {
         let store = app.path().app_data_dir().map_err(|e|e.to_string())?.join("highlights.json");

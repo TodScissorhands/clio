@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use tauri::{AppHandle, Manager, State, WebviewWindow};
+use tauri::{AppHandle, Manager, State, Webview};
 use super::bookmarks::{Bookmarks, Location};
 
 #[derive(Default)]
@@ -22,8 +22,8 @@ fn activate(sessions: &PdfBookmarkSessions, _marks: &Bookmarks, caller: &str, pa
 }
 
 #[tauri::command]
-pub async fn activate_pdf_bookmarks(app: AppHandle, window: WebviewWindow, sessions: State<'_, PdfBookmarkSessions>, path: String, generation: u64) -> Result<String, String> {
-    let caller = super::caller::webview_label(&window).to_owned();
+pub async fn activate_pdf_bookmarks(app: AppHandle, webview: Webview, sessions: State<'_, PdfBookmarkSessions>, path: String, generation: u64) -> Result<String, String> {
+    let caller = super::caller::webview_label(&webview).to_owned();
     let state = PdfBookmarkSessions(Arc::clone(&sessions.0));
     super::blocking_io(move || activate(&state, &app.state::<Bookmarks>(), &caller, path, generation)).await
 }
@@ -40,8 +40,8 @@ fn retire(sessions: &PdfBookmarkSessions, marks: &Bookmarks, caller: &str, id: &
 }
 
 #[tauri::command]
-pub async fn retire_pdf_bookmarks(app: AppHandle, window: WebviewWindow, sessions: State<'_, PdfBookmarkSessions>, session_id: String) -> Result<(), String> {
-    let caller = super::caller::webview_label(&window).to_owned();
+pub async fn retire_pdf_bookmarks(app: AppHandle, webview: Webview, sessions: State<'_, PdfBookmarkSessions>, session_id: String) -> Result<(), String> {
+    let caller = super::caller::webview_label(&webview).to_owned();
     let state = PdfBookmarkSessions(Arc::clone(&sessions.0));
     super::blocking_io(move || retire(&state, &app.state::<Bookmarks>(), &caller, &session_id)).await
 }
@@ -56,8 +56,8 @@ fn session_transaction(sessions: &PdfBookmarkSessions, marks: &Bookmarks, caller
 }
 
 #[tauri::command]
-pub async fn pdf_bookmarks(app: AppHandle, window: WebviewWindow, sessions: State<'_, PdfBookmarkSessions>, session_id: String, action: String, page: Option<u32>, offset: Option<f64>, label: Option<String>, ids: Vec<String>) -> Result<serde_json::Value, String> {
-    let caller = super::caller::webview_label(&window).to_owned();
+pub async fn pdf_bookmarks(app: AppHandle, webview: Webview, sessions: State<'_, PdfBookmarkSessions>, session_id: String, action: String, page: Option<u32>, offset: Option<f64>, label: Option<String>, ids: Vec<String>) -> Result<serde_json::Value, String> {
+    let caller = super::caller::webview_label(&webview).to_owned();
     let state = PdfBookmarkSessions(Arc::clone(&sessions.0));
     super::blocking_io(move || {
         let store = app.path().app_data_dir().map_err(|e| e.to_string())?.join("bookmarks.json");
@@ -181,8 +181,8 @@ mod tests {
 }
 
 #[tauri::command]
-pub async fn pdf_highlights(app: AppHandle, window: WebviewWindow, sessions: State<'_, PdfBookmarkSessions>, session_id: String, action: String, draft: Option<serde_json::Value>) -> Result<serde_json::Value, String> {
-    let caller = super::caller::webview_label(&window).to_owned();
+pub async fn pdf_highlights(app: AppHandle, webview: Webview, sessions: State<'_, PdfBookmarkSessions>, session_id: String, action: String, draft: Option<serde_json::Value>) -> Result<serde_json::Value, String> {
+    let caller = super::caller::webview_label(&webview).to_owned();
     let state = PdfBookmarkSessions(Arc::clone(&sessions.0));
     super::blocking_io(move || {
         let store = app.path().app_data_dir().map_err(|e|e.to_string())?.join("highlights.json");

@@ -4,7 +4,16 @@
 //! window's: Tauri grants a capability when either label matches, so a child
 //! webview inside `main` must not inherit the shell's authority (roadmap item 9).
 //! Capabilities match on `webviews` only for the same reason.
-use tauri::{Runtime, WebviewWindow};
+//!
+//! The rule every command follows (item 9C):
+//! - it takes the calling `Webview`, never the `WebviewWindow`, so a webview
+//!   hosted inside another window can call it, and it authorizes with
+//!   [`webview_label`] only;
+//! - a shell command is listed only in the `default` capability and also calls
+//!   [`require_shell`] in Rust (a test in `lib.rs` enforces it);
+//! - a reader command is listed only in the `epub-reader` capability and also
+//!   checks the session id through [`Caller::is_reader_of`].
+use tauri::{Runtime, Webview};
 
 /// The privileged shell's webview label.
 pub(crate) const SHELL: &str = "main";
@@ -31,13 +40,18 @@ impl<'a> Caller<'a> {
 
     pub(crate) fn is_shell(&self) -> bool { matches!(self, Caller::Shell) }
 
+    /// True for the reader webview of any session.
+    pub(crate) fn is_reader(&self) -> bool { matches!(self, Caller::Reader(_)) }
+
     /// True only for the reader webview of session `id`.
     pub(crate) fn is_reader_of(&self, id: &str) -> bool { matches!(self, Caller::Reader(own) if *own == id) }
 }
 
-/// The calling webview's label: the one value every command authorizes with.
-pub(crate) fn webview_label<R: Runtime>(window: &WebviewWindow<R>) -> &str {
-    window.as_ref().label()
+/// The calling webview's label, never its hosting window's: the one value
+/// every command authorizes with. Taking the `Webview` itself also accepts a
+/// child webview hosted inside another window.
+pub(crate) fn webview_label<R: Runtime>(webview: &Webview<R>) -> &str {
+    webview.label()
 }
 
 /// Shell-only commands: an error naming `action` for any other caller.
@@ -67,6 +81,17 @@ mod tests {
         assert!(!reader.is_shell());
         assert!(!Caller::from_label("main").is_reader_of("main"));
         assert!(!Caller::from_label("epub-").is_reader_of(""));
+    }
+
+    #[test]
+    fn only_reader_labels_are_readers() {
+        // The labels a reader hosted as a child webview inside `main` would carry
+        // are the same as a reader window's: the label alone decides.
+        assert!(Caller::from_label("epub-7").is_reader());
+        for other in ["main", "epub-", "epub", "xepub-1", "Epub-1", "", "main/epub-1"] {
+            assert!(!Caller::from_label(other).is_reader(), "{other:?}");
+        }
+        assert!(!Caller::from_label("main").is_reader());
     }
 
     fn capability(json: &str) -> serde_json::Map<String, serde_json::Value> {
@@ -108,6 +133,14 @@ mod tests {
             "allow-load-epub-session-position", "allow-save-epub-session-position", "allow-save-epub-session-preferences",
             "allow-save-epub-session-chrome", "allow-load-epub-session-chrome", "allow-close-epub-session",
         ]);
+        // No permission is granted to both, and no reader command reaches the shell.
+        let shell_permissions = strings(&shell["permissions"]);
+        for permission in strings(&reader["permissions"]) {
+            assert!(!shell_permissions.contains(&permission), "{permission} is in both capabilities");
+        }
+        for permission in strings(&reader["permissions"]) {
+            assert!(permission.starts_with("allow-") && !permission.contains(':'), "{permission}: the reader gets no plugin or core permission");
+        }
         // The reader pattern must never cover the shell, and vice versa.
         assert_eq!(Caller::from_label(SHELL), Caller::Shell);
         assert!(!SHELL.starts_with(READER_PREFIX));
@@ -119,5 +152,7 @@ mod tests {
         assert_eq!(require_shell("epub-1", "open publications").unwrap_err(), "Only the shell may open publications");
         assert!(require_shell("", "x").is_err());
         assert!(require_shell("main-child", "x").is_err());
+        // A reader hosted inside `main` keeps its own label and gets no shell authority.
+        for label in ["epub-1", "epub-", "main ", "Main"] { assert!(require_shell(label, "read PDF files").is_err(), "{label:?}"); }
     }
 }
