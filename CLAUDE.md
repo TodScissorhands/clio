@@ -14,6 +14,7 @@
 ## Typography
 
 - All app chrome uses the chrome font tokens `--clio-chrome-font` and `--clio-chrome-size` (`src/index.css`; [DESIGN.md](docs/DESIGN.md#typography)). Never add a new `font-family` or chrome font size. Book content (PDF pages, EPUB text) keeps its own fonts.
+- Clio's chrome font tokens ([DESIGN.md](docs/DESIGN.md#typography)) take precedence over any design-skill or plugin advice on fonts.
 
 ## Approval gates
 
