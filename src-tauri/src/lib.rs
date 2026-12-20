@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Manager, State, Webview};
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -98,12 +98,24 @@ fn canonicalize_pdf_path_sync(path: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-async fn canonicalize_pdf_path(path: String) -> Result<String, String> {
+async fn canonicalize_pdf_path(webview: Webview, path: String) -> Result<String, String> {
+    caller::require_shell(caller::webview_label(&webview), "check PDF paths")?;
+    canonicalize_pdf(path).await
+}
+
+/// [`canonicalize_pdf_path`] after its shell check; also used by the tests.
+async fn canonicalize_pdf(path: String) -> Result<String, String> {
     blocking_io(move || canonicalize_pdf_path_sync(path)).await
 }
 
 #[tauri::command]
-async fn read_pdf_file(path: String) -> Result<tauri::ipc::Response, String> {
+async fn read_pdf_file(webview: Webview, path: String) -> Result<tauri::ipc::Response, String> {
+    caller::require_shell(caller::webview_label(&webview), "read PDF files")?;
+    read_pdf(path).await
+}
+
+/// [`read_pdf_file`] after its shell check; also used by the tests.
+async fn read_pdf(path: String) -> Result<tauri::ipc::Response, String> {
     blocking_io(move || {
         let canonical = canonicalize_pdf_path_sync(path)?;
         let bytes = fs::read(canonical).map_err(|error| error.to_string())?;
@@ -123,12 +135,24 @@ fn canonicalize_epub_path_sync(path: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-async fn canonicalize_epub_path(path: String) -> Result<String, String> {
+async fn canonicalize_epub_path(webview: Webview, path: String) -> Result<String, String> {
+    caller::require_shell(caller::webview_label(&webview), "check EPUB paths")?;
+    canonicalize_epub(path).await
+}
+
+/// [`canonicalize_epub_path`] after its shell check; also used by the tests.
+async fn canonicalize_epub(path: String) -> Result<String, String> {
     blocking_io(move || canonicalize_epub_path_sync(path)).await
 }
 
 #[tauri::command]
-async fn read_epub_file(path: String) -> Result<tauri::ipc::Response, String> {
+async fn read_epub_file(webview: Webview, path: String) -> Result<tauri::ipc::Response, String> {
+    caller::require_shell(caller::webview_label(&webview), "read EPUB files")?;
+    read_epub(path).await
+}
+
+/// [`read_epub_file`] after its shell check; also used by the tests.
+async fn read_epub(path: String) -> Result<tauri::ipc::Response, String> {
     blocking_io(move || {
         let canonical = canonicalize_epub_path_sync(path)?;
         let bytes = fs::read(canonical).map_err(|error| error.to_string())?;
@@ -315,9 +339,11 @@ fn with_position_lock<T>(
 #[tauri::command]
 async fn load_reading_position(
     app: AppHandle,
+    webview: Webview,
     lock: State<'_, Arc<Mutex<()>>>,
     path: String,
 ) -> Result<Option<ReadingPosition>, String> {
+    caller::require_shell(caller::webview_label(&webview), "load reading positions")?;
     let lock = Arc::clone(lock.inner());
     blocking_io(move || {
         let canonical = canonicalize_pdf_path_sync(path)?;
@@ -332,11 +358,13 @@ async fn load_reading_position(
 #[tauri::command]
 async fn save_reading_position(
     app: AppHandle,
+    webview: Webview,
     lock: State<'_, Arc<Mutex<()>>>,
     path: String,
     page: u32,
     offset: f64,
 ) -> Result<(), String> {
+    caller::require_shell(caller::webview_label(&webview), "save reading positions")?;
     let lock = Arc::clone(lock.inner());
     blocking_io(move || {
         if page == 0 || !offset.is_finite() || !(0.0..=1.0).contains(&offset) {
@@ -357,9 +385,11 @@ async fn save_reading_position(
 #[tauri::command]
 async fn load_epub_reading_position(
     app: AppHandle,
+    webview: Webview,
     lock: State<'_, Arc<Mutex<()>>>,
     path: String,
 ) -> Result<Option<EpubReadingPosition>, String> {
+    caller::require_shell(caller::webview_label(&webview), "load EPUB reading positions")?;
     let lock = Arc::clone(lock.inner());
     blocking_io(move || {
         let canonical = canonicalize_epub_path_sync(path)?;
@@ -374,11 +404,13 @@ async fn load_epub_reading_position(
 #[tauri::command]
 async fn save_epub_reading_position(
     app: AppHandle,
+    webview: Webview,
     lock: State<'_, Arc<Mutex<()>>>,
     path: String,
     cfi: String,
     cfi_model: Option<EpubCfiModel>,
 ) -> Result<(), String> {
+    caller::require_shell(caller::webview_label(&webview), "save EPUB reading positions")?;
     let lock = Arc::clone(lock.inner());
     blocking_io(move || {
         if !is_valid_epub_cfi(&cfi) {
@@ -899,11 +931,11 @@ mod tests {
             let expected = fs::canonicalize(&path).unwrap().to_string_lossy().into_owned();
             let (canonical, response) = tauri::async_runtime::block_on(async {
                 if extension == "PDF" {
-                    (canonicalize_pdf_path(alias.clone()).await.unwrap(),
-                     read_pdf_file(alias).await.unwrap())
+                    (canonicalize_pdf(alias.clone()).await.unwrap(),
+                     read_pdf(alias).await.unwrap())
                 } else {
-                    (canonicalize_epub_path(alias.clone()).await.unwrap(),
-                     read_epub_file(alias).await.unwrap())
+                    (canonicalize_epub(alias.clone()).await.unwrap(),
+                     read_epub(alias).await.unwrap())
                 }
             });
             assert_eq!(canonical, expected);
@@ -916,19 +948,19 @@ mod tests {
         fs::write(&invalid, b"not a document").unwrap();
         tauri::async_runtime::block_on(async {
             let path = invalid.to_string_lossy().into_owned();
-            assert_eq!(canonicalize_pdf_path(path.clone()).await.unwrap_err(),
+            assert_eq!(canonicalize_pdf(path.clone()).await.unwrap_err(),
                 "Choose a file with a .pdf extension.");
-            assert_eq!(canonicalize_epub_path(path.clone()).await.unwrap_err(),
+            assert_eq!(canonicalize_epub(path.clone()).await.unwrap_err(),
                 "Choose a file with a .epub extension.");
-            assert!(read_pdf_file(path.clone()).await.is_err());
-            assert!(read_epub_file(path).await.is_err());
+            assert!(read_pdf(path.clone()).await.is_err());
+            assert!(read_epub(path).await.is_err());
             for name in ["missing.pdf", "missing.epub"] {
                 let path = directory.0.join(name).to_string_lossy().into_owned();
                 let expected = fs::canonicalize(&path).unwrap_err().to_string();
-                assert_eq!(canonicalize_pdf_path(path.clone()).await.unwrap_err(), expected);
-                assert_eq!(canonicalize_epub_path(path.clone()).await.unwrap_err(), expected);
-                assert_eq!(read_pdf_file(path.clone()).await.err().unwrap(), expected);
-                assert_eq!(read_epub_file(path).await.err().unwrap(), expected);
+                assert_eq!(canonicalize_pdf(path.clone()).await.unwrap_err(), expected);
+                assert_eq!(canonicalize_epub(path.clone()).await.unwrap_err(), expected);
+                assert_eq!(read_pdf(path.clone()).await.err().unwrap(), expected);
+                assert_eq!(read_epub(path).await.err().unwrap(), expected);
             }
         });
     }
@@ -1148,5 +1180,139 @@ mod tests {
         let mut records = with_position_lock(&lock, || read_positions(&destination)).unwrap();
         assert_eq!(records.len(), 1);
         assert_eq!(records.remove("recovered.pdf").unwrap().into_pdf().unwrap().page, 3);
+    }
+}
+
+/// Item 9C: every command authorizes by the calling webview, in Rust as well as
+/// by capability. Reads the command sources, as the CSP tests read their pages,
+/// so a new command that skips its check fails `cargo test`.
+#[cfg(test)]
+mod command_authorization {
+    use std::collections::BTreeSet;
+
+    const SOURCES: [(&str, &str); 4] = [
+        ("lib.rs", include_str!("lib.rs")),
+        ("settings.rs", include_str!("settings.rs")),
+        ("pdf_bookmarks.rs", include_str!("pdf_bookmarks.rs")),
+        ("epub_session.rs", include_str!("epub_session.rs")),
+    ];
+    // Built with concat! so this module's own text never matches them.
+    const COMMAND: &str = concat!("#[tauri", "::command]");
+    const HANDLER: &str = concat!("generate_handler", "![");
+
+    /// The signature and body of `fn name(` in `source`, if it is defined there.
+    fn function<'a>(source: &'a str, name: &str) -> Option<(&'a str, &'a str)> {
+        let needle = format!("fn {name}(");
+        let start = source.match_indices(&needle)
+            .map(|(at, _)| at)
+            .find(|&at| at == 0 || source.as_bytes()[at - 1] == b' ' || source.as_bytes()[at - 1] == b'\n')?;
+        let open = start + source[start..].find("{\n")?;
+        let close = open + source[open..].find("\n}\n")?;
+        Some((&source[start..open], &source[open + 2..close]))
+    }
+
+    /// The names a body calls: identifiers directly followed by `(`.
+    fn calls(body: &str) -> BTreeSet<&str> {
+        let bytes = body.as_bytes();
+        let mut names = BTreeSet::new();
+        let mut start = None;
+        for (at, &byte) in bytes.iter().enumerate() {
+            let word = byte.is_ascii_alphanumeric() || byte == b'_';
+            match (word, start) {
+                (true, None) => start = Some(at),
+                (false, Some(from)) => {
+                    if byte == b'(' { names.insert(&body[from..at]); }
+                    start = None;
+                }
+                _ => {}
+            }
+        }
+        names
+    }
+
+    fn first_statement(body: &str) -> &str {
+        body.lines().map(str::trim).find(|line| !line.is_empty() && !line.starts_with("//")).unwrap_or("")
+    }
+
+    /// The commands of each source: name, signature, body.
+    fn commands() -> Vec<(&'static str, &'static str, &'static str, &'static str)> {
+        let mut found = Vec::new();
+        for (file, source) in SOURCES {
+            for (at, _) in source.match_indices(COMMAND) {
+                let rest = &source[at..];
+                let fn_at = rest.find("fn ").expect("a command attribute precedes a function");
+                let name_end = rest[fn_at + 3..].find('(').unwrap();
+                let name = &rest[fn_at + 3..fn_at + 3 + name_end];
+                let (signature, body) = function(source, name).unwrap_or_else(|| panic!("{file}: cannot read command {name}"));
+                found.push((file, name, signature, body));
+            }
+        }
+        found
+    }
+
+    /// True when `body` contains `check`, or calls a helper of the same source
+    /// that does (`first` only: as that helper's first statement).
+    fn reaches(source: &str, body: &str, check: &str, first: bool) -> bool {
+        body.contains(check) || calls(body).into_iter().any(|helper| {
+            function(source, helper).is_some_and(|(_, inner)| if first { first_statement(inner).contains(check) } else { inner.contains(check) })
+        })
+    }
+
+    fn capability_commands(json: &str) -> BTreeSet<String> {
+        let value: serde_json::Value = serde_json::from_str(json).unwrap();
+        value["permissions"].as_array().unwrap().iter()
+            .filter_map(|permission| permission.as_str().unwrap().strip_prefix("allow-"))
+            .map(|command| command.replace('-', "_"))
+            .collect()
+    }
+
+    fn handler() -> BTreeSet<&'static str> {
+        let source = SOURCES[0].1;
+        let start = source.find(HANDLER).unwrap() + HANDLER.len();
+        let end = start + source[start..].find(']').unwrap();
+        source[start..end].split(',').map(str::trim).filter(|entry| !entry.is_empty())
+            .map(|entry| entry.rsplit("::").next().unwrap()).collect()
+    }
+
+    #[test]
+    fn every_command_is_registered_and_in_exactly_one_capability() {
+        let shell = capability_commands(include_str!("../capabilities/default.json"));
+        let reader = capability_commands(include_str!("../capabilities/epub-reader.json"));
+        let defined: BTreeSet<_> = commands().into_iter().map(|(_, name, _, _)| name).collect();
+        assert_eq!(defined, handler(), "every defined command is registered, and only those");
+        assert_eq!((shell.len(), reader.len()), (19, 10), "the command lists were read");
+        for name in &defined {
+            assert!(shell.contains(*name) ^ reader.contains(*name), "{name} must be in exactly one capability");
+        }
+    }
+
+    #[test]
+    fn every_command_takes_the_calling_webview_and_checks_it() {
+        let shell = capability_commands(include_str!("../capabilities/default.json"));
+        let mut checked = 0;
+        for (file, name, signature, body) in commands() {
+            // The Webview extractor also accepts a webview hosted inside another window.
+            assert!(signature.contains("webview: Webview") && !signature.contains("WebviewWindow"), "{file}: {name} must take `webview: Webview`");
+            assert!(body.contains("webview_label(&webview)"), "{file}: {name} must authorize with webview_label");
+            let source = SOURCES.iter().find(|(f, _)| *f == file).unwrap().1;
+            if shell.contains(name) {
+                assert!(first_statement(body).contains("require_shell(") || reaches(source, body, "require_shell(", true),
+                    "{file}: shell command {name} must call require_shell first, itself or in its helper");
+            } else {
+                assert!(reaches(source, body, "authorized_sessions(", false), "{file}: reader command {name} must check its session");
+            }
+            checked += 1;
+        }
+        assert_eq!(checked, 29);
+    }
+
+    #[test]
+    fn the_source_reader_finds_what_it_looks_for() {
+        let source = "fn helper(x: u8) {\n    require_shell(a, b)?;\n}\nfn command(y: u8) -> u8 {\n    let z = 1;\n    helper(z)\n}\n";
+        let (_, body) = function(source, "command").unwrap();
+        assert!(reaches(source, body, "require_shell(", true));
+        assert!(!reaches(source, body, "authorized_sessions(", false));
+        assert!(function(source, "elper").is_none());
+        assert!(calls("a.b(c(d), e::f(1))").into_iter().eq(["b", "c", "f"]));
     }
 }
