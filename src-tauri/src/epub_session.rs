@@ -348,6 +348,24 @@ fn host_in_main<R: Runtime>(app: &AppHandle<R>, builder: tauri::webview::Webview
     window.add_child(builder.auto_resize(), tauri::LogicalPosition::new(0.0, 0.0), size)
 }
 
+/// Terminates a closing reader's WebKit web process, so its memory goes now.
+/// Otherwise WebKitGTK keeps a closed webview's process in its process cache
+/// for about five minutes, and since every book has its own origin a cached
+/// process is never reused by another reader. Queued on the main thread ahead
+/// of the close; a failure is only logged and never blocks closing. The mock
+/// runtime runs nothing here.
+fn end_web_process<R: Runtime>(reader: &Webview<R>) {
+    #[cfg(target_os = "linux")]
+    if let Err(error) = reader.with_webview(|webview| {
+        use webkit2gtk::WebViewExt;
+        webview.inner().terminate_web_process();
+    }) {
+        eprintln!("Could not end the web process of {}: {error}", reader.label());
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = reader;
+}
+
 /// Whether closing webview `own` should close its whole window: true when it
 /// is the window's only webview (`labels` are the window's webviews), as for
 /// a reader in its own window. Closing only the webview would leave that
@@ -358,8 +376,10 @@ fn closes_window<'a>(own: &str, mut labels: impl Iterator<Item = &'a str>) -> bo
 
 /// Closes a reader: its window when it is that window's only webview (its
 /// `Destroyed` event then cleans up), otherwise only the webview, cleaning up
-/// here since a webview has no event of its own.
+/// here since a webview has no event of its own. Its web process is
+/// terminated first (`end_web_process`), in either placement.
 fn close_reader<R: Runtime>(reader: &Webview<R>) -> tauri::Result<()> {
+    end_web_process(reader);
     let window = reader.window();
     let hosted = window.webviews();
     if closes_window(reader.label(), hosted.iter().map(|webview| webview.label())) { return window.close(); }
