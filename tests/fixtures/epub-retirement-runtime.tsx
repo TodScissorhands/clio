@@ -6,7 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import type { ReaderFileSource } from "../../src/platform/tauriReaderFiles";
 import App from "../../src/App";
 import { FoliateReader } from "../../src/epub/FoliateReader";
-import { resetGlobalSettingsForTests } from "../../src/settings/globalSettings";
+import { initGlobalSettings, resetGlobalSettingsForTests, setEpubPlacement } from "../../src/settings/globalSettings";
 import type { ReaderSnapshot } from "../../src/reader/snapshot";
 import { foliateView } from "./foliate-test-reader";
 import "../../src/index.css";
@@ -80,6 +80,8 @@ runtime.__TAURI_INTERNALS__ = {
         return ++nativeGeneration;
       case "plugin:dialog|open": dialog = Promise.withResolvers(); return dialog.promise;
       case "canonicalize_epub_path": return args.path;
+      case "canonicalize_pdf_path": return args.path;
+      case "read_pdf_file": return pdfBytes ? pdfBytes.slice().buffer : null;
       case "load_settings": return heldSettings ? heldSettings.promise : null;
       case "create_epub_session": {
         if (args.generation !== nativeGeneration) throw "Superseded EPUB acquisition";
@@ -124,6 +126,16 @@ async function openEpub(name: string) {
   await until(() => document.title === `${name} — Clio`, `${name} did not commit`);
 }
 const sessionFor = (name: string) => sessionsByPath.get(`/books/${name}`);
+let pdfBytes: Uint8Array | null = null;
+async function openPdf(name: string) {
+  pdfBytes ??= new Uint8Array(await (await fetch("/status.pdf")).arrayBuffer());
+  await window.__retirementApp.open({ kind: "pdf", name, path: `/books/${name}`, bytes: pdfBytes.slice() });
+  await until(() => document.title === `${name} — Clio` && document.querySelector('.workspace-slot[data-shown="true"] .textLayer'), `${name} did not open`);
+}
+/** The idle screen's art is mounted (its host element always is). */
+const idleArt = () => (document.querySelector(".idle-screen-host")?.childElementCount ?? 0) > 0;
+/** The PDF tabs' footer is there and not hidden. */
+const footerShown = () => { const footer = document.querySelector<HTMLElement>(".tab-footer"); return Boolean(footer && !footer.hidden); };
 
 let capturedEpub: ReaderSnapshot | null = null;
 async function key(name: string) {
@@ -341,6 +353,91 @@ const cases: Record<string, () => Promise<unknown>> = {
     const created = calls.filter(call => call.command === "create_epub_session" && call.args.canonicalPath === "/books/snap.epub");
     check(created.length === 1 && JSON.stringify(created[0]!.args.snapshot) === JSON.stringify(capturedEpub), "create_epub_session did not receive the snapshot");
     return { handed: true };
+  },
+  // workspace.epubPlacement off (the default): the open path is today's, with
+  // no placement argument, and the PDF tabs' footer stays.
+  async "H0 with the setting off a native EPUB opens as before"() {
+    readerBackend = null;
+    await mountApp();
+    await initGlobalSettings();
+    setEpubPlacement("window");
+    await openPdf("status.pdf");
+    await openEpub("own.epub");
+    const created = calls.filter(call => call.command === "create_epub_session" && call.args.canonicalPath === "/books/own.epub");
+    check(created.length === 1 && !("placement" in created[0]!.args), `setting off sent ${JSON.stringify(created[0]?.args)}`);
+    check(footerShown(), "an EPUB in its own window hid the PDF tabs' footer");
+    return { args: Object.keys(created[0]!.args) };
+  },
+  // workspace.epubPlacement "main": the reader is hosted over the PDF tabs,
+  // which stay alive underneath; closing it brings back the tab.
+  async "H1 an EPUB shown inside the main window covers the tabs and gives them back"() {
+    readerBackend = null;
+    await mountApp();
+    await initGlobalSettings();
+    await openPdf("status.pdf");
+    const slots = document.querySelectorAll(".workspace-slot").length;
+    setEpubPlacement("main");
+    try {
+      await openEpub("hosted.epub");
+      const id = sessionFor("hosted.epub")!;
+      const created = calls.filter(call => call.command === "create_epub_session" && call.args.canonicalPath === "/books/hosted.epub");
+      check(created.length === 1 && created[0]!.args.placement === "main", `placement not passed: ${JSON.stringify(created[0]?.args)}`);
+      check(document.querySelectorAll(".workspace-slot").length === slots && document.querySelector('.workspace-slot[data-shown="true"] .textLayer'), "the PDF tab did not stay alive under the EPUB");
+      check(!footerShown() && !document.querySelector(".tab-switcher-tiles, .tab-tiles"), "the tabs' footer or previews showed over the EPUB");
+      // The art may still be fading out after the PDF's first paint (at most 3 s).
+      await until(() => !idleArt(), "the idle screen stayed under the EPUB", 5000);
+      // Tab keys do nothing while the EPUB covers the window.
+      const dialogs = calls.filter(call => call.command === "plugin:dialog|open").length;
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "t", code: "KeyT", ctrlKey: true, bubbles: true, cancelable: true }));
+      await sleep(200);
+      check(calls.filter(call => call.command === "plugin:dialog|open").length === dialogs, "Ctrl+T opened a tab under the EPUB");
+      // The reader closes itself (Ctrl+W in the reader): Rust shows the shell and tells it.
+      const reads = calls.filter(call => call.command === "read_pdf_file").length;
+      destroyReader(readers.get(id)!);
+      await until(() => document.title === "status.pdf — Clio" && footerShown(), `the tab did not come back: "${document.title}"`);
+      check(calls.filter(call => call.command === "read_pdf_file").length === reads, "the tab was read again instead of kept alive");
+      return { slots };
+    } finally { setEpubPlacement("window"); }
+  },
+  async "H2 opening a PDF from an EPUB in the main window opens a tab and closes the EPUB"() {
+    readerBackend = null;
+    await mountApp();
+    await initGlobalSettings();
+    await openPdf("status.pdf");
+    setEpubPlacement("main");
+    try {
+      await openEpub("hosted-two.epub");
+      const id = sessionFor("hosted-two.epub")!;
+      // Ctrl+O in the reader: Rust tells the shell, which opens the picker.
+      emit("epub-request-open", null);
+      await until(() => dialog, "picker did not open");
+      dialog!.resolve("/books/second.pdf");
+      await until(() => document.title === "second.pdf — Clio" && footerShown(), `the PDF did not open over the EPUB: "${document.title}"`);
+      await until(() => !readers.get(id)?.live, "the EPUB in the main window was not retired");
+      check(document.querySelectorAll(".workspace-slot").length >= 2, "the PDF did not open as a new tab");
+      // An already-open path shows its tab, and the EPUB closes too.
+      await openEpub("hosted-three.epub");
+      const three = sessionFor("hosted-three.epub")!;
+      await window.__retirementApp.open({ kind: "pdf", name: "status.pdf", path: "/books/status.pdf", bytes: pdfBytes!.slice() });
+      await until(() => document.title === "status.pdf — Clio" && footerShown(), `the open tab was not shown: "${document.title}"`);
+      await until(() => !readers.get(three)?.live, "showing an open tab did not retire the EPUB");
+      return { retired: [id, three] };
+    } finally { setEpubPlacement("window"); }
+  },
+  // With no tab open, the idle screen goes while the EPUB covers the window and comes back after.
+  async "H3 the idle screen leaves for an EPUB in the main window and comes back"() {
+    readerBackend = null;
+    await mountApp();
+    await initGlobalSettings();
+    await until(idleArt, "the idle screen did not show at start");
+    setEpubPlacement("main");
+    try {
+      await openEpub("hosted-four.epub");
+      await until(() => !idleArt(), "the idle screen stayed under the EPUB", 5000);
+      destroyReader(readers.get(sessionFor("hosted-four.epub")!)!);
+      await until(idleArt, "the idle screen did not come back after the EPUB closed", 5000);
+      return { back: true };
+    } finally { setEpubPlacement("window"); }
   },
   // R3: the reader is ready before the shell commits its session. Highlights
   // and a bookmark made before commit wait for the commit signal on the
