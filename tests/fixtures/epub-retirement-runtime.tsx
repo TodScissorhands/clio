@@ -151,6 +151,13 @@ async function read(id: string) {
   emit("epub-tab-event", { sessionId: id, event: { kind: "read" } });
   await sleep(60);
 }
+/** The window title, read fresh (not narrowed by earlier checks). */
+const pageTitle = () => document.title;
+/** A pointer move over the shell at screen (x, y), with the modifiers held. */
+async function pointer(x: number, y: number, modifiers: { altKey?: boolean; ctrlKey?: boolean }) {
+  document.body.dispatchEvent(new PointerEvent("pointermove", { screenX: x, screenY: y, clientX: x, clientY: y, bubbles: true, ...modifiers }));
+  await sleep(150);
+}
 /** Ctrl+digit from the shell's own keys (the shell has the keyboard while it stands in). */
 async function tabKey(digit: string) {
   window.dispatchEvent(new KeyboardEvent("keydown", { key: digit, code: `Digit${digit}`, ctrlKey: true, bubbles: true, cancelable: true }));
@@ -442,6 +449,34 @@ const cases: Record<string, () => Promise<unknown>> = {
       await until(() => document.querySelector('.tab-footer[data-mode="list"]') && lastShown() === null, "Alt did not show the tab list");
       emit("epub-tab-event", { sessionId: id, event: { kind: "alt_up" } });
       await until(() => lastShown() === id, "releasing Alt did not give the reader back");
+      // Pointer moves over the stand-in: WebKit's synthetic move when the shell
+      // is shown (the first one) and a move to the same place keep Alt; a real
+      // move with Alt held keeps it; a real move with Alt released ends it.
+      const listed = () => document.querySelector('.tab-footer[data-mode="list"]') && lastShown() === null;
+      emit("epub-tab-event", { sessionId: id, event: { kind: "alt_down" } });
+      await until(listed, "Alt did not show the tab list again");
+      await pointer(100, 100, {});
+      check(listed(), "the first pointer move after the shell showed ended Alt");
+      await pointer(100, 100, {});
+      check(listed(), "a pointer move to the same place ended Alt");
+      await pointer(140, 120, { altKey: true });
+      check(listed(), "a real move with Alt held ended Alt");
+      await pointer(180, 140, {});
+      await until(() => lastShown() === id && !document.querySelector('.tab-footer[data-mode="list"]'), "a real move with Alt released did not end it");
+      // The same for a held Ctrl+Tab: its previews stay until a real move with Ctrl released opens the selection.
+      const previews = () => document.querySelector('.tab-tiles[data-visible="true"]') && lastShown() === null;
+      emit("epub-tab-event", { sessionId: id, event: { kind: "relative", direction: 1 } });
+      await until(previews, "a forwarded Ctrl+Tab held did not show the previews");
+      await pointer(100, 100, {});
+      check(previews() && pageTitle() === "hosted.epub — Clio", "the first pointer move after the shell showed ended the switcher");
+      await pointer(100, 100, {});
+      check(previews(), "a pointer move to the same place ended the switcher");
+      await pointer(140, 120, { ctrlKey: true });
+      check(previews(), "a real move with Ctrl held ended the switcher");
+      await pointer(180, 140, {});
+      await until(() => document.title === "status.pdf — Clio", "a real move with Ctrl released did not open the selection");
+      await tabKey("2");
+      await until(() => lastShown() === id, "Ctrl+2 did not show the reader again");
       // Ctrl+O in the reader replaces its tab: the old reader drains and retires.
       emit("epub-request-open", id);
       await until(() => dialog, "picker did not open");
