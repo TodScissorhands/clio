@@ -56,6 +56,15 @@ type Options = {
   onFirstPaint: () => void;
 };
 
+/**
+ * Whether a pointer move over the shell is a real move: not the first one
+ * since the shell was shown (`last` null: WebKit's synthetic move under a still
+ * pointer), and not to the place it already was.
+ */
+export function pointerMoved(last: { x: number; y: number } | null, event: { screenX: number; screenY: number }): boolean {
+  return last !== null && (last.x !== event.screenX || last.y !== event.screenY);
+}
+
 const TOO_MANY_TABS = "Too many tabs are open. Close one and try again.";
 
 export function useEpubTabs(options: Options) {
@@ -99,6 +108,8 @@ export function useEpubTabs(options: Options) {
 
   // What show_main_view last showed: a reader's session, or the shell (null, as at launch).
   const shown = useRef<string | null>(null);
+  // Where the pointer was at its last move over the shell; reset when the shell is shown in a reader's place.
+  const pointerAt = useRef<{ x: number; y: number } | null>(null);
   /** Shows the active EPUB tab's reader, or the shell; `force` after Rust changed the view itself. */
   const sync = (force = false) => {
     if (!isTauriRuntime()) return;
@@ -107,6 +118,7 @@ export function useEpubTabs(options: Options) {
     const reader = id !== null && tabKind(tabs, id) === "epub" ? readers.current.get(id) : undefined;
     const target = reader && !chromeUpRef.current ? reader.nativeId : null;
     if (!force && shown.current === target) return;
+    if (target === null && shown.current !== null) pointerAt.current = null;
     shown.current = target;
     const whisper = target !== null && whisperFor.current === id;
     if (target !== null) whisperFor.current = null;
@@ -251,23 +263,35 @@ export function useEpubTabs(options: Options) {
   }, []);
 
   // While the shell stands in, its own keys end what a reader asked for (the
-  // switcher's Ctrl release and Escape are the workspace listener's). Not the
-  // pointer: WebKit sends a synthetic mouse move, without the held modifiers,
-  // when the shell is shown under a still pointer.
+  // switcher's Ctrl release and Escape are the workspace listener's), and so
+  // does a real pointer move with the key released: Ctrl was released before
+  // the shell had the keyboard. WebKit sends a synthetic mouse move, without
+  // the held modifiers, when the shell is shown under a still pointer, so the
+  // first move after the shell is shown, and any move to the same place, only
+  // records where the pointer is (`pointerMoved`).
   useEffect(() => {
     if (!altAsked && !hoverAsked && !workspace.switcher) return;
     const key = (event: KeyboardEvent) => {
       if (!event.altKey || (event.type === "keyup" && event.key === "Alt")) setAltAsked(false);
     };
+    const move = (event: PointerEvent) => {
+      const moved = pointerMoved(pointerAt.current, event);
+      pointerAt.current = { x: event.screenX, y: event.screenY };
+      if (!moved) return;
+      if (!event.altKey) setAltAsked(false);
+      if (!event.ctrlKey && optionsRef.current.workspace.switcher) optionsRef.current.workspace.endSwitcher(false);
+    };
     const leave = () => setHoverAsked(false);
     const blur = () => { setAltAsked(false); setHoverAsked(false); };
     window.addEventListener("keydown", key, true);
     window.addEventListener("keyup", key, true);
+    window.addEventListener("pointermove", move, true);
     document.documentElement.addEventListener("pointerleave", leave);
     window.addEventListener("blur", blur);
     return () => {
       window.removeEventListener("keydown", key, true);
       window.removeEventListener("keyup", key, true);
+      window.removeEventListener("pointermove", move, true);
       document.documentElement.removeEventListener("pointerleave", leave);
       window.removeEventListener("blur", blur);
     };
