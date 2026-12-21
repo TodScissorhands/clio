@@ -391,9 +391,16 @@ const cases: Record<string, () => Promise<unknown>> = {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "t", code: "KeyT", ctrlKey: true, bubbles: true, cancelable: true }));
       await sleep(200);
       check(calls.filter(call => call.command === "plugin:dialog|open").length === dialogs, "Ctrl+T opened a tab under the EPUB");
+      // Another EPUB replaces it: Rust shows the shell when the old reader goes,
+      // and the shell asks for the new reader back (show_main_view).
+      await openEpub("hosted-next.epub");
+      const next = sessionFor("hosted-next.epub")!;
+      await until(() => !readers.get(id)?.live, "the replaced hosted EPUB was not retired");
+      await until(() => calls.some(call => call.command === "show_main_view" && call.args.target === next),
+        `the shell did not show the new reader: ${JSON.stringify(calls.filter(call => call.command === "show_main_view").map(call => call.args))}`);
       // The reader closes itself (Ctrl+W in the reader): Rust shows the shell and tells it.
       const reads = calls.filter(call => call.command === "read_pdf_file").length;
-      destroyReader(readers.get(id)!);
+      destroyReader(readers.get(next)!);
       await until(() => document.title === "status.pdf — Clio" && footerShown(), `the tab did not come back: "${document.title}"`);
       check(calls.filter(call => call.command === "read_pdf_file").length === reads, "the tab was read again instead of kept alive");
       return { slots };

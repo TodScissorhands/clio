@@ -122,6 +122,8 @@ mod tests {
             "allow-load-epub-reading-position", "allow-save-epub-reading-position",
             "allow-create-epub-session", "allow-commit-epub-session", "allow-retire-epub-session",
             "allow-begin-epub-acquisition",
+            // The shell chooses what the main window shows: itself or a hosted reader.
+            "allow-show-main-view",
             "core:default", "core:window:allow-set-title",
             // The idle screen colours the shell window and webview behind its art.
             "core:window:allow-set-background-color", "core:webview:allow-set-webview-background-color",

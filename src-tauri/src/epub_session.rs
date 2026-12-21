@@ -182,8 +182,9 @@ fn placement_of<R: Runtime>(app: &AppHandle<R>, id: &str) -> Option<Placement> {
 }
 
 /// The one cleanup for a reader that is gone, whichever way it closed: its
-/// session and bookmark undo state go, the main window shows what a hosted
-/// reader covered, and the shell is told. Runs once per reader: a reader in
+/// session and bookmark undo state go, the main window shows the shell in
+/// place of a hosted reader, and the shell is told (it then shows what its
+/// tabs need, with `show_main_view`). Runs once per reader: a reader in
 /// its own window calls it from the window's `Destroyed` event; a webview
 /// hosted inside another window has no such event, so [`close_reader`] calls
 /// it when it closes the webview.
@@ -191,26 +192,35 @@ fn reader_closed<R: Runtime>(app: &AppHandle<R>, id: &str) {
     let Some(placement) = take_reader(&app.state::<Readers>(), id) else { return };
     if let Ok(mut sessions) = app.state::<Sessions>().0.lock() { sessions.remove(id); }
     if let Ok(mut undo) = app.state::<super::bookmarks::Bookmarks>().0.lock() { undo.remove(id); }
-    if placement == Placement::Main { restore_main_view(app); }
+    if placement == Placement::Main { show_shell(app); }
     let _ = app.emit_to(shell_target(), "epub-session-closed", id);
 }
 
-/// The newest of `ids` (session ids count up), if any.
-fn newest<'a>(ids: impl Iterator<Item = &'a str>) -> Option<&'a str> {
-    ids.max_by_key(|id| id.parse::<u64>().unwrap_or(0))
+/// Shows the shell as the main window's only webview, with keyboard focus
+/// (the window's focus widget may have gone with a closed reader). The safe
+/// view whenever a hosted reader goes away: never a reader the shell did not
+/// ask for. The shell then shows its active tab (`show_main_view`).
+fn show_shell<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(shell) = app.get_webview(super::caller::SHELL) { let _ = show_only(&shell); let _ = shell.set_focus(); }
 }
 
-/// Shows what the main window holds once a hosted reader is gone: the newest
-/// hosted reader still open (one an open that failed or was cancelled had
-/// covered), otherwise the shell, and gives that webview keyboard focus (the
-/// window's focus widget went with the closed one).
-fn restore_main_view<R: Runtime>(app: &AppHandle<R>) {
-    let hosted: Vec<String> = app.state::<Readers>().0.lock()
-        .map(|open| open.iter().filter(|(_, placement)| **placement == Placement::Main).map(|(id, _)| id.clone()).collect())
-        .unwrap_or_default();
-    let shown = newest(hosted.iter().map(String::as_str)).and_then(|id| reader_webview(app, id))
-        .or_else(|| app.get_webview(super::caller::SHELL));
-    if let Some(shown) = shown { let _ = show_only(&shown); let _ = shown.set_focus(); }
+/// The webview `show_main_view` shows for `target`: the shell (none), or the
+/// reader of a session hosted in the main window. A reader in its own window,
+/// a closed session or a malformed id is refused.
+fn main_view<R: Runtime>(app: &AppHandle<R>, target: Option<&str>) -> Result<Webview<R>, String> {
+    let Some(id) = target else { return app.get_webview(super::caller::SHELL).ok_or_else(|| "Missing application shell".into()) };
+    if placement_of(app, id) != Some(Placement::Main) { return Err("No such reader in the main window".into()); }
+    reader_webview(app, id).ok_or_else(|| "No such reader in the main window".into())
+}
+
+/// The shell decides what the main window shows: itself (no target) or one
+/// of its hosted readers, as the only webview, with keyboard focus.
+#[tauri::command]
+pub fn show_main_view(app: AppHandle, webview: Webview, target: Option<String>) -> Result<(), String> {
+    super::caller::require_shell(super::caller::webview_label(&webview), "choose what the main window shows")?;
+    let shown = main_view(&app, target.as_deref())?;
+    show_only(&shown).map_err(|e| e.to_string())?;
+    shown.set_focus().map_err(|e| e.to_string())
 }
 
 /// Shows `shown` as the only webview of its window. The main window's webviews
@@ -260,7 +270,7 @@ fn deny_new_window<R: Runtime>(_: tauri::Url, _: tauri::webview::NewWindowFeatur
 /// its height, never overlapping: the reader fills the window, and follows
 /// its size, only while the others are hidden. A webview cannot be built
 /// hidden, and preparing the publication needs its real size, so the others
-/// are hidden now, at build; a failed open shows them again (`restore_main_view`).
+/// are hidden now, at build; a failed open shows the shell again (`show_shell`).
 fn host_in_main<R: Runtime>(app: &AppHandle<R>, builder: tauri::webview::WebviewBuilder<R>) -> tauri::Result<Webview<R>> {
     let window = app.get_window(super::caller::SHELL).ok_or(tauri::Error::WindowNotFound)?;
     for shown in window.webviews() { let _ = shown.hide(); }
@@ -402,7 +412,7 @@ pub async fn create_epub_session(app: AppHandle, webview: Webview, sessions: Sta
         Err(e) => {
             take_reader(&app.state::<Readers>(), &id);
             sessions.0.lock().map_err(|e| e.to_string())?.remove(&id);
-            if placement == Placement::Main { restore_main_view(&app); }
+            if placement == Placement::Main { show_shell(&app); }
             Err(e.to_string())
         }
     }
@@ -650,12 +660,6 @@ mod tests {
         assert_eq!(Placement::parse(Some("window")), Ok(Placement::Window));
         assert_eq!(Placement::parse(Some("main")), Ok(Placement::Main));
         for junk in ["", "Main", "tab", "main ", "epub-1"] { assert!(Placement::parse(Some(junk)).is_err(), "{junk:?}"); }
-    }
-
-    #[test]
-    fn the_main_window_shows_the_newest_hosted_reader_left() {
-        assert_eq!(newest(["3", "12", "9"].into_iter()), Some("12"), "ids count up: numeric, not text, order");
-        assert_eq!(newest(std::iter::empty()), None, "none left: the shell shows");
     }
 
     #[test]
@@ -1137,7 +1141,7 @@ mod hosted_reader_tests {
         let app = app();
         let (shell, reader) = host(&app);
         assert_eq!(reader.window().label(), "main", "hosted inside the shell's window");
-        for cmd in ["read_pdf_file", "load_settings", "save_settings", "create_epub_session"] {
+        for cmd in ["read_pdf_file", "load_settings", "save_settings", "create_epub_session", "show_main_view"] {
             assert!(invoke(&shell, SHELL_URL, cmd).is_ok(), "the shell may call {cmd}");
             assert!(invoke(&reader, READER_URL, cmd).is_err(), "a reader hosted in main must not call {cmd}");
         }
@@ -1162,6 +1166,47 @@ mod hosted_reader_tests {
         assert_eq!(reader_webviews(handle).iter().map(|found| found.label().to_owned()).collect::<Vec<_>>(), ["epub-7"]);
         let window = reader.window();
         assert!(!closes_window("epub-7", window.webviews().iter().map(|webview| webview.label())), "only the webview closes, never the shell's window");
+    }
+
+    #[test]
+    fn the_shell_shows_itself_or_a_reader_hosted_in_main_only() {
+        let app = app();
+        let (shell, _reader) = host(&app);
+        let handle = app.handle();
+        assert_eq!(main_view(handle, None).unwrap().label(), "main");
+        assert!(main_view(handle, Some("7")).is_err(), "not a recorded reader yet");
+        handle.state::<Readers>().0.lock().unwrap().insert("7".into(), Placement::Window);
+        assert!(main_view(handle, Some("7")).is_err(), "a reader in its own window is never shown in main");
+        handle.state::<Readers>().0.lock().unwrap().insert("7".into(), Placement::Main);
+        assert_eq!(main_view(handle, Some("7")).unwrap().label(), "epub-7");
+        handle.state::<Readers>().0.lock().unwrap().insert("8".into(), Placement::Main);
+        assert!(main_view(handle, Some("8")).is_err(), "recorded but no webview");
+        for junk in ["", "7 ", "../7", "main"] { assert!(main_view(handle, Some(junk)).is_err(), "{junk:?}"); }
+        show_only(&main_view(handle, Some("7")).unwrap()).unwrap();
+        show_only(&shell).unwrap();
+    }
+
+    #[test]
+    fn two_hosted_readers_close_one_at_a_time_and_leave_the_shell() {
+        let app = app();
+        let (_shell, first) = host(&app);
+        let second = first.window().add_child(
+            WebviewBuilder::new("epub-8", WebviewUrl::CustomProtocol(READER_URL.replace("=7", "=8").parse().unwrap())),
+            LogicalPosition::new(0.0, 0.0), LogicalSize::new(800.0, 600.0)).unwrap();
+        let handle = app.handle();
+        for id in ["7", "8"] {
+            handle.state::<Readers>().0.lock().unwrap().insert(id.into(), Placement::Main);
+            handle.state::<Sessions>().0.lock().unwrap().insert(id.into(), Session::served_from("b0123456789abcdef0123456789abcdef", b""));
+        }
+        assert_eq!(reader_webviews(handle).len(), 2);
+        close_reader(&first).unwrap();
+        assert!(handle.get_webview("epub-7").is_none());
+        assert!(handle.get_webview("epub-8").is_some(), "the other hosted reader stays open");
+        assert!(handle.state::<Sessions>().0.lock().unwrap().contains_key("8"));
+        assert_eq!(main_view(handle, Some("8")).unwrap().label(), "epub-8", "and can be shown again");
+        close_reader(&second).unwrap();
+        assert!(handle.get_window("main").is_some(), "the shell's window stays");
+        assert!(handle.state::<Readers>().0.lock().unwrap().is_empty());
     }
 
     #[test]

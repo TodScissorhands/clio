@@ -23,6 +23,7 @@
     "allow-commit-epub-session",
     "allow-retire-epub-session",
     "allow-begin-epub-acquisition",
+    "allow-show-main-view",
     "core:default",
     "core:window:allow-set-title",
     "core:window:allow-set-background-color",

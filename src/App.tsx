@@ -260,6 +260,13 @@ function App() {
     setActiveEpub(null);
     returnFromHostedEpub();
   }, [retireEpub, returnFromHostedEpub]);
+  /** Shows the EPUB hosted over the tabs if there is one, otherwise the shell. */
+  const showMainView = useCallback(() => {
+    if (!isTauriRuntime()) return;
+    const active = activeEpubRef.current;
+    void invoke("show_main_view", { target: isHosted(active) ? active?.nativeId ?? null : null })
+      .catch((cause: unknown) => console.warn("The main window view was not changed", cause));
+  }, []);
   const openReaderSource = useCallback(async (
     source: ReaderFileSource,
     generation = beginOpenRequest(),
@@ -370,7 +377,9 @@ function App() {
       listen<string>("epub-session-closed", ({ payload }) => {
         closedEpubWaitersRef.current.get(payload)?.();
         const closed = activeEpubRef.current;
-        if (closed?.nativeId !== payload) return;
+        // Rust shows the shell whenever a hosted reader goes (a retired, failed or
+        // cancelled one): the shell then shows what it wants shown.
+        if (closed?.nativeId !== payload) { showMainView(); return; }
         // The reader closed its own session (it already drained its saves).
         closed.lifecycle.transition("dispose");
         activeEpubRef.current = null;
@@ -384,7 +393,7 @@ function App() {
       listen<unknown>("chrome-changed", event => adoptChromeSettings(event.payload)),
     ];
     return () => { void Promise.all(subscriptions).then(unlisten => unlisten.forEach(stop => stop())); };
-  }, [openDocument, closeCommittedDocument, returnFromHostedEpub]);
+  }, [openDocument, closeCommittedDocument, returnFromHostedEpub, showMainView]);
 
   const epubInWindow = Boolean(activeEpub?.session);
   // A native EPUB shown over the tabs: they stay mounted, their footer and previews hide.
