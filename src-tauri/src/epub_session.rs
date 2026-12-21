@@ -131,6 +131,24 @@ fn shell_target() -> EventTarget {
     EventTarget::webview(super::caller::SHELL)
 }
 
+/// The page colour of each EPUB document theme, mirroring the backgrounds of
+/// `DOCUMENT_THEMES` in `src/reader/appearance.ts` (Original: the white
+/// backdrop the reader puts behind transparent publisher pages). A reader
+/// webview is built with its theme's colour, so the frames before its page
+/// paints are that colour, never WebKit's default white.
+const THEME_BACKDROPS: [(&str, [u8; 3]); 8] = [
+    ("original", [0xFF, 0xFF, 0xFF]), ("light", [0xFF, 0xFF, 0xFF]), ("dark", [0x1E, 0x1E, 0x1E]),
+    ("sepia", [0xFB, 0xF0, 0xD9]), ("zathura-dark", [0x14, 0x16, 0x1B]), ("gruvbox-dark", [0x28, 0x28, 0x28]),
+    ("solarized-dark", [0x00, 0x2B, 0x36]), ("rose-pine-dawn", [0xFA, 0xF4, 0xED]),
+];
+
+/// The colour a reader webview is built with for the stored EPUB preferences.
+fn reader_backdrop(preferences: &serde_json::Value) -> tauri::window::Color {
+    let theme = preferences.get("theme").and_then(|theme| theme.as_str()).unwrap_or("original");
+    let [red, green, blue] = THEME_BACKDROPS.iter().find(|(id, _)| *id == theme).map_or([0xFF; 3], |(_, rgb)| *rgb);
+    tauri::window::Color(red, green, blue, 0xFF)
+}
+
 /// Where a reader lives (`workspace.epubPlacement`, passed by the shell for
 /// each open): its own window, or a webview inside the main window. This is
 /// the one place that decides it; the reader's label, origin and authority
@@ -317,16 +335,20 @@ fn save_session_position(sessions: &Sessions, caller: &str, id: &str, cfi: Strin
 }
 
 #[tauri::command]
-pub async fn create_epub_session(app: AppHandle, webview: Webview, sessions: State<'_, Sessions>, canonical_path: String, generation: u64, snapshot: Option<serde_json::Value>, placement: Option<String>) -> Result<String, String> {
+pub async fn create_epub_session(app: AppHandle, webview: Webview, sessions: State<'_, Sessions>, settings_lock: State<'_, super::settings::SettingsLock>, canonical_path: String, generation: u64, snapshot: Option<serde_json::Value>, placement: Option<String>) -> Result<String, String> {
     super::caller::require_shell(super::caller::webview_label(&webview), "open publications")?;
     let placement = Placement::parse(placement.as_deref())?;
     // An invalid snapshot is dropped: the reader opens at its saved position.
     let snapshot = snapshot.and_then(|value| validate_epub_snapshot(value).ok());
     if generation != OPEN_GENERATION.load(Ordering::SeqCst) { return Err("Superseded EPUB acquisition".into()); }
-    let (path, bytes) = super::blocking_io(move || {
+    let settings_lock = settings_lock.inner().clone();
+    let store = app.clone();
+    let (path, bytes, backdrop) = super::blocking_io(move || {
         let path = super::canonicalize_epub_path_sync(canonical_path)?;
         let bytes: Arc<[u8]> = std::fs::read(&path).map_err(|e| e.to_string())?.into();
-        Ok((path, bytes))
+        // Read now, not from the shell: a reader may have changed the theme since.
+        let backdrop = reader_backdrop(&opening_preferences(&super::settings::settings_file(&store)?, &settings_lock.0));
+        Ok((path, bytes, backdrop))
     }).await?;
     if generation != OPEN_GENERATION.load(Ordering::SeqCst) { return Err("Superseded EPUB acquisition".into()); }
     let title = format!("{} — Clio", std::path::Path::new(&path).file_name().and_then(|name| name.to_str()).unwrap_or("EPUB"));
@@ -343,6 +365,7 @@ pub async fn create_epub_session(app: AppHandle, webview: Webview, sessions: Sta
         Placement::Window => WebviewWindowBuilder::new(&app, &label, WebviewUrl::CustomProtocol(reader_url))
             // Preparation needs a mapped allocation, but only commit takes focus.
             .title(title).inner_size(900.0, 700.0).focused(false)
+            .background_color(backdrop)
             .on_navigation(guards.navigation())
             .on_new_window(deny_new_window)
             .on_page_load(guards.page_load())
@@ -358,6 +381,7 @@ pub async fn create_epub_session(app: AppHandle, webview: Webview, sessions: Sta
         // Inside the main window: same label, URL and rules; only commit takes focus.
         Placement::Main => host_in_main(&app, tauri::webview::WebviewBuilder::new(&label, WebviewUrl::CustomProtocol(reader_url))
             .focused(false)
+            .background_color(backdrop)
             .on_navigation(guards.navigation())
             .on_new_window(deny_new_window)
             .on_page_load(guards.page_load())),
@@ -632,6 +656,24 @@ mod tests {
     fn the_main_window_shows_the_newest_hosted_reader_left() {
         assert_eq!(newest(["3", "12", "9"].into_iter()), Some("12"), "ids count up: numeric, not text, order");
         assert_eq!(newest(std::iter::empty()), None, "none left: the shell shows");
+    }
+
+    #[test]
+    fn a_reader_is_built_with_its_themes_page_colour() {
+        let colour = |theme: serde_json::Value| reader_backdrop(&serde_json::json!({ "theme": theme }));
+        assert_eq!(colour("sepia".into()), tauri::window::Color(0xFB, 0xF0, 0xD9, 0xFF));
+        assert_eq!(colour("solarized-dark".into()), tauri::window::Color(0x00, 0x2B, 0x36, 0xFF));
+        assert_eq!(colour("original".into()), tauri::window::Color(0xFF, 0xFF, 0xFF, 0xFF), "Original: the white backdrop");
+        for junk in [serde_json::json!("Sepia"), serde_json::json!(7), serde_json::Value::Null] {
+            assert_eq!(colour(junk), tauri::window::Color(0xFF, 0xFF, 0xFF, 0xFF));
+        }
+        let stored = super::super::settings::default_section("epub").unwrap();
+        assert_eq!(reader_backdrop(&stored), tauri::window::Color(0xFF, 0xFF, 0xFF, 0xFF), "defaults open white");
+        // Every theme the store accepts has its colour.
+        for theme in super::super::settings::EPUB_THEMES {
+            assert!(THEME_BACKDROPS.iter().any(|(id, _)| *id == theme), "{theme} has no backdrop");
+        }
+        assert_eq!(THEME_BACKDROPS.len(), super::super::settings::EPUB_THEMES.len());
     }
 
     #[test]

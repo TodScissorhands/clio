@@ -345,3 +345,14 @@ describe("PDF search boundary appearance", () => {
     expect(getPdfSearchAppearance(applyPdfTheme(dark, "original")).boundary).toBe("#000000");
   });
 });
+
+describe("EPUB reader webview colour", () => {
+  test("Rust builds each reader with its theme's page colour (Original: white)", async () => {
+    const source = await Bun.file(new URL("../src-tauri/src/epub_session.rs", import.meta.url)).text();
+    const table = /const THEME_BACKDROPS[^=]*=\s*\[([\s\S]*?)\];/.exec(source)?.[1] ?? "";
+    const rust = new Map([...table.matchAll(/\("([a-z-]+)", \[0x([0-9A-F]{2}), 0x([0-9A-F]{2}), 0x([0-9A-F]{2})\]\)/g)]
+      .map(([, id, red, green, blue]) => [id, `#${red}${green}${blue}`]));
+    expect(rust.size).toBe(DOCUMENT_THEMES.length);
+    for (const theme of DOCUMENT_THEMES) expect(rust.get(theme.id)).toBe(theme.background ?? "#FFFFFF");
+  });
+});

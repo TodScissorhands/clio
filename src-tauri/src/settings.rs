@@ -22,7 +22,7 @@ pub(crate) const SECTIONS: [&str; 7] = ["epub", "pdfRecolor", "idle", "hints", "
 #[derive(Clone, Default)]
 pub struct SettingsLock(pub Arc<Mutex<()>>);
 
-const THEMES: [&str; 8] = ["original", "light", "dark", "sepia", "zathura-dark", "gruvbox-dark", "solarized-dark", "rose-pine-dawn"];
+pub(crate) const EPUB_THEMES: [&str; 8] = ["original", "light", "dark", "sepia", "zathura-dark", "gruvbox-dark", "solarized-dark", "rose-pine-dawn"];
 /// Mirror `IDLE_STYLES` and `IDLE_THEMES` in `src/ambient/idle/options.ts`.
 const IDLE_STYLES: [&str; 4] = ["contours", "streaks", "hair", "dense"];
 const IDLE_THEMES: [&str; 10] = ["graphite", "steel", "titanium", "bronze", "aluminum", "silver", "platinum", "gold", "brass", "copper"];
@@ -101,7 +101,7 @@ pub(crate) fn normalize_epub(input: &Value) -> Value {
         .filter(|h| [1.35, 1.6, 1.85].contains(h)).map(|h| json!(h)).unwrap_or(Value::Null);
     json!({
         "version": 1,
-        "theme": choice(value.get("theme"), &THEMES, &defaults["theme"]),
+        "theme": choice(value.get("theme"), &EPUB_THEMES, &defaults["theme"]),
         "fontFamily": choice(value.get("fontFamily"), &["publisher", "serif", "sans"], &defaults["fontFamily"]),
         "fontScale": font_scale,
         "lineHeight": line_height,
