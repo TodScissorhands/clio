@@ -316,7 +316,7 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
   const prewake = () => {
     const { tabs, slots } = modelRef.current;
     const { isCurrentGeneration, tabKeysEnabled } = optionsRef.current;
-    // An EPUB owns the window: leave the PDF tabs alone.
+    // An EPUB owns or covers the window: leave the PDF tabs alone.
     if (!tabKeysEnabled()) return;
     // An open or wake of the current acquisition is still running.
     const loading = (slot: ReaderSlot) => slot.role === "candidate" ||
@@ -648,6 +648,8 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
   }, []);
 
   const retryActive = useCallback(() => ensureActiveReader(), []);
+  /** The tabs come back from under an EPUB shown over them: wake the active one if needed, then the background ones. */
+  const resume = useCallback(() => { ensureActiveReader(); schedulePrewake(); }, []);
 
   /**
    * The tab keys have exactly one listener, here. Per-reader listeners would
@@ -733,7 +735,7 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
     activeName: activeTab(model.tabs)?.name ?? null,
     open, keepPathless, showPath, hasTabs, discardCandidates, callbacks,
     /** Retries the active tab's wake if a newer acquisition superseded it and opened nothing. */
-    retryActive, flushAll, closeAll, activateNumber, activateNext, reopenClosed, activateId, switcherTabs,
+    retryActive, flushAll, closeAll, activateNumber, activateNext, reopenClosed, activateId, switcherTabs, resume,
     /** The Ctrl+Tab switcher while it is open. */
     switcher,
     /** Tab `id`'s switcher thumbnail, if one was drawn. */

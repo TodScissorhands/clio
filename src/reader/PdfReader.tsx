@@ -28,7 +28,8 @@ import {
   isValidHexColor,
   normalizeHexColor,
 } from "../pdf/recolor";
-import { CHROME_SIZES, currentHints, currentPaletteSettings, currentRecolorSettings, markCommandsSeen, persistChromeSize, persistIdleSettings, persistRecolorSettings, setTabPreview } from "../settings/globalSettings";
+import { CHROME_SIZES, currentHints, currentPaletteSettings, currentRecolorSettings, currentWorkspaceSettings, markCommandsSeen, persistChromeSize, persistIdleSettings, persistRecolorSettings, setEpubPlacement, setTabPreview } from "../settings/globalSettings";
+import { EPUB_WINDOW_ALIASES, epubPlacementEntries, epubPlacementName } from "./epubPlacementEntries";
 import type { PdfRecolorSettings } from "../pdf/recolor";
 import { applyPdfTheme, getPdfSearchAppearance, getPdfThemeState } from "../pdf/appearance";
 import { DOCUMENT_THEMES } from "./appearance";
@@ -85,9 +86,9 @@ type ZoomAnchor = {
   pointer: boolean;
 };
 type SearchTarget = { pdf: PdfDocument; match: SearchMatch };
-type PdfPaletteScreen = "root" | "theme" | "size" | "view" | "advanced" | "contents" | "marks" | "highlights" | "idle" | "idle_colors";
+type PdfPaletteScreen = "root" | "theme" | "size" | "view" | "advanced" | "contents" | "marks" | "highlights" | "idle" | "idle_colors" | "epub_window";
 /** The crumb before the input where it differs from the screen's id (`idle screen ›`, `colors ›`). */
-const PALETTE_CRUMBS: Partial<Record<PdfPaletteScreen, string>> = { idle: "idle screen", idle_colors: "colors" };
+const PALETTE_CRUMBS: Partial<Record<PdfPaletteScreen, string>> = { idle: "idle screen", idle_colors: "colors", epub_window: "epub window" };
 
 function getPageElementBounds(elements: (HTMLElement | null)[]): RectBounds | null {
   if (!elements.length || elements.some((element) => element === null)) return null;
@@ -1668,6 +1669,8 @@ function PdfReaderView({
   }
   // The tab switcher's preview panel (palette.tabPreview), off by default.
   const [tabPreview, setTabPreviewState] = useState(() => currentPaletteSettings().tabPreview);
+  // Where the next EPUB opens (workspace.epubPlacement), its own window by default.
+  const [epubPlacement, setEpubPlacementState] = useState(() => currentWorkspaceSettings().epubPlacement);
   // The tabs, read once each time the switcher opens.
   const switcherReadRef = useRef<SwitcherInput | null>(null);
   /** `]` and `[`: the next or previous top-level contents entry (a chapter), by page. */
@@ -1769,6 +1772,16 @@ function PdfReaderView({
     });
     const idleScreenList = idleScreenEntries(idleSettings).map(idleEntry);
     const idleColorList = idleColorEntries(idleSettings).map(idleEntry);
+    // The EPUB window list runs in place too; a book already open stays where it is.
+    const epubWindowList = epubPlacementEntries(epubPlacement).map((entry): PaletteEntry => ({
+      row: { key: entry.key, label: entry.label, current: entry.current, description: entry.current ? "Current" : undefined },
+      run: () => { setEpubPlacementState(entry.placement); setEpubPlacement(entry.placement); },
+    }));
+    // Found by typing only, with or without a book open.
+    const epubWindowEntry: PaletteEntry = {
+      row: { key: "epub_window", label: "EPUB window", right: epubPlacementName(epubPlacement) },
+      run: () => openList("epub_window"), aliases: EPUB_WINDOW_ALIASES,
+    };
     themeEntries.push({ row: { key: "advanced", label: "Advanced colors" }, run: () => openList("advanced"), aliases: ["advanced pdf appearance"], matchOnly: ["pdf_advanced_appearance", "pdf advanced appearance"] });
 
     const rootRun = (entry: RootEntry): (() => void) => {
@@ -1820,6 +1833,7 @@ function PdfReaderView({
       ...chromeEntries,
       // Found by typing only, like the chrome sizes; changes show the next time the idle screen does.
       { row: { key: "idle_screen", label: "Idle screen" }, run: () => openList("idle"), aliases: IDLE_SCREEN_ALIASES },
+      epubWindowEntry,
     ];
 
     const query = parsePaletteQuery(paletteScreen === "root" ? commandQuery : "");
@@ -1831,7 +1845,7 @@ function PdfReaderView({
     let listKey = `${paletteScreen}|${commandQuery}`;
     if (paletteScreen === "root") {
       filtered = isFiltering(query);
-      if (!hasDocument) entries = rankPalette(commandQuery, rootEntries);
+      if (!hasDocument) entries = rankPalette(commandQuery, commandQuery.trim() ? [...rootEntries, epubWindowEntry] : rootEntries);
       else if (query.kind === "contents") {
         entries = rankPalette(query.text, contentsEntries); emptyMessage = contentsEmpty;
         if (!query.text.trim()) initialFocus = Math.max(0, currentContents);
@@ -1852,7 +1866,7 @@ function PdfReaderView({
       const lists: Record<Exclude<PdfPaletteScreen, "root">, PaletteEntry[]> = {
         theme: themeEntries, size: sizeEntries, view: viewEntries, advanced: advancedEntries,
         contents: contentsEntries, marks: markEntries, highlights: highlightEntries,
-        idle: idleScreenList, idle_colors: idleColorList,
+        idle: idleScreenList, idle_colors: idleColorList, epub_window: epubWindowList,
       };
       entries = rankPalette(commandQuery, lists[paletteScreen]);
       if (paletteScreen === "contents") {
@@ -1864,7 +1878,7 @@ function PdfReaderView({
     const names: Record<PdfPaletteScreen, string> = {
       root: "Reader commands", theme: "Document themes", size: "Size", view: "View", advanced: "Advanced PDF appearance",
       contents: "Contents", marks: "Bookmarks", highlights: "Highlights",
-      idle: "Idle screen", idle_colors: "Idle screen colors",
+      idle: "Idle screen", idle_colors: "Idle screen colors", epub_window: "EPUB window",
     };
     const listName = paletteScreen === "root" && query.kind === "contents" ? "Contents" : paletteScreen === "root" && query.kind === "marks" ? "Bookmarks"
       : paletteScreen === "root" && query.kind === "help" && hasDocument ? "Prefixes" : names[paletteScreen];
@@ -1883,7 +1897,7 @@ function PdfReaderView({
       };
     } else switcherReadRef.current = null;
     // The idle lists' 3-row sheets, with or without a book open.
-    const compact: CompactShape | undefined = paletteScreen === "idle" || paletteScreen === "idle_colors" ? "two"
+    const compact: CompactShape | undefined = paletteScreen === "idle" || paletteScreen === "idle_colors" || paletteScreen === "epub_window" ? "two"
       : paletteScreen === "root" && !hasDocument ? "one" : undefined;
     // Lists of text are one column as wide as the whole list's longest entry.
     const textList = paletteScreen === "root" ? (hasDocument && query.kind === "contents" ? "contents" : hasDocument && query.kind === "marks" ? "marks" : null)

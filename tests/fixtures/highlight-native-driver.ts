@@ -62,9 +62,13 @@ async function assertPainted(session:any,record:any) {
  const resolved=await session.resolveVisible(record.anchor);check(resolved.status==='resolved','Paint source unavailable');
  if(role==='main') {
    await until(()=>document.querySelector(`[data-highlight-id="${record.id}"] div`),'PDF paint missing');
-   const expected=resolved.value.flatMap((r:Range)=>[...r.getClientRects()]).filter((r:DOMRect)=>r.width&&r.height);
-   const actual=[...document.querySelectorAll(`[data-highlight-id="${record.id}"] div`)].map(e=>e.getBoundingClientRect());
-   check(expected.every((r:DOMRect)=>actual.some(a=>Math.abs(a.left-r.left)<2&&Math.abs(a.top-r.top)<2&&Math.abs(a.width-r.width)<2&&Math.abs(a.height-r.height)<2)),'PDF paint not aligned with exact ranges');
+   // Layout settles after a resize or relayout at its own pace (slower in the development build): wait for alignment.
+   const aligned=()=>{
+     const expected=resolved.value.flatMap((r:Range)=>[...r.getClientRects()]).filter((r:DOMRect)=>r.width&&r.height);
+     const actual=[...document.querySelectorAll(`[data-highlight-id="${record.id}"] div`)].map(e=>e.getBoundingClientRect());
+     return expected.every((r:DOMRect)=>actual.some(a=>Math.abs(a.left-r.left)<2&&Math.abs(a.top-r.top)<2&&Math.abs(a.width-r.width)<2&&Math.abs(a.height-r.height)<2));
+   };
+   await until(aligned,'PDF paint not aligned with exact ranges');
  } else {
    await until(()=>w.__h1aEpub.view.renderer.getContents().some((c:any)=>c.overlayer?.element.querySelector(`[data-highlight-id="${record.id}"]`)),'EPUB paint missing');
    for(const content of w.__h1aEpub.view.renderer.getContents()) {
@@ -96,7 +100,7 @@ async function createFromIndex(session:any,title:string,increment=1,options:any=
  const down=nativeEvents.findIndex(event=>event.type==='pointerdown'),mouseDown=nativeEvents.findIndex(event=>event.type==='mousedown'),click=nativeEvents.findIndex(event=>event.type==='click');
  check(click>=0&&(down>=0&&click>down||down<0&&mouseDown>=0&&click>mouseDown),'Native button action did not deliver an activation event before click '+JSON.stringify(nativeEvents));
  if(options.openOnly)return {...await session.list(),changed:false};
- await request({kind:'input',title,keys:['colon']});
+ // The button opens the palette with its input focused (Palette v2); a further `:` would be typed into it.
  await request({kind:'input',title,text:'highlight'});
  await until(()=>document.querySelector('.command-palette')?.textContent?.includes('Highlight selection'),'Highlight command missing');
  if(role==='main'&&!before.records.length) {
@@ -118,9 +122,8 @@ async function createFromIndex(session:any,title:string,increment=1,options:any=
    await request({kind:'input',title,keys:['Escape']});await sleep();await request({kind:'input',title,keys:['Escape']});await until(()=>!document.querySelector('.command-palette'),'Originating Index did not dismiss');
    const button=document.querySelector<HTMLElement>('.status-commands')!.getBoundingClientRect();await request({kind:'input',title,points:[(button.left+button.width/2)*devicePixelRatio,(button.top+button.height/2)*devicePixelRatio,(button.left+button.width/2)*devicePixelRatio,(button.top+button.height/2)*devicePixelRatio]});
    await until(()=>document.querySelector('.command-palette'),'New Index did not open');
-   await request({kind:'input',title,keys:['colon']});
    const filter=document.querySelector<HTMLInputElement>('.command-filter');await until(()=>document.activeElement===filter,'Reopened Index did not receive command focus');
-   await request({kind:'input',title,text:'search'});check(filter?.value==='search','Reopened Index did not accept keyboard interaction');
+   await request({kind:'input',title,text:'search'});await until(()=>filter?.value==='search','Reopened Index did not accept keyboard interaction').catch(error=>{throw Error(String(error)+' '+JSON.stringify({value:filter?.value,connected:filter?.isConnected,focus:(document.activeElement as HTMLElement)?.className}))});
    await until(()=>![...document.querySelectorAll('.status-feedback')].some(node=>node.textContent==='Highlight saved'||node.textContent==='Already highlighted'),'Previous highlight feedback did not clear');
    w.__h1bHold=false;w.__h1bRelease();await sleep(300);
    check(document.querySelector('.command-palette'),'Old completion dismissed reopened Index');
@@ -291,7 +294,8 @@ async function main(config:any) {
   await until(()=>document.querySelector('.clio-persistent-highlights [style]'),'Reopened PDF paint missing');await assertPainted(w.__h1aPdf.session,record);
   const changed=structuredClone(record.anchor);changed.segments[0].exact='changed';check((await w.__h1aPdf.session.resolve(changed)).status==='unavailable','Invalid PDF anchor accepted');
   const retained=w.__h1aPdf.session;
-  await w.__h1aApp.open({kind:'pdf',name:'invalid.pdf',path:config.directory+'/status.pdf',bytes:new Uint8Array([0,1,2])});
+  // A path already open in a tab is shown, not read again (W0 tabs): the invalid bytes need a path of their own.
+  await w.__h1aApp.open({kind:'pdf',name:'invalid.pdf',path:config.directory+'/invalid.pdf',bytes:new Uint8Array([0,1,2])});
   await until(()=>document.querySelector('.error-banner')?.textContent?.includes('Could not open'),'Invalid replacement not reported');
   check((await retained.resolve(record.anchor)).status==='resolved','Invalid replacement retired committed reader');
   const old=retained;const a=await source('status.pdf'),b=await source('replacement.pdf');
@@ -311,7 +315,11 @@ async function main(config:any) {
   await poll('epub1');
   await w.__h1aApp.open({kind:'epub',name:'status.epub',path:epubPath,bytes:null});
   await poll('epub2');
-  await open();
+  // A native EPUB opens in its own window and leaves the PDF tab alone (W0 tabs): reopening the PDF's
+  // path shows that tab, and its committed owner is the same one.
+  const pdfOwner=w.__h1aPdf.session;check(pdfOwner,'PDF owner did not survive the EPUB windows');
+  await w.__h1aApp.open(await source('status.pdf'));
+  check(w.__h1aPdf.session===pdfOwner,'Reopening an open PDF path replaced its tab '+JSON.stringify({same:w.__h1aPdf.session===pdfOwner,title:document.title}));
   await passed('Native PDF and EPUB records coexist across format replacement');
   await request({kind:'result',done:true});
 }

@@ -457,6 +457,7 @@ pub fn run() {
         .manage(Arc::new(Mutex::new(())))
         .manage(epub_session::Sessions::default())
         .manage(epub_session::RetiredSnapshots::default())
+        .manage(epub_session::Readers::default())
         .manage(bookmarks::Bookmarks::default())
         .manage(highlights::Highlights::default())
         .manage(pdf_bookmarks::PdfBookmarkSessions::default())

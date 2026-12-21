@@ -108,7 +108,24 @@ export function normalizePaletteSettings(input: unknown): PaletteSettings {
   return { tabPreview: typeof value.tabPreview === "boolean" ? value.tabPreview : DEFAULT_PALETTE_SETTINGS.tabPreview };
 }
 
-type Cache = { pdfRecolor: PdfRecolorSettings; idle: IdleScreenSettings; hints: InterfaceHints; chrome: ChromeSettings; palette?: PaletteSettings };
+/**
+ * Where a native EPUB opens: its own window (the default) or inside the main
+ * window over the PDF tabs. Mirrors `EPUB_PLACEMENTS` in Rust. Only the shell
+ * saves it; it applies to the next EPUB opened.
+ */
+export const EPUB_PLACEMENTS = ["window", "main"] as const;
+export type EpubPlacement = typeof EPUB_PLACEMENTS[number];
+export type WorkspaceSettings = { epubPlacement: EpubPlacement };
+export const DEFAULT_WORKSPACE_SETTINGS: WorkspaceSettings = { epubPlacement: "window" };
+
+/** Mirrors `normalize_workspace` in Rust. */
+export function normalizeWorkspaceSettings(input: unknown): WorkspaceSettings {
+  const value = (typeof input === "object" && input !== null && !Array.isArray(input) ? input : {}) as Record<string, unknown>;
+  const placement = EPUB_PLACEMENTS.find(candidate => candidate === value.epubPlacement);
+  return { epubPlacement: placement ?? DEFAULT_WORKSPACE_SETTINGS.epubPlacement };
+}
+
+type Cache = { pdfRecolor: PdfRecolorSettings; idle: IdleScreenSettings; hints: InterfaceHints; chrome: ChromeSettings; palette?: PaletteSettings; workspace?: WorkspaceSettings };
 let cache: Cache | null = null;
 let initialization: Promise<void> | null = null;
 let backend: SettingsBackend | null = null;
@@ -126,6 +143,10 @@ let savingHints: Promise<void> | null = null;
 let sessionPalette: PaletteSettings = DEFAULT_PALETTE_SETTINGS;
 let savingPalette: Promise<void> | null = null;
 let pendingPalette: PaletteSettings | null = null;
+// Workspace choices: session-only outside the app.
+let sessionWorkspace: WorkspaceSettings = DEFAULT_WORKSPACE_SETTINGS;
+let savingWorkspace: Promise<void> | null = null;
+let pendingWorkspace: WorkspaceSettings | null = null;
 // Chrome size and appearance. An EPUB window (no settings backend) starts from
 // its opening and saves its changes through its own session (`setChromeSessionSaver`).
 let sessionChrome: ChromeSettings = DEFAULT_CHROME_SETTINGS;
@@ -170,9 +191,9 @@ export function initGlobalSettings(run: SettingsBackend | null = isTauriRuntime(
       const origin = typeof location === "undefined" ? "unknown" : location.origin;
       await run("migrate_local_settings", { origin, entries: readLocal(localStorageOrUndefined()) })
         .catch((error: unknown) => console.warn("Settings import from localStorage failed; will retry next launch", error));
-      const loaded = await run("load_settings") as { pdfRecolor?: unknown; idle?: unknown; hints?: unknown; chrome?: unknown; palette?: unknown; warning?: string };
+      const loaded = await run("load_settings") as { pdfRecolor?: unknown; idle?: unknown; hints?: unknown; chrome?: unknown; palette?: unknown; workspace?: unknown; warning?: string };
       if (loaded.warning) console.warn(loaded.warning);
-      cache = { pdfRecolor: normalizeRecolorSettings(loaded.pdfRecolor), idle: normalizeIdleSettings(loaded.idle), hints: normalizeHints(loaded.hints), chrome: normalizeChromeSettings(loaded.chrome), palette: normalizePaletteSettings(loaded.palette) };
+      cache = { pdfRecolor: normalizeRecolorSettings(loaded.pdfRecolor), idle: normalizeIdleSettings(loaded.idle), hints: normalizeHints(loaded.hints), chrome: normalizeChromeSettings(loaded.chrome), palette: normalizePaletteSettings(loaded.palette), workspace: normalizeWorkspaceSettings(loaded.workspace) };
     } catch (error) {
       console.warn("Settings unavailable; using this window's old values for the session", error);
       cache = { pdfRecolor: loadRecolorSettings(), idle: DEFAULT_IDLE_SETTINGS, hints: DEFAULT_HINTS, chrome: DEFAULT_CHROME_SETTINGS };
@@ -301,6 +322,30 @@ export function setTabPreview(on: boolean): void {
   })();
 }
 
+/** Workspace choices: the Rust store in the app, the session's elsewhere. */
+export function currentWorkspaceSettings(): WorkspaceSettings {
+  return { ...(backend ? cache?.workspace ?? DEFAULT_WORKSPACE_SETTINGS : sessionWorkspace) };
+}
+
+/** Sets where the next EPUB opens and saves it; a failed save keeps it for the session. */
+export function setEpubPlacement(epubPlacement: EpubPlacement): void {
+  const settings: WorkspaceSettings = { epubPlacement };
+  if (!backend) { sessionWorkspace = settings; return; }
+  cache = { ...(cache ?? { pdfRecolor: DEFAULT_RECOLOR_SETTINGS, idle: DEFAULT_IDLE_SETTINGS, hints: DEFAULT_HINTS, chrome: DEFAULT_CHROME_SETTINGS }), workspace: settings };
+  pendingWorkspace = settings;
+  if (savingWorkspace) return;
+  const run = backend;
+  savingWorkspace = (async () => {
+    for (;;) {
+      const value = pendingWorkspace;
+      if (!value) { savingWorkspace = null; return; }
+      pendingWorkspace = null;
+      await run("save_settings", { section: "workspace", value })
+        .catch((error: unknown) => console.warn("The EPUB window choice was not saved; kept for this session", error));
+    }
+  })();
+}
+
 function currentChrome(): ChromeSettings {
   return backend ? cache?.chrome ?? DEFAULT_CHROME_SETTINGS : sessionChrome;
 }
@@ -423,7 +468,7 @@ export function applyChromeSize(size: number, root: HTMLElement | null = typeof 
 
 /** Tests only: settles once every queued save has been sent. */
 export async function settledSettingsSavesForTests(): Promise<void> {
-  while (saving || savingIdle || savingHints || savingChrome || savingPalette) await (saving ?? savingIdle ?? savingHints ?? savingChrome ?? savingPalette);
+  while (saving || savingIdle || savingHints || savingChrome || savingPalette || savingWorkspace) await (saving ?? savingIdle ?? savingHints ?? savingChrome ?? savingPalette ?? savingWorkspace);
 }
 
 /** Tests only: forget the initialized backend and cache. */
@@ -433,4 +478,5 @@ export function resetGlobalSettingsForTests(): void {
   sessionHints = DEFAULT_HINTS; savingHints = null; idleListeners.clear(); recolorListeners.clear();
   sessionChrome = DEFAULT_CHROME_SETTINGS; pendingChrome = null; savingChrome = null; chromeListeners.clear(); appearanceListeners.clear(); chromeSessionSaver = null;
   sessionPalette = DEFAULT_PALETTE_SETTINGS; savingPalette = null; pendingPalette = null;
+  sessionWorkspace = DEFAULT_WORKSPACE_SETTINGS; savingWorkspace = null; pendingWorkspace = null;
 }

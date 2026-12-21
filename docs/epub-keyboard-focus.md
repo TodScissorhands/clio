@@ -1,5 +1,14 @@
 # EPUB keyboard focus — current startup scope and historical investigations
 
+## Tauri `unstable` and the EPUB window (2026-12)
+
+EPUB in the main window needs Tauri's `unstable` feature (`src-tauri/Cargo.toml`). On Linux it changes how every window is built: each window's webview becomes a child webview (`WindowChild`, automatic full-window bounds) packed into the window's vertical GtkBox, including the EPUB window's only webview. The EPUB window path was rechecked under it before any hosting code was written:
+
+- The native highlight harness (`tests/fixtures/highlight-native-driver.ts`, native X11 keys and pointer under Xvfb) passed 24 of 24 steps in production and in development mode, with `unstable` and with master's `Cargo.toml`, after test-only updates for Palette v2 and W0 tabs. Its EPUB part covers native drag selection and copy, closing and reopening the EPUB window, and retired sessions.
+- A release build (`tauri build --no-bundle`) under Xvfb with temporary data folders: a PDF and an EPUB opened through the dialog; the EPUB window had keyboard focus right after commit (PageDown turned pages and the position was saved); `m` saved a bookmark; Ctrl+= saved the font scale; Ctrl+O from the reader opened the dialog and Escape returned focus to the reader; Ctrl+W closed the reader and the shell title came back; a window-manager close; quitting with a reader open exited cleanly.
+
+A reader hosted in `main` shares its window with the hidden shell webview: child webviews in one GtkBox are stacked, never overlapped, so the shell's webviews are hidden while a reader is shown and focus goes to the reader with `set_focus`. Never call `Window::show` on `main` while a reader is hosted: on Linux tao implements it with GTK's `show_all`, which shows every webview of the window again. The first release check caught exactly that (the commit's `window.show()` split the window between the shell and the reader, while keys still reached the reader); a hosted commit now shows only its reader (`show_only` in `epub_session.rs`). The release check under Xvfb (no window manager) then passed: the reader fills the window and takes PageDown, `m` and Ctrl+O with no click, a failed PDF open keeps it, and Ctrl+W gives the window back to the shell, a screen-pixel probe confirming each. Under a real compositor (niri included), physical keyboards and IME it is untested.
+
 ## Reconciliation status
 
 Historical reconciliation against `origin/master` at `ebbb079` on 2026-11-08. Task 09C1, Task 10B and S4C below are historical reports; their measurements, cleanup statements and proposed next steps are not current acceptance or authorization to repeat the probes.
