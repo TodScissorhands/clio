@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import {
   MAX_CLOSED_TABS, MAX_TABS, activateByNumber, activateTab, activeTab, awakeChanges, closeTab, createTabs,
-  activateRelative, isAwake, moveTab, openTab, promoteRecent, reopenClosedTab, replaceTab, setTabBusy, storeSnapshot, tabForPath,
-  tabNumber,
+  activateRelative, isAwake, moveTab, openTab, promoteRecent, reopenClosedTab, replaceTab, setTabBusy, setTabLive, storeSnapshot, tabForPath,
+  tabKind, tabNumber, MAX_AWAKE_EPUBS,
 } from "../src/workspace/tabs";
 import type { TabsState } from "../src/workspace/tabs";
 import type { ReaderSnapshot } from "../src/reader/snapshot";
@@ -354,4 +354,105 @@ test("closing or replacing a busy tab clears its busy mark", () => {
   let state = setTabBusy(openAll(2), 2, true);
   expect(closeTab(state, 2).busy).toEqual([]);
   expect(replaceTab(state, 2, doc(7)).busy).toEqual([]);
+});
+
+// EPUB tabs: the same order and rules, at most two awake, never woken in the background.
+const book = (n: number) => ({ path: `/books/${n}.epub`, name: `${n}.epub`, kind: "epub" as const });
+/** Opens, shows (its reader is live while shown) and reads an EPUB. */
+const openBook = (state: TabsState, n: number) => {
+  state = openTab(state, book(n));
+  return read(setTabLive(state, state.activeId!, true));
+};
+const idOf = (state: TabsState, name: string) => state.tabs.find(tab => tab.name === name)!.id;
+
+test("a tab has a kind, PDF unless the request says EPUB, kept when closed and reopened", () => {
+  let state = openTab(createTabs(), doc(1));
+  expect(activeTab(state)!.kind).toBe("pdf");
+  state = openBook(state, 2);
+  expect(activeTab(state)!.kind).toBe("epub");
+  expect(tabKind(state, idOf(state, "2.epub"))).toBe("epub");
+  expect(tabKind(state, 999)).toBeNull();
+  state = closeTab(state, state.activeId!);
+  expect(state.closed[0]!.kind).toBe("epub");
+  state = reopenClosedTab(state);
+  expect(activeTab(state)).toMatchObject({ name: "2.epub", kind: "epub" });
+  expect(state.live).toEqual([]);
+  expect(names(state)).toEqual(["1.pdf", "2.epub"]);
+});
+
+test("one tab per path across kinds, and a replaced tab takes the new kind", () => {
+  let state = openBook(openTab(createTabs(), doc(1)), 2);
+  const again = openTab(state, book(2));
+  expect(again.tabs.length).toBe(2);
+  state = activateTab(state, idOf(state, "1.pdf"));
+  state = replaceTab(state, state.activeId!, book(3));
+  expect(activeTab(state)).toMatchObject({ name: "3.epub", kind: "epub" });
+  expect(state.closed[0]).toMatchObject({ name: "1.pdf", kind: "pdf" });
+  const replaced = state.activeId!;
+  state = replaceTab(setTabLive(state, replaced, true), replaced, doc(4));
+  expect(activeTab(state)!.kind).toBe("pdf");
+  expect(state.live).not.toContain(replaced);
+});
+
+test("at most two EPUBs are awake: the active one and the most recently read other live one", () => {
+  expect(MAX_AWAKE_EPUBS).toBe(2);
+  let state = createTabs();
+  for (const n of [1, 2, 3]) state = openBook(state, n);
+  // 3 active; 2 read before it and still live; 1 slept even though it is a neighbour.
+  expect(awakeNames(state)).toEqual(["3.epub", "2.epub"]);
+  // Its reader closes once asleep: the shell reports it gone.
+  state = setTabLive(state, idOf(state, "1.epub"), false);
+  expect(awakeNames(state)).toEqual(["3.epub", "2.epub"]);
+  // Back to 1: it wakes in the foreground; 3 was read last, so 2 sleeps.
+  state = read(setTabLive(activateTab(state, idOf(state, "1.epub")), idOf(state, "1.epub"), true));
+  expect(awakeNames(state)).toEqual(["1.epub", "3.epub"]);
+});
+
+test("an EPUB that is not live never takes an awake place from a PDF", () => {
+  let state = openAll(4);
+  state = openTab(state, book(5));
+  // Shown (live) and read, then the user goes back to PDF 4: 5 stays live and awake.
+  state = read(setTabLive(state, state.activeId!, true));
+  state = read(activateTab(state, idOf(state, "4.pdf")));
+  expect(awakeNames(state)).toEqual(["4.pdf", "5.epub", "3.pdf", "2.pdf"]);
+  // Its reader goes (it slept or closed itself): its place goes to a PDF, not kept for a background wake.
+  state = setTabLive(state, idOf(state, "5.epub"), false);
+  expect(awakeNames(state)).toEqual(["4.pdf", "3.pdf", "2.pdf", "1.pdf"]);
+  expect(isAwake(state, idOf(state, "5.epub"))).toBe(false);
+});
+
+test("an unread or not-live EPUB neighbour is skipped; the active EPUB is always awake", () => {
+  let state = openAll(2);
+  state = openTab(state, book(3));
+  // Active even before its reader is live, so the shell wakes it in the foreground.
+  expect(awakeNames(state)).toEqual(["3.epub", "1.pdf", "2.pdf"]);
+  state = setTabLive(state, idOf(state, "3.epub"), true);
+  // Shown but not read yet: leaving it puts it to sleep, like any glanced PDF past the limit.
+  state = activateTab(state, idOf(state, "1.pdf"));
+  expect(awakeNames(state)).toEqual(["1.pdf", "2.pdf"]);
+});
+
+test("a busy live EPUB stays awake past the cap until released", () => {
+  let state = createTabs();
+  for (const n of [1, 2]) state = openBook(state, n);
+  state = setTabBusy(state, idOf(state, "1.epub"), true);
+  state = openBook(state, 3);
+  // 1 is 3's next tab (wrapping), so it comes before 2 in wake order.
+  expect(awakeNames(state)).toEqual(["3.epub", "1.epub", "2.epub"]);
+  state = setTabBusy(state, idOf(state, "1.epub"), false);
+  expect(awakeNames(state)).toEqual(["3.epub", "2.epub"]);
+  // 1 slept: the shell retires its reader and reports it gone.
+  state = setTabLive(state, idOf(state, "1.epub"), false);
+  // Busy alone is not enough: a reader that is not live cannot be kept.
+  state = setTabBusy(setTabLive(state, idOf(state, "2.epub"), false), idOf(state, "2.epub"), true);
+  expect(awakeNames(state)).toEqual(["3.epub"]);
+});
+
+test("setTabLive ignores PDF tabs, unknown tabs and repeats", () => {
+  const state = openAll(2);
+  expect(setTabLive(state, idOf(state, "1.pdf"), true)).toBe(state);
+  expect(setTabLive(state, 999, true)).toBe(state);
+  const live = setTabLive(openTab(state, book(3)), 3, true);
+  expect(setTabLive(live, 3, true)).toBe(live);
+  expect(closeTab(live, 3).live).toEqual([]);
 });

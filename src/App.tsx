@@ -22,20 +22,24 @@ import { recolorAppearanceKey } from "./workspace/tabPicture";
 import type { OpenMode } from "./workspace/useWorkspaceTabs";
 import { IdleScreen } from "./workspace/IdleScreen";
 import { TabFooter, TabSwitcherTiles, useMetalRamp } from "./workspace/TabChrome";
+import { EpubTabStandIn } from "./workspace/EpubTabStandIn";
+import { useEpubTabs } from "./workspace/useEpubTabs";
+import type { HostedReader } from "./workspace/useEpubTabs";
+import type { ForwardedTabEvent } from "./reader/interactions";
+import type { TabSwitcherSource } from "./reader/TabSwitcher";
+import { currentPaletteSettings, setTabPreview } from "./settings/globalSettings";
 
 type EpubSource = Extract<ReaderFileSource, { kind: "epub" }>;
 /**
- * An EPUB candidate or committed EPUB. `lifecycle` is its reader session in the
- * shell: opening until committed, ready while displayed, closed on retirement.
- * `placement` is where a native reader lives (workspace.epubPlacement when it
- * opened): its own window, or inside this window over the PDF tabs.
+ * An EPUB candidate or committed EPUB outside the tabs: one shown in this
+ * window by the browser path (`session`), or a native reader in its own
+ * window (`nativeId`). `lifecycle` is its reader session in the shell:
+ * opening until committed, ready while displayed, closed on retirement.
+ * EPUB tabs (placement "main") keep their readers in useEpubTabs.
  */
-type ActiveEpub = { session: FoliateSession | null; nativeId: string | null; path: string | null; generation: number; lifecycle: ReaderSession; placement?: EpubPlacement };
-
-/** A native reader shown inside this window, over the PDF tabs, which stay alive underneath. */
-function isHosted(epub: ActiveEpub | null | undefined): boolean {
-  return Boolean(epub?.nativeId) && epub?.placement === "main";
-}
+type ActiveEpub = { session: FoliateSession | null; nativeId: string | null; path: string | null; generation: number; lifecycle: ReaderSession };
+/** A reader to retire: an ActiveEpub, or an EPUB tab's. */
+type RetiringEpub = Pick<ActiveEpub, "session" | "nativeId" | "lifecycle">;
 type PendingPdfOwnership = {
   generation: number;
   task: PdfLoadingTask;
@@ -86,7 +90,7 @@ function App() {
   const openModeRef = useRef<OpenMode>("replace");
   const discardCandidatesRef = useRef<() => void>(() => {});
   const openDocumentRef = useRef<(restoreReaderFocus?: () => void, mode?: OpenMode) => void>(() => {});
-  const workspaceRef = useRef<{ flushAll: () => Promise<void>; closeAll: () => void } | null>(null);
+  const workspaceRef = useRef<ReturnType<typeof useWorkspaceTabs> | null>(null);
   useDocumentTitle(documentName);
   const cancelPendingPdf = useCallback(() => {
     const pending = pendingPdfOwnershipRef.current;
@@ -101,10 +105,11 @@ function App() {
   /**
    * R5: a committed native reader drains its pending position saves and closes
    * itself; closeWithin bounds the wait, then the session is retired anyway.
-   * Candidates have nothing to drain and retire at once.
+   * Candidates have nothing to drain and retire at once. Resolves with the
+   * snapshot the reader left when it drained (an EPUB tab keeps it).
    */
-  const retireEpub = useCallback((epub: ActiveEpub | null) => {
-    if (!epub) return;
+  const retireEpub = useCallback((epub: RetiringEpub | null): Promise<unknown> => {
+    if (!epub) return Promise.resolve(null);
     epub.session?.dispose();
     const id = epub.nativeId;
     const drain = id ? () => new Promise<void>(resolve => {
@@ -112,12 +117,11 @@ function App() {
       invoke<{ draining: boolean }>("retire_epub_session", { sessionId: id, drain: true })
         .then(({ draining }) => { if (!draining) resolve(); }, () => resolve());
     }) : () => {};
-    void closeWithin(epub.lifecycle, drain).then(() => {
-      if (!id) return;
+    return closeWithin(epub.lifecycle, drain).then(() => {
+      if (!id) return null;
       closedEpubWaitersRef.current.delete(id);
-      // The reply's `snapshot` (the reader's, if it drained and closed itself)
-      // is for Workspace's recently-closed list; the shell keeps none yet.
-      void invoke("retire_epub_session", { sessionId: id });
+      return invoke<{ snapshot?: unknown }>("retire_epub_session", { sessionId: id })
+        .then(({ snapshot }) => snapshot ?? null, () => null);
     });
   }, []);
   /**
@@ -155,12 +159,15 @@ function App() {
     const nativeId = activeEpubRef.current?.nativeId;
     if (nativeId) void invoke("retire_epub_session", { sessionId: nativeId });
   }, [cancelPendingPdf, cancelPendingEpub]);
-  const openEpub = useCallback(async (source: EpubSource, generation: number) => {
+  // EPUB tabs (set once the workspace exists below).
+  const epubTabsRef = useRef<{ adopt: (reader: HostedReader, document: { path: string | null; name: string }, mode: OpenMode) => boolean } | null>(null);
+  const openEpub = useCallback(async (source: EpubSource, generation: number, mode: OpenMode) => {
     const retire = retireEpub;
     const lifecycle = createReaderSession();
     lifecycle.transition("open");
     pendingEpubRef.current = lifecycle;
     let candidate: ActiveEpub | null = null;
+    let hosted = false;
     try {
       let epub: ActiveEpub;
       if (isTauriRuntime()) {
@@ -171,10 +178,10 @@ function App() {
         await initGlobalSettings();
         if (generation !== openGenerationRef.current) return;
         // Read once per open: a change applies to the next EPUB, never to one already open.
-        const placement = currentWorkspaceSettings().epubPlacement;
-        const hosted = placement === "main" ? { placement } : {};
-        const id = await invoke<string>("create_epub_session", { canonicalPath: source.path, generation: nativeGeneration, snapshot: source.snapshot ?? null, ...hosted });
-        epub = { session: null, nativeId: id, path: source.path, generation, lifecycle, ...hosted };
+        hosted = currentWorkspaceSettings().epubPlacement === "main";
+        const placement = hosted ? { placement: "main" satisfies EpubPlacement } : {};
+        const id = await invoke<string>("create_epub_session", { canonicalPath: source.path, generation: nativeGeneration, snapshot: source.snapshot ?? null, ...placement });
+        epub = { session: null, nativeId: id, path: source.path, generation, lifecycle };
       } else {
         if (!source.bytes) throw new Error("Missing EPUB bytes");
         const session = await prepareFoliateSession(new File([source.bytes.slice().buffer], source.name), lifecycle.signal);
@@ -182,20 +189,29 @@ function App() {
       }
       candidate = epub;
       if (generation !== openGenerationRef.current) { retire(epub); return; }
-      // A native EPUB has its own window and leaves the PDF tabs alone. One
-      // shown in this window (browser path) replaces them, after their saves.
+      // A native EPUB in its own window leaves the PDF tabs alone; an EPUB tab
+      // replacing a PDF tab saves it first. One shown in this window (browser
+      // path) replaces all the tabs, after their saves.
       if (epub.session) await workspaceRef.current?.flushAll();
+      else if (hosted && mode === "replace") await workspaceRef.current?.flushTab(workspaceRef.current.tabs.activeId);
       if (generation !== openGenerationRef.current) { retire(epub); return; }
       if (epub.nativeId) await invoke("commit_epub_session", { sessionId: epub.nativeId });
       if (generation !== openGenerationRef.current) { retire(epub); return; }
       lifecycle.transition("commit");
+      if (hosted && epub.nativeId) {
+        // An EPUB tab: the tabs keep its reader, never activeEpub.
+        const reader: HostedReader = { session: null, nativeId: epub.nativeId, lifecycle };
+        if (!epubTabsRef.current?.adopt(reader, { path: source.path, name: source.name }, mode)) retire(epub);
+        candidate = null;
+        return;
+      }
       if (epub.session) workspaceRef.current?.closeAll();
       const previous = activeEpubRef.current;
       activeEpubRef.current = epub;
       setActiveEpub(epub);
       setDocumentName(source.name);
       // Foliate gives no first-paint signal: the idle screen crossfades at once.
-      if (epub.session || isHosted(epub)) markFirstPaint();
+      if (epub.session) markFirstPaint();
       retire(previous);
     } catch (error) {
       if (candidate && activeEpubRef.current !== candidate) retire(candidate);
@@ -224,8 +240,8 @@ function App() {
     onDocumentChange: handlePdfDocumentChange,
     onConsumed: clearPendingPdfSource,
     onNewTab: () => openDocumentRef.current(undefined, "new"),
-    // No tab keys or background wakes while an EPUB owns or covers this window.
-    tabKeysEnabled: () => !activeEpubRef.current?.session && !isHosted(activeEpubRef.current),
+    // No tab keys or background wakes while an EPUB owns this window (browser path).
+    tabKeysEnabled: () => !activeEpubRef.current?.session,
     onShownFirstPaint: markFirstPaint,
     slotElements: key => {
       const slot = mainRef.current?.querySelector<HTMLElement>(`.workspace-slot[data-slot-key="${key}"]`);
@@ -234,32 +250,34 @@ function App() {
     },
     // A woken reader starts from the saved settings.
     currentAppearance: () => recolorAppearanceKey(currentRecolorSettings()),
+    // An EPUB tab's title card: the metal ramp's darkest stop, its light text, the chrome font.
+    titleCardStyle: () => {
+      const main = mainRef.current;
+      if (!main) return null;
+      const style = getComputedStyle(main);
+      const value = (name: string) => style.getPropertyValue(name).trim();
+      return { background: value("--tab-s4") || "#000", color: value("--tab-s2") || "#ccc", font: value("--clio-chrome-font") || "sans-serif" };
+    },
   });
   discardCandidatesRef.current = workspace.discardCandidates;
   workspaceRef.current = workspace;
   activeTabNameRef.current = workspace.activeName;
+  const epubTabs = useEpubTabs({
+    workspace,
+    acquire: () => beginOpenRequest(),
+    isCurrentGeneration: generation => generation === openGenerationRef.current,
+    nativeGeneration: async () => (await nativeAcquisitionRef.current) ?? undefined,
+    retire: retireEpub,
+    onError: setOpenError,
+    error: openError !== "",
+    onFirstPaint: markFirstPaint,
+  });
+  epubTabsRef.current = epubTabs;
   useEffect(() => {
-    // The title follows the active tab; an EPUB keeps it until a tab is shown,
-    // and one shown over the tabs keeps it while it is there.
-    if (isHosted(activeEpubRef.current)) return;
+    // The title follows the active tab (PDF or EPUB); an EPUB in its own window
+    // or shown here keeps it until a tab is shown.
     if (workspace.activeName !== null || !activeEpubRef.current) setDocumentName(workspace.activeName);
   }, [workspace.activeName]);
-  /**
-   * The tabs come back from under an EPUB shown over them: the title follows
-   * the active tab again and background tabs wake. An error raised while the
-   * EPUB covered the window is kept, so it shows now.
-   */
-  const returnFromHostedEpub = useCallback(() => {
-    setDocumentName(activeTabNameRef.current);
-    workspace.resume();
-  }, [workspace.resume]);
-  /** Retires the EPUB shown over the tabs (Rust shows the shell again when its reader closes). */
-  const leaveHostedEpub = useCallback(() => {
-    retireEpub(activeEpubRef.current);
-    activeEpubRef.current = null;
-    setActiveEpub(null);
-    returnFromHostedEpub();
-  }, [retireEpub, returnFromHostedEpub]);
   const openReaderSource = useCallback(async (
     source: ReaderFileSource,
     generation = beginOpenRequest(),
@@ -269,28 +287,25 @@ function App() {
     if (!source.name.trim()) {
       source = { ...source, name: source.kind === "pdf" ? "Untitled PDF" : "Untitled EPUB" };
     }
+    // One tab per path: a document already open, PDF or EPUB, is shown, not opened again.
+    if (!activeEpubRef.current?.session && source.path !== null && workspace.showPath(source.path)) return;
     if (source.kind === "epub") {
-      await openEpub(source, generation);
-      return;
-    }
-    // One tab per path: a document already open is shown, not opened again
-    // (from under an EPUB shown over the tabs, which then closes).
-    if (workspace.showPath(source.path)) {
-      if (isHosted(activeEpubRef.current)) leaveHostedEpub();
+      await openEpub(source, generation, mode);
       return;
     }
     const nativeGeneration = isTauriRuntime() ? (await nativeAcquisitionRef.current) ?? undefined : undefined;
     if (generation !== openGenerationRef.current) return;
     const epubInWindow = Boolean(activeEpubRef.current?.session);
-    const hostedEpub = isHosted(activeEpubRef.current);
-    if (!epubInWindow && !hostedEpub && (mode === "replace" || !workspace.hasTabs())) {
+    // Ctrl+O in an EPUB tab: the PDF parses first, then takes that tab's place.
+    const replacingEpubTab = mode === "replace" && workspace.activeKind() === "epub";
+    if (!epubInWindow && !replacingEpubTab && (mode === "replace" || !workspace.hasTabs())) {
       // The reader replaces in place and keeps its document if the new one fails.
       workspace.open({ source, prepared: null, generation, nativeGeneration }, "replace");
       return;
     }
     // A new tab opens only once its document has parsed, so a broken file
-    // never creates a tab; likewise an EPUB shown in this window stays until
-    // the PDF that replaces it has parsed.
+    // never creates a tab; likewise an EPUB shown in this window, or an EPUB
+    // tab, stays until the PDF that replaces it has parsed.
     workspace.keepPathless(source);
     let ownership: PendingPdfOwnership | null = null;
     try {
@@ -316,17 +331,13 @@ function App() {
         retireEpub(activeEpubRef.current);
         activeEpubRef.current = null;
         setActiveEpub(null);
-      } else if (hostedEpub) {
-        // The tabs under it stay: the PDF opens as a new tab, then the EPUB closes.
-        workspace.open(request, workspace.hasTabs() ? "new" : "replace");
-        leaveHostedEpub();
-      } else workspace.open(request, "new");
+      } else workspace.open(request, replacingEpubTab ? "replace" : "new");
     } catch (cause) {
       if (generation !== openGenerationRef.current) return;
       if (pendingPdfOwnershipRef.current === ownership) cancelPendingPdf();
       throw cause;
     }
-  }, [beginOpenRequest, cancelPendingPdf, openEpub, retireEpub, leaveHostedEpub, workspace.showPath, workspace.hasTabs, workspace.open, workspace.keepPathless]);
+  }, [beginOpenRequest, cancelPendingPdf, openEpub, retireEpub, workspace.showPath, workspace.hasTabs, workspace.open, workspace.keepPathless, workspace.activeKind]);
   const restoreFocus = useCallback((generation: number) => {
     requestAnimationFrame(() => {
       if (generation === openGenerationRef.current) previousFocusRef.current?.();
@@ -352,7 +363,9 @@ function App() {
         }
       } finally {
         const id = activeEpubRef.current?.nativeId;
-        if (id && generation === openGenerationRef.current) {
+        // An EPUB tab's reader takes the keyboard back (the picker had it).
+        if (workspaceRef.current?.activeKind() === "epub") epubTabs.resync();
+        else if (id && generation === openGenerationRef.current) {
           try { await invoke("commit_epub_session", { sessionId: id }); }
           catch (cause) {
             if (activeEpubRef.current?.nativeId === id && generation === openGenerationRef.current) setOpenError(String(cause));
@@ -361,7 +374,7 @@ function App() {
         if (generation === openGenerationRef.current) workspace.retryActive();
       }
     })();
-  }, [beginOpenRequest, openReaderSource, restoreFocus, workspace.retryActive]);
+  }, [beginOpenRequest, openReaderSource, restoreFocus, workspace.retryActive, epubTabs.resync]);
   openDocumentRef.current = openDocument;
 
   useEffect(() => {
@@ -369,31 +382,56 @@ function App() {
     const subscriptions = [
       listen<string>("epub-session-closed", ({ payload }) => {
         closedEpubWaitersRef.current.get(payload)?.();
+        // An EPUB tab's reader closed itself (Ctrl+W): its tab closes.
+        if (epubTabs.sessionClosed(payload)) return;
+        // Rust shows the shell whenever a hosted reader goes (a retired, failed or
+        // cancelled one): the shell then shows what it wants shown.
+        epubTabs.resync();
         const closed = activeEpubRef.current;
         if (closed?.nativeId !== payload) return;
         // The reader closed its own session (it already drained its saves).
         closed.lifecycle.transition("dispose");
         activeEpubRef.current = null;
         setActiveEpub(null);
-        if (isHosted(closed)) returnFromHostedEpub();
-        else closeCommittedDocument();
+        closeCommittedDocument();
       }),
-      // From an EPUB window a PDF opens in a new tab, never over the active one.
-      listen("epub-request-open", () => openDocument(undefined, "new")),
+      // Ctrl+O in an EPUB tab replaces that tab; from an EPUB window a PDF
+      // opens in a new tab, never over the active one.
+      listen<string>("epub-request-open", ({ payload }) => openDocument(undefined, epubTabs.isTabReader(payload) ? "replace" : "new")),
+      // The shown EPUB tab's reader has the keyboard: it forwards the tab keys.
+      listen<{ sessionId: string; event: ForwardedTabEvent }>("epub-tab-event", ({ payload }) => epubTabs.tabEvent(payload.sessionId, payload.event)),
       // An EPUB window saved a chrome change (size or Light/dark): take it without saving again.
       listen<unknown>("chrome-changed", event => adoptChromeSettings(event.payload)),
     ];
     return () => { void Promise.all(subscriptions).then(unlisten => unlisten.forEach(stop => stop())); };
-  }, [openDocument, closeCommittedDocument, returnFromHostedEpub]);
+  }, [openDocument, closeCommittedDocument, epubTabs.sessionClosed, epubTabs.resync, epubTabs.isTabReader, epubTabs.tabEvent]);
+
+  // Escape dismisses an error shown over an EPUB tab, back to its reader.
+  useEffect(() => {
+    if (!openError || !epubTabs.activeIsEpub) return;
+    const dismiss = (event: KeyboardEvent) => { if (event.key === "Escape") { event.preventDefault(); setOpenError(""); } };
+    window.addEventListener("keydown", dismiss);
+    return () => window.removeEventListener("keydown", dismiss);
+  }, [openError, epubTabs.activeIsEpub]);
 
   const epubInWindow = Boolean(activeEpub?.session);
-  // A native EPUB shown over the tabs: they stay mounted, their footer and previews hide.
-  const epubHosted = isHosted(activeEpub);
   // The palette's tab switcher reads the tabs when it opens; stable, so readers do not re-render.
   const tabSwitcherSource = useMemo(() => ({ read: workspace.switcherTabs, thumb: workspace.thumb, activate: workspace.activateId }),
     [workspace.switcherTabs, workspace.thumb, workspace.activateId]);
   const metalRamp = useMetalRamp();
   const titleSlot = workspace.shownKey === null ? undefined : workspace.titleSlots.get(workspace.shownKey);
+  // The EPUB tab stand-in's footer title box, which the tab footer covers.
+  const [standInTitle, setStandInTitle] = useState<HTMLElement | null>(null);
+  // The stand-in's tab switcher: the tabs read when it opens, like a PDF reader's.
+  const [tabPreview, setTabPreviewState] = useState(() => currentPaletteSettings().tabPreview);
+  const standInSwitcher = useMemo((): TabSwitcherSource | null => epubTabs.switcherQuery === null ? null : {
+    input: workspace.switcherTabs(),
+    thumb: workspace.thumb,
+    preview: tabPreview,
+    onPreviewChange: on => { setTabPreviewState(on); setTabPreview(on); },
+    onSwitch: id => { epubTabs.setSwitcherQuery(null); workspace.activateId(id); },
+  }, [epubTabs.switcherQuery === null, tabPreview]);
+  const activeEpubTab = epubTabs.activeIsEpub && !epubInWindow ? workspace.tabs.tabs.find(tab => tab.id === workspace.tabs.activeId) : undefined;
 
   return (
     <main ref={mainRef} className="clio-app" data-night-mode={nightMode ? "true" : "false"} style={metalRamp}>
@@ -445,6 +483,9 @@ function App() {
             setActiveEpub(null);
             closeCommittedDocument();
           }} onOpenDocument={openDocument} nightMode={nightMode} onToggleNightMode={toggleNightMode} />}
+      {activeEpubTab && <EpubTabStandIn name={activeEpubTab.name} onTitleSlot={setStandInTitle} onFooterLeave={epubTabs.endHover}
+        switcher={standInSwitcher} query={epubTabs.switcherQuery ?? ""} onQueryChange={epubTabs.setSwitcherQuery}
+        onCloseSwitcher={() => epubTabs.setSwitcherQuery(null)} />}
       {/* One reader per awake PDF tab; only the shown one is visible and takes input. */}
       {settingsReady && !epubInWindow && workspace.slots.map((slot) => {
         const shown = slot.key === workspace.shownKey;
@@ -482,11 +523,12 @@ function App() {
           </div>
         );
       })}
-      {!epubInWindow && !epubHosted && workspace.tabs.activeId !== null && <TabFooter target={titleSlot ?? null}
-        tabs={workspace.tabs.tabs} activeId={workspace.tabs.activeId} awake={workspace.tabs.awake} switcher={workspace.switcher} />}
-      {!epubInWindow && !epubHosted && <TabSwitcherTiles switcher={workspace.switcher} awake={workspace.tabs.awake} thumb={workspace.thumb} />}
-      <IdleScreen bookOpen={epubInWindow || epubHosted || workspace.activeName !== null} ready={settingsReady} paintSignal={firstPaint}
-        readerColor={readerColor} readerKey={`${nightMode}|${workspace.shownKey}|${activeEpub?.generation ?? ""}`} />
+      {!epubInWindow && workspace.tabs.activeId !== null && <TabFooter target={(activeEpubTab ? standInTitle : titleSlot) ?? null}
+        tabs={workspace.tabs.tabs} activeId={workspace.tabs.activeId} awake={workspace.tabs.awake} switcher={workspace.switcher}
+        listed={!!activeEpubTab && epubTabs.listAsked} />}
+      {!epubInWindow && <TabSwitcherTiles switcher={workspace.switcher} awake={workspace.tabs.awake} thumb={workspace.thumb} />}
+      <IdleScreen bookOpen={epubInWindow || workspace.activeName !== null} ready={settingsReady} paintSignal={firstPaint}
+        readerColor={readerColor} readerKey={`${nightMode}|${workspace.shownKey}|${workspace.tabs.activeId}|${activeEpub?.generation ?? ""}`} />
     </main>
   );
 }

@@ -491,6 +491,8 @@ pub fn run() {
             epub_session::retire_epub_session,
             epub_session::request_epub_open,
             epub_session::begin_epub_acquisition,
+            epub_session::show_main_view,
+            epub_session::forward_epub_tab_event,
             canonicalize_pdf_path,
             read_pdf_file,
             canonicalize_epub_path,
@@ -1281,7 +1283,7 @@ mod command_authorization {
         let reader = capability_commands(include_str!("../capabilities/epub-reader.json"));
         let defined: BTreeSet<_> = commands().into_iter().map(|(_, name, _, _)| name).collect();
         assert_eq!(defined, handler(), "every defined command is registered, and only those");
-        assert_eq!((shell.len(), reader.len()), (19, 10), "the command lists were read");
+        assert_eq!((shell.len(), reader.len()), (20, 11), "the command lists were read");
         for name in &defined {
             assert!(shell.contains(*name) ^ reader.contains(*name), "{name} must be in exactly one capability");
         }
@@ -1304,7 +1306,7 @@ mod command_authorization {
             }
             checked += 1;
         }
-        assert_eq!(checked, 29);
+        assert_eq!(checked, 31);
     }
 
     #[test]

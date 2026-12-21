@@ -360,3 +360,53 @@ export function drawTabThumb(slot: HTMLElement, viewport: HTMLElement, scale = 1
 }
 
 const density = () => window.devicePixelRatio || 1;
+
+/** An EPUB tab's title card: its ground and text colours (metal ramp stops) and the chrome font. */
+export type TitleCardStyle = { background: string; color: string; font: string };
+
+/**
+ * An EPUB tab's picture: a title card, since the shell cannot read a reader
+ * webview's pixels. The tab picture's size (THUMB_WIDTH × THUMB_HEIGHT at 11 px
+ * chrome, scaled, times the density), filled with the ramp's darkest stop, the
+ * full title in the chrome font at the chrome size, left-aligned from the
+ * footer's padding and cut to two lines with an ellipsis. No rendering of the
+ * book itself.
+ */
+export function drawTitleCard(title: string, style: TitleCardStyle, scale = 1): TabThumb | null {
+  const ratio = density();
+  const { width, height } = thumbSize(scale, ratio);
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext("2d");
+  if (!context) return null;
+  context.fillStyle = style.background;
+  context.fillRect(0, 0, width, height);
+  const px = ratio * scale;
+  context.font = `${Math.round(11 * px)}px ${style.font}`;
+  context.fillStyle = style.color;
+  context.textBaseline = "top";
+  const inset = Math.round(12 * px), line = Math.round(16 * px), room = width - inset * 2;
+  const lines: string[] = [];
+  let current = "";
+  for (const word of title.split(/\s+/).filter(Boolean)) {
+    const next = current ? `${current} ${word}` : word;
+    if (context.measureText(next).width <= room || !current) { current = next; continue; }
+    lines.push(current);
+    current = word;
+  }
+  if (current) lines.push(current);
+  const shown = lines.slice(0, 2);
+  const last = shown.length - 1;
+  // Past two lines, or one word wider than the card: the last line ends with an ellipsis.
+  if (last >= 0 && (lines.length > 2 || context.measureText(shown[last]!).width > room)) {
+    let text = shown[last]!;
+    while (text && context.measureText(`${text}…`).width > room) text = text.slice(0, -1);
+    shown[last] = `${text.trimEnd()}…`;
+  }
+  shown.forEach((text, index) => context.fillText(text, inset, inset + index * line));
+  const [type, quality] = thumbEncoding(ratio);
+  const url = canvas.toDataURL(type, quality);
+  canvas.width = 0; canvas.height = 0;
+  return { url, width, height, density: ratio, area: { left: 0, top: 0, width: width / ratio, height: height / ratio } };
+}

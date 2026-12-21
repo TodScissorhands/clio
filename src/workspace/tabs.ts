@@ -14,6 +14,13 @@
  * reopening from that snapshot. A sleeping tab without a snapshot reopens at
  * its durable saved position.
  *
+ * EPUB tabs (`kind: "epub"`) live in the same order and follow the same
+ * rules, with two more: at most MAX_AWAKE_EPUBS of them are awake (the active
+ * tab and the most recently read other EPUB), and an EPUB tab other than the
+ * active one is awake only while its reader is live (`live`). A reader is a
+ * webview that can only be prepared while it is shown, so an EPUB never wakes
+ * in the background; an awake place it cannot use goes to a PDF tab instead.
+ *
  * A tab never carries authority: `path` is the canonical path App.tsx already
  * acquired through Rust, and snapshots are parsed again by the reader that
  * restores them.
@@ -21,9 +28,11 @@
 import type { ReaderSnapshot } from "../reader/snapshot";
 
 export type TabId = number;
+export type TabKind = "pdf" | "epub";
 
 export type WorkspaceTab = {
   id: TabId;
+  kind: TabKind;
   /** Canonical path; null for a pathless (browser/test) document. */
   path: string | null;
   name: string;
@@ -31,7 +40,7 @@ export type WorkspaceTab = {
   snapshot: ReaderSnapshot | null;
 };
 
-export type ClosedTab = { id: TabId; path: string | null; name: string; snapshot: ReaderSnapshot | null };
+export type ClosedTab = { id: TabId; kind: TabKind; path: string | null; name: string; snapshot: ReaderSnapshot | null };
 
 export type TabsState = {
   /**
@@ -55,23 +64,31 @@ export type TabsState = {
    * running search). They stay awake past `awakeLimit` until released.
    */
   busy: readonly TabId[];
+  /**
+   * EPUB tabs whose reader is live (a hosted webview, shown or hidden). Only
+   * these can stay awake in the background (see awakeSet).
+   */
+  live: readonly TabId[];
   /** Closed tabs, most recently closed first. In memory only. */
   closed: readonly ClosedTab[];
   awakeLimit: number;
   nextId: TabId;
 };
 
-export type OpenTabRequest = { path: string | null; name: string; snapshot?: ReaderSnapshot | null };
+/** `kind` defaults to "pdf". */
+export type OpenTabRequest = { path: string | null; name: string; snapshot?: ReaderSnapshot | null; kind?: TabKind };
 
 export const DEFAULT_AWAKE_LIMIT = 4;
 export const MAX_AWAKE_LIMIT = 8;
 export const MAX_TABS = 64;
 export const MAX_CLOSED_TABS = 10;
+/** EPUB readers are whole webviews (a web process each): at most this many stay awake. */
+export const MAX_AWAKE_EPUBS = 2;
 
 export function createTabs(options: { awakeLimit?: number } = {}): TabsState {
   const requested = options.awakeLimit ?? DEFAULT_AWAKE_LIMIT;
   const awakeLimit = Number.isFinite(requested) ? Math.min(MAX_AWAKE_LIMIT, Math.max(1, Math.trunc(requested))) : DEFAULT_AWAKE_LIMIT;
-  return { tabs: [], activeId: null, awake: [], recent: [], busy: [], closed: [], awakeLimit, nextId: 1 };
+  return { tabs: [], activeId: null, awake: [], recent: [], busy: [], live: [], closed: [], awakeLimit, nextId: 1 };
 }
 
 export const activeTab = (state: TabsState): WorkspaceTab | null =>
@@ -87,10 +104,16 @@ export const tabForPath = (state: TabsState, path: string | null): WorkspaceTab 
  * The awake set: the active tab, its next and previous tab in tab order
  * (wrapping, as Ctrl+Tab does), then read tabs, most recently read first, then
  * unread tabs in tab order, up to `awakeLimit`; a busy tab stays awake past
- * it. Returns `state.awake` itself when nothing changed.
+ * it. An EPUB tab takes a place only if it is the active tab, or the most
+ * recently read other EPUB with a live reader (MAX_AWAKE_EPUBS), or busy and
+ * live. Returns `state.awake` itself when nothing changed.
  */
 function awakeSet(state: TabsState): readonly TabId[] {
-  const open = new Set(state.tabs.map(tab => tab.id));
+  const epubs = new Set(state.tabs.filter(tab => tab.kind === "epub").map(tab => tab.id));
+  const otherEpub = state.recent.find(id => id !== state.activeId && epubs.has(id) && state.live.includes(id));
+  const eligible = (id: TabId) => !epubs.has(id) || id === state.activeId || id === otherEpub ||
+    (state.busy.includes(id) && state.live.includes(id));
+  const open = new Set(state.tabs.filter(tab => eligible(tab.id)).map(tab => tab.id));
   const order: TabId[] = [];
   const add = (id: TabId | undefined) => { if (id !== undefined && open.has(id) && !order.includes(id)) order.push(id); };
   const index = state.tabs.findIndex(tab => tab.id === state.activeId);
@@ -136,6 +159,23 @@ export function setTabBusy(state: TabsState, id: TabId, busy: boolean): TabsStat
 }
 
 /**
+ * Marks an EPUB tab's reader live (its webview exists) or gone. A tab whose
+ * reader went away (it slept, closed itself or failed) cannot stay awake in
+ * the background.
+ */
+export function setTabLive(state: TabsState, id: TabId, live: boolean): TabsState {
+  if (!state.tabs.some(tab => tab.id === id && tab.kind === "epub") || state.live.includes(id) === live) return state;
+  return settle({ ...state, live: live ? [...state.live, id] : state.live.filter(other => other !== id) });
+}
+
+/** The kind of tab `id`, if it is open. */
+export const tabKind = (state: TabsState, id: TabId | null): TabKind | null =>
+  state.tabs.find(tab => tab.id === id)?.kind ?? null;
+
+const newTab = (id: TabId, request: OpenTabRequest): WorkspaceTab =>
+  ({ id, kind: request.kind ?? "pdf", path: request.path, name: request.name, snapshot: request.snapshot ?? null });
+
+/**
  * Opens a document in a new tab and makes it active. A path that is already
  * open activates its tab instead (the request's snapshot is ignored: the open
  * tab already knows its place). Returns the state unchanged at MAX_TABS.
@@ -144,7 +184,7 @@ export function openTab(state: TabsState, request: OpenTabRequest): TabsState {
   const existing = tabForPath(state, request.path);
   if (existing) return touch(state, existing.id);
   if (state.tabs.length >= MAX_TABS) return state;
-  const tab: WorkspaceTab = { id: state.nextId, path: request.path, name: request.name, snapshot: request.snapshot ?? null };
+  const tab = newTab(state.nextId, request);
   // Number order is opening order: a new tab always goes last.
   const tabs = [...state.tabs, tab];
   return touch({ ...state, tabs, nextId: state.nextId + 1, closed: state.closed.filter(entry => entry.path === null || entry.path !== tab.path) }, tab.id);
@@ -162,11 +202,12 @@ export function replaceTab(state: TabsState, id: TabId, request: OpenTabRequest)
   const existing = tabForPath(state, request.path);
   if (existing) return touch(state, existing.id);
   const replaced = state.tabs[index];
-  const tab: WorkspaceTab = { id: state.nextId, path: request.path, name: request.name, snapshot: request.snapshot ?? null };
+  const tab = newTab(state.nextId, request);
   const tabs = state.tabs.map(other => other.id === id ? tab : other);
   const recent = state.recent.filter(other => other !== id);
   const busy = state.busy.filter(other => other !== id);
-  return touch({ ...state, tabs, recent, busy, nextId: state.nextId + 1, closed: rememberClosed(state.closed, replaced, tab.path) }, tab.id);
+  const live = state.live.filter(other => other !== id);
+  return touch({ ...state, tabs, recent, busy, live, nextId: state.nextId + 1, closed: rememberClosed(state.closed, replaced, tab.path) }, tab.id);
 }
 
 export function activateTab(state: TabsState, id: TabId): TabsState {
@@ -216,7 +257,7 @@ export function moveTab(state: TabsState, id: TabId, delta: 1 | -1): TabsState {
 
 /** Adds `tab` to the closed list, one entry per path; `openPath` is now open, so it leaves the list. */
 function rememberClosed(closed: readonly ClosedTab[], tab: WorkspaceTab, openPath: string | null = null): readonly ClosedTab[] {
-  const entry: ClosedTab = { id: tab.id, path: tab.path, name: tab.name, snapshot: tab.snapshot };
+  const entry: ClosedTab = { id: tab.id, kind: tab.kind, path: tab.path, name: tab.name, snapshot: tab.snapshot };
   const rest = closed.filter(other => other.path === null || (other.path !== tab.path && other.path !== openPath));
   return [entry, ...rest].slice(0, MAX_CLOSED_TABS);
 }
@@ -232,8 +273,9 @@ export function closeTab(state: TabsState, id: TabId): TabsState {
   const tabs = state.tabs.filter(tab => tab.id !== id);
   const recent = state.recent.filter(other => other !== id);
   const busy = state.busy.filter(other => other !== id);
+  const live = state.live.filter(other => other !== id);
   const closed = rememberClosed(state.closed, state.tabs[index]);
-  const next = { ...state, tabs, recent, busy, closed };
+  const next = { ...state, tabs, recent, busy, live, closed };
   // Closing a background tab can give the active tab a new neighbour.
   if (state.activeId !== id) return settle(next);
   const neighbour = tabs[Math.min(index, tabs.length - 1)];
@@ -245,7 +287,7 @@ export function reopenClosedTab(state: TabsState): TabsState {
   const [entry, ...closed] = state.closed;
   if (!entry) return state;
   const base = { ...state, closed };
-  const reopened = openTab(base, { path: entry.path, name: entry.name, snapshot: entry.snapshot });
+  const reopened = openTab(base, { path: entry.path, name: entry.name, snapshot: entry.snapshot, kind: entry.kind });
   // At MAX_TABS nothing opens and the entry stays reopenable.
   return reopened === base ? state : reopened;
 }

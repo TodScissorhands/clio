@@ -22,7 +22,7 @@ pub(crate) const SECTIONS: [&str; 7] = ["epub", "pdfRecolor", "idle", "hints", "
 #[derive(Clone, Default)]
 pub struct SettingsLock(pub Arc<Mutex<()>>);
 
-const THEMES: [&str; 8] = ["original", "light", "dark", "sepia", "zathura-dark", "gruvbox-dark", "solarized-dark", "rose-pine-dawn"];
+pub(crate) const EPUB_THEMES: [&str; 8] = ["original", "light", "dark", "sepia", "zathura-dark", "gruvbox-dark", "solarized-dark", "rose-pine-dawn"];
 /// Mirror `IDLE_STYLES` and `IDLE_THEMES` in `src/ambient/idle/options.ts`.
 const IDLE_STYLES: [&str; 4] = ["contours", "streaks", "hair", "dense"];
 const IDLE_THEMES: [&str; 10] = ["graphite", "steel", "titanium", "bronze", "aluminum", "silver", "platinum", "gold", "brass", "copper"];
@@ -69,7 +69,7 @@ pub(crate) const EPUB_PLACEMENTS: [&str; 2] = ["window", "main"];
 /// Workspace choices. Only the shell writes this section (`save_settings`); a
 /// reader's own saves are fixed to `epub` and `chrome`.
 fn default_workspace() -> Value {
-    json!({"epubPlacement":"window"})
+    json!({"epubPlacement":"main"})
 }
 
 pub(crate) fn default_section(section: &str) -> Option<Value> {
@@ -101,7 +101,7 @@ pub(crate) fn normalize_epub(input: &Value) -> Value {
         .filter(|h| [1.35, 1.6, 1.85].contains(h)).map(|h| json!(h)).unwrap_or(Value::Null);
     json!({
         "version": 1,
-        "theme": choice(value.get("theme"), &THEMES, &defaults["theme"]),
+        "theme": choice(value.get("theme"), &EPUB_THEMES, &defaults["theme"]),
         "fontFamily": choice(value.get("fontFamily"), &["publisher", "serif", "sans"], &defaults["fontFamily"]),
         "fontScale": font_scale,
         "lineHeight": line_height,
@@ -716,17 +716,18 @@ mod tests {
     fn workspace_epub_placement_saves_and_falls_back() {
         assert_eq!(normalize_workspace(&json!({"epubPlacement":"main","extra":1})), json!({"epubPlacement":"main"}));
         for junk in [json!(null), json!(7), json!([]), json!({"epubPlacement":"Main"}), json!({"epubPlacement":"tab"}), json!({"epubPlacement":true})] {
-            assert_eq!(normalize_workspace(&junk), json!({"epubPlacement":"window"}), "{junk}");
+            assert_eq!(normalize_workspace(&junk), json!({"epubPlacement":"main"}), "{junk}");
         }
+        assert_eq!(normalize_workspace(&json!({"epubPlacement":"window"})), json!({"epubPlacement":"window"}));
         let path = temp_store();
-        assert_eq!(load(&path).unwrap()["workspace"], json!({"epubPlacement":"window"}), "a store without the section opens EPUBs in their own window");
+        assert_eq!(load(&path).unwrap()["workspace"], json!({"epubPlacement":"main"}), "a store without the section opens EPUBs as tabs");
         save(&path, "palette", &json!({"tabPreview":true})).unwrap();
-        save(&path, "workspace", &json!({"epubPlacement":"main"})).unwrap();
+        save(&path, "workspace", &json!({"epubPlacement":"window"})).unwrap();
         let loaded = load(&path).unwrap();
-        assert_eq!(loaded["workspace"], json!({"epubPlacement":"main"}));
+        assert_eq!(loaded["workspace"], json!({"epubPlacement":"window"}));
         assert_eq!(loaded["palette"], json!({"tabPreview":true}), "other sections are kept");
         save(&path, "workspace", &json!({"epubPlacement":"sideways"})).unwrap();
-        assert_eq!(load(&path).unwrap()["workspace"], json!({"epubPlacement":"window"}));
+        assert_eq!(load(&path).unwrap()["workspace"], json!({"epubPlacement":"main"}));
     }
 
     #[test]

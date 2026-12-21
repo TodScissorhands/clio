@@ -275,7 +275,7 @@ function PdfReaderView({
   const totalPages = document?.numPages ?? 0;
   pageNumberRef.current = pageNumber;
 
-  // Back/forward (Alt+Left/Right) over the places this reader jumped from.
+  // Back/forward (Backspace, Shift+Backspace) over the places this reader jumped from.
   // It lives as long as the reader and its document: a sleeping tab drops it.
   const navigationHistory = useNavigationHistory<PdfDestinationTarget>((a, b) => a.page === b.page && Math.abs(a.offset - b.offset) < 0.002);
   const captureLocation = useCallback((): PdfDestinationTarget | null => {
@@ -1669,7 +1669,7 @@ function PdfReaderView({
   }
   // The tab switcher's preview panel (palette.tabPreview), off by default.
   const [tabPreview, setTabPreviewState] = useState(() => currentPaletteSettings().tabPreview);
-  // Where the next EPUB opens (workspace.epubPlacement), its own window by default.
+  // Where the next EPUB opens (workspace.epubPlacement), as a tab in the main window by default.
   const [epubPlacement, setEpubPlacementState] = useState(() => currentWorkspaceSettings().epubPlacement);
   // The tabs, read once each time the switcher opens.
   const switcherReadRef = useRef<SwitcherInput | null>(null);

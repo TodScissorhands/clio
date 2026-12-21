@@ -17,6 +17,11 @@
  *
  * Tab state changes only when a reader commits or closes, never when an open
  * is requested: an invalid replacement keeps the current document and tab.
+ *
+ * EPUB tabs (EPUB tabs beside PDF tabs) share the tab order and rules but
+ * have no slot: their reader is a webview hosted in the main window, which
+ * App.tsx opens, wakes, retires and shows. This hook only keeps their tab
+ * state (commitEpub, setEpubLive, closeTabId ...) and never wakes them.
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { resolveTabKey } from "../reader/interactions";
@@ -24,11 +29,14 @@ import type { PdfReaderOpenRequest } from "../pdf/engine";
 import type { ReaderSnapshot } from "../reader/snapshot";
 import {
   activateByNumber, activateRelative, activateTab, activeTab, closeTab, createTabs, moveTab, openTab, promoteRecent, reopenClosedTab,
-  replaceTab, setTabBusy, storeSnapshot, tabForPath,
+  replaceTab, setTabBusy, setTabLive, storeSnapshot, tabForPath, tabKind,
 } from "./tabs";
 import type { TabId, TabsState } from "./tabs";
+import type { TabKeyCommand } from "../reader/interactions";
+import { fullTitle } from "./tabTitles";
 import { beginSwitch, markPainted, markShown } from "./switchTiming";
-import { drawTabPicture, drawTabThumb, encodeTabPicture, pictureFits, releaseTabPicture } from "./tabPicture";
+import { drawTabPicture, drawTabThumb, drawTitleCard, encodeTabPicture, pictureFits, releaseTabPicture } from "./tabPicture";
+import type { TitleCardStyle } from "./tabPicture";
 import type { TabThumb } from "./tabPicture";
 import { currentChromeSize, DEFAULT_CHROME_SIZE } from "../settings/globalSettings";
 import type { TabPicture } from "./tabPicture";
@@ -79,7 +87,8 @@ export type SlotCallbacks = {
 export type TabSwitcher = { order: readonly TabId[]; index: number; visible: boolean };
 
 type Model = { tabs: TabsState; slots: readonly ReaderSlot[]; nextKey: number };
-type Intent = { mode: OpenMode | "wake"; slotKey: number };
+/** "replace-epub": a PDF opened with Ctrl+O from EPUB tab `tabId` replaces that tab once it commits. */
+type Intent = { mode: OpenMode | "wake"; slotKey: number } | { mode: "replace-epub"; slotKey: number; tabId: TabId };
 
 /** A sleeping tab gives up waiting for its last position save after this long. */
 const SLEEP_FLUSH_LIMIT_MS = 2000;
@@ -115,6 +124,8 @@ export type WorkspaceTabsOptions = {
   slotElements: (key: number) => { slot: HTMLElement; viewport: HTMLElement } | null;
   /** The appearance key (recolorAppearanceKey) a reader woken now would show, or null if unknown. */
   currentAppearance: () => string | null;
+  /** The colours and font of an EPUB tab's title card (the tab picture it has instead of a page). */
+  titleCardStyle: () => TitleCardStyle | null;
 };
 
 /** The slot shown in the window: the active tab's, or the idle reader with no tabs. */
@@ -149,6 +160,8 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
   const releaseTimers = useRef(new Map<number, number>());
   // Each tab's page picture for the Ctrl+Tab tiles and the palette preview (a PNG data URL), memory only.
   const thumbs = useRef(new Map<TabId, TabThumb>());
+  // Each EPUB tab's title card, with what it was drawn for.
+  const titleCards = useRef(new Map<TabId, { key: string; thumb: TabThumb }>());
   /** The previously active tab (flag "-" in the palette's tab switcher). */
   const previousId = useRef<TabId | null>(null);
   // Promotes the shown tab in the recent order (tabs.ts promoteRecent) once
@@ -264,6 +277,7 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
   /** Drops the pictures of closed tabs. */
   const dropPictures = (tabs: TabsState) => {
     for (const id of thumbs.current.keys()) if (!tabs.tabs.some(tab => tab.id === id)) thumbs.current.delete(id);
+    for (const id of titleCards.current.keys()) if (!tabs.tabs.some(tab => tab.id === id)) titleCards.current.delete(id);
     for (const [id, picture] of pictures.current) {
       if (tabs.tabs.some(tab => tab.id === id)) continue;
       pictures.current.delete(id);
@@ -287,7 +301,7 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
   const ensureActiveReader = () => {
     const { tabs, slots } = modelRef.current;
     const id = tabs.activeId;
-    if (id === null) return;
+    if (id === null || tabKind(tabs, id) === "epub") return; // App wakes EPUB tabs.
     const slot = slots.find(other => other.role === "tab" && other.tabId === id);
     if (slot?.committed) return;
     if (slot && slot.wakeGeneration === null) return; // A new tab or replacement still opening.
@@ -326,7 +340,7 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
     const active = slots.find(slot => slot.role === "tab" && slot.tabId === tabs.activeId);
     if (!active?.committed) return;
     const id = tabs.awake.find(other => {
-      if (prewakeFailed.current.has(other)) return false;
+      if (prewakeFailed.current.has(other) || tabKind(tabs, other) === "epub") return false;
       const slot = slots.find(candidate => candidate.role === "tab" && candidate.tabId === other);
       return !slot || (!slot.committed && !slot.sleeping);
     });
@@ -410,7 +424,9 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
     const { source } = request;
     const current = modelRef.current;
     const active = current.tabs.activeId;
-    const target = mode === "replace" && active !== null
+    // Ctrl+O in an EPUB tab: the PDF opens hidden and replaces that tab once it parses.
+    const replacingEpub = mode === "replace" && active !== null && tabKind(current.tabs, active) === "epub" ? active : null;
+    const target = replacingEpub !== null ? undefined : mode === "replace" && active !== null
       ? current.slots.find(slot => slot.role === "tab" && slot.tabId === active)
       : !current.tabs.tabs.length ? current.slots.find(slot => slot.role === "idle") : undefined;
     let next: Model;
@@ -423,7 +439,7 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
       const candidate: ReaderSlot = { key, role: "candidate", tabId: null, request, committed: false, wakeGeneration: null, sleeping: false, painted: false, picture: null };
       next = { ...current, slots: [...current.slots, candidate], nextKey: key + 1 };
     }
-    intents.current.set(source, { mode, slotKey: key });
+    intents.current.set(source, replacingEpub !== null ? { mode: "replace-epub", slotKey: key, tabId: replacingEpub } : { mode, slotKey: key });
     keepPathless(source);
     commit(next);
   }, []);
@@ -445,6 +461,11 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
     return true;
   }, []);
   const hasTabs = useCallback(() => modelRef.current.tabs.tabs.length > 0, []);
+  /** The active tab's kind, or null with no tab open. */
+  const activeKind = useCallback(() => {
+    const { tabs } = modelRef.current;
+    return tabs.activeId === null ? null : tabKind(tabs, tabs.activeId);
+  }, []);
 
   /** A newer acquisition abandons every unfinished Ctrl+T candidate. */
   const discardCandidates = useCallback(() => {
@@ -470,6 +491,10 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
     let tabId = slot.tabId;
     if (intent?.mode === "wake" && tabId !== null) {
       // The tab already exists; only its reader came back.
+    } else if (intent?.mode === "replace-epub" && tabs.tabs.some(tab => tab.id === intent.tabId)) {
+      // The EPUB tab becomes this PDF (App retires its reader); its place in tab order stays.
+      tabs = replaceTab(tabs, intent.tabId, { path: source.path, name: source.name });
+      tabId = tabs === current.tabs ? null : tabs.activeId;
     } else if (slot.role === "tab" && tabId !== null) {
       tabs = replaceTab(tabs, tabId, { path: source.path, name: source.name });
       tabId = tabs.activeId;
@@ -581,7 +606,23 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
       recent: [...(previous === null ? [] : [previous]), ...recent.filter(id => id !== previous)],
     };
   }, []);
-  const thumb = useCallback((id: TabId) => thumbs.current.get(id) ?? null, []);
+  /**
+   * Tab `id`'s picture: a PDF tab's last view, or an EPUB tab's title card
+   * (the shell cannot read a reader webview's pixels), drawn once per title,
+   * colours and chrome size.
+   */
+  const thumb = useCallback((id: TabId) => {
+    const tab = modelRef.current.tabs.tabs.find(other => other.id === id);
+    if (tab?.kind !== "epub") return thumbs.current.get(id) ?? null;
+    const style = optionsRef.current.titleCardStyle();
+    if (!style) return null;
+    const key = `${tab.name}|${style.background}|${style.color}|${style.font}|${currentChromeSize()}|${window.devicePixelRatio}`;
+    const cached = titleCards.current.get(id);
+    if (cached?.key === key) return cached.thumb;
+    const card = drawTitleCard(fullTitle(tab.name), style, currentChromeSize() / DEFAULT_CHROME_SIZE);
+    if (card) titleCards.current.set(id, { key, thumb: card });
+    return card;
+  }, []);
   const activateNext = useCallback((direction: 1 | -1) => switchTo(activateRelative(modelRef.current.tabs, direction)), []);
 
   const setSwitcher = (next: TabSwitcher | null) => {
@@ -647,6 +688,60 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
     apply(tabs);
   }, []);
 
+  /** A tab key, from this window's listener or forwarded by a hosted EPUB reader. */
+  const runTabKey = (command: TabKeyCommand, repeat = false) => {
+    // Held Tab keeps stepping the switcher; other tab keys act once per press.
+    if (repeat && command.kind !== "relative") return;
+    // Any other tab key ends the switcher first, keeping the current tab.
+    if (command.kind !== "relative") closeSwitcher(true);
+    switch (command.kind) {
+      case "new_tab": optionsRef.current.onNewTab(); return;
+      case "reopen_closed_tab": reopenClosed(); return;
+      case "relative": stepSwitcher(command.direction); return;
+      case "number": activateNumber(command.digit); return;
+      case "move": moveActive(command.direction); return;
+    }
+  };
+  const runTabKeyRef = useRef(runTabKey);
+  runTabKeyRef.current = runTabKey;
+  const closeSwitcherRef = useRef(closeSwitcher);
+  closeSwitcherRef.current = closeSwitcher;
+  /** Forwarded by a hosted EPUB reader: a tab key, or the end (`cancel`) or release of Ctrl+Tab. */
+  const forwardedTabKey = useCallback((command: TabKeyCommand) => runTabKeyRef.current(command), []);
+  const endSwitcher = useCallback((cancel: boolean) => closeSwitcherRef.current(cancel), []);
+
+  /**
+   * An EPUB reader committed (App's open): it becomes a new tab, or replaces
+   * the active tab ("replace", Ctrl+O). Returns the tab, or null at MAX_TABS.
+   * Call `showPath` first: a path already open switches to its tab instead.
+   */
+  const commitEpub = useCallback((document: { path: string | null; name: string; snapshot?: ReaderSnapshot | null }, mode: OpenMode): TabId | null => {
+    const current = modelRef.current;
+    const active = current.tabs.activeId;
+    const request = { ...document, kind: "epub" as const };
+    const tabs = mode === "replace" && active !== null ? replaceTab(current.tabs, active, request) : openTab(current.tabs, request);
+    if (tabs === current.tabs || tabs.activeId === null) return null;
+    const id = tabs.activeId;
+    apply(setTabLive(tabs, id, true));
+    return id;
+  }, []);
+  /** An EPUB tab's reader came (woke) or went (slept, closed itself, failed). */
+  const setEpubLive = useCallback((id: TabId, live: boolean) => apply(setTabLive(modelRef.current.tabs, id, live)), []);
+  /** An EPUB tab's reader has a busy state (a running search, a highlight draft). */
+  const setBusy = useCallback((id: TabId, busy: boolean) => apply(setTabBusy(modelRef.current.tabs, id, busy)), []);
+  /** Records a snapshot for tab `id`, open or closed (an EPUB reader's, collected when it retired). */
+  const keepSnapshot = useCallback((id: TabId, snapshot: ReaderSnapshot) => {
+    commit({ ...modelRef.current, tabs: storeSnapshot(modelRef.current.tabs, id, snapshot) });
+  }, []);
+  /** Closes tab `id` by the tab rules (Ctrl+W in an EPUB tab, or a tab that cannot wake). */
+  const closeTabId = useCallback((id: TabId) => apply(closeTab(modelRef.current.tabs, id)), []);
+  /** Saves PDF tab `id`'s position now, before another document replaces it. */
+  const flushTab = useCallback(async (id: TabId | null) => {
+    const slot = modelRef.current.slots.find(other => other.role === "tab" && other.tabId === id);
+    const flush = slot ? flushes.current.get(slot.key) : undefined;
+    if (flush) await flush().catch(() => undefined);
+  }, []);
+
   const retryActive = useCallback(() => ensureActiveReader(), []);
   /** The tabs come back from under an EPUB shown over them: wake the active one if needed, then the background ones. */
   const resume = useCallback(() => { ensureActiveReader(); schedulePrewake(); }, []);
@@ -672,17 +767,7 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
       const command = resolveTabKey(event);
       if (!command) return;
       event.preventDefault();
-      // Held Tab keeps stepping the switcher; other tab keys act once per press.
-      if (event.repeat && command.kind !== "relative") return;
-      // Any other tab key ends the switcher first, keeping the current tab.
-      if (command.kind !== "relative") closeSwitcher(true);
-      switch (command.kind) {
-        case "new_tab": optionsRef.current.onNewTab(); return;
-        case "reopen_closed_tab": reopenClosed(); return;
-        case "relative": stepSwitcher(command.direction); return;
-        case "number": activateNumber(command.digit); return;
-        case "move": moveActive(command.direction); return;
-      }
+      runTabKeyRef.current(command, event.repeat);
     };
     const onKeyUp = (event: KeyboardEvent) => {
       if (switcherRef.current && (event.key === "Control" || !event.ctrlKey)) closeSwitcher(false);
@@ -733,9 +818,10 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
     slots: model.slots,
     shownKey,
     activeName: activeTab(model.tabs)?.name ?? null,
-    open, keepPathless, showPath, hasTabs, discardCandidates, callbacks,
+    open, keepPathless, showPath, hasTabs, activeKind, discardCandidates, callbacks,
     /** Retries the active tab's wake if a newer acquisition superseded it and opened nothing. */
     retryActive, flushAll, closeAll, activateNumber, activateNext, reopenClosed, activateId, switcherTabs, resume,
+    commitEpub, setEpubLive, setBusy, keepSnapshot, closeTabId, flushTab, forwardedTabKey, endSwitcher,
     /** The Ctrl+Tab switcher while it is open. */
     switcher,
     /** Tab `id`'s switcher thumbnail, if one was drawn. */

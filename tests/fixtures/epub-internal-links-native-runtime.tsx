@@ -190,13 +190,13 @@ async function linkCase(mode: string, test: Case) {
   if (test.kind === "internal") {
     check(arrived(), `${mode} ${test.id}: the reader did not move to #${test.target} ${detail()}`);
     if (test.id === "link-cross") {
-      // A followed link is a jump: real Alt+Left returns to the link, Alt+Right to its target.
+      // A followed link is a jump: real Backspace returns to the link, Shift+Backspace to its target.
       const backAtLink = () => view.renderer.primaryIndex === 0 && visibleInReader(findElement(test.id) ?? document.body);
-      await nativeKeys("alt+Left");
-      await until(backAtLink, `${mode} ${test.id}: Alt+Left did not return to the link ${detail()}`);
+      await nativeKeys("BackSpace");
+      await until(backAtLink, `${mode} ${test.id}: Backspace did not return to the link ${detail()}`);
       await ready();
-      await nativeKeys("alt+Right");
-      await until(arrived, `${mode} ${test.id}: Alt+Right did not return to #${test.target} ${detail()}`);
+      await nativeKeys("shift+BackSpace");
+      await until(arrived, `${mode} ${test.id}: Shift+Backspace did not return to #${test.target} ${detail()}`);
       await ready();
       cases.push(`${mode}: ${test.id} back/forward`);
     }

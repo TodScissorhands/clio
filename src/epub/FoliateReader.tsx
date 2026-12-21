@@ -6,7 +6,7 @@ import { captureEpubSelection, resolveEpubAnchor } from "./selectionAnchors";
 import { isHighlightRecord, unavailable } from "../reader/highlightAnchors";
 import { useBookmarks, bookmarkListKey } from "../reader/useBookmarks";
 import { bookmarkRows } from "./bookmarks";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { loadEpubReadingPosition, saveEpubReadingPosition } from "../platform/readingPosition";
 import { Channel, invoke } from "@tauri-apps/api/core";
@@ -25,7 +25,8 @@ import { applyEpubPreferenceCommand, commandTheme, epubPreferenceCommands, epubP
 import type { EpubPreferenceField } from "../reader/appearanceCommands";
 import { getEpubCommandStates } from "../reader/commandState";
 import { EPUB_READER_COMMANDS, useReaderKeyboard } from "../reader/interactions";
-import type { ReaderCommand, ReaderCommandId, ReaderOverlay } from "../reader/interactions";
+import type { ForwardedTabEvent, ReaderCommand, ReaderCommandId, ReaderOverlay } from "../reader/interactions";
+import { fullTitle, shortTitle, WHISPER_MS } from "../workspace/tabTitles";
 import { MARK_LIST_KEYS, ReaderCommandPalette, useChromeSize } from "../reader/ReaderCommandPalette";
 import { helpEntries, isFiltering, nextTimeHint, numberHint, paletteRoot, parsePaletteQuery, ROOT_KEYS, rootPlaceholder } from "../reader/paletteModel";
 import type { RootEntry, RootId } from "../reader/paletteModel";
@@ -74,6 +75,32 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   // `r`: Original shown in place of the saved theme, for this window only (the saved theme is kept).
   const [originalShown, setOriginalShown] = useState(false);
   const [overlay, setOverlay] = useState<ReaderOverlay>(null);
+  // Hosted in the main window among the shell's tabs (from the opening): tab
+  // keys, b and @ go to the shell, and the footer names the book like a tab.
+  const [tab, setTab] = useState<{ name: string } | null>(null);
+  const [whisper, setWhisper] = useState(false);
+  const readSent = useRef(false);
+  const forwardTab = useCallback((event: ForwardedTabEvent) => {
+    if (!sessionId) return;
+    void invoke("forward_epub_tab_event", { sessionId, event }).catch((error: unknown) => console.warn("A tab event was not forwarded", error));
+  }, [sessionId]);
+  /** Scrolling, clicking or a command: this tab was read (the shell's awake rules), once per showing. */
+  const noteRead = useCallback(() => {
+    if (!tab || readSent.current) return;
+    readSent.current = true;
+    forwardTab({ kind: "read" });
+  }, [tab, forwardTab]);
+  // The shell's lifecycle messages beyond commit and retire: shown again, and whisper the title.
+  const lifecycleMessageRef = useRef<(message: string) => void>(() => {});
+  lifecycleMessageRef.current = message => {
+    if (message === "shown") readSent.current = false;
+    if (message === "whisper") setWhisper(true);
+  };
+  useEffect(() => {
+    if (!whisper) return;
+    const timer = setTimeout(() => setWhisper(false), WHISPER_MS);
+    return () => clearTimeout(timer);
+  }, [whisper]);
   // The palette's list: the root, or a sub-list opened from it (parents kept for Back).
   const [menu, setMenu] = useState<EpubPaletteScreen>("root");
   const menuParents = useRef<{ screen: EpubPaletteScreen; field: EpubPreferenceField; query: string }[]>([]);
@@ -188,7 +215,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     }
   };
 
-  // Back/forward (Alt+Left/Right) over the places this reader jumped from:
+  // Back/forward (Backspace, Shift+Backspace) over the places this reader jumped from:
   // first-visible CFIs, for this Book only. Foliate's own view.history is unused.
   const navigationHistory = useNavigationHistory<string>((a, b) => a === b);
   /**
@@ -316,6 +343,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   };
   const runCommand = (id: ReaderCommandId) => {
     if (id !== "highlight_selection") highlights.invalidateInvocation();
+    if (id !== "show_tabs") noteRead();
     const view = viewRef.current;
     switch (id) {
       case "highlight_selection": void highlights.create(); break;
@@ -338,8 +366,8 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       case "mark_location": void bookmarkAction("add"); break;
       case "show_bookmarks": void openMenu("marks"); break;
       case "go_to_chapter": case "go_to_contents": void openMenu("contents"); break;
-      // An EPUB window has no tabs: the switcher says so.
-      case "show_tabs": void openMenu("root", "@"); break;
+      // As a tab, the shell's switcher; an EPUB window has no tabs: the switcher says so.
+      case "show_tabs": if (tab) forwardTab({ kind: "switcher" }); else void openMenu("root", "@"); break;
       case "goto_percent": void openMenu("page"); break;
       case "goto_beginning": void goToPercent(0); break;
       case "goto_end": void goToPercent(100); break;
@@ -594,7 +622,26 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     closeOverlay, moveMatch, runSearch: () => void runSearch(), goToPage: () => {},
     runCommand, scrollContinuous: (direction, amount, repeat) => { void scrollContinuous(direction, amount, repeat); },
     setOverlay: next => { if (next === "commands") { void openMenu("root");return; } highlights.invalidateInvocation(); setOverlay(next); },
+    forwardTab: tab ? forwardTab : undefined,
   });
+  // As a tab, `@` typed in the palette is the shell's tab switcher.
+  useEffect(() => {
+    if (!tab || overlay !== "commands" || menu !== "root" || parsePaletteQuery(query).kind !== "tabs") return;
+    closeOverlay();
+    forwardTab({ kind: "switcher" });
+  }, [tab, overlay, menu, query]);
+  // A tab with a running search or an unfinished highlight must not sleep.
+  const busy = searching || highlights.ready || highlights.pending;
+  useEffect(() => { if (tab) forwardTab({ kind: "busy", busy }); }, [tab, busy, forwardTab]);
+  useEffect(() => {
+    if (!tab) return;
+    document.addEventListener("pointerdown", noteRead, true);
+    document.addEventListener("wheel", noteRead, { capture: true, passive: true });
+    return () => {
+      document.removeEventListener("pointerdown", noteRead, true);
+      document.removeEventListener("wheel", noteRead, true);
+    };
+  }, [tab, noteRead]);
   registerRef.current = register;
   useLayoutEffect(() => {
     if (overlay === "search") searchInput.current?.focus({ preventScroll: true });
@@ -661,6 +708,8 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
         const result = await guard(alive, opening.then(value => value, () => null));
         if (result?.preferences != null) stored = normalizeEpubPreferences(result.preferences);
         if (result?.chrome != null) adoptChromeSettings(result.chrome);
+        const opened = result as { hosted?: unknown; name?: unknown } | null;
+        if (opened?.hosted === true && typeof opened.name === "string") setTab({ name: opened.name });
       }
       if (stored) { loadedPreferences.current = stored; setPreferences(stored); }
       if (prepared) owned = prepared;
@@ -796,6 +845,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
           // timeout), then closes the session ourselves.
           const lifecycle = new Channel<string>(message => {
             if (message === "committed") { markCommitted(); return; }
+            if (message === "shown" || message === "whisper") { lifecycleMessageRef.current(message); return; }
             if (message !== "retire") return;
             // Snapshot first, then drain only saves already queued; start no new
             // ones. The snapshot goes to the shell only if the drain completed.
@@ -888,7 +938,11 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   }, [mounted, effectiveNightMode, backdrop, book]);
   if (!mounted) return <main className="clio-app foliate-reader" aria-label="EPUB reader"><p role="status">{message}</p></main>;
   return createPortal(<>
-    <footer className="status-bar epub-status" aria-label="EPUB reading status" aria-live="off">
+    <footer className="status-bar epub-status" aria-label="EPUB reading status" aria-live="off"
+      onPointerEnter={tab ? () => forwardTab({ kind: "footer_hover", inside: true }) : undefined}
+      onPointerLeave={tab ? () => forwardTab({ kind: "footer_hover", inside: false }) : undefined}>
+      {/* As a tab, the book's short title on the left like a PDF tab; its full title whispers after a switch. */}
+      {tab && overlay !== "search" && <span className="status-title epub-status__title" title={fullTitle(tab.name)}>{whisper ? fullTitle(tab.name) : shortTitle(tab.name)}</span>}
       {highlights.feedback && <span className="status-feedback" role="status">{highlights.feedback}</span>}
       {overlay === "search" ? <form className="foliate-search" role="search" onSubmit={event => { event.preventDefault(); void runSearch(); }}>
         <label htmlFor="epub-search" className="visually-hidden">Search document</label>
