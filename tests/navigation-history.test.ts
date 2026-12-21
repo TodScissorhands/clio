@@ -63,16 +63,28 @@ const key = (key: string, modifiers: Partial<{ ctrl: boolean; alt: boolean; shif
   key, code: key, ctrlKey: !!modifiers.ctrl, altKey: !!modifiers.alt, shiftKey: !!modifiers.shift, metaKey: !!modifiers.meta,
 });
 
-test("Alt+Left and Alt+Right are back and forward, and only with Alt alone", () => {
-  expect(resolveHistoryKey(key("ArrowLeft", { alt: true }))).toBe("history_back");
-  expect(resolveHistoryKey(key("ArrowRight", { alt: true }))).toBe("history_forward");
-  expect(resolveHistoryKey(key("ArrowLeft"))).toBeNull();
-  expect(resolveHistoryKey(key("ArrowLeft", { alt: true, shift: true }))).toBeNull();
-  expect(resolveHistoryKey(key("ArrowLeft", { alt: true, ctrl: true }))).toBeNull();
-  expect(resolveHistoryKey(key("ArrowRight", { alt: true, meta: true }))).toBeNull();
+test("Backspace is back and Shift+Backspace forward, with no other modifier", () => {
+  expect(resolveHistoryKey(key("Backspace"))).toBe("history_back");
+  expect(resolveHistoryKey(key("Backspace", { shift: true }))).toBe("history_forward");
+  for (const modifier of ["ctrl", "alt", "meta"] as const) {
+    expect(resolveHistoryKey(key("Backspace", { [modifier]: true }))).toBeNull();
+    expect(resolveHistoryKey(key("Backspace", { [modifier]: true, shift: true }))).toBeNull();
+  }
+  // Alt+Left / Alt+Right are no longer history keys: Alt is the tab list's.
+  expect(resolveHistoryKey(key("ArrowLeft", { alt: true }))).toBeNull();
+  expect(resolveHistoryKey(key("ArrowRight", { alt: true }))).toBeNull();
+  expect(resolveHistoryKey(key("Delete"))).toBeNull();
   // They are not tab keys, and the tab keys are not history keys.
-  expect(resolveTabKey(key("ArrowLeft", { alt: true }))).toBeNull();
+  expect(resolveTabKey(key("Backspace"))).toBeNull();
+  expect(resolveTabKey(key("Backspace", { shift: true }))).toBeNull();
   expect(resolveHistoryKey(key("1", { alt: true }))).toBeNull();
+});
+
+test("the palette shows the history keys", () => {
+  for (const commands of [READER_COMMANDS, EPUB_READER_COMMANDS]) {
+    expect(commands.find(c => c.id === "history_back")?.shortcut).toBe("Backspace");
+    expect(commands.find(c => c.id === "history_forward")?.shortcut).toBe("Shift+Backspace");
+  }
 });
 
 test("both readers offer back and forward in the Index, and PDF offers its contents", () => {

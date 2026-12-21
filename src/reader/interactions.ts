@@ -101,8 +101,8 @@ export const READER_COMMANDS: ReaderCommand[] = [
   { id: "go_to_contents", shortcut: "t", label: "Contents…" },
   { id: "next_chapter", shortcut: "]", label: "Next chapter" },
   { id: "previous_chapter", shortcut: "[", label: "Previous chapter" },
-  { id: "history_back", shortcut: "Alt+Left", label: "Back to previous location" },
-  { id: "history_forward", shortcut: "Alt+Right", label: "Forward to next location" },
+  { id: "history_back", shortcut: "Backspace", label: "Back to previous location" },
+  { id: "history_forward", shortcut: "Shift+Backspace", label: "Forward to next location" },
   { id: "zoom_in", shortcut: "+", label: "Zoom in" },
   { id: "zoom_out", shortcut: "-", label: "Zoom out" },
   { id: "fit_to_page_width", shortcut: "=", label: "Fit to page width" },
@@ -129,8 +129,8 @@ export const EPUB_READER_COMMANDS: ReaderCommand[] = [
   { id: "goto_percent", shortcut: "g", scope: "epub", label: "Go to percent" },
   { id: "goto_beginning", shortcut: "Home", scope: "epub", label: "Go to beginning" },
   { id: "goto_end", shortcut: "End · G", scope: "epub", label: "Go to end" },
-  { id: "history_back", shortcut: "Alt+Left", scope: "epub", label: "Back to previous location" },
-  { id: "history_forward", shortcut: "Alt+Right", scope: "epub", label: "Forward to next location" },
+  { id: "history_back", shortcut: "Backspace", scope: "epub", label: "Back to previous location" },
+  { id: "history_forward", shortcut: "Shift+Backspace", scope: "epub", label: "Forward to next location" },
   { id: "next_page", shortcut: "PageDown", scope: "epub", label: "Next page" },
   { id: "previous_page", shortcut: "PageUp", scope: "epub", label: "Previous page" },
   { id: "paged_layout", shortcut: "", scope: "epub", label: "Paged" },
@@ -321,14 +321,17 @@ export function resolvePdfControlCommand(
 }
 
 /**
- * Alt+Left / Alt+Right: back and forward through the places a reader jumped
- * from. Other modifiers leave the key alone.
+ * Backspace / Shift+Backspace: back and forward through the places a reader
+ * jumped from. Ctrl, Alt or Meta leave the key alone. The router never asks
+ * while a text field or a footer input has focus or the palette is open, so
+ * Backspace still deletes there (and goes back a list in the palette). Alt
+ * stays free for the tab list.
  */
 export function resolveHistoryKey(
   event: Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey">,
 ): "history_back" | "history_forward" | null {
-  if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return null;
-  return event.key === "ArrowLeft" ? "history_back" : event.key === "ArrowRight" ? "history_forward" : null;
+  if (event.altKey || event.ctrlKey || event.metaKey || event.key !== "Backspace") return null;
+  return event.shiftKey ? "history_forward" : "history_back";
 }
 
 /**

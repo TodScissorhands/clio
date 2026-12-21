@@ -51,8 +51,8 @@ async function press(init: KeyboardEventInit) {
   target.dispatchEvent(new KeyboardEvent("keyup", { bubbles: true, ...init }));
   await sleep(40);
 }
-const altLeft = () => press({ key: "ArrowLeft", code: "ArrowLeft", altKey: true });
-const altRight = () => press({ key: "ArrowRight", code: "ArrowRight", altKey: true });
+const back = () => press({ key: "Backspace", code: "Backspace" });
+const forward = () => press({ key: "Backspace", code: "Backspace", shiftKey: true });
 async function at(number: number, offset: number, what: string) {
   await until(() => page() === number && pageElement(number)?.querySelector(".textLayer")?.textContent?.includes(`Navigation PDF page ${number}`)
     && Math.abs(offsetOn(number) - offset) < 0.01, () => `${what}: expected page ${number} at ${offset}, ${describe()}`);
@@ -123,15 +123,15 @@ async function run() {
   viewport().focus();
   await press({ key: "PageDown", code: "PageDown", ctrlKey: true }); await press({ key: "PageDown", code: "PageDown", ctrlKey: true });
   await until(() => page() === 3, () => `page turns: ${describe()}`);
-  await altLeft(); await stays(3, "Alt+Left after page turns");
+  await back(); await stays(3, "Backspace after page turns");
   await indexQuery("back");
   const backRow = rows().find(row => row.querySelector(".command-label")?.textContent === "Back to previous location");
   check(backRow?.getAttribute("aria-disabled") === "true", `Back not disabled: ${labels().join("|")}`);
   await indexClose();
   viewport().focus();
   await press({ key: "Home", code: "Home" }); await at(1, 0, "Home");
-  await altLeft(); await at(3, 0, "Home was a jump");
-  await altRight(); await at(1, 0, "forward after Home");
+  await back(); await at(3, 0, "Home was a jump");
+  await forward(); await at(1, 0, "forward after Home");
 
   // An explicit destination keeps the reader's zoom and lands on its line.
   const width = pageElement(1).getBoundingClientRect().width;
@@ -139,17 +139,17 @@ async function run() {
   await at(4, 0.5, "explicit link");
   check(Math.abs(pageElement(4).getBoundingClientRect().width - width) < 1, "link destination zoom was applied");
   viewport().focus();
-  await altLeft(); await at(1, 0, "Alt+Left after link");
-  await altRight(); await at(4, 0.5, "Alt+Right after link");
-  await altLeft(); await at(1, 0, "Alt+Left again");
+  await back(); await at(1, 0, "Backspace after link");
+  await forward(); await at(4, 0.5, "Shift+Backspace after link");
+  await back(); await at(1, 0, "Backspace again");
 
   // A named destination; a NextPage action is a page turn, not a jump.
   anchors()[1]!.click(); await at(5, 0, "named link");
-  viewport().focus(); await altLeft(); await at(1, 0, "Alt+Left after named link");
+  viewport().focus(); await back(); await at(1, 0, "Backspace after named link");
   anchors()[2]!.click(); await until(() => page() === 2, () => `NextPage action: ${describe()}`);
   // Back skips page 1: the turn to page 2 was not recorded, so the next place
   // back is page 3, left by the Home jump earlier.
-  viewport().focus(); await altLeft(); await at(3, 0, "NextPage was recorded");
+  viewport().focus(); await back(); await at(3, 0, "NextPage was recorded");
   await press({ key: "Home", code: "Home" }); await at(1, 0, "back to page 1");
 
   // External links go to the opener, never navigate the window; middle
@@ -184,7 +184,7 @@ async function run() {
   await press({ key: "Enter" });
   await until(() => opened.length === 3 && opened[2] === "https://example.com/outline", () => `outline link not opened: ${opened.join(",")}`);
   await stays(2, "web entry moved the reader");
-  viewport().focus(); await altLeft(); await at(1, 0, "Alt+Left after contents");
+  viewport().focus(); await back(); await at(1, 0, "Backspace after contents");
 
   // One history entry per search: back returns to where the search ran.
   viewport().focus(); await press({ key: "/" });
@@ -194,22 +194,30 @@ async function run() {
   await until(() => page() === 3, () => `first match: ${describe()}`);
   await press({ key: "Escape" }); viewport().focus();
   await press({ key: "n" }); await until(() => page() === 6, () => `next match: ${describe()}`);
-  await altLeft(); await at(1, 0, "Alt+Left after search");
-  await altRight(); await until(() => page() === 6, () => `forward after search: ${describe()}`);
+  await back(); await at(1, 0, "Backspace after search");
+  await forward(); await until(() => page() === 6, () => `forward after search: ${describe()}`);
   await press({ key: "Home", code: "Home" }); await at(1, 0, "Home after search");
 
   // Go to page is a jump.
   await press({ key: "g" });
   await setInput(slot().querySelector<HTMLInputElement>('[aria-label="Page number"]')!, "5"); await press({ key: "Enter" });
   await at(5, 0, "go to page");
-  viewport().focus(); await altLeft(); await at(1, 0, "Alt+Left after go to page");
+  viewport().focus(); await back(); await at(1, 0, "Backspace after go to page");
+  // In the page input Backspace is the input's: the reader does not go back.
+  await press({ key: "g" });
+  const pageInput = slot().querySelector<HTMLInputElement>('[aria-label="Page number"]')!;
+  await setInput(pageInput, "45");
+  await press({ key: "Backspace", code: "Backspace" });
+  await press({ key: "Backspace", code: "Backspace", shiftKey: true });
+  check(page() === 1 && document.activeElement === pageInput, `Backspace in the page input navigated: ${describe()}`);
+  await press({ key: "Escape" });
 
   viewport().focus(); await press({ key: "End", code: "End" }); await at(6, 0, "End");
 
   // Tabs keep their own history; a PDF without an outline says so.
   await window.__navApp.open({ kind: "pdf", bytes: files.get("plain.pdf")!.slice(), name: "B.pdf", path: "/n/plain.pdf" }, undefined, "new");
   await shown("B.pdf");
-  viewport().focus(); await altLeft(); await stays(1, "new tab used another tab's history");
+  viewport().focus(); await back(); await stays(1, "new tab used another tab's history");
   await contents();
   check(rows().length === 0 && document.querySelector(".command-empty")?.textContent === "No contents", "no-outline message missing");
   await indexClose();
@@ -217,7 +225,7 @@ async function run() {
   await press({ key: "Tab", code: "Tab", ctrlKey: true });
   (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keyup", { bubbles: true, key: "Control", code: "ControlLeft" }));
   await shown("A.pdf"); await at(6, 0, "tab switch kept the place");
-  viewport().focus(); await altLeft(); await at(1, 0, "history kept across a tab switch");
+  viewport().focus(); await back(); await at(1, 0, "history kept across a tab switch");
 
   // Replacing a tab's document forgets its history.
   await window.__navApp.open({ kind: "pdf", bytes: files.get("navigation.pdf")!.slice(), name: "C.pdf", path: "/n/navigation-copy.pdf" }, undefined, "replace");
@@ -225,12 +233,12 @@ async function run() {
   // C opens fitted to the page: check pages only.
   const on = (number: number, what: string) => until(() => page() === number, () => `${what}: ${describe()}`);
   await on(1, "C opens at the start");
-  viewport().focus(); await altLeft(); await stays(1, "replacement kept the previous document's history");
+  viewport().focus(); await back(); await stays(1, "replacement kept the previous document's history");
   await press({ key: "End", code: "End" }); await on(6, "End in C");
-  await altLeft(); await on(1, "C has its own history");
+  await back(); await on(1, "C has its own history");
   check(!document.querySelector(".error-banner"), `error: ${document.querySelector(".error-banner")?.textContent}`);
 
-  // Last: real X11 Alt+Left / Alt+Right reach the reader. (Page timers can
+  // Last: real X11 Backspace / Shift+Backspace reach the reader. (Page timers can
   // stall once the view moves into the native window, so nothing follows.)
   window.__snapshotDone = false;
   bridge({ nativeHost: true });
@@ -238,9 +246,9 @@ async function run() {
   await sleep(300);
   viewport().focus();
   await press({ key: "End", code: "End" }); await on(6, "End before native keys");
-  await nativeKeys("alt+Left"); await on(1, "native Alt+Left");
-  await nativeKeys("alt+Right"); await on(6, "native Alt+Right");
-  evidence.nativeKeys = "alt+Left, alt+Right";
+  await nativeKeys("BackSpace"); await on(1, "native Backspace");
+  await nativeKeys("shift+BackSpace"); await on(6, "native Shift+Backspace");
+  evidence.nativeKeys = "BackSpace, shift+BackSpace";
 }
 createRoot(document.getElementById("root")!).render(<StrictMode><App /></StrictMode>);
 const until0 = async () => { for (let i = 0; i < 400 && !window.__navApp; i++) await sleep(25); };

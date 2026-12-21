@@ -47,8 +47,9 @@ describe("EPUB command discovery", () => {
     expect(discover("theme_solarized_dark").map((command) => command.id)).toEqual(["theme_solarized_dark"]);
     expect(discover("Font: Serif").map((command) => command.value)).toEqual(["serif"]);
     expect(discover("epub_set_font_family").map((command) => command.value)).toEqual(["publisher", "serif", "sans"]);
-    // Chooser Back rows stay out; "back" finds only the history command.
-    expect(discover("back").map((command) => command.id)).toEqual(["history_back"]);
+    // Chooser Back rows stay out; "back" finds only the history commands
+    // (Forward through its key, Shift+Backspace, in this plain text filter).
+    expect(discover("back").map((command) => command.id)).toEqual(["history_back", "history_forward"]);
     const matches = discover("publisher");
     expect(new Set(matches.map((command) => command.key ?? command.id)).size).toBe(matches.length);
   });

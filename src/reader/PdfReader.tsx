@@ -275,7 +275,7 @@ function PdfReaderView({
   const totalPages = document?.numPages ?? 0;
   pageNumberRef.current = pageNumber;
 
-  // Back/forward (Alt+Left/Right) over the places this reader jumped from.
+  // Back/forward (Backspace, Shift+Backspace) over the places this reader jumped from.
   // It lives as long as the reader and its document: a sleeping tab drops it.
   const navigationHistory = useNavigationHistory<PdfDestinationTarget>((a, b) => a.page === b.page && Math.abs(a.offset - b.offset) < 0.002);
   const captureLocation = useCallback((): PdfDestinationTarget | null => {

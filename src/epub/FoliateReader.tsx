@@ -188,7 +188,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     }
   };
 
-  // Back/forward (Alt+Left/Right) over the places this reader jumped from:
+  // Back/forward (Backspace, Shift+Backspace) over the places this reader jumped from:
   // first-visible CFIs, for this Book only. Foliate's own view.history is unused.
   const navigationHistory = useNavigationHistory<string>((a, b) => a === b);
   /**

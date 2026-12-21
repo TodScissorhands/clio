@@ -66,7 +66,7 @@ Theme, Size, View, typography and colour choices apply at once and keep their li
 | `]` / `[` | Next/previous chapter (PDF: the next/previous top-level outline entry by page, with a footer hint "No contents", "Last chapter" or "First chapter" when there is none; EPUB: linear chapters) |
 | `G` (Shift+G) | Go to the end |
 | `g`, then `g` | In the empty page (PDF) or percent (EPUB) editor, `g` goes to the beginning |
-| Alt+Left / Alt+Right | Back to where you were before a jump / forward again ([back/forward](#contents-links-and-backforward)) |
+| Backspace / Shift+Backspace | Back to where you were before a jump / forward again ([back/forward](#contents-links-and-backforward)); in a text field or the palette Backspace keeps its own meaning |
 
 ## Contents, links and back/forward
 
@@ -76,10 +76,10 @@ Click a link in a PDF to follow it. Links inside the document jump there and kee
 
 | Keys | Action |
 | --- | --- |
-| Alt+Left | Back to where you were before the last jump |
-| Alt+Right | Forward again |
+| Backspace | Back to where you were before the last jump |
+| Shift+Backspace | Forward again |
 
-Jumps are: following a link, a contents entry, a bookmark, a search (one entry for the whole search, the place you searched from), go to page (`g`), and Home/End, Ctrl+Home/End and Go to beginning/end. Page turns, scrolling, zoom and chapter turns (`]`/`[`) are not jumps. A new jump clears Forward. Each tab remembers up to 50 places each way while it is awake; a sleeping tab forgets them, and opening, replacing or closing a document clears them. In the palette, `back` and `forward` do the same and are disabled when there is nowhere to go. Real Alt+Left/Alt+Right delivery is tested on X11 under Xvfb (PDF, and EPUB with focus in the publication); other platforms, compositors and physical keyboards are not.
+Jumps are: following a link, a contents entry, a bookmark, a search (one entry for the whole search, the place you searched from), go to page (`g`), and Home/End, Ctrl+Home/End and Go to beginning/end. Page turns, scrolling, zoom and chapter turns (`]`/`[`) are not jumps. A new jump clears Forward. Each tab remembers up to 50 places each way while it is awake; a sleeping tab forgets them, and opening, replacing or closing a document clears them. In the palette, `back` and `forward` do the same and are disabled when there is nowhere to go. Backspace deletes as usual in text fields and footer inputs (go to page, percent, search) and goes back a list in the palette; only while reading is it Back. Alt is the tab list (Alt+Left/Alt+Right were the history keys until EPUB tabs). Real Backspace/Shift+Backspace delivery is tested on X11 under Xvfb (PDF, and EPUB with focus in the publication); other platforms, compositors and physical keyboards are not.
 
 ## PDF tabs
 
