@@ -5,6 +5,7 @@ import {
   tabKind, tabNumber, MAX_AWAKE_EPUBS,
 } from "../src/workspace/tabs";
 import type { TabsState } from "../src/workspace/tabs";
+import { pointerMoved } from "../src/workspace/useEpubTabs";
 import type { ReaderSnapshot } from "../src/reader/snapshot";
 
 const snap = (page: number): ReaderSnapshot => ({
@@ -455,4 +456,12 @@ test("setTabLive ignores PDF tabs, unknown tabs and repeats", () => {
   const live = setTabLive(openTab(state, book(3)), 3, true);
   expect(setTabLive(live, 3, true)).toBe(live);
   expect(closeTab(live, 3).live).toEqual([]);
+});
+
+test("over an EPUB tab's stand-in only a real pointer move counts, never the first one after the shell shows", () => {
+  // WebKit's synthetic move under a still pointer, just after the shell is shown.
+  expect(pointerMoved(null, { screenX: 5, screenY: 5 })).toBe(false);
+  expect(pointerMoved({ x: 5, y: 5 }, { screenX: 5, screenY: 5 })).toBe(false);
+  expect(pointerMoved({ x: 5, y: 5 }, { screenX: 6, screenY: 5 })).toBe(true);
+  expect(pointerMoved({ x: 5, y: 5 }, { screenX: 5, screenY: 4 })).toBe(true);
 });
