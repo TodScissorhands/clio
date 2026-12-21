@@ -69,7 +69,7 @@ pub(crate) const EPUB_PLACEMENTS: [&str; 2] = ["window", "main"];
 /// Workspace choices. Only the shell writes this section (`save_settings`); a
 /// reader's own saves are fixed to `epub` and `chrome`.
 fn default_workspace() -> Value {
-    json!({"epubPlacement":"window"})
+    json!({"epubPlacement":"main"})
 }
 
 pub(crate) fn default_section(section: &str) -> Option<Value> {
@@ -716,17 +716,18 @@ mod tests {
     fn workspace_epub_placement_saves_and_falls_back() {
         assert_eq!(normalize_workspace(&json!({"epubPlacement":"main","extra":1})), json!({"epubPlacement":"main"}));
         for junk in [json!(null), json!(7), json!([]), json!({"epubPlacement":"Main"}), json!({"epubPlacement":"tab"}), json!({"epubPlacement":true})] {
-            assert_eq!(normalize_workspace(&junk), json!({"epubPlacement":"window"}), "{junk}");
+            assert_eq!(normalize_workspace(&junk), json!({"epubPlacement":"main"}), "{junk}");
         }
+        assert_eq!(normalize_workspace(&json!({"epubPlacement":"window"})), json!({"epubPlacement":"window"}));
         let path = temp_store();
-        assert_eq!(load(&path).unwrap()["workspace"], json!({"epubPlacement":"window"}), "a store without the section opens EPUBs in their own window");
+        assert_eq!(load(&path).unwrap()["workspace"], json!({"epubPlacement":"main"}), "a store without the section opens EPUBs as tabs");
         save(&path, "palette", &json!({"tabPreview":true})).unwrap();
-        save(&path, "workspace", &json!({"epubPlacement":"main"})).unwrap();
+        save(&path, "workspace", &json!({"epubPlacement":"window"})).unwrap();
         let loaded = load(&path).unwrap();
-        assert_eq!(loaded["workspace"], json!({"epubPlacement":"main"}));
+        assert_eq!(loaded["workspace"], json!({"epubPlacement":"window"}));
         assert_eq!(loaded["palette"], json!({"tabPreview":true}), "other sections are kept");
         save(&path, "workspace", &json!({"epubPlacement":"sideways"})).unwrap();
-        assert_eq!(load(&path).unwrap()["workspace"], json!({"epubPlacement":"window"}));
+        assert_eq!(load(&path).unwrap()["workspace"], json!({"epubPlacement":"main"}));
     }
 
     #[test]

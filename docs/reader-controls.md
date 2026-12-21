@@ -6,7 +6,7 @@ Shortcuts apply when the reader receives keyboard input and no editor owns it. C
 
 Press `:` (or click the footer's `:`) to open the palette (`b`, `t` and `M` open it straight at the tab switcher, Contents and Marks): a small sheet bottom-left above the footer, with its input in the footer, focused. Type straight away to filter; Enter runs the focused entry ([design](DESIGN.md#commands-and-focus)). With no book open it offers only Open and Reopen tab.
 
-The root has 14 commands, the key to use next time dim on the right: Open (Ctrl+O), Search (/), Page (g), Contents (t), Tabs (b), Marks (M), Add mark (m), Highlights, Theme (r), Size (+ -), View (c), Close tab (Ctrl+W), Reopen tab (Ctrl+Shift+T), Light/dark (i). Tabs is disabled in an EPUB window, which has no tabs for now: there `b` and `@` show "No tabs in this window". Everything else is found by typing: `back`, `forward`, `highlight`, `fit width`, `typography`, `sepia`, `chrome size` and so on. `:marks`, `:contents`, `:toc`, `:back`, `:forward` and `:highlight` still work: type the name after `:`.
+The root has 14 commands, the key to use next time dim on the right: Open (Ctrl+O), Search (/), Page (g), Contents (t), Tabs (b), Marks (M), Add mark (m), Highlights, Theme (r), Size (+ -), View (c), Close tab (Ctrl+W), Reopen tab (Ctrl+Shift+T), Light/dark (i). In an EPUB tab, Tabs, `b` and `@` open the window's tab switcher; an EPUB in its own window (EPUB window set to Own window) has no tabs, so there Tabs is disabled and `b` and `@` show "No tabs in this window". Everything else is found by typing: `back`, `forward`, `highlight`, `fit width`, `typography`, `sepia`, `chrome size` and so on. `:marks`, `:contents`, `:toc`, `:back`, `:forward` and `:highlight` still work: type the name after `:`.
 
 | Input | Shows |
 | --- | --- |
@@ -58,7 +58,7 @@ Theme, Size, View, typography and colour choices apply at once and keep their li
 | `m` | Save a bookmark at the current location (native PDF/EPUB) |
 | `M` (Shift+M) | Open the bookmarks list |
 | `H` (Shift+H) | Highlight the selection (same as `:highlight`) |
-| `b` | Open the tab switcher. For now an EPUB window has no tabs: there `b` and `@` show "No tabs in this window" |
+| `b` | Open the tab switcher. An EPUB in its own window has no tabs: there `b` and `@` show "No tabs in this window" |
 | `t` | Open the contents (PDF outline, EPUB chapters) |
 | `c` | Toggle continuous: PDF continuous scrolling, EPUB Paged/Continuous |
 | `r` | Document theme on/off: PDF recoloring; EPUB Original and the saved theme |

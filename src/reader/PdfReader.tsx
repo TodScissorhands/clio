@@ -1669,7 +1669,7 @@ function PdfReaderView({
   }
   // The tab switcher's preview panel (palette.tabPreview), off by default.
   const [tabPreview, setTabPreviewState] = useState(() => currentPaletteSettings().tabPreview);
-  // Where the next EPUB opens (workspace.epubPlacement), its own window by default.
+  // Where the next EPUB opens (workspace.epubPlacement), as a tab in the main window by default.
   const [epubPlacement, setEpubPlacementState] = useState(() => currentWorkspaceSettings().epubPlacement);
   // The tabs, read once each time the switcher opens.
   const switcherReadRef = useRef<SwitcherInput | null>(null);

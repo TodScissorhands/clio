@@ -116,7 +116,7 @@ export function normalizePaletteSettings(input: unknown): PaletteSettings {
 export const EPUB_PLACEMENTS = ["window", "main"] as const;
 export type EpubPlacement = typeof EPUB_PLACEMENTS[number];
 export type WorkspaceSettings = { epubPlacement: EpubPlacement };
-export const DEFAULT_WORKSPACE_SETTINGS: WorkspaceSettings = { epubPlacement: "window" };
+export const DEFAULT_WORKSPACE_SETTINGS: WorkspaceSettings = { epubPlacement: "main" };
 
 /** Mirrors `normalize_workspace` in Rust. */
 export function normalizeWorkspaceSettings(input: unknown): WorkspaceSettings {

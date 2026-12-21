@@ -377,9 +377,9 @@ const cases: Record<string, () => Promise<unknown>> = {
     check(created.length === 1 && JSON.stringify(created[0]!.args.snapshot) === JSON.stringify(capturedEpub), "create_epub_session did not receive the snapshot");
     return { handed: true };
   },
-  // workspace.epubPlacement off (the default): the open path is today's, with
-  // no placement argument, and the PDF tabs' footer stays.
-  async "H0 with the setting off a native EPUB opens as before"() {
+  // workspace.epubPlacement "window" (no longer the default): the EPUB opens
+  // in its own window, with no placement argument, and the PDF tabs' footer stays.
+  async "H0 with the setting on its own window a native EPUB opens as before"() {
     readerBackend = null;
     await mountApp();
     await initGlobalSettings();
