@@ -132,6 +132,8 @@ mod tests {
         assert_eq!(strings(&reader["permissions"]), [
             "allow-epub-bookmarks", "allow-epub-highlights",
             "allow-ready-epub-session", "allow-request-epub-open",
+            // A reader hosted in main forwards tab keys to the shell (EPUB tabs).
+            "allow-forward-epub-tab-event",
             "allow-load-epub-session-position", "allow-save-epub-session-position", "allow-save-epub-session-preferences",
             "allow-save-epub-session-chrome", "allow-load-epub-session-chrome", "allow-close-epub-session",
         ]);

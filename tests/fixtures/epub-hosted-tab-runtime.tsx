@@ -1,0 +1,116 @@
+// A reader hosted in the main window among the shell's tabs (EPUB tabs): it
+// has keyboard focus, so it forwards the tab keys, b and @, Alt and the
+// Ctrl+Tab release to the shell through its own session, never acting on them
+// itself; its footer names the book like a tab and whispers on "whisper".
+// Then the same reader opened in its own window forwards nothing.
+import { StrictMode } from "react";
+import { createRoot } from "react-dom/client";
+import type { Root } from "react-dom/client";
+import { FoliateReader } from "../../src/epub/FoliateReader";
+import "../../src/index.css";
+const w=window as any;
+const bridge=(v:object)=>w.webkit.messageHandlers.test.postMessage(JSON.stringify(v));
+const sleep=(ms=80)=>new Promise(r=>setTimeout(r,ms));
+const check=(v:unknown,m:string)=>{if(!v)throw Error(m)};
+const until=async(f:()=>unknown,m:string)=>{for(let i=0;i<200;i++){if(f())return;await sleep()}throw Error(`Timed out: ${m}`)};
+const fire=async(type:"keydown"|"keyup",init:KeyboardEventInit)=>{(document.activeElement??document.body).dispatchEvent(new KeyboardEvent(type,{bubbles:true,cancelable:true,...init}));await sleep(40)};
+const press=async(init:KeyboardEventInit)=>{await fire("keydown",init);await fire("keyup",init)};
+const NAME="A Rather Long Book Title For The Footer.epub";
+let hosted=true;
+const forwarded:any[]=[];const opened:string[]=[];
+let lifecycle:((message:string)=>void)|null=null;
+const callbacks=new Map<number,(value:unknown)=>void>();let nextCallback=1;
+w.__TAURI_INTERNALS__={transformCallback:(callback:(value:unknown)=>void)=>{const id=nextCallback++;callbacks.set(id,callback);return id},unregisterCallback:(id:number)=>callbacks.delete(id),invoke:async(cmd:string,args:any)=>{
+ if(cmd==="ready_epub_session"){const id=args.lifecycle?.id;let index=0;lifecycle=message=>callbacks.get(id)?.({message,index:index++});queueMicrotask(()=>lifecycle!("committed"));return}
+ if(cmd==="load_epub_session_position")return {position:null,snapshot:null,preferences:null,chrome:null,hosted,name:NAME};
+ if(cmd==="forward_epub_tab_event"){check(args.sessionId==="5","forwarded for another session");forwarded.push(args.event);return}
+ if(cmd==="request_epub_open"){opened.push(args.sessionId);return}
+ if(cmd==="epub_bookmarks"||cmd==="epub_highlights")return {records:[],changed:false,warning:null};
+ return null;
+}};
+const kinds=()=>forwarded.map(event=>event.kind);
+const area=()=>document.querySelector<HTMLElement>('[aria-label="EPUB reading area"]')!;
+const title=()=>document.querySelector('.epub-status__title')?.textContent??null;
+let root:Root|null=null;
+async function mount(){
+ root?.unmount();lifecycle=null;forwarded.length=0;
+ root=createRoot(document.getElementById('root')!);
+ root.render(<StrictMode><FoliateReader sessionId="5"/></StrictMode>);
+ await until(()=>document.querySelector('.status-commands')&&lifecycle,"reader ready");
+ await sleep(300);area().focus();
+}
+(async()=>{
+ await mount();
+ // The footer names the book like a tab: short at rest.
+ await until(()=>title()==="A Rather Long Book Title","short title on the left");
+ forwarded.length=0;
+ // Ctrl+Tab: forwarded, held Tab steps again, Ctrl's release is forwarded once.
+ await fire("keydown",{key:"Control",code:"ControlLeft",ctrlKey:true});
+ await fire("keydown",{key:"Tab",code:"Tab",ctrlKey:true});
+ await fire("keydown",{key:"Tab",code:"Tab",ctrlKey:true,repeat:true});
+ await fire("keyup",{key:"Tab",code:"Tab",ctrlKey:true});
+ await fire("keyup",{key:"Control",code:"ControlLeft"});
+ check(JSON.stringify(forwarded)==='[{"kind":"relative","direction":1},{"kind":"relative","direction":1},{"kind":"ctrl_up"}]',`Ctrl+Tab forwarded ${JSON.stringify(forwarded)}`);
+ forwarded.length=0;
+ // Ctrl+Shift+Tab then Escape cancels; the Escape does not reach the reader.
+ await fire("keydown",{key:"Tab",code:"Tab",ctrlKey:true,shiftKey:true});
+ await fire("keydown",{key:"Escape",code:"Escape",ctrlKey:true});
+ await fire("keyup",{key:"Control",code:"ControlLeft"});
+ check(JSON.stringify(forwarded)==='[{"kind":"relative","direction":-1},{"kind":"cancel"}]',`Escape forwarded ${JSON.stringify(forwarded)}`);
+ forwarded.length=0;
+ // The other tab keys, once per press (a repeat is dropped).
+ await press({key:"3",code:"Digit3",ctrlKey:true});
+ await press({key:"9",code:"Digit9",altKey:true});
+ await press({key:"t",code:"KeyT",ctrlKey:true});
+ await fire("keydown",{key:"t",code:"KeyT",ctrlKey:true,repeat:true});
+ await press({key:"T",code:"KeyT",ctrlKey:true,shiftKey:true});
+ await press({key:"PageDown",code:"PageDown",ctrlKey:true,shiftKey:true});
+ check(JSON.stringify(forwarded.filter(e=>e.kind!=="alt_down"&&e.kind!=="alt_up"))==='[{"kind":"number","digit":3},{"kind":"number","digit":9},{"kind":"new_tab"},{"kind":"reopen_closed_tab"},{"kind":"move","direction":1}]',
+  `tab keys forwarded ${JSON.stringify(forwarded)}`);
+ forwarded.length=0;
+ // Alt alone: down and up are forwarded at once (the shell shows the list).
+ await fire("keydown",{key:"Alt",code:"AltLeft",altKey:true});
+ await fire("keyup",{key:"Alt",code:"AltLeft"});
+ check(JSON.stringify(kinds())==='["alt_down","alt_up"]',`Alt forwarded ${JSON.stringify(forwarded)}`);
+ forwarded.length=0;
+ // b and @ are the shell's switcher; the reader's palette does not say "No tabs".
+ await press({key:"b",code:"KeyB"});
+ check(kinds().includes("switcher")&&!document.querySelector('.command-palette'),`b: ${JSON.stringify(forwarded)}`);
+ forwarded.length=0;
+ await press({key:":",code:"Semicolon",shiftKey:true});
+ await until(()=>document.querySelector('.command-filter'),"palette opened");
+ const input=document.querySelector<HTMLInputElement>('.command-filter')!;
+ Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(input,"@");input.dispatchEvent(new Event('input',{bubbles:true}));
+ await until(()=>kinds().includes("switcher")&&!document.querySelector('.command-palette'),`@ did not reach the shell: ${JSON.stringify(forwarded)}`);
+ check(!document.body.textContent?.includes("No tabs in this window"),"the hosted reader said it has no tabs");
+ area().focus();
+ // Ctrl+O and Ctrl+W are the reader's own (request_epub_open, close): never forwarded.
+ forwarded.length=0;
+ await press({key:"o",code:"KeyO",ctrlKey:true});
+ await until(()=>opened.length===1,"Ctrl+O did not ask the shell to open");
+ check(!kinds().some(kind=>kind!=="read"),`Ctrl+O was forwarded as a tab key ${JSON.stringify(forwarded)}`);
+ // Reading: one read per showing, reset when the shell shows it again.
+ forwarded.length=0;
+ lifecycle!("shown");await sleep();
+ area().dispatchEvent(new PointerEvent("pointerdown",{bubbles:true}));area().dispatchEvent(new PointerEvent("pointerdown",{bubbles:true}));await sleep();
+ check(JSON.stringify(kinds())==='["read"]',`reads ${JSON.stringify(forwarded)}`);
+ // The footer hover is forwarded.
+ forwarded.length=0;
+ const footer=document.querySelector<HTMLElement>('.epub-status')!;
+ footer.dispatchEvent(new PointerEvent("pointerover",{bubbles:true}));footer.dispatchEvent(new PointerEvent("pointerout",{bubbles:true}));await sleep();
+ check(JSON.stringify(forwarded)==='[{"kind":"footer_hover","inside":true},{"kind":"footer_hover","inside":false}]',`hover ${JSON.stringify(forwarded)}`);
+ // A switch made with no list showing: the full title whispers, then the short one comes back.
+ lifecycle!("whisper");
+ await until(()=>title()==="A Rather Long Book Title For The Footer","full title whispered");
+ await until(()=>title()==="A Rather Long Book Title","short title back after the whisper");
+ // In its own window: nothing is forwarded, b says there are no tabs, no title.
+ hosted=false;
+ await mount();
+ check(title()===null,"an EPUB window footer got a tab title");
+ await press({key:"Tab",code:"Tab",ctrlKey:true});
+ await press({key:"Alt",code:"AltLeft",altKey:true});
+ await press({key:"b",code:"KeyB"});
+ await until(()=>document.body.textContent?.includes("No tabs in this window"),"b in an EPUB window lost its message");
+ check(forwarded.length===0,`an EPUB window forwarded ${JSON.stringify(forwarded)}`);
+ bridge({passed:true,cases:['short-title','ctrl-tab-hold-release','escape-cancels','tab-keys-once','alt-at-once','b-and-at-to-shell','ctrl-o-own','read-once-per-showing','footer-hover','whisper','own-window-forwards-nothing'],errors:[]});
+})().catch(e=>bridge({passed:false,error:String(e),forwarded:forwarded.slice(0,30)}));

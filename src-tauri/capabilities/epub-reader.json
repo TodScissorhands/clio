@@ -8,6 +8,7 @@
     "allow-epub-highlights",
     "allow-ready-epub-session",
     "allow-request-epub-open",
+    "allow-forward-epub-tab-event",
     "allow-load-epub-session-position",
     "allow-save-epub-session-position",
     "allow-save-epub-session-preferences",

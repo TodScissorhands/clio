@@ -20,13 +20,12 @@ import { currentIdleSettings, subscribeIdleSettings } from "../settings/globalSe
 import type { TabId, WorkspaceTab } from "./tabs";
 import type { TabSwitcher } from "./useWorkspaceTabs";
 import type { TabThumb } from "./tabPicture";
-import { fullTitle, shortTitle } from "./tabTitles";
+import { fullTitle, shortTitle, WHISPER_MS } from "./tabTitles";
 import { planTabList } from "./tabList";
 import type { TabListPlan } from "./tabList";
 import "./TabChrome.css";
 
-/** How long the whisper keeps the full title after a switch before it fades back. */
-export const WHISPER_MS = 1000;
+export { WHISPER_MS };
 
 let measureContext: CanvasRenderingContext2D | null | undefined;
 let measureFont = "";

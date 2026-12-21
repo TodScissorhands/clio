@@ -211,6 +211,12 @@ type ReaderKeyboardActions = {
   navigatePageWithBoundary?: (direction: -1 | 1) => void;
   scrollPdfToPageEdge?: (edge: "top" | "bottom") => void;
   setOverlay: (overlay: ReaderOverlay) => void;
+  /**
+   * An EPUB reader hosted in the main window, among the shell's tabs: it has
+   * keyboard focus, so the shell never sees the tab keys. The router forwards
+   * them here instead of leaving them alone, with Alt and the Ctrl+Tab release.
+   */
+  forwardTab?: (event: ForwardedTabEvent) => void;
 };
 
 export type PdfZoomOverflow = {
@@ -386,6 +392,24 @@ export type TabKeyCommand =
   | { kind: "move"; direction: 1 | -1 };
 
 /**
+ * What a reader hosted in the main window forwards to the shell, which runs
+ * it as its own (docs/DESIGN.md, Document tabs). Mirrors `TabEvent` in
+ * `src-tauri/src/epub_session.rs`: the tab keys, `switcher` (b, @, Tabs),
+ * `cancel` (Escape during Ctrl+Tab), the Ctrl release, Alt held and released,
+ * the pointer over the footer, and the busy and read state for the awake rules.
+ */
+export type ForwardedTabEvent =
+  | TabKeyCommand
+  | { kind: "switcher" }
+  | { kind: "cancel" }
+  | { kind: "ctrl_up" }
+  | { kind: "alt_down" }
+  | { kind: "alt_up" }
+  | { kind: "footer_hover"; inside: boolean }
+  | { kind: "busy"; busy: boolean }
+  | { kind: "read" };
+
+/**
  * Workspace tab keys: Ctrl+T, Ctrl+Shift+T, Ctrl+Tab, Ctrl+Shift+Tab,
  * Ctrl+Shift+PageUp/PageDown and Ctrl or Alt with 1..9. Ctrl+PageUp/PageDown
  * without Shift are page turns, not tab keys.
@@ -483,6 +507,8 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
   }, []);
 
   const heldNavigationKeysRef = useRef(new Map<string, RepeatNavigationAction>());
+  // A forwarded Ctrl+Tab is held: its Ctrl release (or Escape) is forwarded too.
+  const forwardedSwitchRef = useRef(false);
   const pendingNavigationRef = useRef<{ code: string; action: RepeatNavigationAction } | null>(null);
   const repeatFrameRef = useRef<number | null>(null);
   const cancelNavigationRef = useRef<() => void>(() => {});
@@ -537,6 +563,26 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
       // close, an open) would reach the newly active one too: route it once.
       if (routedKeyEvents.has(event)) return;
       routedKeyEvents.add(event);
+      const forwardTab = current.actions.forwardTab;
+      if (forwardTab) {
+        const tabKey = resolveTabKey(event);
+        if (tabKey) {
+          event.preventDefault();
+          cancelNavigation();
+          if (tabKey.kind === "relative") forwardedSwitchRef.current = true;
+          // Held Tab keeps stepping the switcher; other tab keys act once per press.
+          if (!event.repeat || tabKey.kind === "relative") forwardTab(tabKey);
+          return;
+        }
+        if (forwardedSwitchRef.current && event.key === "Escape") {
+          event.preventDefault();
+          forwardedSwitchRef.current = false;
+          forwardTab({ kind: "cancel" });
+          return;
+        }
+        // Alt alone shows the tab list at once, as over a PDF.
+        if (event.key === "Alt" && !event.ctrlKey && !event.metaKey && !event.repeat) forwardTab({ kind: "alt_down" });
+      }
       const { readerKind, overlay, searchReady, matchCount, jumpInput, pageCount } = current.state;
       const { closeOverlay, moveMatch, runSearch, goToPage, runCommand, scrollContinuous, setOverlay } = current.actions;
       const typing = isInteractiveTarget(event.target);
@@ -774,6 +820,14 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
     }
 
     function onKeyUp(event: KeyboardEvent) {
+      const forwardTab = latestRef.current.actions.forwardTab;
+      if (forwardTab) {
+        if (event.key === "Alt") forwardTab({ kind: "alt_up" });
+        if (forwardedSwitchRef.current && (event.key === "Control" || !event.ctrlKey)) {
+          forwardedSwitchRef.current = false;
+          forwardTab({ kind: "ctrl_up" });
+        }
+      }
       const code = event.code || event.key;
       heldNavigationKeysRef.current.delete(code);
       if (pendingNavigationRef.current?.code === code) cancelPendingFrame();
@@ -794,13 +848,16 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
     document.addEventListener("focusin", onFocusIn);
     document.addEventListener("focusout", onFocusOut);
     document.addEventListener("visibilitychange", onVisibilityChange);
-    window.addEventListener("blur", cancelNavigation);
+    // Focus left (the shell came to the front for the Ctrl+Tab previews): the
+    // shell sees the Ctrl release now, so this reader forwards none.
+    const onBlur = () => { forwardedSwitchRef.current = false; cancelNavigation(); };
+    window.addEventListener("blur", onBlur);
     return () => {
       unregisterDocument();
       document.removeEventListener("focusin", onFocusIn);
       document.removeEventListener("visibilitychange", onVisibilityChange);
       document.removeEventListener("focusout", onFocusOut);
-      window.removeEventListener("blur", cancelNavigation);
+      window.removeEventListener("blur", onBlur);
       cancelNavigation();
     };
   }, [registerKeyboardTarget]);

@@ -214,13 +214,83 @@ fn main_view<R: Runtime>(app: &AppHandle<R>, target: Option<&str>) -> Result<Web
 }
 
 /// The shell decides what the main window shows: itself (no target) or one
-/// of its hosted readers, as the only webview, with keyboard focus.
+/// of its hosted readers, as the only webview, with keyboard focus. A shown
+/// reader is told so on its lifecycle channel ("shown"), and with `whisper`
+/// also to whisper its full title (a switch made with no tab list showing).
 #[tauri::command]
-pub fn show_main_view(app: AppHandle, webview: Webview, target: Option<String>) -> Result<(), String> {
+pub fn show_main_view(app: AppHandle, webview: Webview, sessions: State<'_, Sessions>, target: Option<String>, whisper: Option<bool>) -> Result<(), String> {
     super::caller::require_shell(super::caller::webview_label(&webview), "choose what the main window shows")?;
     let shown = main_view(&app, target.as_deref())?;
     show_only(&shown).map_err(|e| e.to_string())?;
-    shown.set_focus().map_err(|e| e.to_string())
+    shown.set_focus().map_err(|e| e.to_string())?;
+    if let Some(id) = target.as_deref() {
+        let state = sessions.0.lock().map_err(|e| e.to_string())?;
+        tell_shown(&state, id, whisper == Some(true));
+    }
+    Ok(())
+}
+
+/// Tells a committed reader it is shown again, and to whisper its title.
+fn tell_shown(state: &HashMap<String, Session>, id: &str, whisper: bool) {
+    let Some(channel) = state.get(id).filter(|session| session.committed).and_then(|session| session.lifecycle.as_ref()) else { return };
+    let _ = channel.send("shown");
+    if whisper { let _ = channel.send("whisper"); }
+}
+
+/// What a reader hosted in the main window forwards to the shell (EPUB tabs):
+/// the tab keys it saw (`resolveTabKey` in `src/reader/interactions.ts`), the
+/// modifiers and footer hover that show or end the shell's tab chrome, and its
+/// busy and read state for the awake rules. A closed set: nothing else passes.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum TabEvent {
+    Relative { direction: i8 },
+    Number { digit: u8 },
+    Move { direction: i8 },
+    NewTab,
+    ReopenClosedTab,
+    Switcher,
+    Cancel,
+    CtrlUp,
+    AltDown,
+    AltUp,
+    FooterHover { inside: bool },
+    Busy { busy: bool },
+    Read,
+}
+
+impl TabEvent {
+    fn valid(&self) -> bool {
+        match self {
+            TabEvent::Relative { direction } | TabEvent::Move { direction } => *direction == 1 || *direction == -1,
+            TabEvent::Number { digit } => (1..=9).contains(digit),
+            _ => true,
+        }
+    }
+}
+
+/// The shell's copy of a forwarded event: which reader sent it, and what.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ForwardedTabEvent { session_id: String, event: TabEvent }
+
+/// Checks a forwarded event: the caller is the live reader of its own
+/// session, hosted in the main window (a reader in its own window has no
+/// tabs), and the event is in range.
+fn forwarded(sessions: &Sessions, placement: Option<Placement>, caller: &str, id: &str, event: TabEvent) -> Result<ForwardedTabEvent, String> {
+    drop(authorized_sessions(sessions, caller, id)?);
+    if placement != Some(Placement::Main) { return Err("No tabs in this window".into()); }
+    if !event.valid() { return Err("Invalid tab event".into()); }
+    Ok(ForwardedTabEvent { session_id: id.to_owned(), event })
+}
+
+/// A reader hosted in the main window has keyboard focus, so the shell never
+/// sees the tab keys: the reader forwards them here, and the shell runs them
+/// as its own (`epub-tab-event`).
+#[tauri::command]
+pub fn forward_epub_tab_event(app: AppHandle, webview: Webview, sessions: State<'_, Sessions>, session_id: String, event: TabEvent) -> Result<(), String> {
+    let forward = forwarded(&sessions, placement_of(&app, &session_id), super::caller::webview_label(&webview), &session_id, event)?;
+    app.emit_to(shell_target(), "epub-tab-event", forward).map_err(|e| e.to_string())
 }
 
 /// Shows `shown` as the only webview of its window. The main window's webviews
@@ -512,13 +582,18 @@ pub fn request_epub_open(app: AppHandle, webview: Webview, sessions: State<'_, S
     // finds nothing once it holds a reader as well).
     let main = app.get_window(super::caller::SHELL).ok_or("Missing application shell")?;
     main.set_focus().map_err(|e| e.to_string())?;
-    app.emit_to(shell_target(), "epub-request-open", ()).map_err(|e| e.to_string())
+    // Which reader asked: an EPUB tab's Ctrl+O replaces that tab.
+    app.emit_to(shell_target(), "epub-request-open", &session_id).map_err(|e| e.to_string())
 }
 
 /// The reader's opening state: its saved position and any snapshot the shell
 /// handed over with the session.
 #[derive(serde::Serialize)]
-pub struct EpubSessionOpening { position: Option<super::EpubReadingPosition>, snapshot: Option<serde_json::Value>, preferences: serde_json::Value, chrome: serde_json::Value }
+pub struct EpubSessionOpening { position: Option<super::EpubReadingPosition>, snapshot: Option<serde_json::Value>, preferences: serde_json::Value, chrome: serde_json::Value,
+    /// Hosted in the main window, among the shell's tabs (it forwards tab keys).
+    hosted: bool,
+    /// Its own file name, for its footer title as a tab.
+    name: String }
 
 /// The global EPUB preferences for a reader's opening. They never block it: an
 /// unavailable store opens with defaults (the store reports why to the shell).
@@ -544,6 +619,7 @@ pub async fn load_epub_session_position(app: AppHandle, webview: Webview, sessio
         let state = authorized_sessions(&sessions, &caller, &session_id)?;
         let session = state.get(&session_id).ok_or("Closed EPUB session")?;
         let snapshot = session.snapshot.clone();
+        let name = std::path::Path::new(&session.path).file_name().and_then(|name| name.to_str()).unwrap_or("EPUB").to_owned();
         let position = super::with_position_lock(&lock, || {
             let mut positions = super::read_positions(&super::positions_file(&app)?)?;
             Ok(positions.remove(&session.path).and_then(super::StoredPosition::into_epub))
@@ -553,7 +629,8 @@ pub async fn load_epub_session_position(app: AppHandle, webview: Webview, sessio
         let preferences = opening_preferences(&store, &settings_lock.0);
         // The chrome size, so the reader window's footer and palette match the shell's.
         let chrome = opening_section(&store, &settings_lock.0, "chrome");
-        Ok(EpubSessionOpening { position, snapshot, preferences, chrome })
+        let hosted = placement_of(&app, &session_id) == Some(Placement::Main);
+        Ok(EpubSessionOpening { position, snapshot, preferences, chrome, hosted, name })
     }).await
 }
 
@@ -678,6 +755,57 @@ mod tests {
             assert!(THEME_BACKDROPS.iter().any(|(id, _)| *id == theme), "{theme} has no backdrop");
         }
         assert_eq!(THEME_BACKDROPS.len(), super::super::settings::EPUB_THEMES.len());
+    }
+
+    #[test]
+    fn a_reader_forwards_only_its_own_tab_events_and_only_from_main() {
+        let sessions = Sessions::default();
+        sessions.0.lock().unwrap().insert("7".into(), Session::served_from("b0123456789abcdef0123456789abcdef", b""));
+        let ok = forwarded(&sessions, Some(Placement::Main), "epub-7", "7", TabEvent::Relative { direction: -1 }).unwrap();
+        assert_eq!(serde_json::to_value(&ok).unwrap(), serde_json::json!({"sessionId":"7","event":{"kind":"relative","direction":-1}}));
+        for caller in ["main", "epub-8", "epub-", "workspace"] {
+            assert!(forwarded(&sessions, Some(Placement::Main), caller, "7", TabEvent::NewTab).is_err(), "{caller}");
+        }
+        assert_eq!(forwarded(&sessions, Some(Placement::Window), "epub-7", "7", TabEvent::NewTab).unwrap_err(), "No tabs in this window");
+        assert!(forwarded(&sessions, None, "epub-7", "7", TabEvent::NewTab).is_err());
+        assert!(forwarded(&sessions, Some(Placement::Main), "epub-8", "8", TabEvent::NewTab).is_err(), "closed session");
+        for bad in [TabEvent::Relative { direction: 2 }, TabEvent::Move { direction: 0 }, TabEvent::Number { digit: 0 }, TabEvent::Number { digit: 10 }] {
+            assert!(forwarded(&sessions, Some(Placement::Main), "epub-7", "7", bad.clone()).is_err(), "{bad:?}");
+        }
+        assert!(forwarded(&sessions, Some(Placement::Main), "epub-7", "7", TabEvent::Number { digit: 9 }).is_ok());
+    }
+
+    #[test]
+    fn tab_events_are_a_closed_set() {
+        let parse = |json: serde_json::Value| serde_json::from_value::<TabEvent>(json);
+        assert_eq!(parse(serde_json::json!({"kind":"number","digit":3})).unwrap(), TabEvent::Number { digit: 3 });
+        assert_eq!(parse(serde_json::json!({"kind":"footer_hover","inside":true})).unwrap(), TabEvent::FooterHover { inside: true });
+        assert_eq!(parse(serde_json::json!({"kind":"reopen_closed_tab"})).unwrap(), TabEvent::ReopenClosedTab);
+        for junk in [serde_json::json!({"kind":"open","path":"/etc/passwd"}), serde_json::json!({"kind":"number","digit":3,"path":"/x"}),
+            serde_json::json!({"kind":"number","digit":-1}), serde_json::json!({"kind":"relative"}), serde_json::json!("new_tab"), serde_json::json!({})] {
+            assert!(parse(junk.clone()).is_err(), "{junk}");
+        }
+    }
+
+    #[test]
+    fn a_shown_reader_is_told_and_whispers_only_when_asked() {
+        let messages = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&messages);
+        let channel = Channel::new(move |body| {
+            if let tauri::ipc::InvokeResponseBody::Json(json) = body { sink.lock().unwrap().push(json); }
+            Ok(())
+        });
+        let mut state = HashMap::new();
+        let mut session = Session::served_from("b0123456789abcdef0123456789abcdef", b"");
+        session.lifecycle = Some(channel);
+        state.insert("7".to_string(), session);
+        tell_shown(&state, "7", false);
+        tell_shown(&state, "7", true);
+        tell_shown(&state, "8", true);
+        assert_eq!(*messages.lock().unwrap(), ["\"shown\"", "\"shown\"", "\"whisper\""]);
+        state.get_mut("7").unwrap().committed = false;
+        tell_shown(&state, "7", true);
+        assert_eq!(messages.lock().unwrap().len(), 3, "an uncommitted reader is not told");
     }
 
     #[test]
@@ -1145,7 +1273,7 @@ mod hosted_reader_tests {
             assert!(invoke(&shell, SHELL_URL, cmd).is_ok(), "the shell may call {cmd}");
             assert!(invoke(&reader, READER_URL, cmd).is_err(), "a reader hosted in main must not call {cmd}");
         }
-        for cmd in ["close_epub_session", "save_epub_session_preferences", "request_epub_open"] {
+        for cmd in ["close_epub_session", "save_epub_session_preferences", "request_epub_open", "forward_epub_tab_event"] {
             assert!(invoke(&reader, READER_URL, cmd).is_ok(), "the reader may call {cmd}");
             assert!(invoke(&shell, SHELL_URL, cmd).is_err(), "the shell must not call reader command {cmd}");
         }

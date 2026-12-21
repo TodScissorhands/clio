@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-forward-epub-tab-event"
+description = "Enables the forward_epub_tab_event command without any pre-configured scope."
+commands.allow = ["forward_epub_tab_event"]
+
+[[permission]]
+identifier = "deny-forward-epub-tab-event"
+description = "Denies the forward_epub_tab_event command without any pre-configured scope."
+commands.deny = ["forward_epub_tab_event"]

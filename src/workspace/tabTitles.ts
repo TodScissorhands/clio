@@ -5,6 +5,9 @@
  * full title shows in the whisper after a switch.
  */
 
+/** How long the whisper keeps the full title after a switch before the short title comes back. */
+export const WHISPER_MS = 1000;
+
 /** Short titles stop at the word that would pass this many characters. */
 export const SHORT_TITLE_LIMIT = 24;
 

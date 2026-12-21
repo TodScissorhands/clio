@@ -23,3 +23,5 @@
   .foliate-search button[aria-label="Previous search match"]::after { content: "‹"; font-size: var(--clio-chrome-size); }
   .foliate-search button[aria-label="Next search match"]::after { content: "›"; font-size: var(--clio-chrome-size); }
 }
+/* As a tab: the book's short title on the left, like a PDF tab's footer; a switch changes only its text. */
+.epub-status__title { display: block; text-overflow: ellipsis; }
