@@ -192,7 +192,18 @@ fn restore_main_view<R: Runtime>(app: &AppHandle<R>) {
         .unwrap_or_default();
     let shown = newest(hosted.iter().map(String::as_str)).and_then(|id| reader_webview(app, id))
         .or_else(|| app.get_webview(super::caller::SHELL));
-    if let Some(shown) = shown { let _ = shown.show(); let _ = shown.set_focus(); }
+    if let Some(shown) = shown { let _ = show_only(&shown); let _ = shown.set_focus(); }
+}
+
+/// Shows `shown` as the only webview of its window. The main window's webviews
+/// are stacked, never overlapped (a vertical GtkBox), so the others must be
+/// hidden. Never `Window::show` here: on Linux it is GTK's `show_all`, which
+/// shows every webview of the window again, the hidden ones included.
+fn show_only<R: Runtime>(shown: &Webview<R>) -> tauri::Result<()> {
+    for other in shown.window().webviews() {
+        if other.label() != shown.label() { other.hide()?; }
+    }
+    shown.show()
 }
 
 /// The navigation rules every reader webview is built with, in its own window
@@ -397,10 +408,15 @@ pub fn commit_epub_session(app: AppHandle, webview: Webview, sessions: State<'_,
     }
     let reader = reader_webview(&app, &session_id).ok_or("Missing reader window")?;
     let window = reader.window();
-    // A hosted reader was built shown; it is shown again in case a later open
-    // that failed had covered it and its restore has not run yet.
-    if placement_of(&app, &session_id) == Some(Placement::Main) { reader.show().map_err(|e| e.to_string())?; }
-    window.show().map_err(|e| e.to_string())?;
+    if placement_of(&app, &session_id) == Some(Placement::Main) {
+        // The main window is already shown. A hosted reader is shown again as
+        // its only webview, in case a later open that failed had covered it and
+        // its restore has not run yet. `window.show()` would show every webview
+        // of the window (GTK `show_all`), the hidden shell included.
+        show_only(&reader).map_err(|e| e.to_string())?;
+    } else {
+        window.show().map_err(|e| e.to_string())?;
+    }
     // `focused(false)` defers both window activation and WebView widget focus.
     // Activating the native window alone leaves GTK without a keyboard target.
     reader.set_focus().map_err(|e| e.to_string())?;
