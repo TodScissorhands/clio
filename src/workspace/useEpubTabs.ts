@@ -250,28 +250,24 @@ export function useEpubTabs(options: Options) {
     }
   }, []);
 
-  // While the shell stands in, its own keys and pointer end what a reader asked for.
+  // While the shell stands in, its own keys end what a reader asked for (the
+  // switcher's Ctrl release and Escape are the workspace listener's). Not the
+  // pointer: WebKit sends a synthetic mouse move, without the held modifiers,
+  // when the shell is shown under a still pointer.
   useEffect(() => {
     if (!altAsked && !hoverAsked && !workspace.switcher) return;
     const key = (event: KeyboardEvent) => {
       if (!event.altKey || (event.type === "keyup" && event.key === "Alt")) setAltAsked(false);
     };
-    const move = (event: PointerEvent) => {
-      if (!event.altKey) setAltAsked(false);
-      // Ctrl was released before the shell had the keyboard: the switcher opens its choice.
-      if (!event.ctrlKey && optionsRef.current.workspace.switcher) optionsRef.current.workspace.endSwitcher(false);
-    };
     const leave = () => setHoverAsked(false);
     const blur = () => { setAltAsked(false); setHoverAsked(false); };
     window.addEventListener("keydown", key, true);
     window.addEventListener("keyup", key, true);
-    window.addEventListener("pointermove", move, true);
     document.documentElement.addEventListener("pointerleave", leave);
     window.addEventListener("blur", blur);
     return () => {
       window.removeEventListener("keydown", key, true);
       window.removeEventListener("keyup", key, true);
-      window.removeEventListener("pointermove", move, true);
       document.documentElement.removeEventListener("pointerleave", leave);
       window.removeEventListener("blur", blur);
     };
