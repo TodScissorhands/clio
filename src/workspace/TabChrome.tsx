@@ -87,6 +87,12 @@ type FooterProps = {
   activeId: TabId;
   awake: readonly TabId[];
   switcher: TabSwitcher | null;
+  /**
+   * The list is asked for from outside this window's own keys and pointer: a
+   * reader hosted in an EPUB tab forwarded Alt held or the pointer over its
+   * footer (the shell then shows itself in the reader's place).
+   */
+  listed?: boolean;
 };
 
 type Box = { left: number; top: number; width: number; height: number };
@@ -132,7 +138,7 @@ function useTitleBox(target: HTMLElement | null): { box: Box | null; hidden: boo
  * whisper) and the tab list. Only a mode change (rest and list) crossfades
  * them; a switch changes only text and the lit class.
  */
-export function TabFooter({ target, tabs, activeId, awake, switcher }: FooterProps) {
+export function TabFooter({ target, tabs, activeId, awake, switcher, listed: asked = false }: FooterProps) {
   const alt = useAltHeld();
   const [hover, setHover] = useState(false);
   const [whisper, setWhisper] = useState<TabId | null>(null);
@@ -161,8 +167,8 @@ export function TabFooter({ target, tabs, activeId, awake, switcher }: FooterPro
   // The switcher's list shows only with its previews, so a quick tap never
   // shows it. It is the same tab-order list as the Alt list.
   const switching = !!switcher?.visible;
-  const listed = switching || alt || hover;
-  const mode = switching ? "switcher" : alt || hover ? "list" : whisper === activeId ? "whisper" : "rest";
+  const listed = switching || alt || hover || asked;
+  const mode = switching ? "switcher" : alt || hover || asked ? "list" : whisper === activeId ? "whisper" : "rest";
   const selected = switching ? switcher.order[switcher.index] : activeId;
   const tabOrder = tabs.map(tab => `${tab.id}:${tab.name}`).join("|");
   const width = box?.width ?? 0;
