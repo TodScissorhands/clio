@@ -16,8 +16,8 @@
  *
  * EPUB tabs (`kind: "epub"`) live in the same order and follow the same
  * rules, with two more: at most MAX_AWAKE_EPUBS of them are awake (the active
- * tab and the most recently read other EPUB), and an EPUB tab other than the
- * active one is awake only while its reader is live (`live`). A reader is a
+ * tab if it is one, then the most recently read live EPUBs), and an EPUB tab
+ * other than the active one is awake only while its reader is live (`live`). A reader is a
  * webview that can only be prepared while it is shown, so an EPUB never wakes
  * in the background; an awake place it cannot use goes to a PDF tab instead.
  *
@@ -102,16 +102,23 @@ export const tabForPath = (state: TabsState, path: string | null): WorkspaceTab 
 
 /**
  * The awake set: the active tab, its next and previous tab in tab order
- * (wrapping, as Ctrl+Tab does), then read tabs, most recently read first, then
- * unread tabs in tab order, up to `awakeLimit`; a busy tab stays awake past
- * it. An EPUB tab takes a place only if it is the active tab, or the most
- * recently read other EPUB with a live reader (MAX_AWAKE_EPUBS), or busy and
- * live. Returns `state.awake` itself when nothing changed.
+ * (wrapping, as Ctrl+Tab does), then the EPUB places, then read tabs, most
+ * recently read first, then unread tabs in tab order, up to `awakeLimit`; a
+ * busy tab stays awake past it. The MAX_AWAKE_EPUBS EPUB places go to the
+ * active tab if it is an EPUB, then the most recently read live EPUBs, then
+ * any other live EPUB in tab order, so with a PDF active both go to background
+ * EPUBs. They are taken right after the active tab and its neighbours. Any
+ * other EPUB takes a place only while it is busy and live. Returns
+ * `state.awake` itself when nothing changed.
  */
 function awakeSet(state: TabsState): readonly TabId[] {
   const epubs = new Set(state.tabs.filter(tab => tab.kind === "epub").map(tab => tab.id));
-  const otherEpub = state.recent.find(id => id !== state.activeId && epubs.has(id) && state.live.includes(id));
-  const eligible = (id: TabId) => !epubs.has(id) || id === state.activeId || id === otherEpub ||
+  const places: TabId[] = [];
+  const place = (id: TabId) => { if (places.length < MAX_AWAKE_EPUBS && epubs.has(id) && !places.includes(id)) places.push(id); };
+  if (state.activeId !== null) place(state.activeId);
+  for (const id of state.recent) if (state.live.includes(id)) place(id);
+  for (const tab of state.tabs) if (state.live.includes(tab.id)) place(tab.id);
+  const eligible = (id: TabId) => !epubs.has(id) || places.includes(id) ||
     (state.busy.includes(id) && state.live.includes(id));
   const open = new Set(state.tabs.filter(tab => eligible(tab.id)).map(tab => tab.id));
   const order: TabId[] = [];
@@ -123,6 +130,7 @@ function awakeSet(state: TabsState): readonly TabId[] {
     add(state.tabs[(index + 1) % length].id);
     add(state.tabs[(index - 1 + length) % length].id);
   }
+  for (const id of places) add(id);
   for (const id of state.recent) add(id);
   for (const tab of state.tabs) add(tab.id);
   const awake = order.filter((id, position) => position < state.awakeLimit || state.busy.includes(id));

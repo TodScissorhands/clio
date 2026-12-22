@@ -24,7 +24,7 @@
  * state (commitEpub, setEpubLive, closeTabId ...) and never wakes them.
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { resolveTabKey } from "../reader/interactions";
+import { isKeyRepeat, resolveTabKey } from "../reader/interactions";
 import type { PdfReaderOpenRequest } from "../pdf/engine";
 import type { ReaderSnapshot } from "../reader/snapshot";
 import {
@@ -826,7 +826,7 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
       const command = resolveTabKey(event);
       if (!command) return;
       event.preventDefault();
-      runTabKeyRef.current(command, event.repeat);
+      runTabKeyRef.current(command, isKeyRepeat(event));
     };
     const onKeyUp = (event: KeyboardEvent) => {
       if (switcherRef.current && (event.key === "Control" || !event.ctrlKey)) closeSwitcher(false);

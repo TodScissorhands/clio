@@ -766,6 +766,14 @@ async function keyboardMotionProbe() {
       reduced = reduce;
       focusReader();
       const focused = document.activeElement;
+      // A native repeat: the page saw the key go down first (a repeat is only
+      // taken as one after that press; see isKeyRepeat). Its own step settles first.
+      if (repeat) {
+        focused!.dispatchEvent(new KeyboardEvent("keydown", { key: value, code: value, bubbles: true, cancelable: true }));
+        const settled = Promise.withResolvers<void>();
+        setTimeout(settled.resolve, 600);
+        await settled.promise;
+      }
       const before = viewport.scrollTop;
       const anchor = viewport.firstElementChild!;
       const top = anchor.getBoundingClientRect().top;

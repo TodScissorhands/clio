@@ -372,9 +372,13 @@ async function checkModifierRouting() {
         dispatch("keyup", init);
         await settle();
         check(routed.length === 2, "keyup did not cancel queued navigation");
+        // WebKit says repeat, but this page saw the key released: it is a new
+        // press (the key went down and up in another webview), so it moves once.
         dispatch("keydown", { ...init, repeat: true });
         await settle();
-        check(routed.length === 2, "released repeat restarted navigation");
+        check(routed.length === 3, `a press after the release was taken as a repeat: ${routed}`);
+        dispatch("keyup", init);
+        await settle();
       }
     }
   }
