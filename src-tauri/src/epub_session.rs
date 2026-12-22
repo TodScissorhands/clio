@@ -296,10 +296,12 @@ pub fn forward_epub_tab_event(app: AppHandle, webview: Webview, sessions: State<
 /// Shows `shown` as the only webview of its window. The main window's webviews
 /// are stacked, never overlapped (a vertical GtkBox), so the others must be
 /// hidden. Never `Window::show` here: on Linux it is GTK's `show_all`, which
-/// shows every webview of the window again, the hidden ones included.
+/// shows every webview of the window again, the hidden ones included. A hide
+/// that fails is ignored, so it never stops the others hiding or `shown`
+/// showing.
 fn show_only<R: Runtime>(shown: &Webview<R>) -> tauri::Result<()> {
     for other in shown.window().webviews() {
-        if other.label() != shown.label() { other.hide()?; }
+        if other.label() != shown.label() { let _ = other.hide(); }
     }
     shown.show()
 }

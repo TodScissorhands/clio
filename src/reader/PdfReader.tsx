@@ -1360,15 +1360,20 @@ function PdfReaderView({
     confirmAndAlignPageEdge();
   }, [pageNumber, confirmAndAlignPageEdge]);
 
-  const handlePageRendered = useCallback((renderedPage: number) => {
+  // First paint is a page visible with current pixels (onPageShown), not its
+  // render: with saved colours in a pixel mode the canvas stays hidden until
+  // its recolour commits, and a waking tab's picture must cover it until then.
+  const handlePageShown = useCallback(() => {
     const painted = documentRef.current;
-    if (painted && firstPaintedDocumentRef.current !== painted) {
-      firstPaintedDocumentRef.current = painted;
-      onFirstPagePaintedRef.current?.();
-      const restore = pendingSearchRestoreRef.current;
-      pendingSearchRestoreRef.current = null;
-      if (restore?.pdf === painted) search.restore(painted, restore.query, restore.active);
-    }
+    if (!painted || firstPaintedDocumentRef.current === painted) return;
+    firstPaintedDocumentRef.current = painted;
+    onFirstPagePaintedRef.current?.();
+    const restore = pendingSearchRestoreRef.current;
+    pendingSearchRestoreRef.current = null;
+    if (restore?.pdf === painted) search.restore(painted, restore.query, restore.active);
+  }, [search.restore]);
+
+  const handlePageRendered = useCallback((renderedPage: number) => {
     if (renderedPage === pageNumberRef.current && pendingPageEdgeRef.current) {
       confirmAndAlignPageEdge();
     }
@@ -1387,7 +1392,7 @@ function PdfReaderView({
       () => geometryRef.current === geometry && committedTaskRef.current === task && documentRef.current === pdf,
       () => {},
     );
-  }, [confirmAndAlignPageEdge, retryRestoration, applyBookmark, search.restore]);
+  }, [confirmAndAlignPageEdge, retryRestoration, applyBookmark]);
 
   const registerActiveMatchElement = useCallback((index: number, element: HTMLDivElement | null) => {
     const match = matches[index];
@@ -1959,6 +1964,7 @@ function PdfReaderView({
             onPageElements={handlePageElements}
             onRenderError={handlePageRenderError}
             onPageRendered={handlePageRendered}
+            onPageShown={handlePageShown}
             recolorSettings={recolorSettings}
             links={pdfLinks}
             background={!active}

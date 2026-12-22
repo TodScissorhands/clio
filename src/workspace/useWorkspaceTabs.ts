@@ -40,10 +40,9 @@ import type { TitleCardStyle } from "./tabPicture";
 import type { TabThumb } from "./tabPicture";
 import { currentChromeSize, DEFAULT_CHROME_SIZE } from "../settings/globalSettings";
 import type { TabPicture } from "./tabPicture";
-import { PICTURE_FADE_MS } from "./TabPictureCover";
 
-/** After the cover's fade, a little margin before its picture is freed. */
-const PICTURE_RELEASE_MARGIN_MS = 80;
+/** After the cover goes, a little margin before its picture is freed. */
+export const PICTURE_RELEASE_MARGIN_MS = 80;
 
 type PdfSource = PdfReaderOpenRequest["source"];
 export type OpenMode = "replace" | "new";
@@ -257,10 +256,10 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
     dwellTimer.current = id === null ? undefined : window.setTimeout(() => promote(id), RECENT_DWELL_MS);
   };
   /**
-   * Frees a woken tab's picture once its cover has faded out
-   * (TabPictureCover: PICTURE_FADE_MS, instant under reduced motion), never
-   * at first paint, so the shown image never loses its URL. Skipped if the
-   * slot slept, closed or changed tab or picture first.
+   * Frees a woken tab's picture PICTURE_RELEASE_MARGIN_MS after first paint,
+   * once its cover (TabPictureCover) has gone, never in the frame the cover is
+   * removed, so the shown image never loses its URL. Skipped if the slot
+   * slept, closed or changed tab or picture first.
    */
   const scheduleReleasePicture = (key: number, picture: TabPicture) => {
     window.clearTimeout(releaseTimers.current.get(key));
@@ -272,7 +271,7 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
       commit({ ...current, slots: withSlot(current.slots, key, { picture: null }) });
       if (pictures.current.get(slot.tabId) === picture) pictures.current.delete(slot.tabId);
       releaseTabPicture(picture);
-    }, PICTURE_FADE_MS + PICTURE_RELEASE_MARGIN_MS));
+    }, PICTURE_RELEASE_MARGIN_MS));
   };
   /** Drops the pictures of closed tabs. */
   const dropPictures = (tabs: TabsState) => {

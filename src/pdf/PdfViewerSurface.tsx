@@ -139,6 +139,7 @@ export function PdfViewerSurface({
   onActiveMatchElement,
   onPageElements,
   onPageRendered,
+  onPageShown,
   onRenderError,
   recolorSettings,
   background = false,
@@ -159,6 +160,12 @@ export function PdfViewerSurface({
   onActiveMatchElement: (index: number, element: HTMLDivElement | null) => void;
   onPageElements: (pages: (HTMLDivElement | null)[]) => void;
   onPageRendered?: (pageNumber: number) => void;
+  /**
+   * A page's main canvas became visible with current pixels: at its render,
+   * or, with saved colours in a pixel mode, once its recolour commits (or
+   * fails, so nothing waits forever). Later than `onPageRendered` then.
+   */
+  onPageShown?: (pageNumber: number) => void;
   onRenderError: (message: string) => void;
   recolorSettings?: PdfRecolorSettings;
   /**
@@ -179,6 +186,8 @@ export function PdfViewerSurface({
   const renderErrorRef = useRef(onRenderError);
   const pageRenderedRef = useRef(onPageRendered);
   pageRenderedRef.current = onPageRendered;
+  const pageShownRef = useRef(onPageShown);
+  pageShownRef.current = onPageShown;
   const matchesRef = useRef(matchesByPage);
   const activeIndexRef = useRef(activeMatch);
   const pdfRef = useRef<PdfDocument | null>(null);
@@ -347,6 +356,10 @@ export function PdfViewerSurface({
             pristine: request.pristine, settings: request.settings, width: request.width, height: request.height,
           });
           showCanvas(request.canvas);
+          if (request.renderView === request.pageView) pageShownRef.current?.(request.pageNumber);
+        } else if (!applied && wasCurrent && request.renderView === request.pageView) {
+          // The canvas stays hidden and the error banner reports it; a cover over it must not stay forever.
+          pageShownRef.current?.(request.pageNumber);
         }
         requests.delete(request.canvas);
       }
@@ -679,6 +692,8 @@ export function PdfViewerSurface({
           prunePristineCanvases(pristineCanvasesRef.current, viewer, pageNum);
           refreshRecolor();
           pageRenderedRef.current?.(pageNum);
+          // Hidden for a recolour: finish reports it once it shows.
+          if (event.source === pageView && canvas && !hiddenVisibility.has(canvas)) pageShownRef.current?.(pageNum);
           if (backgroundRef.current) scheduleTrimRef.current();
         }
       };

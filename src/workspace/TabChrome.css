@@ -36,7 +36,6 @@
   gap: 2ch;
   min-width: 0;
   overflow: hidden;
-  transition: opacity 150ms ease;
 }
 
 .tab-footer[data-mode="list"] .tab-title-layer,
@@ -90,7 +89,6 @@
   left: calc(12px * var(--clio-chrome-scale));
   pointer-events: none;
   opacity: 0;
-  transition: opacity 120ms linear;
 }
 
 .tab-tiles[data-visible="true"] {
@@ -126,7 +124,6 @@
   height: calc(var(--tile-width) * 10 / 16);
   outline: 1px solid transparent;
   outline-offset: 3px;
-  transition: outline-color 120ms linear;
 }
 
 .tab-tile img,
@@ -139,7 +136,6 @@
   /* A ramp tone, never a white rectangle on dark themes. */
   background: var(--tab-s4, #222);
   filter: brightness(.8);
-  transition: filter 120ms linear;
 }
 
 .tab-tile.is-asleep img,
@@ -154,16 +150,6 @@
 .tab-tile.is-selected img,
 .tab-tile.is-selected .tab-tile-blank {
   filter: none;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .tab-layer,
-  .tab-tiles,
-  .tab-tile,
-  .tab-tile img,
-  .tab-tile-blank {
-    transition: none;
-  }
 }
 
 /* EpubTabStandIn: the shell in an EPUB tab's place while its tab chrome shows. No animation. */
