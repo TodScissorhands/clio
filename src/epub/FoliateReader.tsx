@@ -44,6 +44,23 @@ import "./FoliateReader.css";
 
 type EpubPaletteScreen = "root" | "contents" | "marks" | "highlights" | "theme" | "size" | "view" | "page" | "preferences" | "preference-field";
 type Props = { sessionId?: string; canonicalPath?: string | null; prepared?: FoliateSession; onClose?: () => void; onOpenDocument?: () => void; nightMode?: boolean; onToggleNightMode?: () => void };
+/**
+ * Plays keys the shell queued while this tab's picture showed (useEpubTabs),
+ * in order, as a press and release each, to the focused element: the reader's
+ * own key handling takes them as if typed now.
+ */
+export function replayQueuedKeys(json: string, target: EventTarget | null = document.activeElement ?? document.body): void {
+  let keys: unknown;
+  try { keys = JSON.parse(json); } catch { return; }
+  if (!Array.isArray(keys) || !target) return;
+  for (const key of keys) {
+    if (!key || typeof key !== "object" || typeof key.key !== "string" || typeof key.code !== "string") continue;
+    const init: KeyboardEventInit = { key: key.key, code: key.code, shiftKey: !!key.shiftKey, ctrlKey: !!key.ctrlKey, altKey: !!key.altKey, metaKey: !!key.metaKey, bubbles: true, cancelable: true, composed: true };
+    target.dispatchEvent(new KeyboardEvent("keydown", init));
+    target.dispatchEvent(new KeyboardEvent("keyup", init));
+  }
+}
+
 export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onOpenDocument, nightMode, onToggleNightMode }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
@@ -90,11 +107,23 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     readSent.current = true;
     forwardTab({ kind: "read" });
   }, [tab, forwardTab]);
-  // The shell's lifecycle messages beyond commit and retire: shown again, and whisper the title.
+  // The shell's lifecycle messages beyond commit and retire: about to be shown
+  // ("shown:<token>"), and whisper the title (once on screen).
   const lifecycleMessageRef = useRef<(message: string) => void>(() => {});
   lifecycleMessageRef.current = message => {
-    if (message === "shown") readSent.current = false;
+    const shown = /^shown:(\d+)$/.exec(message);
+    if (shown) {
+      readSent.current = false;
+      // Ready for the swap (main_view.rs): committed, then two frames drawn
+      // after being told, so its page is current when it comes to the front.
+      const token = Number(shown[1]);
+      void (untilCommittedRef.current?.() ?? Promise.resolve())
+        .then(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+        .then(() => forwardTab({ kind: "ready", shown: token }), () => undefined);
+    }
     if (message === "whisper") setWhisper(true);
+    // Keys pressed while the shell showed this tab's picture (it was waking), now that it is on screen.
+    if (message.startsWith("keys:")) replayQueuedKeys(message.slice(5));
   };
   useEffect(() => {
     if (!whisper) return;
@@ -704,10 +733,13 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     opening?.catch(() => {});
     const open = async () => {
       let stored: EpubPreferences | null = null;
+      // A saved place or snapshot to go to: the book's start is not laid out first.
+      let restorePlace = false;
       if (opening) {
         const result = await guard(alive, opening.then(value => value, () => null));
         if (result?.preferences != null) stored = normalizeEpubPreferences(result.preferences);
         if (result?.chrome != null) adoptChromeSettings(result.chrome);
+        restorePlace = result?.position != null || result?.snapshot != null;
         const opened = result as { hosted?: unknown; name?: unknown } | null;
         if (opened?.hosted === true && typeof opened.name === "string") setTab({ name: opened.name });
       }
@@ -719,7 +751,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
           if (!response.ok) throw new Error(`Publication unavailable (${response.status})`);
           return response.arrayBuffer();
         }));
-        owned = await prepareFoliateSession(new File([bytes], "publication.epub", { type: "application/epub+zip" }), alive, stored ?? DEFAULT_EPUB_PREFERENCES);
+        owned = await prepareFoliateSession(new File([bytes], "publication.epub", { type: "application/epub+zip" }), alive, stored ?? DEFAULT_EPUB_PREFERENCES, { start: !restorePlace });
       }
       if (!owned || alive.aborted) return;
       view = owned.view;
@@ -828,7 +860,11 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
           if (alive.aborted) return;
           setMessage("Saved EPUB position could not be restored. Original retained until you navigate.");
         }
-      } else { setMessage(positionWarning); }
+      } else {
+        // Opened without its start laid out (a place was expected, then none was usable).
+        if (!view.lastLocation) { await view.init({ showTextStart: true }); if (alive.aborted) return; }
+        setMessage(positionWarning);
+      }
       if (!alive.aborted) {
         restoring = false;
         session.transition("commit");
@@ -841,11 +877,12 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
         if (sessionId) {
           // The shell's lifecycle messages for this reader only:
           // "committed" (R3) releases waiting highlight and bookmark transactions;
+          // "shown:<token>", "whisper" and "keys:<json>" go to lifecycleMessageRef;
           // "retire" (R5) drains queued position saves (bounded by closeWithin's
           // timeout), then closes the session ourselves.
           const lifecycle = new Channel<string>(message => {
             if (message === "committed") { markCommitted(); return; }
-            if (message === "shown" || message === "whisper") { lifecycleMessageRef.current(message); return; }
+            if (message.startsWith("shown:") || message === "whisper" || message.startsWith("keys:")) { lifecycleMessageRef.current(message); return; }
             if (message !== "retire") return;
             // Snapshot first, then drain only saves already queued; start no new
             // ones. The snapshot goes to the shell only if the drain completed.

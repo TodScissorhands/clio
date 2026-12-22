@@ -1,11 +1,12 @@
 /**
- * What the shell webview shows for the active EPUB tab (EPUB tabs). The tab's
- * reader is a webview of its own, and the main window's webviews are stacked,
- * never overlapping, so the shell's tab chrome (the footer list, the Ctrl+Tab
- * previews, the tab switcher, an error) can only show with the shell to the
- * front in the reader's place. Then this stands in for the book: its title
- * card filling the reading area, a footer whose empty title box the shell's
- * TabFooter covers, and the tab switcher palette. Nothing here animates.
+ * What the shell webview shows over an EPUB tab's reader (EPUB tabs). The
+ * reader is a webview of its own, layered under the shell: while the shell's
+ * tab chrome is up (the footer list, the Ctrl+Tab previews, the tab switcher,
+ * an error) the shell lies over the reader, transparent but for its chrome, so
+ * the book stays on screen, live. This is that layer: an empty, transparent
+ * reading area, an opaque footer exactly over the reader's, whose empty title
+ * box the shell's TabFooter covers, and the tab switcher palette. Nothing here
+ * animates.
  */
 import { ReaderCommandPalette } from "../reader/ReaderCommandPalette";
 import type { TabSwitcherSource } from "../reader/TabSwitcher";
@@ -27,7 +28,7 @@ type Props = {
 export function EpubTabStandIn({ name, onTitleSlot, onFooterLeave, switcher, query, onQueryChange, onCloseSwitcher }: Props) {
   return (
     <div className="epub-stand-in" aria-label={`${fullTitle(name)} (EPUB)`}>
-      <div className="epub-stand-in__card" onPointerMove={onFooterLeave}><span>{fullTitle(name)}</span></div>
+      <div className="epub-stand-in__area" onPointerMove={onFooterLeave} />
       <footer className="status-bar epub-stand-in__footer" aria-hidden="true" onPointerLeave={onFooterLeave}>
         <span className="status-title" ref={onTitleSlot} />
         <span className="status-commands"><span className="status-commands-word">Commands </span>:</span>

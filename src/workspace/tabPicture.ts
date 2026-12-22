@@ -105,6 +105,30 @@ export function drawTabPicture(slot: HTMLElement, viewport: HTMLElement): TabPic
 }
 
 /**
+ * An EPUB tab's picture from `capture_epub_tab`'s pixels (an 8-byte header of
+ * width and height, then packed RGBA rows), covering the whole window as the
+ * reader webview does. `appearance` is what it was taken with (see
+ * pictureFits). Null for malformed data.
+ */
+export function pictureFromPixels(data: ArrayBuffer, appearance: string): TabPicture | null {
+  if (data.byteLength < 8) return null;
+  const header = new DataView(data, 0, 8);
+  const width = header.getUint32(0, true), height = header.getUint32(4, true);
+  if (!width || !height || data.byteLength !== 8 + width * height * 4) return null;
+  const work = document.createElement("canvas");
+  work.width = width; work.height = height;
+  const context = work.getContext("2d");
+  if (!context) return null;
+  context.putImageData(new ImageData(new Uint8ClampedArray(data, 8), width, height), 0, 0);
+  const picture: TabPicture = {
+    canvas: work, url: null, left: 0, top: 0, width: window.innerWidth, height: window.innerHeight,
+    windowWidth: window.innerWidth, windowHeight: window.innerHeight, appearance,
+  };
+  livePictures.add(picture);
+  return picture;
+}
+
+/**
  * Applies an SVG feColorMatrix `values` list (4×5, sRGB, offsets in 0..1) to
  * the drawn pixels, as the reader's CSS filter does on screen. Transparent
  * pixels (between pages) are left for the background.
@@ -374,8 +398,9 @@ const density = () => window.devicePixelRatio || 1;
 export type TitleCardStyle = { background: string; color: string; font: string };
 
 /**
- * An EPUB tab's picture: a title card, since the shell cannot read a reader
- * webview's pixels. The tab picture's size (THUMB_WIDTH × THUMB_HEIGHT at 11 px
+ * An EPUB tab's picture in the previews: a title card, since the shell cannot
+ * read a reader webview's pixels. Only for preview tiles: it is never shown in
+ * place of a document (the reader stays on screen, under the shell). The tab picture's size (THUMB_WIDTH × THUMB_HEIGHT at 11 px
  * chrome, scaled, times the density), filled with the ramp's darkest stop, the
  * full title in the chrome font at the chrome size, left-aligned from the
  * footer's padding and cut to two lines with an ellipsis. No rendering of the

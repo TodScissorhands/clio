@@ -49,6 +49,8 @@ type PendingPdfOwnership = {
 function App() {
   // Light/dark: the desktop's until the store loads, then the stored choice (or the desktop's, live, while it is "system").
   const { nightMode, toggleNightMode } = useNightMode();
+  const nightModeRef = useRef(nightMode);
+  nightModeRef.current = nightMode;
   const [activeEpub, setActiveEpub] = useState<ActiveEpub | null>(null);
   // In the app, readers mount only after the Rust settings store has loaded,
   // so the PDF reader never paints default recoloring first.
@@ -159,6 +161,8 @@ function App() {
     const nativeId = activeEpubRef.current?.nativeId;
     if (nativeId) void invoke("retire_epub_session", { sessionId: nativeId });
   }, [cancelPendingPdf, cancelPendingEpub]);
+  // Whether the shell has its own page on screen (not only chrome over a reader), set below.
+  const shellPageShownRef = useRef(true);
   // EPUB tabs (set once the workspace exists below).
   const epubTabsRef = useRef<{ adopt: (reader: HostedReader, document: { path: string | null; name: string }, mode: OpenMode) => boolean } | null>(null);
   const openEpub = useCallback(async (source: EpubSource, generation: number, mode: OpenMode) => {
@@ -250,6 +254,7 @@ function App() {
     },
     // A woken reader starts from the saved settings.
     currentAppearance: () => recolorAppearanceKey(currentRecolorSettings()),
+    shellPageShown: () => shellPageShownRef.current,
     // An EPUB tab's title card: the metal ramp's darkest stop, its light text, the chrome font.
     titleCardStyle: () => {
       const main = mainRef.current;
@@ -271,8 +276,12 @@ function App() {
     onError: setOpenError,
     error: openError !== "",
     onFirstPaint: markFirstPaint,
+    pageReady: workspace.screenReady,
+    onSwapped: workspace.screenSwapped,
+    lookKey: () => `${nightModeRef.current}|${currentChromeSize()}`,
   });
   epubTabsRef.current = epubTabs;
+  shellPageShownRef.current = epubTabs.onScreen === "shell";
   useEffect(() => {
     // The title follows the active tab (PDF or EPUB); an EPUB in its own window
     // or shown here keeps it until a tab is shown.
@@ -384,8 +393,9 @@ function App() {
         closedEpubWaitersRef.current.get(payload)?.();
         // An EPUB tab's reader closed itself (Ctrl+W): its tab closes.
         if (epubTabs.sessionClosed(payload)) return;
-        // Rust shows the shell whenever a hosted reader goes (a retired, failed or
-        // cancelled one): the shell then shows what it wants shown.
+        // A hosted reader went (retired, failed or cancelled): ask again for
+        // what the main window should show (Rust keeps one that was on screen
+        // until that swap).
         epubTabs.resync();
         const closed = activeEpubRef.current;
         if (closed?.nativeId !== payload) return;
@@ -419,7 +429,15 @@ function App() {
   const tabSwitcherSource = useMemo(() => ({ read: workspace.switcherTabs, thumb: workspace.thumb, activate: workspace.activateId }),
     [workspace.switcherTabs, workspace.thumb, workspace.activateId]);
   const metalRamp = useMetalRamp();
-  const titleSlot = workspace.shownKey === null ? undefined : workspace.titleSlots.get(workspace.shownKey);
+  // What the shell has on screen: its page (the slot of `workspace.screenKey`, or
+  // the picture of one that went) or, over a reader, only its chrome.
+  const shellPage = !epubInWindow && epubTabs.onScreen === "shell";
+  const titleSlot = workspace.screenKey === null ? undefined : workspace.titleSlots.get(workspace.screenKey);
+  // The held page's footer title box, when the page on screen is a picture.
+  const [pictureTitle, setPictureTitle] = useState<HTMLElement | null>(null);
+  // A waking EPUB tab's picture is the shell's page, over anything it held.
+  const epubPicture = shellPage ? epubTabs.wakePicture : null;
+  const screenPicture = shellPage && workspace.screenKey === null && !epubPicture ? workspace.screenPicture : null;
   // The EPUB tab stand-in's footer title box, which the tab footer covers.
   const [standInTitle, setStandInTitle] = useState<HTMLElement | null>(null);
   // The stand-in's tab switcher: the tabs read when it opens, like a PDF reader's.
@@ -431,10 +449,12 @@ function App() {
     onPreviewChange: on => { setTabPreviewState(on); setTabPreview(on); },
     onSwitch: id => { epubTabs.setSwitcherQuery(null); workspace.activateId(id); },
   }, [epubTabs.switcherQuery === null, tabPreview]);
-  const activeEpubTab = epubTabs.activeIsEpub && !epubInWindow ? workspace.tabs.tabs.find(tab => tab.id === workspace.tabs.activeId) : undefined;
+  // Over a reader the shell stands in for its tab: transparent but for its chrome.
+  const standInId = epubTabs.screenTab ?? workspace.tabs.activeId;
+  const standInTab = !epubInWindow && epubTabs.onScreen === "epub" ? workspace.tabs.tabs.find(tab => tab.id === standInId) : undefined;
 
   return (
-    <main ref={mainRef} className="clio-app" data-night-mode={nightMode ? "true" : "false"} style={metalRamp}>
+    <main ref={mainRef} className="clio-app" data-night-mode={nightMode ? "true" : "false"} data-screen={epubTabs.onScreen} style={metalRamp}>
       <input
         ref={fileInputRef}
         className="visually-hidden"
@@ -483,18 +503,22 @@ function App() {
             setActiveEpub(null);
             closeCommittedDocument();
           }} onOpenDocument={openDocument} nightMode={nightMode} onToggleNightMode={toggleNightMode} />}
-      {activeEpubTab && <EpubTabStandIn name={activeEpubTab.name} onTitleSlot={setStandInTitle} onFooterLeave={epubTabs.endHover}
+      {standInTab && <EpubTabStandIn name={standInTab.name} onTitleSlot={setStandInTitle} onFooterLeave={epubTabs.endHover}
         switcher={standInSwitcher} query={epubTabs.switcherQuery ?? ""} onQueryChange={epubTabs.setSwitcherQuery}
         onCloseSwitcher={() => epubTabs.setSwitcherQuery(null)} />}
       {/* One reader per awake PDF tab; only the shown one is visible and takes input. */}
       {settingsReady && !epubInWindow && workspace.slots.map((slot) => {
+        // `shown`: the active tab's reader, which takes input. `onScreen`: the
+        // slot the shell draws (the active one, or what it had until an EPUB
+        // tab's reader is swapped in).
         const shown = slot.key === workspace.shownKey;
+        const onScreen = shellPage && slot.key === workspace.screenKey;
         // The most recently used background tab keeps its cached page data.
         const recentBackground = workspace.tabs.recent.find(id => id !== workspace.tabs.activeId);
         const slotCallbacks = workspace.callbacks(slot.key);
         const registerPdfPositionFlush = slotCallbacks.registerFlush;
         return (
-          <div key={slot.key} className="workspace-slot" data-slot-key={slot.key} data-shown={shown ? "true" : "false"}
+          <div key={slot.key} className="workspace-slot" data-slot-key={slot.key} data-shown={onScreen ? "true" : "false"}
             data-picture={slot.picture && !slot.painted ? "true" : undefined} inert={!shown} aria-hidden={shown ? undefined : true}
             onWheelCapture={shown ? workspace.noteInteraction : undefined}
             onPointerDownCapture={shown ? workspace.noteInteraction : undefined}
@@ -523,12 +547,22 @@ function App() {
           </div>
         );
       })}
-      {!epubInWindow && workspace.tabs.activeId !== null && <TabFooter target={(activeEpubTab ? standInTitle : titleSlot) ?? null}
+      {screenPicture && <div className="workspace-slot" data-shown="true" aria-hidden="true">
+        <TabPictureCover key={pictureKey(screenPicture)} picture={screenPicture} painted={false} />
+        <footer className="status-bar"><span className="status-title" ref={setPictureTitle} /></footer>
+      </div>}
+      {epubPicture && <div className="workspace-slot epub-wake-picture" data-shown="true" aria-hidden="true">
+        <TabPictureCover key={pictureKey(epubPicture)} picture={epubPicture} painted={false} onDrawn={() => epubTabs.pictureDrawn(epubPicture)} />
+        <footer className="status-bar"><span className="status-title" ref={setPictureTitle} />
+          <span className="status-commands"><span className="status-commands-word">Commands </span>:</span></footer>
+      </div>}
+      {!epubInWindow && workspace.tabs.activeId !== null && <TabFooter target={(standInTab ? standInTitle : screenPicture || epubPicture ? pictureTitle : titleSlot) ?? null}
         tabs={workspace.tabs.tabs} activeId={workspace.tabs.activeId} awake={workspace.tabs.awake} switcher={workspace.switcher}
-        listed={!!activeEpubTab && epubTabs.listAsked} />}
+        listed={!!standInTab && epubTabs.listAsked} />}
       {!epubInWindow && <TabSwitcherTiles switcher={workspace.switcher} awake={workspace.tabs.awake} thumb={workspace.thumb} />}
-      <IdleScreen bookOpen={epubInWindow || workspace.activeName !== null} ready={settingsReady} paintSignal={firstPaint}
-        readerColor={readerColor} readerKey={`${nightMode}|${workspace.shownKey}|${workspace.tabs.activeId}|${activeEpub?.generation ?? ""}`} />
+      <IdleScreen bookOpen={epubInWindow || !!epubPicture || !(shellPage && workspace.screenTab === null)} ready={settingsReady} paintSignal={firstPaint}
+        transparent={!epubInWindow && epubTabs.onScreen === "epub"}
+        readerColor={readerColor} readerKey={`${nightMode}|${workspace.screenKey}|${workspace.tabs.activeId}|${activeEpub?.generation ?? ""}`} />
     </main>
   );
 }

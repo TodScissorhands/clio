@@ -13,9 +13,11 @@ pub(crate) struct Session {
     generation: u64,
     committed: bool,
     /// The reader's lifecycle channel, registered by ready_epub_session:
-    /// "committed" once the shell commits the session (R3), and "retire" to
-    /// drain pending saves and close its own session (R5).
-    lifecycle: Option<Channel<&'static str>>,
+    /// "committed" once the shell commits the session (R3), "retire" to drain
+    /// pending saves and close its own session (R5), and in the main window
+    /// "shown:<token>" (it is about to be swapped in: it answers with
+    /// `TabEvent::Ready` carrying the token) and "whisper".
+    lifecycle: Option<Channel<String>>,
     /// A validated ReaderSnapshot the shell handed over with this session;
     /// delivered only to this session's reader by load_epub_session_position.
     snapshot: Option<serde_json::Value>,
@@ -182,26 +184,17 @@ fn placement_of<R: Runtime>(app: &AppHandle<R>, id: &str) -> Option<Placement> {
 }
 
 /// The one cleanup for a reader that is gone, whichever way it closed: its
-/// session and bookmark undo state go, the main window shows the shell in
-/// place of a hosted reader, and the shell is told (it then shows what its
-/// tabs need, with `show_main_view`). Runs once per reader: a reader in
-/// its own window calls it from the window's `Destroyed` event; a webview
-/// hosted inside another window has no such event, so [`close_reader`] calls
-/// it when it closes the webview.
+/// session and bookmark undo state go, and the shell is told (it then asks for
+/// what its tabs need, with `show_main_view`). What the main window shows does
+/// not change here: a hosted reader on screen stays as the last picture until
+/// the swap ([`close_reader`]). Runs once per reader: a reader in its own
+/// window calls it from the window's `Destroyed` event; a webview hosted inside
+/// another window has no such event, so [`close_reader`] calls it.
 fn reader_closed<R: Runtime>(app: &AppHandle<R>, id: &str) {
-    let Some(placement) = take_reader(&app.state::<Readers>(), id) else { return };
+    if take_reader(&app.state::<Readers>(), id).is_none() { return; }
     if let Ok(mut sessions) = app.state::<Sessions>().0.lock() { sessions.remove(id); }
     if let Ok(mut undo) = app.state::<super::bookmarks::Bookmarks>().0.lock() { undo.remove(id); }
-    if placement == Placement::Main { show_shell(app); }
     let _ = app.emit_to(shell_target(), "epub-session-closed", id);
-}
-
-/// Shows the shell as the main window's only webview, with keyboard focus
-/// (the window's focus widget may have gone with a closed reader). The safe
-/// view whenever a hosted reader goes away: never a reader the shell did not
-/// ask for. The shell then shows its active tab (`show_main_view`).
-fn show_shell<R: Runtime>(app: &AppHandle<R>) {
-    if let Some(shell) = app.get_webview(super::caller::SHELL) { let _ = show_only(&shell); let _ = shell.set_focus(); }
 }
 
 /// The webview `show_main_view` shows for `target`: the shell (none), or the
@@ -213,29 +206,140 @@ fn main_view<R: Runtime>(app: &AppHandle<R>, target: Option<&str>) -> Result<Web
     reader_webview(app, id).ok_or_else(|| "No such reader in the main window".into())
 }
 
-/// The shell decides what the main window shows: itself (no target) or one
-/// of its hosted readers, as the only webview, with keyboard focus. A shown
-/// reader is told so on its lifecycle channel ("shown"), and with `whisper`
-/// also to whisper its full title (a switch made with no tab list showing).
+/// The shell decides what the main window shows: itself (no target), one of
+/// its hosted readers, or itself over that reader (`chrome`: tab chrome or an
+/// error over an EPUB). Each change is one swap (`main_view.rs`): what is on
+/// screen stays until the next is ready. `request` numbers the shell's
+/// requests; `ready` says the shell drew what request `request` asked for.
+/// With `whisper` the reader whispers its full title once it is on screen (a
+/// switch made with no tab list showing). `keys` are keys pressed while the
+/// shell showed the tab's picture (it was waking): they go to that reader,
+/// in order, only if it is the one on screen alone (otherwise refused).
 #[tauri::command]
-pub fn show_main_view(app: AppHandle, webview: Webview, sessions: State<'_, Sessions>, target: Option<String>, whisper: Option<bool>) -> Result<(), String> {
+#[allow(clippy::too_many_arguments)]
+pub fn show_main_view(app: AppHandle, webview: Webview, target: Option<String>, whisper: Option<bool>, chrome: Option<bool>, request: u64, ready: Option<bool>, keys: Option<Vec<QueuedKey>>) -> Result<(), String> {
     super::caller::require_shell(super::caller::webview_label(&webview), "choose what the main window shows")?;
-    let shown = main_view(&app, target.as_deref())?;
-    show_only(&shown).map_err(|e| e.to_string())?;
-    shown.set_focus().map_err(|e| e.to_string())?;
-    if let Some(id) = target.as_deref() {
-        let state = sessions.0.lock().map_err(|e| e.to_string())?;
-        tell_shown(&state, id, whisper == Some(true));
+    drop(main_view(&app, target.as_deref())?);
+    if let Some(keys) = keys.filter(|keys| !keys.is_empty()) {
+        let id = target.as_deref().ok_or("Keys go to a reader")?;
+        if keys.len() > MAX_QUEUED_KEYS || keys.iter().any(|key| !key.valid()) { return Err("Invalid keys".into()); }
+        if !super::main_view::on_screen(&app, id) { return Err("That reader is not on screen".into()); }
+        let channel = app.state::<Sessions>().0.lock().ok().and_then(|state| lifecycle_of(&state, id)).ok_or("Closed EPUB session")?;
+        let keys = serde_json::to_string(&keys).map_err(|e| e.to_string())?;
+        return channel.send(format!("keys:{keys}")).map_err(|e| e.to_string());
     }
+    let next = match target {
+        None => super::main_view::Screen::Shell,
+        Some(session) if chrome == Some(true) => super::main_view::Screen::Chrome { session },
+        Some(session) => super::main_view::Screen::Reader { session },
+    };
+    super::main_view::shell_request(&app, request, next, whisper == Some(true), ready == Some(true));
     Ok(())
 }
 
-/// Tells a committed reader it is shown again, and to whisper its title.
-fn tell_shown(state: &HashMap<String, Session>, id: &str, whisper: bool) {
-    let Some(channel) = state.get(id).filter(|session| session.committed).and_then(|session| session.lifecycle.as_ref()) else { return };
-    let _ = channel.send("shown");
-    if whisper { let _ = channel.send("whisper"); }
+/// The lifecycle channel of committed reader `id`, if it has one.
+fn lifecycle_of(state: &HashMap<String, Session>, id: &str) -> Option<Channel<String>> {
+    state.get(id).filter(|session| session.committed).and_then(|session| session.lifecycle.clone())
 }
+
+/// Tells a committed reader it is about to be swapped in: it answers, two
+/// frames later, with `TabEvent::Ready` carrying `token`.
+fn tell_shown_in(state: &HashMap<String, Session>, id: &str, token: u64) {
+    if let Some(channel) = lifecycle_of(state, id) { let _ = channel.send(format!("shown:{token}")); }
+}
+
+pub(crate) fn tell_shown<R: Runtime>(app: &AppHandle<R>, id: &str, token: u64) {
+    if let Ok(state) = app.state::<Sessions>().0.lock() { tell_shown_in(&state, id, token); }
+}
+
+/// Tells a reader now on screen to whisper its full title.
+pub(crate) fn tell_whisper<R: Runtime>(app: &AppHandle<R>, id: &str) {
+    let channel = app.state::<Sessions>().0.lock().ok().and_then(|state| lifecycle_of(&state, id));
+    if let Some(channel) = channel { let _ = channel.send("whisper".into()); }
+}
+
+/// At most this many keys pressed while a waking tab's picture showed are passed on.
+const MAX_QUEUED_KEYS: usize = 64;
+
+/// A key pressed while the shell showed a waking EPUB tab's picture, passed on
+/// to its reader once it is on screen. A closed shape: the key and code as
+/// the browser named them (short, printable) and the modifiers.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QueuedKey {
+    key: String,
+    code: String,
+    shift_key: bool,
+    ctrl_key: bool,
+    alt_key: bool,
+    meta_key: bool,
+}
+
+impl QueuedKey {
+    fn valid(&self) -> bool {
+        let short = |text: &str| !text.is_empty() && text.chars().count() <= 32 && !text.chars().any(char::is_control);
+        short(&self.key) && (self.code.is_empty() || short(&self.code))
+    }
+}
+
+/// A closed reader kept on screen until the swap: now it goes.
+pub(crate) fn end_kept_reader<R: Runtime>(app: &AppHandle<R>, id: &str) {
+    if let Some(reader) = reader_webview(app, id) {
+        end_web_process(&reader);
+        let _ = reader.close();
+    }
+    super::main_view::forget(app, id);
+}
+
+/// A picture of an EPUB tab's page, for the shell to show while the tab wakes
+/// (as a sleeping PDF tab's picture): the reader webview's visible area as
+/// RGBA pixels, rows packed, after an 8-byte header of width and height (u32,
+/// little-endian). Shell only; only a reader hosted in the main window.
+#[tauri::command]
+pub async fn capture_epub_tab(app: AppHandle, webview: Webview, session_id: String) -> Result<tauri::ipc::Response, String> {
+    super::caller::require_shell(super::caller::webview_label(&webview), "capture EPUB tabs")?;
+    let reader = main_view(&app, Some(&session_id))?;
+    capture(reader).await.map(tauri::ipc::Response::new)
+}
+
+#[cfg(target_os = "linux")]
+async fn capture<R: Runtime>(reader: Webview<R>) -> Result<Vec<u8>, String> {
+    let (sender, receiver) = std::sync::mpsc::channel::<Result<Vec<u8>, String>>();
+    reader.with_webview(move |platform| {
+        use webkit2gtk::{SnapshotOptions, SnapshotRegion, WebViewExt};
+        platform.inner().snapshot(SnapshotRegion::Visible, SnapshotOptions::NONE, None::<&gtk::gio::Cancellable>, move |result| {
+            let pixels = result.map_err(|e| e.to_string()).and_then(|surface| {
+                let mut image = gtk::cairo::ImageSurface::try_from(surface).map_err(|_| "Not an image surface".to_string())?;
+                image.flush();
+                let (width, height, stride) = (image.width(), image.height(), image.stride());
+                if image.format() != gtk::cairo::Format::ARgb32 || width <= 0 || height <= 0 { return Err("Unexpected picture format".into()); }
+                let data = image.data().map_err(|e| e.to_string())?;
+                Ok(rgba(&data, width as usize, height as usize, stride as usize))
+            });
+            let _ = sender.send(pixels);
+        });
+    }).map_err(|e| e.to_string())?;
+    super::blocking_io(move || receiver.recv_timeout(std::time::Duration::from_secs(5)).map_err(|_| "The picture timed out".to_string())?).await
+}
+
+/// Cairo ARGB32 (premultiplied, native-endian words) to the header and packed RGBA rows.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn rgba(data: &[u8], width: usize, height: usize, stride: usize) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(8 + width * height * 4);
+    for value in [width, height] { bytes.extend_from_slice(&(value as u32).to_le_bytes()); }
+    for row in data.chunks(stride).take(height) {
+        for pixel in row[..width * 4].chunks_exact(4) {
+            let word = u32::from_ne_bytes([pixel[0], pixel[1], pixel[2], pixel[3]]);
+            let (a, r, g, b) = (word >> 24, (word >> 16) & 0xff, (word >> 8) & 0xff, word & 0xff);
+            let straight = |c: u32| if a == 0 || a == 255 { c as u8 } else { (c * 255 / a).min(255) as u8 };
+            bytes.extend_from_slice(&[straight(r), straight(g), straight(b), a as u8]);
+        }
+    }
+    bytes
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn capture<R: Runtime>(_reader: Webview<R>) -> Result<Vec<u8>, String> { Err("Not available on this platform".into()) }
 
 /// What a reader hosted in the main window forwards to the shell (EPUB tabs):
 /// the tab keys it saw (`resolveTabKey` in `src/reader/interactions.ts`), the
@@ -257,6 +361,9 @@ pub enum TabEvent {
     FooterHover { inside: bool },
     Busy { busy: bool },
     Read,
+    /// Two frames drawn after it was told "shown:<token>": the swap may go
+    /// (main_view.rs). Rust takes it; the shell never sees it.
+    Ready { shown: u64 },
 }
 
 impl TabEvent {
@@ -290,20 +397,11 @@ fn forwarded(sessions: &Sessions, placement: Option<Placement>, caller: &str, id
 #[tauri::command]
 pub fn forward_epub_tab_event(app: AppHandle, webview: Webview, sessions: State<'_, Sessions>, session_id: String, event: TabEvent) -> Result<(), String> {
     let forward = forwarded(&sessions, placement_of(&app, &session_id), super::caller::webview_label(&webview), &session_id, event)?;
-    app.emit_to(shell_target(), "epub-tab-event", forward).map_err(|e| e.to_string())
-}
-
-/// Shows `shown` as the only webview of its window. The main window's webviews
-/// are stacked, never overlapped (a vertical GtkBox), so the others must be
-/// hidden. Never `Window::show` here: on Linux it is GTK's `show_all`, which
-/// shows every webview of the window again, the hidden ones included. A hide
-/// that fails is ignored, so it never stops the others hiding or `shown`
-/// showing.
-fn show_only<R: Runtime>(shown: &Webview<R>) -> tauri::Result<()> {
-    for other in shown.window().webviews() {
-        if other.label() != shown.label() { let _ = other.hide(); }
+    if let TabEvent::Ready { shown } = forward.event {
+        super::main_view::reader_ready(&app, &session_id, shown);
+        return Ok(());
     }
-    shown.show()
+    app.emit_to(shell_target(), "epub-tab-event", forward).map_err(|e| e.to_string())
 }
 
 /// The navigation rules every reader webview is built with, in its own window
@@ -336,20 +434,6 @@ fn deny_new_window<R: Runtime>(_: tauri::Url, _: tauri::webview::NewWindowFeatur
     tauri::webview::NewWindowResponse::Deny
 }
 
-/// Builds a reader webview inside the main window, over what that window
-/// shows (the shell, or an earlier hosted reader), which is hidden. On Linux
-/// the webviews of one window are packed in its GTK box, stacked and sharing
-/// its height, never overlapping: the reader fills the window, and follows
-/// its size, only while the others are hidden. A webview cannot be built
-/// hidden, and preparing the publication needs its real size, so the others
-/// are hidden now, at build; a failed open shows the shell again (`show_shell`).
-fn host_in_main<R: Runtime>(app: &AppHandle<R>, builder: tauri::webview::WebviewBuilder<R>) -> tauri::Result<Webview<R>> {
-    let window = app.get_window(super::caller::SHELL).ok_or(tauri::Error::WindowNotFound)?;
-    for shown in window.webviews() { let _ = shown.hide(); }
-    let size = window.inner_size()?;
-    window.add_child(builder.auto_resize(), tauri::LogicalPosition::new(0.0, 0.0), size)
-}
-
 /// Terminates a closing reader's WebKit web process, so its memory goes now.
 /// Otherwise the process stays alive after the webview closes (still there
 /// 6½ minutes later in a release build; cause not determined). Called from
@@ -379,20 +463,38 @@ fn closes_window<'a>(own: &str, mut labels: impl Iterator<Item = &'a str>) -> bo
 
 /// Closes a reader: its window when it is that window's only webview (its
 /// `Destroyed` event then cleans up), otherwise only the webview, cleaning up
-/// here since a webview has no event of its own. Its web process is
-/// terminated first (`end_web_process`), in either placement.
+/// here since a webview has no event of its own. The cleanup (session,
+/// undo state, the event to the shell) always runs at once. A hosted reader on
+/// screen keeps its webview and web process, as the last picture, until the
+/// swap ends it (`main_view.rs`); it no longer counts as a reader, so it can
+/// do nothing and cannot be asked for. Any other reader goes at once, its web
+/// process terminated first (`end_web_process`), in either placement.
 fn close_reader<R: Runtime>(reader: &Webview<R>) -> tauri::Result<()> {
-    end_web_process(reader);
     let window = reader.window();
     let hosted = window.webviews();
-    if closes_window(reader.label(), hosted.iter().map(|webview| webview.label())) { return window.close(); }
-    reader.close()?;
-    if let super::caller::Caller::Reader(id) = super::caller::Caller::from_label(reader.label()) { reader_closed(reader.app_handle(), id); }
+    if closes_window(reader.label(), hosted.iter().map(|webview| webview.label())) {
+        end_web_process(reader);
+        return window.close();
+    }
+    let app = reader.app_handle();
+    let super::caller::Caller::Reader(id) = super::caller::Caller::from_label(reader.label()) else {
+        end_web_process(reader);
+        return reader.close();
+    };
+    let kept = super::main_view::closing(app, id) == super::main_view::Closing::Kept;
+    if !kept {
+        end_web_process(reader);
+        reader.close()?;
+        super::main_view::forget(app, id);
+    }
+    reader_closed(app, id);
     Ok(())
 }
 
 pub(crate) fn shutdown_sessions(app: &AppHandle) {
-    // The shell is gone: no reader cleans up or tells it anything after this.
+    // The shell is gone: no reader cleans up or tells it anything after this,
+    // and none is kept on screen.
+    super::main_view::shutdown(app);
     if let Ok(mut readers) = app.state::<Readers>().0.lock() { readers.clear(); }
     if let Ok(mut undo) = app.state::<super::bookmarks::Bookmarks>().0.lock() { undo.clear(); }
     OPEN_GENERATION.fetch_add(1, Ordering::SeqCst);
@@ -473,6 +575,7 @@ pub async fn create_epub_session(app: AppHandle, webview: Webview, sessions: Sta
             .on_new_window(deny_new_window)
             .on_page_load(guards.page_load())
             .build()
+            .map_err(|e| e.to_string())
             .map(|reader| {
                 let id_on_close = id.clone();
                 let app_on_close = app.clone();
@@ -486,13 +589,14 @@ pub async fn create_epub_session(app: AppHandle, webview: Webview, sessions: Sta
                 });
                 reader.as_ref().clone()
             }),
-        // Inside the main window: same label, URL and rules; only commit takes focus.
-        Placement::Main => host_in_main(&app, tauri::webview::WebviewBuilder::new(&label, WebviewUrl::CustomProtocol(reader_url))
+        // Inside the main window: same label, URL and rules; built underneath
+        // what is on screen, and only the swap shows it and gives it the keyboard.
+        Placement::Main => super::main_view::host(&app, &id, tauri::webview::WebviewBuilder::new(&label, WebviewUrl::CustomProtocol(reader_url))
             .focused(false)
             .background_color(backdrop)
             .on_navigation(guards.navigation())
             .on_new_window(deny_new_window)
-            .on_page_load(guards.page_load())),
+            .on_page_load(guards.page_load())).await,
     };
     match built {
         Ok(reader) => {
@@ -508,10 +612,11 @@ pub async fn create_epub_session(app: AppHandle, webview: Webview, sessions: Sta
             }
         }
         Err(e) => {
+            // What is on screen stays: the shell shows the error over it.
             take_reader(&app.state::<Readers>(), &id);
             sessions.0.lock().map_err(|e| e.to_string())?.remove(&id);
-            if placement == Placement::Main { show_shell(&app); }
-            Err(e.to_string())
+            if placement == Placement::Main { super::main_view::closing(&app, &id); }
+            Err(e)
         }
     }
 }
@@ -540,15 +645,11 @@ pub fn commit_epub_session(app: AppHandle, webview: Webview, sessions: State<'_,
     }
     let reader = reader_webview(&app, &session_id).ok_or("Missing reader window")?;
     let window = reader.window();
-    if placement_of(&app, &session_id) == Some(Placement::Main) {
-        // The main window is already shown. A hosted reader is shown again as
-        // its only webview, in case a later open that failed had covered it and
-        // its restore has not run yet. `window.show()` would show every webview
-        // of the window (GTK `show_all`), the hidden shell included.
-        show_only(&reader).map_err(|e| e.to_string())?;
-    } else {
-        window.show().map_err(|e| e.to_string())?;
-    }
+    // A hosted reader is shown, and takes the keyboard, only by the swap the
+    // shell asks for next (show_main_view). `window.show()` would show every
+    // webview of the main window (GTK `show_all`).
+    if placement_of(&app, &session_id) == Some(Placement::Main) { return Ok(()); }
+    window.show().map_err(|e| e.to_string())?;
     // `focused(false)` defers both window activation and WebView widget focus.
     // Activating the native window alone leaves GTK without a keyboard target.
     reader.set_focus().map_err(|e| e.to_string())?;
@@ -558,8 +659,8 @@ pub fn commit_epub_session(app: AppHandle, webview: Webview, sessions: State<'_,
 /// Registers a reader's lifecycle channel. A session the shell already
 /// committed (the reader registered late, or again) is told so at once, since
 /// commit_epub_session will not send "committed" a second time (R3).
-fn register_lifecycle(session: &mut Session, channel: Channel<&'static str>) {
-    if session.committed { let _ = channel.send("committed"); }
+fn register_lifecycle(session: &mut Session, channel: Channel<String>) {
+    if session.committed { let _ = channel.send("committed".into()); }
     session.lifecycle = Some(channel);
 }
 
@@ -568,7 +669,7 @@ fn register_lifecycle(session: &mut Session, channel: Channel<&'static str>) {
 fn commit_session(session: &mut Session) {
     if session.committed { return; }
     session.committed = true;
-    if let Some(channel) = &session.lifecycle { let _ = channel.send("committed"); }
+    if let Some(channel) = &session.lifecycle { let _ = channel.send("committed".into()); }
 }
 
 /// Asks a committed reader to drain its pending saves and close itself.
@@ -576,7 +677,7 @@ fn commit_session(session: &mut Session) {
 fn request_drain(state: &HashMap<String, Session>, id: &str) -> bool {
     state.get(id).filter(|session| session.committed)
         .and_then(|session| session.lifecycle.as_ref())
-        .is_some_and(|channel| channel.send("retire").is_ok())
+        .is_some_and(|channel| channel.send("retire".into()).is_ok())
 }
 
 /// The shell's view of a retirement: whether the reader will drain and close
@@ -674,7 +775,11 @@ pub async fn save_epub_session_preferences(app: AppHandle, webview: Webview, ses
     let state = Arc::clone(&sessions.0);
     let settings_lock = settings_lock.inner().clone();
     let caller = super::caller::webview_label(&webview).to_owned();
-    super::blocking_io(move || save_session_preferences(&Sessions(state), &caller, &session_id, &preferences, &super::settings::settings_file(&app)?, &settings_lock.0)).await
+    let handle = app.clone();
+    let saved = super::blocking_io(move || save_session_preferences(&Sessions(state), &caller, &session_id, &preferences, &super::settings::settings_file(&app)?, &settings_lock.0)).await?;
+    // The shell's EPUB tab pictures fit only the preferences they were taken with.
+    let _ = handle.emit_to(shell_target(), "epub-preferences-saved", &saved);
+    Ok(saved)
 }
 
 /// A reader's chrome change (size, appearance or both): its own session only,
@@ -739,6 +844,36 @@ pub fn close_epub_session(webview: Webview, sessions: State<'_, Sessions>, sessi
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pictures_are_packed_straight_rgba() {
+        // Two pixels a row, stride 12 (4 bytes of padding): opaque red, half-transparent premultiplied grey.
+        let mut data = Vec::new();
+        for _ in 0..2 {
+            data.extend_from_slice(&0xffff0000u32.to_ne_bytes());
+            data.extend_from_slice(&0x80404040u32.to_ne_bytes());
+            data.extend_from_slice(&[9, 9, 9, 9]);
+        }
+        let bytes = super::rgba(&data, 2, 2, 12);
+        assert_eq!(&bytes[..8], &[2, 0, 0, 0, 2, 0, 0, 0]);
+        assert_eq!(bytes.len(), 8 + 2 * 2 * 4);
+        assert_eq!(&bytes[8..16], &[255, 0, 0, 255, 127, 127, 127, 128]);
+        assert_eq!(&bytes[8..16], &bytes[16..24]);
+    }
+
+    #[test]
+    fn queued_keys_are_short_named_keys_only() {
+        let key = |key: &str, code: &str| super::QueuedKey { key: key.into(), code: code.into(), shift_key: false, ctrl_key: false, alt_key: false, meta_key: false };
+        assert!(key("PageDown", "PageDown").valid());
+        assert!(key("a", "").valid());
+        assert!(!key("", "KeyA").valid());
+        assert!(!key("\u{7}", "KeyA").valid());
+        assert!(!key(&"x".repeat(33), "KeyX").valid());
+        let parsed: Result<super::QueuedKey, _> = serde_json::from_str(r#"{"key":"a","code":"KeyA","shiftKey":false,"ctrlKey":false,"altKey":false,"metaKey":false,"extra":1}"#);
+        assert!(parsed.is_err(), "unknown fields are refused");
+        let parsed: super::QueuedKey = serde_json::from_str(r#"{"key":"ArrowRight","code":"ArrowRight","shiftKey":true,"ctrlKey":false,"altKey":false,"metaKey":false}"#).unwrap();
+        assert!(parsed.valid() && parsed.shift_key);
+    }
+
     use super::*;
 
     #[test]
@@ -816,7 +951,7 @@ mod tests {
     }
 
     #[test]
-    fn a_shown_reader_is_told_and_whispers_only_when_asked() {
+    fn a_reader_about_to_be_swapped_in_is_told_with_its_token() {
         let messages = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&messages);
         let channel = Channel::new(move |body| {
@@ -827,13 +962,13 @@ mod tests {
         let mut session = Session::served_from("b0123456789abcdef0123456789abcdef", b"");
         session.lifecycle = Some(channel);
         state.insert("7".to_string(), session);
-        tell_shown(&state, "7", false);
-        tell_shown(&state, "7", true);
-        tell_shown(&state, "8", true);
-        assert_eq!(*messages.lock().unwrap(), ["\"shown\"", "\"shown\"", "\"whisper\""]);
+        tell_shown_in(&state, "7", 1);
+        tell_shown_in(&state, "7", 12);
+        tell_shown_in(&state, "8", 3);
+        assert_eq!(*messages.lock().unwrap(), ["\"shown:1\"", "\"shown:12\""]);
         state.get_mut("7").unwrap().committed = false;
-        tell_shown(&state, "7", true);
-        assert_eq!(messages.lock().unwrap().len(), 3, "an uncommitted reader is not told");
+        tell_shown_in(&state, "7", 4);
+        assert_eq!(messages.lock().unwrap().len(), 2, "an uncommitted reader is not told");
     }
 
     #[test]
@@ -1037,7 +1172,7 @@ mod tests {
         let counter = Arc::clone(&sent);
         let channel = Channel::new(move |_| { counter.fetch_add(1, Ordering::SeqCst); Ok(()) });
         let mut state = HashMap::new();
-        let session = |committed, lifecycle: Option<Channel<&'static str>>| Session { path: "/selected/book.epub".into(), bytes: Arc::from([]), ready: None, generation: 1, committed, lifecycle, snapshot: None, host: String::new() };
+        let session = |committed, lifecycle: Option<Channel<String>>| Session { path: "/selected/book.epub".into(), bytes: Arc::from([]), ready: None, generation: 1, committed, lifecycle, snapshot: None, host: String::new() };
         state.insert("committed".to_string(), session(true, Some(channel.clone())));
         state.insert("candidate".to_string(), session(false, Some(channel)));
         state.insert("legacy".to_string(), session(true, None));
@@ -1262,6 +1397,7 @@ mod hosted_reader_tests {
             .register_uri_scheme_protocol(super::super::epub_origin::SCHEME, |_, _| tauri::http::Response::new(std::borrow::Cow::Borrowed(&[][..])))
             .manage(Sessions::default())
             .manage(Readers::default())
+            .manage(super::super::main_view::MainView::default())
             .manage(super::super::bookmarks::Bookmarks::default())
             // Every command "runs" here. The ACL refuses a command before any handler
             // runs, from the capability files compiled into the context, so a command
@@ -1338,8 +1474,7 @@ mod hosted_reader_tests {
         handle.state::<Readers>().0.lock().unwrap().insert("8".into(), Placement::Main);
         assert!(main_view(handle, Some("8")).is_err(), "recorded but no webview");
         for junk in ["", "7 ", "../7", "main"] { assert!(main_view(handle, Some(junk)).is_err(), "{junk:?}"); }
-        show_only(&main_view(handle, Some("7")).unwrap()).unwrap();
-        show_only(&shell).unwrap();
+        drop(shell);
     }
 
     #[test]
@@ -1363,6 +1498,35 @@ mod hosted_reader_tests {
         close_reader(&second).unwrap();
         assert!(handle.get_window("main").is_some(), "the shell's window stays");
         assert!(handle.state::<Readers>().0.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_reader_closed_on_screen_keeps_its_webview_until_the_swap_but_can_do_nothing() {
+        use super::super::main_view::{MainView, Screen};
+        let app = app();
+        let (_shell, reader) = host(&app);
+        let handle = app.handle();
+        handle.state::<Readers>().0.lock().unwrap().insert("7".into(), Placement::Main);
+        handle.state::<Sessions>().0.lock().unwrap().insert("7".into(), Session::served_from("b0123456789abcdef0123456789abcdef", b""));
+        let view = handle.state::<MainView>();
+        {
+            let mut swap = view.0.lock().unwrap();
+            let asked = swap.request(1, Screen::Reader { session: "7".into() }, false);
+            let (_, token) = asked.tell.expect("the reader is told it is about to show");
+            assert!(swap.reader_ready("7", token).swapped.is_some(), "reader 7 is on screen");
+        }
+        close_reader(&reader).unwrap();
+        assert!(handle.get_webview("epub-7").is_some(), "on screen: its webview stays until the next swap");
+        assert!(handle.state::<Readers>().0.lock().unwrap().is_empty(), "but its cleanup is done at once");
+        assert!(handle.state::<Sessions>().0.lock().unwrap().is_empty());
+        assert!(main_view(handle, Some("7")).is_err(), "it cannot be asked for again");
+        let sessions = handle.state::<Sessions>();
+        assert!(authorized_sessions(&sessions, "epub-7", "7").is_err(), "nor act on its session");
+        // The next swap ends it.
+        let step = view.0.lock().unwrap().request(2, Screen::Shell, false);
+        assert!(step.swapped.is_none(), "the shell must draw first");
+        let swapped = view.0.lock().unwrap().shell_ready(2).swapped.expect("swapped");
+        assert_eq!(swapped.close.as_deref(), Some("7"), "the swap closes the kept reader");
     }
 
     #[test]

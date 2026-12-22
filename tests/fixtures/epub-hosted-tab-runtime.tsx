@@ -61,8 +61,9 @@ async function mount(){
  // The other tab keys, once per press (a repeat is dropped).
  await press({key:"3",code:"Digit3",ctrlKey:true});
  await press({key:"9",code:"Digit9",altKey:true});
- await press({key:"t",code:"KeyT",ctrlKey:true});
+ await fire("keydown",{key:"t",code:"KeyT",ctrlKey:true});
  await fire("keydown",{key:"t",code:"KeyT",ctrlKey:true,repeat:true});
+ await fire("keyup",{key:"t",code:"KeyT",ctrlKey:true});
  await press({key:"T",code:"KeyT",ctrlKey:true,shiftKey:true});
  await press({key:"PageDown",code:"PageDown",ctrlKey:true,shiftKey:true});
  check(JSON.stringify(forwarded.filter(e=>e.kind!=="alt_down"&&e.kind!=="alt_up"))==='[{"kind":"number","digit":3},{"kind":"number","digit":9},{"kind":"new_tab"},{"kind":"reopen_closed_tab"},{"kind":"move","direction":1}]',
@@ -72,6 +73,18 @@ async function mount(){
  await fire("keydown",{key:"Alt",code:"AltLeft",altKey:true});
  await fire("keyup",{key:"Alt",code:"AltLeft"});
  check(JSON.stringify(kinds())==='["alt_down","alt_up"]',`Alt forwarded ${JSON.stringify(forwarded)}`);
+ forwarded.length=0;
+ // Alt held five times in a row, each released in the shell (the keyboard moved
+ // there): WebKit still thinks Alt is down here, so each next press says repeat.
+ // Each one still shows the list; a key really held still repeats.
+ for(let hold=0;hold<5;hold++){
+  await fire("keydown",{key:"Alt",code:"AltLeft",altKey:true,repeat:hold>0});
+  await fire("keydown",{key:"Alt",code:"AltLeft",altKey:true,repeat:true});
+  window.dispatchEvent(new FocusEvent("blur"));await sleep(40);
+  window.dispatchEvent(new FocusEvent("focus"));await sleep(40);
+ }
+ check(JSON.stringify(kinds())==='["alt_down","alt_down","alt_down","alt_down","alt_down"]',`Alt held five times ${JSON.stringify(forwarded)}`);
+ await fire("keyup",{key:"Alt",code:"AltLeft"});
  forwarded.length=0;
  // b and @ are the shell's switcher; the reader's palette does not say "No tabs".
  await press({key:"b",code:"KeyB"});
@@ -89,9 +102,12 @@ async function mount(){
  await press({key:"o",code:"KeyO",ctrlKey:true});
  await until(()=>opened.length===1,"Ctrl+O did not ask the shell to open");
  check(!kinds().some(kind=>kind!=="read"),`Ctrl+O was forwarded as a tab key ${JSON.stringify(forwarded)}`);
- // Reading: one read per showing, reset when the shell shows it again.
+ // About to be swapped in ("shown:<token>"): ready, with its token, two frames later.
+ // Reading: one read per showing, reset when it is shown again.
  forwarded.length=0;
- lifecycle!("shown");await sleep();
+ lifecycle!("shown:7");await sleep();
+ check(JSON.stringify(forwarded)==='[{"kind":"ready","shown":7}]',`ready ${JSON.stringify(forwarded)}`);
+ forwarded.length=0;
  area().dispatchEvent(new PointerEvent("pointerdown",{bubbles:true}));area().dispatchEvent(new PointerEvent("pointerdown",{bubbles:true}));await sleep();
  check(JSON.stringify(kinds())==='["read"]',`reads ${JSON.stringify(forwarded)}`);
  // The footer hover is forwarded.
@@ -112,5 +128,5 @@ async function mount(){
  await press({key:"b",code:"KeyB"});
  await until(()=>document.body.textContent?.includes("No tabs in this window"),"b in an EPUB window lost its message");
  check(forwarded.length===0,`an EPUB window forwarded ${JSON.stringify(forwarded)}`);
- bridge({passed:true,cases:['short-title','ctrl-tab-hold-release','escape-cancels','tab-keys-once','alt-at-once','b-and-at-to-shell','ctrl-o-own','read-once-per-showing','footer-hover','whisper','own-window-forwards-nothing'],errors:[]});
+ bridge({passed:true,cases:['short-title','ctrl-tab-hold-release','escape-cancels','tab-keys-once','alt-at-once','alt-held-five-times','ready-with-token','b-and-at-to-shell','ctrl-o-own','read-once-per-showing','footer-hover','whisper','own-window-forwards-nothing'],errors:[]});
 })().catch(e=>bridge({passed:false,error:String(e),forwarded:forwarded.slice(0,30)}));

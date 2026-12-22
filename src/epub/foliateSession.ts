@@ -132,8 +132,14 @@ export type FoliateSession = {
 
 // Candidate rendering is attached but invisible: Foliate needs actual layout dimensions.
 // The old document retains ownership until this complete candidate can be committed.
-/** `preferences` defaults to this window's stored ones; a session reader passes the Rust store's. */
-export async function prepareFoliateSession(file: File, signal?: AbortSignal, preferences?: EpubPreferences): Promise<FoliateSession> {
+/**
+ * `preferences` defaults to this window's stored ones; a session reader passes
+ * the Rust store's. `start: false` opens the book without laying out its
+ * start, for a reader that goes to a saved place next (laying out the start
+ * only to leave it cost 90 to 210 ms per wake); it must call `view.init`
+ * itself if it then has no place to go to.
+ */
+export async function prepareFoliateSession(file: File, signal?: AbortSignal, preferences?: EpubPreferences, { start = true }: { start?: boolean } = {}): Promise<FoliateSession> {
   const book = await makeBook(file);
   const removePolicy = secureFoliateBook(book);
   const view = new View();
@@ -198,9 +204,11 @@ export async function prepareFoliateSession(file: File, signal?: AbortSignal, pr
     await view.open(book);
     signal?.throwIfAborted();
     applyFoliatePreferences(view, preferences ?? loadEpubPreferences(), "paged");
-    await view.init({ showTextStart: true });
-    signal?.throwIfAborted();
-    if (!view.lastLocation?.cfi) throw new Error("Publication has no readable starting location");
+    if (start) {
+      await view.init({ showTextStart: true });
+      signal?.throwIfAborted();
+      if (!view.lastLocation?.cfi) throw new Error("Publication has no readable starting location");
+    }
     return { book, view, root: staging, surface, chrome, isLegacyCfiCompatible, dispose };
   } catch (error) {
     dispose();

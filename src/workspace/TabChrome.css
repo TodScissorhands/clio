@@ -152,28 +152,18 @@
   filter: none;
 }
 
-/* EpubTabStandIn: the shell in an EPUB tab's place while its tab chrome shows. No animation. */
+/*
+ * EpubTabStandIn: the shell over an EPUB tab's reader while its tab chrome
+ * shows. Transparent, so the reader under it stays on screen; only its footer
+ * (a .status-bar, exactly over the reader's) is opaque. No animation.
+ */
 .epub-stand-in {
   position: absolute;
   inset: 0;
   z-index: 1;
-  background: var(--tab-s4, #000);
 }
 
-.epub-stand-in__card {
+.epub-stand-in__area {
   position: absolute;
   inset: 0 0 var(--clio-footer-height) 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: calc(16px * var(--clio-chrome-scale));
-  overflow: hidden;
-  color: var(--tab-s2, #ccc);
-  text-align: center;
-}
-
-.epub-stand-in__card > span {
-  max-width: 60ch;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }

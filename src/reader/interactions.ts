@@ -396,7 +396,8 @@ export type TabKeyCommand =
  * it as its own (docs/DESIGN.md, Document tabs). Mirrors `TabEvent` in
  * `src-tauri/src/epub_session.rs`: the tab keys, `switcher` (b, @, Tabs),
  * `cancel` (Escape during Ctrl+Tab), the Ctrl release, Alt held and released,
- * the pointer over the footer, and the busy and read state for the awake rules.
+ * the pointer over the footer, the busy and read state for the awake rules,
+ * and `ready` for the swap that shows it.
  */
 export type ForwardedTabEvent =
   | TabKeyCommand
@@ -407,7 +408,9 @@ export type ForwardedTabEvent =
   | { kind: "alt_up" }
   | { kind: "footer_hover"; inside: boolean }
   | { kind: "busy"; busy: boolean }
-  | { kind: "read" };
+  | { kind: "read" }
+  // Ready to be swapped in, for the showing told with this token (Rust takes it).
+  | { kind: "ready"; shown: number };
 
 /**
  * Workspace tab keys: Ctrl+T, Ctrl+Shift+T, Ctrl+Tab, Ctrl+Shift+Tab,

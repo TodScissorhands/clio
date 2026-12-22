@@ -24,6 +24,7 @@
     "allow-retire-epub-session",
     "allow-begin-epub-acquisition",
     "allow-show-main-view",
+    "allow-capture-epub-tab",
     "core:default",
     "core:window:allow-set-title",
     "core:window:allow-set-background-color",

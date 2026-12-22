@@ -7,6 +7,7 @@ mod settings;
 mod data_migration;
 mod navigation;
 mod epub_origin;
+mod main_view;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
@@ -448,6 +449,8 @@ pub fn run() {
         .setup(|app| {
             data_migration::run(app);
             create_shell_window(app)?;
+            // Before the window shows anything: its webviews become layers.
+            main_view::install(app.handle())?;
             Ok(())
         })
         // Each book's reader page and publication, served only to its own reader (item 9B).
@@ -458,11 +461,16 @@ pub fn run() {
         .manage(epub_session::Sessions::default())
         .manage(epub_session::RetiredSnapshots::default())
         .manage(epub_session::Readers::default())
+        .manage(main_view::MainView::default())
         .manage(bookmarks::Bookmarks::default())
         .manage(highlights::Highlights::default())
         .manage(pdf_bookmarks::PdfBookmarkSessions::default())
         .manage(settings::SettingsLock::default())
         .on_window_event(|window, event| {
+            // Closing the shell window: a reader on screen is no longer kept until a swap.
+            if window.label() == caller::SHELL && matches!(event, tauri::WindowEvent::CloseRequested { .. }) {
+                main_view::shutdown(window.app_handle());
+            }
             // The shell window itself closing ends the app, whatever webviews it hosts.
             if window.label() == caller::SHELL && matches!(event, tauri::WindowEvent::Destroyed) {
                 pdf_bookmarks::shutdown(&window.app_handle().state::<pdf_bookmarks::PdfBookmarkSessions>());
@@ -492,6 +500,7 @@ pub fn run() {
             epub_session::request_epub_open,
             epub_session::begin_epub_acquisition,
             epub_session::show_main_view,
+            epub_session::capture_epub_tab,
             epub_session::forward_epub_tab_event,
             canonicalize_pdf_path,
             read_pdf_file,
@@ -1283,7 +1292,7 @@ mod command_authorization {
         let reader = capability_commands(include_str!("../capabilities/epub-reader.json"));
         let defined: BTreeSet<_> = commands().into_iter().map(|(_, name, _, _)| name).collect();
         assert_eq!(defined, handler(), "every defined command is registered, and only those");
-        assert_eq!((shell.len(), reader.len()), (20, 11), "the command lists were read");
+        assert_eq!((shell.len(), reader.len()), (21, 11), "the command lists were read");
         for name in &defined {
             assert!(shell.contains(*name) ^ reader.contains(*name), "{name} must be in exactly one capability");
         }
@@ -1306,7 +1315,7 @@ mod command_authorization {
             }
             checked += 1;
         }
-        assert_eq!(checked, 31);
+        assert_eq!(checked, 32);
     }
 
     #[test]

@@ -44,6 +44,14 @@
   inset: 0;
 }
 
+/*
+ * The shell over an EPUB tab's reader (main_view.rs): transparent behind its
+ * chrome, so the reader under it shows. No slot, cover or idle layer paints.
+ */
+.clio-app[data-screen="epub"] {
+  background: transparent;
+}
+
 .workspace-slot[data-shown="false"] {
   visibility: hidden;
   pointer-events: none;
@@ -58,6 +66,15 @@
   z-index: 1;
   pointer-events: none;
   user-select: none;
+}
+
+/*
+ * A waking EPUB tab's picture (useEpubTabs), the shell's page until its
+ * reader swaps in: over any page the shell held and its status bar (2), under
+ * the spinner (4), errors (5) and palette (10).
+ */
+.epub-wake-picture {
+  z-index: 3;
 }
 
 .workspace-slot[data-picture="true"] .loading-indicator {
