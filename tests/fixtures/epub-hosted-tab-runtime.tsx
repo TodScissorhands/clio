@@ -43,6 +43,19 @@ async function mount(){
  await mount();
  // The footer names the book like a tab: short at rest.
  await until(()=>title()==="A Rather Long Book Title","short title on the left");
+ // Its location goes to the shell, whose footer lies over this one (hidden, keeping its place).
+ await until(()=>forwarded.some(event=>event.kind==="location"),"the location was not sent");
+ const sent=forwarded.filter(event=>event.kind==="location").at(-1);
+ check(sent.text==="Acquisition A chapter 1"&&sent.progress===0&&sent.own_footer===false&&Object.keys(sent).length===4,`location ${JSON.stringify(sent)}`);
+ const ownFooter=()=>document.querySelector<HTMLElement>('.epub-status')!;
+ check(ownFooter().dataset.shellFooter==="true"&&getComputedStyle(ownFooter()).visibility==="hidden","the reader's own footer showed under the shell's");
+ // Search: the reader's own footer shows, and the shell is told.
+ forwarded.length=0;
+ window.dispatchEvent(new KeyboardEvent("keydown",{key:"/",code:"Slash",bubbles:true,cancelable:true}));
+ await until(()=>forwarded.some(event=>event.kind==="location"&&event.own_footer===true)&&getComputedStyle(ownFooter()).visibility==="visible","search did not show the reader's own footer");
+ document.querySelector<HTMLElement>('#epub-search')!.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",code:"Escape",bubbles:true,cancelable:true}));
+ await until(()=>forwarded.at(-1)?.kind==="location"&&forwarded.at(-1).own_footer===false&&ownFooter().dataset.shellFooter==="true","closing search did not give the footer back to the shell");
+ area().focus();await sleep();
  forwarded.length=0;
  // Ctrl+Tab: forwarded, held Tab steps again, Ctrl's release is forwarded once.
  await fire("keydown",{key:"Control",code:"ControlLeft",ctrlKey:true});
@@ -106,7 +119,8 @@ async function mount(){
  // Reading: one read per showing, reset when it is shown again.
  forwarded.length=0;
  lifecycle!("shown:7");await sleep();
- check(JSON.stringify(forwarded)==='[{"kind":"ready","shown":7}]',`ready ${JSON.stringify(forwarded)}`);
+ // The location again (the shell may not have known this reader yet), then ready.
+ check(JSON.stringify(kinds())==='["location","ready"]'&&forwarded[1].shown===7,`ready ${JSON.stringify(forwarded)}`);
  forwarded.length=0;
  area().dispatchEvent(new PointerEvent("pointerdown",{bubbles:true}));area().dispatchEvent(new PointerEvent("pointerdown",{bubbles:true}));await sleep();
  check(JSON.stringify(kinds())==='["read"]',`reads ${JSON.stringify(forwarded)}`);
@@ -128,5 +142,5 @@ async function mount(){
  await press({key:"b",code:"KeyB"});
  await until(()=>document.body.textContent?.includes("No tabs in this window"),"b in an EPUB window lost its message");
  check(forwarded.length===0,`an EPUB window forwarded ${JSON.stringify(forwarded)}`);
- bridge({passed:true,cases:['short-title','ctrl-tab-hold-release','escape-cancels','tab-keys-once','alt-at-once','alt-held-five-times','ready-with-token','b-and-at-to-shell','ctrl-o-own','read-once-per-showing','footer-hover','whisper','own-window-forwards-nothing'],errors:[]});
+ bridge({passed:true,cases:['short-title','ctrl-tab-hold-release','escape-cancels','tab-keys-once','alt-at-once','alt-held-five-times','location-to-shell','own-footer-for-search','ready-with-token','b-and-at-to-shell','ctrl-o-own','read-once-per-showing','footer-hover','whisper','own-window-forwards-nothing'],errors:[]});
 })().catch(e=>bridge({passed:false,error:String(e),forwarded:forwarded.slice(0,30)}));

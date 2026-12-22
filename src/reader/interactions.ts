@@ -397,7 +397,7 @@ export type TabKeyCommand =
  * `src-tauri/src/epub_session.rs`: the tab keys, `switcher` (b, @, Tabs),
  * `cancel` (Escape during Ctrl+Tab), the Ctrl release, Alt held and released,
  * the pointer over the footer, the busy and read state for the awake rules,
- * and `ready` for the swap that shows it.
+ * `ready` for the swap that shows it, and `location` for the shell's footer.
  */
 export type ForwardedTabEvent =
   | TabKeyCommand
@@ -410,7 +410,9 @@ export type ForwardedTabEvent =
   | { kind: "busy"; busy: boolean }
   | { kind: "read" }
   // Ready to be swapped in, for the showing told with this token (Rust takes it).
-  | { kind: "ready"; shown: number };
+  | { kind: "ready"; shown: number }
+  // Where the book is, for the shell's footer over it (Rust checks the text and percent).
+  | { kind: "location"; text: string; progress: number | null; own_footer: boolean };
 
 /**
  * Workspace tab keys: Ctrl+T, Ctrl+Shift+T, Ctrl+Tab, Ctrl+Shift+Tab,

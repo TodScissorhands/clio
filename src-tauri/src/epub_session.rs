@@ -215,11 +215,15 @@ fn main_view<R: Runtime>(app: &AppHandle<R>, target: Option<&str>) -> Result<Web
 /// switch made with no tab list showing). `keys` are keys pressed while the
 /// shell showed the tab's picture (it was waking): they go to that reader,
 /// in order, only if it is the one on screen alone (otherwise refused).
+/// `footer` only sets how tall the shell's footer over a reader is, in CSS
+/// pixels (0 while the reader shows its own): the shell takes the pointer there.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-pub fn show_main_view(app: AppHandle, webview: Webview, target: Option<String>, whisper: Option<bool>, chrome: Option<bool>, request: u64, ready: Option<bool>, keys: Option<Vec<QueuedKey>>) -> Result<(), String> {
+pub fn show_main_view(app: AppHandle, webview: Webview, target: Option<String>, whisper: Option<bool>, chrome: Option<bool>, request: u64, ready: Option<bool>, keys: Option<Vec<QueuedKey>>, footer: Option<u32>) -> Result<(), String> {
     super::caller::require_shell(super::caller::webview_label(&webview), "choose what the main window shows")?;
     drop(main_view(&app, target.as_deref())?);
+    // The height of the shell's footer over a reader; nothing else changes.
+    if let Some(footer) = footer { return super::main_view::set_footer(&app, footer); }
     if let Some(keys) = keys.filter(|keys| !keys.is_empty()) {
         let id = target.as_deref().ok_or("Keys go to a reader")?;
         if keys.len() > MAX_QUEUED_KEYS || keys.iter().any(|key| !key.valid()) { return Err("Invalid keys".into()); }
@@ -364,13 +368,23 @@ pub enum TabEvent {
     /// Two frames drawn after it was told "shown:<token>": the swap may go
     /// (main_view.rs). Rust takes it; the shell never sees it.
     Ready { shown: u64 },
+    /// Where the book is, for the shell's footer over it (the one footer, as a
+    /// PDF tab's): the chapter as text, the percent read, and whether the
+    /// reader shows its own footer instead (search, a message, the palette).
+    /// The shell renders it only as text.
+    Location { text: String, progress: Option<u8>, own_footer: bool },
 }
+
+/// The longest location text a reader may send, in characters.
+const MAX_LOCATION_CHARS: usize = 300;
 
 impl TabEvent {
     fn valid(&self) -> bool {
         match self {
             TabEvent::Relative { direction } | TabEvent::Move { direction } => *direction == 1 || *direction == -1,
             TabEvent::Number { digit } => (1..=9).contains(digit),
+            TabEvent::Location { text, progress, .. } =>
+                text.chars().count() <= MAX_LOCATION_CHARS && !text.chars().any(char::is_control) && progress.is_none_or(|progress| progress <= 100),
             _ => true,
         }
     }
@@ -397,7 +411,8 @@ fn forwarded(sessions: &Sessions, placement: Option<Placement>, caller: &str, id
 #[tauri::command]
 pub fn forward_epub_tab_event(app: AppHandle, webview: Webview, sessions: State<'_, Sessions>, session_id: String, event: TabEvent) -> Result<(), String> {
     let forward = forwarded(&sessions, placement_of(&app, &session_id), super::caller::webview_label(&webview), &session_id, event)?;
-    if let TabEvent::Ready { shown } = forward.event {
+    if let TabEvent::Ready { shown } = &forward.event {
+        let shown = *shown;
         super::main_view::reader_ready(&app, &session_id, shown);
         return Ok(());
     }
@@ -932,7 +947,10 @@ mod tests {
         assert_eq!(forwarded(&sessions, Some(Placement::Window), "epub-7", "7", TabEvent::NewTab).unwrap_err(), "No tabs in this window");
         assert!(forwarded(&sessions, None, "epub-7", "7", TabEvent::NewTab).is_err());
         assert!(forwarded(&sessions, Some(Placement::Main), "epub-8", "8", TabEvent::NewTab).is_err(), "closed session");
-        for bad in [TabEvent::Relative { direction: 2 }, TabEvent::Move { direction: 0 }, TabEvent::Number { digit: 0 }, TabEvent::Number { digit: 10 }] {
+        let location = |text: &str, progress| TabEvent::Location { text: text.into(), progress, own_footer: false };
+        assert!(forwarded(&sessions, Some(Placement::Main), "epub-7", "7", location(&"é".repeat(300), Some(100))).is_ok());
+        for bad in [TabEvent::Relative { direction: 2 }, TabEvent::Move { direction: 0 }, TabEvent::Number { digit: 0 }, TabEvent::Number { digit: 10 },
+            location(&"é".repeat(301), None), location("Book\nI", None), location("Book\u{1b}[I", None), location("Book I", Some(101))] {
             assert!(forwarded(&sessions, Some(Placement::Main), "epub-7", "7", bad.clone()).is_err(), "{bad:?}");
         }
         assert!(forwarded(&sessions, Some(Placement::Main), "epub-7", "7", TabEvent::Number { digit: 9 }).is_ok());
@@ -944,6 +962,10 @@ mod tests {
         assert_eq!(parse(serde_json::json!({"kind":"number","digit":3})).unwrap(), TabEvent::Number { digit: 3 });
         assert_eq!(parse(serde_json::json!({"kind":"footer_hover","inside":true})).unwrap(), TabEvent::FooterHover { inside: true });
         assert_eq!(parse(serde_json::json!({"kind":"reopen_closed_tab"})).unwrap(), TabEvent::ReopenClosedTab);
+        assert_eq!(parse(serde_json::json!({"kind":"location","text":"Book I","progress":12,"own_footer":false})).unwrap(),
+            TabEvent::Location { text: "Book I".into(), progress: Some(12), own_footer: false });
+        assert!(parse(serde_json::json!({"kind":"location","text":"Book I","progress":300,"own_footer":false})).is_err(), "a percent is a u8");
+        assert!(parse(serde_json::json!({"kind":"location","text":"x","progress":null,"own_footer":false,"html":"<b>"})).is_err());
         for junk in [serde_json::json!({"kind":"open","path":"/etc/passwd"}), serde_json::json!({"kind":"number","digit":3,"path":"/x"}),
             serde_json::json!({"kind":"number","digit":-1}), serde_json::json!({"kind":"relative"}), serde_json::json!("new_tab"), serde_json::json!({})] {
             assert!(parse(junk.clone()).is_err(), "{junk}");

@@ -78,8 +78,9 @@ function shownPainted() {
   return Boolean(slot && ([...slot.querySelectorAll<HTMLCanvasElement>(".page canvas")].some(canvas => canvas.width > 0) || slot.querySelector(".tab-picture")));
 }
 function mainView(args: Record<string, unknown>) {
-  // Keys for the reader on screen (pressed while its picture showed): passed on, nothing changes.
-  if (args.keys) return;
+  // Keys for the reader on screen (pressed while its picture showed), or the
+  // height of the shell's footer over a reader: nothing on screen changes.
+  if (args.keys || args.footer !== undefined) return;
   const target = (args.target ?? null) as string | null;
   const request = Number(args.request);
   const next: Screen = target === null ? { kind: "shell" } : { kind: args.chrome ? "chrome" : "reader", session: target };
@@ -204,7 +205,7 @@ async function openPdf(name: string) {
 /** The idle screen's art is mounted (its host element always is). */
 const idleArt = () => (document.querySelector(".idle-screen-host")?.childElementCount ?? 0) > 0;
 /** What the shell last asked the main window to show (show_main_view): a reader's session, or itself (null). */
-const shownCalls = () => calls.filter(call => call.command === "show_main_view" && !call.args.ready).map(call => call.args as { target: string | null; whisper?: boolean; chrome?: boolean });
+const shownCalls = () => calls.filter(call => call.command === "show_main_view" && !call.args.ready && call.args.footer === undefined).map(call => call.args as { target: string | null; whisper?: boolean; chrome?: boolean });
 const lastShown = () => shownCalls().at(-1)?.target ?? null;
 /** The shell asked to come over reader `id` with its chrome. */
 const chromeOver = (id: string) => { const last = shownCalls().at(-1); return last?.target === id && last.chrome === true; };
@@ -514,6 +515,19 @@ const cases: Record<string, () => Promise<unknown>> = {
       check(document.querySelectorAll(".workspace-slot").length === slots && document.querySelector(".workspace-slot .textLayer"), "the PDF tab did not stay awake beside the EPUB tab");
       await until(() => document.querySelector(".epub-stand-in") && footerShown() && transparentOverReader(), "over the reader the shell is not transparent with the tab footer");
       await until(() => !idleArt(), "the idle screen stayed under the EPUB", 5000);
+      // One footer, as over a PDF: the shell's, with the location the reader sends,
+      // its height told to Rust so the shell takes the pointer there.
+      emit("epub-tab-event", { sessionId: id, event: { kind: "location", text: "Book I", progress: 12, own_footer: false } });
+      const chapter = () => document.querySelector(".epub-stand-in__location")?.textContent ?? null;
+      await until(() => chapter() === "12% · Book I", () => `the shell's footer did not show the location: ${chapter()}`);
+      const heights = () => calls.filter(call => call.command === "show_main_view" && call.args.footer !== undefined).map(call => call.args.footer as number);
+      await until(() => (heights().at(-1) ?? 0) > 0, () => `the footer height was not told: ${heights()}`);
+      // Search in the reader: its own footer shows, the shell's goes and takes no pointer.
+      emit("epub-tab-event", { sessionId: id, event: { kind: "location", text: "Book I", progress: 12, own_footer: true } });
+      await until(() => !document.querySelector(".epub-stand-in__footer") && heights().at(-1) === 0 && document.querySelector<HTMLElement>(".tab-footer")?.hidden,
+        "the shell's footer stayed over the reader's own");
+      emit("epub-tab-event", { sessionId: id, event: { kind: "location", text: "Book I", progress: 12, own_footer: false } });
+      await until(() => chapter() === "12% · Book I" && (heights().at(-1) ?? 0) > 0, "the shell's footer did not come back");
       // Read, so it stays awake beside the PDF tab (an unread EPUB tab sleeps when left).
       await read(id);
       // Ctrl+1 in the shell: the PDF tab, kept awake, not read again; the shell shows itself.
@@ -523,6 +537,9 @@ const cases: Record<string, () => Promise<unknown>> = {
       // Ctrl+2: back to the EPUB tab's reader, still awake, whispering its title (no list showed).
       await tabKey("2");
       await until(() => document.title === "hosted.epub — Clio" && lastShown() === id, "Ctrl+2 did not show the EPUB tab's reader");
+      // Its location is kept, so the footer is right at once.
+      await until(() => document.querySelector(".epub-stand-in"), "the reader was not swapped in for its footer");
+      check(chapter() === "12% · Book I", `the location was lost across the switch: ${chapter()}`);
       check(shownCalls().at(-1)!.whisper === true, `the switch did not whisper: ${JSON.stringify(shownCalls().at(-1))}`);
       check(calls.filter(call => call.command === "create_epub_session" && call.args.canonicalPath === "/books/hosted.epub").length === 1, "the awake EPUB tab was reopened");
       // The reader has the keyboard and forwards Ctrl+1.

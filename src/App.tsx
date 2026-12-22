@@ -435,8 +435,9 @@ function App() {
   const titleSlot = workspace.screenKey === null ? undefined : workspace.titleSlots.get(workspace.screenKey);
   // The held page's footer title box, when the page on screen is a picture.
   const [pictureTitle, setPictureTitle] = useState<HTMLElement | null>(null);
-  // A waking EPUB tab's picture is the shell's page, over anything it held.
-  const epubPicture = shellPage ? epubTabs.wakePicture : null;
+  // A waking EPUB tab's picture is the shell's page, over anything it held. It
+  // is drawn before it shows (the shell lies over the reader on screen).
+  const epubPicture = epubInWindow ? null : epubTabs.wakePicture;
   const screenPicture = shellPage && workspace.screenKey === null && !epubPicture ? workspace.screenPicture : null;
   // The EPUB tab stand-in's footer title box, which the tab footer covers.
   const [standInTitle, setStandInTitle] = useState<HTMLElement | null>(null);
@@ -504,6 +505,7 @@ function App() {
             closeCommittedDocument();
           }} onOpenDocument={openDocument} nightMode={nightMode} onToggleNightMode={toggleNightMode} />}
       {standInTab && <EpubTabStandIn name={standInTab.name} onTitleSlot={setStandInTitle} onFooterLeave={epubTabs.endHover}
+        location={epubTabs.locationOf(standInTab.id)} onFooterHeight={epubTabs.setFooterHeight} onCommands={epubTabs.openReaderCommands}
         switcher={standInSwitcher} query={epubTabs.switcherQuery ?? ""} onQueryChange={epubTabs.setSwitcherQuery}
         onCloseSwitcher={() => epubTabs.setSwitcherQuery(null)} />}
       {/* One reader per awake PDF tab; only the shown one is visible and takes input. */}
@@ -551,7 +553,7 @@ function App() {
         <TabPictureCover key={pictureKey(screenPicture)} picture={screenPicture} painted={false} />
         <footer className="status-bar"><span className="status-title" ref={setPictureTitle} /></footer>
       </div>}
-      {epubPicture && <div className="workspace-slot epub-wake-picture" data-shown="true" aria-hidden="true">
+      {epubPicture && <div className="workspace-slot epub-wake-picture" data-shown={shellPage ? "true" : "false"} aria-hidden="true">
         <TabPictureCover key={pictureKey(epubPicture)} picture={epubPicture} painted={false} onDrawn={() => epubTabs.pictureDrawn(epubPicture)} />
         <footer className="status-bar"><span className="status-title" ref={setPictureTitle} />
           <span className="status-commands"><span className="status-commands-word">Commands </span>:</span></footer>

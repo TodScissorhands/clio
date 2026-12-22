@@ -14,8 +14,9 @@
 //! never overlap, so [`install`] layers them once, before the window shows
 //! anything: `window > overlay > [box (empty), readers…, shell on top]`. A
 //! reader waiting to be shown lies underneath everything; the shell, always on
-//! top, waits at widget opacity 0, or over a reader with a transparent page
-//! (tab chrome over an EPUB). Never call `Window::show` on this window: on
+//! top, waits at widget opacity 0, or lies over a reader with a transparent
+//! page: with only its footer taking the pointer while the reader is read (the
+//! one footer, as over a PDF), or whole with tab chrome over an EPUB. Never call `Window::show` on this window: on
 //! Linux it is GTK's `show_all`, which shows every webview. Elsewhere the
 //! webviews keep hide-and-show and every change swaps at once.
 //!
@@ -60,7 +61,14 @@ struct Pending {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ShellLayer { Hidden, Invisible, Shown }
+pub(crate) enum ShellLayer {
+    Hidden,
+    Invisible,
+    Shown,
+    /// Shown over the reader on screen, the pointer passing through to it
+    /// everywhere but the bottom `footer` pixels (the shell's footer).
+    Footer,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Focus { Shell, Reader(String) }
@@ -74,6 +82,8 @@ pub(crate) struct Layout {
     pub(crate) under: Vec<String>,
     pub(crate) shell: ShellLayer,
     pub(crate) focus: Focus,
+    /// The shell's footer height in CSS pixels (0: none, the reader's own shows).
+    pub(crate) footer: u32,
 }
 
 /// A swap that happened.
@@ -120,11 +130,22 @@ pub(crate) struct Swap {
     tokens: u64,
     closing: bool,
     layered: bool,
+    footer: u32,
 }
 
 impl Swap {
     pub(crate) fn new(layered: bool) -> Self {
-        Swap { current: Screen::Shell, pending: None, kept: None, building: Vec::new(), tokens: 0, closing: false, layered }
+        Swap { current: Screen::Shell, pending: None, kept: None, building: Vec::new(), tokens: 0, closing: false, layered, footer: 0 }
+    }
+
+    /// The largest footer height accepted, in CSS pixels.
+    pub(crate) const MAX_FOOTER: u32 = 256;
+
+    /// The shell's footer is `footer` CSS pixels tall over a reader (0: the reader's own shows).
+    pub(crate) fn set_footer(&mut self, footer: u32) -> Result<(), String> {
+        if footer > Self::MAX_FOOTER { return Err("Invalid footer height".into()); }
+        self.footer = footer;
+        Ok(())
     }
 
     #[cfg(test)]
@@ -246,14 +267,17 @@ impl Swap {
         for id in waiting.into_iter().chain(self.building.iter().map(String::as_str)) {
             if top.as_deref() != Some(id) && !under.iter().any(|other| other == id) { under.push(id.to_owned()); }
         }
+        // Over a reader alone the shell stays shown with its footer (it draws a
+        // next page of its own only once that page is ready, so it may wait there).
         let shell = if self.current.shell_shown() { ShellLayer::Shown }
+            else if self.layered { ShellLayer::Footer }
             else if self.pending.as_ref().is_some_and(|pending| pending.next.shell_shown()) { ShellLayer::Invisible }
             else { ShellLayer::Hidden };
         let focus = match (&self.current, &top) {
             (Screen::Reader { .. }, Some(id)) => Focus::Reader(id.clone()),
             _ => Focus::Shell,
         };
-        Layout { top, under, shell, focus }
+        Layout { top, under, shell, focus, footer: self.footer }
     }
 }
 
@@ -271,6 +295,14 @@ fn with_swap<R: Runtime, T>(app: &AppHandle<R>, change: impl FnOnce(&mut Swap) -
 /// Reader `id` is on screen alone (not under the shell's chrome).
 pub(crate) fn on_screen<R: Runtime>(app: &AppHandle<R>, id: &str) -> bool {
     with_swap(app, |swap| swap.current == Screen::Reader { session: id.to_owned() }).unwrap_or(false)
+}
+
+/// The shell's footer over a reader is `footer` CSS pixels tall (0: none, the
+/// reader's own footer shows and takes the pointer).
+pub(crate) fn set_footer<R: Runtime>(app: &AppHandle<R>, footer: u32) -> Result<(), String> {
+    with_swap(app, |swap| swap.set_footer(footer)).ok_or("Missing main view")??;
+    run(app, Step::default());
+    Ok(())
 }
 
 /// The shell's copy of a swap: what is on screen now, and the request it completes.
@@ -424,7 +456,7 @@ mod layers {
     use std::collections::HashMap;
     use webkit2gtk::WebViewExt;
 
-    struct Layers { overlay: gtk::Overlay, shell: gtk::Widget, readers: HashMap<String, gtk::Widget> }
+    struct Layers { overlay: gtk::Overlay, shell: gtk::Widget, readers: HashMap<String, gtk::Widget>, footer: Option<u32> }
 
     thread_local! {
         static LAYERS: RefCell<Option<Layers>> = const { RefCell::new(None) };
@@ -451,7 +483,33 @@ mod layers {
         // with it, and with the shell's chrome over a reader that moved the
         // keyboard to the reader, whose blur then cancelled the tab switcher.
         overlay.connect_focus(|_, _| gtk::glib::Propagation::Stop);
-        LAYERS.with(|layers| *layers.borrow_mut() = Some(Layers { overlay, shell: shell.upcast(), readers: HashMap::new() }));
+        // The footer strip follows the shell's size.
+        shell.connect_size_allocate(|_, _| LAYERS.with(|layers| {
+            if let Ok(layers) = layers.try_borrow() && let Some(layers) = layers.as_ref().filter(|layers| layers.footer.is_some()) { pointer_strip(layers); }
+        }));
+        LAYERS.with(|layers| *layers.borrow_mut() = Some(Layers { overlay, shell: shell.upcast(), readers: HashMap::new(), footer: None }));
+    }
+
+    /// Over a reader (`footer` set) the shell takes the pointer only in its
+    /// bottom `footer` pixels, and passes it through to the reader elsewhere,
+    /// and a click in its footer does not take the keyboard from the reader;
+    /// otherwise it takes both as any widget. The input shape goes on the
+    /// shell's own window and on the window the overlay gives it, so the
+    /// pointer outside the strip finds the reader under it.
+    fn pointer_strip(layers: &Layers) {
+        let shell = &layers.shell;
+        shell.set_can_focus(layers.footer.is_none());
+        let region = layers.footer.map(|footer| {
+            let (width, height) = (shell.allocated_width(), shell.allocated_height());
+            let strip = (footer as i32).min(height);
+            gtk::cairo::Region::create_rectangle(&gtk::cairo::RectangleInt::new(0, height - strip, width, strip))
+        });
+        if shell.has_window() { shell.input_shape_combine_region(region.as_ref()); }
+        if let Some(window) = shell.parent_window().filter(|window| Some(window) != shell.window().as_ref()) {
+            // GDK cannot clear an input shape from Rust: a shape far larger than any screen does.
+            let all = gtk::cairo::Region::create_rectangle(&gtk::cairo::RectangleInt::new(0, 0, 1 << 16, 1 << 16));
+            window.input_shape_combine_region(region.as_ref().unwrap_or(&all), 0, 0);
+        }
     }
 
     /// Moves a reader Tauri just packed into the box to its own layer, under the others.
@@ -488,6 +546,13 @@ mod layers {
     /// Lays the webviews out in one go: shown underneath first, then the
     /// reader on screen raised, the shell on top, the others hidden, then the keyboard.
     pub(super) fn apply(layout: &super::Layout) {
+        // First, so the shell can take the keyboard again below.
+        LAYERS.with(|layers| {
+            let mut layers = layers.borrow_mut();
+            let Some(layers) = layers.as_mut() else { return };
+            let footer = (layout.shell == super::ShellLayer::Footer).then_some(layout.footer);
+            if layers.footer != footer { layers.footer = footer; pointer_strip(layers); }
+        });
         LAYERS.with(|layers| {
             let layers = layers.borrow();
             let Some(layers) = layers.as_ref() else { return };
@@ -507,6 +572,7 @@ mod layers {
                 super::ShellLayer::Shown => { layers.shell.set_opacity(1.0); layers.shell.show(); }
                 super::ShellLayer::Invisible => { layers.shell.set_opacity(0.0); layers.shell.show(); }
                 super::ShellLayer::Hidden => layers.shell.hide(),
+                super::ShellLayer::Footer => { layers.shell.set_opacity(1.0); layers.shell.show(); }
             }
             for (id, reader) in &layers.readers {
                 if layout.top.as_ref() != Some(id) && !layout.under.contains(id) { reader.hide(); }
@@ -580,12 +646,12 @@ mod tests {
         assert_eq!(step.tell, Some(("7".into(), 1)), "told it is shown, with a token");
         assert_eq!(step.cap, Some(1), "the time limit starts");
         assert!(step.swapped.is_none(), "the PDF stays on screen");
-        assert_eq!(swap.layout(), Layout { top: None, under: vec!["7".into()], shell: ShellLayer::Shown, focus: Focus::Shell }, "the reader lies underneath; the shell keeps the keyboard");
+        assert_eq!(swap.layout(), Layout { top: None, under: vec!["7".into()], shell: ShellLayer::Shown, focus: Focus::Shell, footer: 0 }, "the reader lies underneath; the shell keeps the keyboard");
         assert_eq!(swap.reader_ready("7", 2), Step::default(), "a ready for another showing does nothing");
         assert_eq!(swap.reader_ready("8", 1), Step::default(), "nor one from another reader");
         let swapped = swap.reader_ready("7", 1).swapped.unwrap();
         assert_eq!(swapped, Swapped { request: Some(1), screen: r("7"), close: None, whisper: Some("7".into()) });
-        assert_eq!(swap.layout(), Layout { top: Some("7".into()), under: vec![], shell: ShellLayer::Hidden, focus: Focus::Reader("7".into()) });
+        assert_eq!(swap.layout(), Layout { top: Some("7".into()), under: vec![], shell: ShellLayer::Footer, focus: Focus::Reader("7".into()), footer: 0 });
     }
 
     #[test]
@@ -609,7 +675,7 @@ mod tests {
         swap.request(2, r("8"), false);
         let step = swap.request(3, r("7"), false);
         assert_eq!(step.swapped.unwrap(), Swapped { request: Some(3), screen: r("7"), close: None, whisper: None });
-        assert_eq!(swap.layout(), Layout { top: Some("7".into()), under: vec![], shell: ShellLayer::Hidden, focus: Focus::Reader("7".into()) });
+        assert_eq!(swap.layout(), Layout { top: Some("7".into()), under: vec![], shell: ShellLayer::Footer, focus: Focus::Reader("7".into()), footer: 0 });
         assert_eq!(swap.reader_ready("8", 2), Step::default());
     }
 
@@ -626,13 +692,14 @@ mod tests {
         let mut swap = Swap::new(true);
         swap.request(1, r("7"), false);
         swap.reader_ready("7", 1);
-        // Back to a PDF: the shell is shown at opacity 0 over the reader, which stays on screen.
+        // Back to a PDF: the shell stays over the reader with its footer, the reader on screen,
+        // until the shell has drawn the PDF's page.
         let step = swap.request(2, Screen::Shell, false);
         assert_eq!((step.tell, step.swapped, step.cap), (None, None, Some(2)));
-        assert_eq!(swap.layout(), Layout { top: Some("7".into()), under: vec![], shell: ShellLayer::Invisible, focus: Focus::Reader("7".into()) });
+        assert_eq!(swap.layout(), Layout { top: Some("7".into()), under: vec![], shell: ShellLayer::Footer, focus: Focus::Reader("7".into()), footer: 0 });
         assert_eq!(swap.shell_ready(1), Step::default(), "a ready for an older request");
         assert_eq!(swap.shell_ready(2).swapped.unwrap().screen, Screen::Shell);
-        assert_eq!(swap.layout(), Layout { top: None, under: vec![], shell: ShellLayer::Shown, focus: Focus::Shell });
+        assert_eq!(swap.layout(), Layout { top: None, under: vec![], shell: ShellLayer::Shown, focus: Focus::Shell, footer: 0 });
     }
 
     #[test]
@@ -642,14 +709,14 @@ mod tests {
         swap.reader_ready("7", 1);
         // Alt: the shell comes over the reader once it has drawn the list.
         assert!(swap.request(2, c("7"), false).swapped.is_none());
-        assert_eq!(swap.layout().shell, ShellLayer::Invisible);
+        assert_eq!(swap.layout().shell, ShellLayer::Footer);
         let swapped = swap.shell_ready(2).swapped.unwrap();
         assert_eq!(swapped.screen, c("7"));
-        assert_eq!(swap.layout(), Layout { top: Some("7".into()), under: vec![], shell: ShellLayer::Shown, focus: Focus::Shell });
+        assert_eq!(swap.layout(), Layout { top: Some("7".into()), under: vec![], shell: ShellLayer::Shown, focus: Focus::Shell, footer: 0 });
         // Alt+2 with Alt held: the next reader swaps in underneath the chrome.
         let step = swap.request(3, c("8"), false);
         assert_eq!(step.tell, Some(("8".into(), 2)));
-        assert_eq!(swap.layout(), Layout { top: Some("7".into()), under: vec!["8".into()], shell: ShellLayer::Shown, focus: Focus::Shell });
+        assert_eq!(swap.layout(), Layout { top: Some("7".into()), under: vec!["8".into()], shell: ShellLayer::Shown, focus: Focus::Shell, footer: 0 });
         assert_eq!(swap.reader_ready("8", 2).swapped.unwrap().screen, c("8"));
         // Alt released: the reader under it takes the keyboard at once.
         assert_eq!(swap.request(4, r("8"), false).swapped.unwrap().screen, r("8"));
@@ -694,7 +761,7 @@ mod tests {
         swap.reader_ready("7", 1);
         swap.close("7");
         swap.request(2, Screen::Shell, false);
-        assert_eq!(swap.layout().shell, ShellLayer::Invisible);
+        assert_eq!(swap.layout().shell, ShellLayer::Footer);
         assert_eq!(swap.shell_ready(2).swapped.unwrap().close, Some("7".into()));
         // Nothing asked in its place: the shell after the time limit.
         swap.request(3, r("8"), false);
@@ -704,12 +771,30 @@ mod tests {
     }
 
     #[test]
+    fn the_shell_keeps_its_footer_over_a_reader_alone_and_only_there() {
+        let mut swap = Swap::new(true);
+        assert_eq!(swap.set_footer(Swap::MAX_FOOTER + 1), Err("Invalid footer height".into()));
+        swap.set_footer(30).unwrap();
+        assert_eq!(swap.layout().shell, ShellLayer::Shown, "a PDF: the whole shell");
+        swap.request(1, r("7"), false);
+        swap.reader_ready("7", 1);
+        assert_eq!((swap.layout().shell, swap.layout().footer), (ShellLayer::Footer, 30));
+        swap.request(2, c("7"), false);
+        swap.shell_ready(2);
+        assert_eq!(swap.layout().shell, ShellLayer::Shown, "chrome: the whole shell takes the pointer");
+        // Where webviews cannot overlap, the shell hides behind a reader as before.
+        let mut flat = Swap::new(false);
+        flat.request(1, r("7"), false);
+        assert_eq!(flat.layout().shell, ShellLayer::Hidden);
+    }
+
+    #[test]
     fn a_failed_build_leaves_the_current_document() {
         let mut swap = Swap::new(true);
         swap.building("7");
         assert_eq!(swap.layout().under, vec!["7".to_string()], "built underneath, at its real size");
         assert_eq!(swap.close("7"), Closing::Now);
-        assert_eq!(swap.layout(), Layout { top: None, under: vec![], shell: ShellLayer::Shown, focus: Focus::Shell });
+        assert_eq!(swap.layout(), Layout { top: None, under: vec![], shell: ShellLayer::Shown, focus: Focus::Shell, footer: 0 });
         assert_eq!(swap.screen(), &Screen::Shell);
     }
 

@@ -16,6 +16,11 @@
  *   tab switcher, an error) comes over the reader on screen, with the shell
  *   transparent apart from the chrome (EpubTabStandIn). Otherwise the reader
  *   has the keyboard and forwards the tab keys here (epub-tab-event).
+ * - One footer, as over a PDF: over a reader alone the shell stays shown,
+ *   taking the pointer only in its footer (main_view.rs), and draws the
+ *   footer from the location the reader sends (`location`); the reader's own
+ *   footer shows only while it has something of its own there (search, a
+ *   message, the palette).
  * - Wake pictures, as a sleeping PDF tab's: a reader leaving the awake set
  *   leaves a picture of its page (capture_epub_tab). When its tab is shown
  *   again, the picture is the shell's page at once, if it still fits the
@@ -54,6 +59,9 @@ type Workspace = {
   noteInteraction: () => void;
 };
 
+/** Where an EPUB tab's book is, for the shell's footer over it (`TabEvent::Location`). */
+export type EpubLocation = { text: string; progress: number | null; ownFooter: boolean };
+
 /** What the main window shows (`Screen` in main_view.rs). */
 export type MainScreen = { kind: "shell" } | { kind: "reader"; session: string } | { kind: "chrome"; session: string };
 type MainRequest = { request: number; target: string | null; chrome: boolean };
@@ -62,13 +70,13 @@ type MainRequest = { request: number; target: string | null; chrome: boolean };
  * What the shell draws: its own page ("shell": a PDF tab or the idle screen)
  * or nothing but its chrome over a reader ("epub", transparent). It changes
  * only with the swap: the shell keeps drawing its page until a reader is on
- * screen; while hidden it draws what it is asked for at once; and over a
- * reader it turns to its page only once that page is ready.
+ * screen, and over a reader (it stays shown there, with its footer) it turns
+ * to its page only once that page is ready.
  */
 export function shellOnScreen(swapped: MainScreen, requested: MainRequest | null, pageReady: boolean): "shell" | "epub" {
   if (swapped.kind === "shell") return "shell";
   if (requested?.target !== null || requested === null) return "epub";
-  return swapped.kind === "reader" || pageReady ? "shell" : "epub";
+  return pageReady ? "shell" : "epub";
 }
 
 type Options = {
@@ -135,6 +143,8 @@ export function useEpubTabs(options: Options) {
 
   // The shell's tab chrome asked for from a reader: Alt held, the pointer over its footer.
   const [altAsked, setAltAsked] = useState(false);
+  // Each EPUB tab's last location, kept while it sleeps, so its footer is right at once.
+  const [locations, setLocations] = useState<ReadonlyMap<TabId, EpubLocation>>(() => new Map());
   const [hoverAsked, setHoverAsked] = useState(false);
   // The tab switcher palette over the stand-in (b, @, the Tabs row), with its query.
   const [switcherQuery, setSwitcherQuery] = useState<string | null>(null);
@@ -287,6 +297,22 @@ export function useEpubTabs(options: Options) {
     if (pictures.current.get(id) === shown.picture) pictures.current.delete(id);
     window.setTimeout(() => releaseTabPicture(shown.picture), PICTURE_RELEASE_MARGIN_MS);
   };
+
+  const footerHeight = useRef(-1);
+  const setFooterHeight = useCallback((height: number) => {
+    const footer = Math.max(0, Math.min(256, Math.round(height)));
+    if (!isTauriRuntime() || footer === footerHeight.current) return;
+    footerHeight.current = footer;
+    void invoke("show_main_view", { request: 0, footer })
+      .catch((cause: unknown) => console.warn("The footer height was not set", cause));
+  }, []);
+  const openReaderCommands = useCallback(() => {
+    const screen = swappedRef.current;
+    if (!isTauriRuntime() || screen.kind !== "reader") return;
+    const key: QueuedKey = { key: ":", code: "Semicolon", shiftKey: true, ctrlKey: false, altKey: false, metaKey: false };
+    void invoke("show_main_view", { target: screen.session, request: 0, keys: [key] })
+      .catch((cause: unknown) => console.warn("The reader's commands did not open", cause));
+  }, []);
 
   /** Resolves once no tab is waking, or after CAPTURE_LIMIT_MS. */
   const afterWakes = async () => {
@@ -487,6 +513,15 @@ export function useEpubTabs(options: Options) {
     const { workspace } = optionsRef.current;
     if (id === null) return;
     if (event.kind === "busy") { workspace.setBusy(id, event.busy); return; }
+    if (event.kind === "location") {
+      const { text, progress, own_footer: ownFooter } = event;
+      setLocations(locations => {
+        const last = locations.get(id);
+        if (last && last.text === text && last.progress === progress && last.ownFooter === ownFooter) return locations;
+        return new Map(locations).set(id, { text, progress, ownFooter });
+      });
+      return;
+    }
     if (id !== workspace.tabs.activeId && nativeId !== screenSessionRef.current) return;
     switch (event.kind) {
       case "relative": case "number": case "move": case "new_tab": case "reopen_closed_tab":
@@ -571,6 +606,12 @@ export function useEpubTabs(options: Options) {
     switcherQuery,
     setSwitcherQuery,
     adopt, sessionClosed, isTabReader, tabEvent, resync,
+    /** Where EPUB tab `id`'s book was last, if its reader said. */
+    locationOf: (id: TabId) => locations.get(id) ?? null,
+    /** The shell's footer over a reader is `height` CSS pixels tall (0: the reader's own shows). */
+    setFooterHeight,
+    /** "Commands :" in the shell's footer over a reader: its palette opens, as with `:`. */
+    openReaderCommands,
     /** The picture shown as the shell's page while its EPUB tab wakes. */
     wakePicture: wakePicture?.picture ?? null,
     /** The wake picture is drawn on the shell's page. */

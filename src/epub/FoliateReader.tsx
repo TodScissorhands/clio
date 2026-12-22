@@ -44,6 +44,11 @@ import "./FoliateReader.css";
 
 type EpubPaletteScreen = "root" | "contents" | "marks" | "highlights" | "theme" | "size" | "view" | "page" | "preferences" | "preference-field";
 type Props = { sessionId?: string; canonicalPath?: string | null; prepared?: FoliateSession; onClose?: () => void; onOpenDocument?: () => void; nightMode?: boolean; onToggleNightMode?: () => void };
+/** The chapter for the shell's footer: one line, no control characters, at most 300 characters (Rust's limits). */
+export function tabLocationText(location: string): string {
+  return Array.from(location.replace(/[\p{Cc}\s]+/gu, " ").trim()).slice(0, 300).join("");
+}
+
 /**
  * Plays keys the shell queued while this tab's picture showed (useEpubTabs),
  * in order, as a press and release each, to the focused element: the reader's
@@ -97,6 +102,9 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   const [tab, setTab] = useState<{ name: string } | null>(null);
   const [whisper, setWhisper] = useState(false);
   const readSent = useRef(false);
+  // The location last sent to the shell's footer, as JSON (null: send again).
+  const locationSent = useRef<string | null>(null);
+  const [shownCount, setShownCount] = useState(0);
   const forwardTab = useCallback((event: ForwardedTabEvent) => {
     if (!sessionId) return;
     void invoke("forward_epub_tab_event", { sessionId, event }).catch((error: unknown) => console.warn("A tab event was not forwarded", error));
@@ -121,6 +129,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
         .then(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
         .then(() => forwardTab({ kind: "ready", shown: token }), () => undefined);
     }
+    if (shown) { locationSent.current = null; setShownCount(count => count + 1); } // Sent again: the shell may not have known this reader.
     if (message === "whisper") setWhisper(true);
     // Keys pressed while the shell showed this tab's picture (it was waking), now that it is on screen.
     if (message.startsWith("keys:")) replayQueuedKeys(message.slice(5));
@@ -967,6 +976,19 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   const excerpt = matches[activeMatch]?.excerpt;
   const snippet = excerpt ? `${excerpt.pre}${excerpt.match}${excerpt.post}` : "";
   const backdrop = DOCUMENT_THEMES.find(theme => theme.id === applied.theme)?.background ?? "#fff";
+  // As a tab, the shell draws the footer over this reader, as over a PDF, from
+  // the location sent here; this footer shows only while it has something of
+  // its own (search, a message, the palette).
+  const ownFooter = overlay !== null || !!message || !!highlights.feedback || !!paletteHint || matches.length > 0;
+  const percent = progress === null ? null : Math.round(progress * 100);
+  useEffect(() => {
+    if (!tab) return;
+    const event = { kind: "location" as const, text: tabLocationText(location), progress: percent, own_footer: ownFooter };
+    const json = JSON.stringify(event);
+    if (json === locationSent.current) return;
+    locationSent.current = json;
+    forwardTab(event);
+  }, [tab, location, percent, ownFooter, shownCount, forwardTab]);
   useLayoutEffect(() => {
     if (!mounted) return;
     mounted.root.dataset.nightMode = effectiveNightMode ? "true" : "false";
@@ -975,7 +997,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   }, [mounted, effectiveNightMode, backdrop, book]);
   if (!mounted) return <main className="clio-app foliate-reader" aria-label="EPUB reader"><p role="status">{message}</p></main>;
   return createPortal(<>
-    <footer className="status-bar epub-status" aria-label="EPUB reading status" aria-live="off"
+    <footer className="status-bar epub-status" aria-label="EPUB reading status" aria-live="off" data-shell-footer={tab && !ownFooter ? "true" : undefined}
       onPointerEnter={tab ? () => forwardTab({ kind: "footer_hover", inside: true }) : undefined}
       onPointerLeave={tab ? () => forwardTab({ kind: "footer_hover", inside: false }) : undefined}>
       {/* As a tab, the book's short title on the left like a PDF tab; its full title whispers after a switch. */}
