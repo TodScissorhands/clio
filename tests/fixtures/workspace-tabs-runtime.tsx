@@ -7,7 +7,7 @@ import { applyChromeSize, LOCAL_SETTINGS_KEYS } from "../../src/settings/globalS
 import { DEFAULT_RECOLOR_SETTINGS, RecolorShaderRenderer } from "../../src/pdf/recolor";
 import { drawTabThumb, livePicturesForTests, PICTURE_ASPECT, THUMB_HEIGHT, THUMB_WIDTH } from "../../src/workspace/tabPicture";
 import type { TabPicture } from "../../src/workspace/tabPicture";
-import { PICTURE_RELEASE_MARGIN_MS } from "../../src/workspace/useWorkspaceTabs";
+import { COVER_PAINT_CAP_MS, PICTURE_RELEASE_MARGIN_MS } from "../../src/workspace/useWorkspaceTabs";
 import "../../src/index.css";
 
 declare global {
@@ -171,6 +171,43 @@ async function settleTabs() {
     const now = signature();
     if (now !== last) { last = now; since = performance.now(); }
   }
+}
+/**
+ * Opens `path` and samples every animation frame until its page shows. A frame
+ * is blank when the shown slot's viewport has neither a tab picture nor a
+ * visible, non-empty page canvas in view.
+ */
+async function openSampled(path: string, mode: "replace" | "new") {
+  const name = path.split("/").pop()!;
+  const frames: { t: number; blank: boolean; covered: boolean; title: string }[] = [];
+  let done = false;
+  const sample = () => {
+    const slot = shownSlot();
+    const viewport = slot?.querySelector<HTMLElement>(".document-viewport");
+    const covered = !!slot?.querySelector(".tab-picture");
+    const bounds = viewport?.getBoundingClientRect();
+    const canvas = !!viewport && !!bounds && [...viewport.querySelectorAll<HTMLCanvasElement>(".page canvas")].some(page => {
+      if (!page.width || !page.height || getComputedStyle(page).visibility === "hidden") return false;
+      const rect = page.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0 && rect.bottom > bounds.top && rect.top < bounds.bottom;
+    });
+    frames.push({ t: performance.now(), blank: !covered && !canvas, covered, title: title() });
+    if (title() === `${name} — Clio` && canvas && !covered) { done = true; return; }
+    requestAnimationFrame(sample);
+  };
+  requestAnimationFrame(sample);
+  const opening = window.__tabsApp.open({ kind: "pdf", bytes: pdf.slice(), name, path }, undefined, mode);
+  await until(() => done, () => `${name} never showed its page (${frames.length} frames): ${describe()}`);
+  await opening;
+  await shown(name);
+  const blank = frames.flatMap((frame, index) => frame.blank ? [{ index, ms: (frames[index + 1]?.t ?? frame.t) - frame.t }] : []);
+  return {
+    frames: frames.length,
+    blankFrames: blank.length,
+    blankMs: Math.round(blank.reduce((total, frame) => total + frame.ms, 0)),
+    coveredFrames: frames.filter(frame => frame.covered).length,
+    blankAt: blank.slice(0, 6).map(frame => `${frame.index}:${frames[frame.index]!.title}`),
+  };
 }
 async function run() {
   pdf = new Uint8Array(await (await fetch("/status.pdf")).arrayBuffer());
@@ -704,6 +741,108 @@ async function run() {
     const kept = [...before].filter(picture => livePicturesForTests().has(picture)).length;
     check(kept === before.size - 1, `waking after a resize did not release the stale picture: ${before.size} before, ${kept} kept`);
     evidence.resizeRelease = `${before.size} → ${kept} of the earlier pictures`;
+  }
+
+  // Opening a PDF over a shown one keeps the old page on screen until the new
+  // one paints: no frame shows the empty page in between. Ctrl+O, Ctrl+T, and
+  // Ctrl+O with keep-hue colours and a slow shader (as in the recoloured wake).
+  {
+    // Pictures drawn during a step and still live after it: the outgoing page
+    // belongs to no tab, so a replacing open (no tab sleeps) must leave none.
+    const leakCheck = () => {
+      const before = new Set(livePicturesForTests());
+      return async () => {
+        await sleep(PICTURE_RELEASE_MARGIN_MS + 300);
+        return [...livePicturesForTests()].filter(picture => !before.has(picture)).length;
+      };
+    };
+    const afterReplace = leakCheck();
+    const replaced = await openSampled("/t/Opened over.pdf", "replace");
+    const replacedLeaks = await afterReplace();
+    const added = await openSampled("/t/Opened beside.pdf", "new");
+    await toggleColours(true);
+    const shader = RecolorShaderRenderer.getInstance();
+    const render = shader.render;
+    shader.render = (...args: Parameters<typeof render>) => new Promise<boolean>((resolve, reject) => {
+      window.setTimeout(() => { Promise.resolve(render.apply(shader, args)).then(resolve, reject); }, 50);
+    });
+    let recoloured: Awaited<ReturnType<typeof openSampled>>;
+    try { recoloured = await openSampled("/t/Opened recoloured.pdf", "replace"); } finally { shader.render = render; }
+    evidence.openOver = { replaced, added, recoloured };
+    check(replaced.blankFrames === 0 && added.blankFrames === 0 && recoloured.blankFrames === 0,
+      `an open showed blank frames: ${JSON.stringify(evidence.openOver)}`);
+    check(replacedLeaks === 0, `the outgoing page's picture leaked after an open: ${replacedLeaks}`);
+
+    // A held shader: the new page cannot paint until the step lets it.
+    const hold = () => {
+      const shader = RecolorShaderRenderer.getInstance();
+      const render = shader.render;
+      const held: (() => void)[] = [];
+      shader.render = (...args: Parameters<typeof render>) => new Promise<boolean>((resolve, reject) => {
+        held.push(() => { Promise.resolve(render.apply(shader, args)).then(resolve, reject); });
+      });
+      return () => { shader.render = render; for (const run of held.splice(0)) run(); };
+    };
+    const cover = () => shownSlot()?.querySelector(".tab-picture") ?? null;
+    const opening = (name: string) => void window.__tabsApp.open({ kind: "pdf", bytes: pdf.slice(), name, path: `/t/${name}` }, undefined, "replace");
+
+    // Two quick opens: the second commits while the first one's cover is up,
+    // with nothing new to draw, so that cover stays; neither leaks.
+    {
+      const leaks = leakCheck();
+      const release = hold();
+      try {
+        opening("Quick one.pdf");
+        await until(() => title() === "Quick one.pdf — Clio" && cover(), () => `the first quick open showed no cover: ${describe()}`);
+        const first = cover();
+        opening("Quick two.pdf");
+        await until(() => title() === "Quick two.pdf — Clio", () => `the second quick open did not commit: ${describe()}`);
+        check(cover() === first, "the second quick open lost the cover already shown");
+      } finally { release(); }
+      await shown("Quick two.pdf");
+      await until(() => !cover(), () => `the cover stayed after the second open painted: ${describe()}`);
+      const leaked = await leaks();
+      check(leaked === 0, `two quick opens leaked ${leaked} picture(s)`);
+      evidence.quickOpens = "the first cover kept, released after paint";
+    }
+
+    // Closing the tab before its first paint frees its cover.
+    {
+      const leaks = leakCheck();
+      const release = hold();
+      try {
+        opening("Closed early.pdf");
+        await until(() => title() === "Closed early.pdf — Clio" && cover(), () => `the early close case showed no cover: ${describe()}`);
+        shownSlot()!.querySelector<HTMLElement>(".document-viewport")!.focus();
+        await press({ key: "w", code: "KeyW", ctrlKey: true });
+        await until(() => title() !== "Closed early.pdf — Clio", () => `Ctrl+W did not close the unpainted tab: ${describe()}`);
+      } finally { release(); }
+      await settleTabs();
+      const leaked = await leaks();
+      check(leaked === 0, `closing before the first paint leaked ${leaked} picture(s)`);
+      evidence.closedEarly = `closed to ${title()}`;
+    }
+
+    // No first paint: the cover goes after COVER_PAINT_CAP_MS, freed, leaving the (hidden) page.
+    {
+      const leaks = leakCheck();
+      const release = hold();
+      let held = 0;
+      try {
+        opening("Never painted.pdf");
+        await until(() => title() === "Never painted.pdf — Clio" && cover(), () => `the cap case showed no cover: ${describe()}`);
+        const since = performance.now();
+        while (cover() && performance.now() - since < COVER_PAINT_CAP_MS + 2000) await sleep(20);
+        held = Math.round(performance.now() - since);
+        check(!cover(), `the cover was still up ${held} ms after the commit`);
+        check(held >= COVER_PAINT_CAP_MS - 300, `the cover went after ${held} ms, before the cap`);
+      } finally { release(); }
+      await shown("Never painted.pdf");
+      const leaked = await leaks();
+      check(leaked === 0, `the capped cover leaked ${leaked} picture(s)`);
+      evidence.coverCap = `${held} ms`;
+    }
+    await toggleColours(false);
   }
 }
 // The WebKit runner keeps localStorage per origin between runs, and each run gets a

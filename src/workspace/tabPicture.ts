@@ -141,6 +141,15 @@ export function encodeTabPicture(picture: TabPicture): Promise<boolean> {
   });
 }
 
+const pictureKeys = new WeakMap<TabPicture, number>();
+let nextPictureKey = 0;
+/** A stable key per picture object: a cover keyed by it remounts (and copies its source again) for a new picture. */
+export function pictureKey(picture: TabPicture): number {
+  let key = pictureKeys.get(picture);
+  if (key === undefined) { key = nextPictureKey++; pictureKeys.set(picture, key); }
+  return key;
+}
+
 export function releaseTabPicture(picture: TabPicture): void {
   livePictures.delete(picture);
   if (picture.url) URL.revokeObjectURL(picture.url);
