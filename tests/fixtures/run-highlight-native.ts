@@ -116,7 +116,10 @@ try {
   const native=join(directory,"native");await mkdir(native);
   for(const name of ["src","icons","permissions","capabilities","build.rs","Cargo.toml","Cargo.lock","tauri.conf.json"]) await cp(resolve("src-tauri",name),join(native,name),{recursive:true});
   const manifest=await readFile(join(native,"Cargo.toml"),"utf8");
-  await writeFile(join(native,"Cargo.toml"),manifest+'\n[target.\'cfg(target_os = "linux")\'.dependencies]\nwebkit2gtk="2.0.2"\nglib="0.18"\n\n[[bin]]\nname="clio-h1a1-acceptance"\npath="src/main.rs"\n');
+  // The app already depends on webkit2gtk on Linux (closing readers end their web process): add glib to that table.
+  const linux='[target.\'cfg(target_os = "linux")\'.dependencies]';
+  const withLinux=manifest.includes(linux)?manifest.replace(linux,`${linux}\nglib="0.18"`):`${manifest}\n${linux}\nwebkit2gtk="2.0.2"\nglib="0.18"\n`;
+  await writeFile(join(native,"Cargo.toml"),withLinux+'\n[[bin]]\nname="clio-h1a1-acceptance"\npath="src/main.rs"\n');
   const lib=await readFile(join(native,"src/lib.rs"),"utf8");
   await writeFile(join(native,"src/lib.rs"),'mod h1a_observer;\n'+lib.replace('create_shell_window(app)?;','create_shell_window(app)?; h1a_observer::install(app);'));
   await cp(join(import.meta.dir,"highlight-native-observer.rs"),join(native,"src/h1a_observer.rs"));
