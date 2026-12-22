@@ -52,17 +52,21 @@ export function EpubTabStandIn({ name, title, onTitleSlot, onFooterLeave, locati
   }, [footer, onFooterHeight]);
   const own = location?.ownFooter ?? false;
   return (
-    <div className="epub-stand-in" aria-label={`${tabFullTitle({ name, title })} (EPUB)`} data-own-footer={own ? "true" : undefined}>
+    <div className="epub-stand-in" aria-label={`${tabFullTitle({ name, title })} (EPUB)`} data-own-footer={own ? "true" : undefined}
+      data-overlay={switcher ? "true" : undefined}>
       <div className="epub-stand-in__area" onPointerMove={onFooterLeave} />
       {!own && <footer ref={setFooter} className="status-bar epub-stand-in__footer" aria-hidden="true" onPointerLeave={onFooterLeave}
         data-commands-hint={currentHints().commandsSeen ? undefined : "true"}>
-        <span className="status-title" ref={onTitleSlot} />
-        <span className="status-document epub-stand-in__location">
-          {location?.progress != null && <span className="epub-stand-in__progress">{location.progress}% · </span>}
-          <span className="epub-stand-in__chapter">{location?.text || "EPUB"}</span>
-        </span>
-        <button className="status-commands" tabIndex={-1} onPointerDown={event => event.preventDefault()} onClick={onCommands}>
-          <span className="status-commands-word">Commands </span>:</button>
+        {/* With the tab switcher open its input takes the footer, as a PDF's palette does. */}
+        {!switcher && <>
+          <span className="status-title" ref={onTitleSlot} />
+          <span className="status-document epub-stand-in__location">
+            {location?.progress != null && <span className="epub-stand-in__progress">{location.progress}% · </span>}
+            <span className="epub-stand-in__chapter">{location?.text || "EPUB"}</span>
+          </span>
+          <button className="status-commands" tabIndex={-1} onPointerDown={event => event.preventDefault()} onClick={onCommands}>
+            <span className="status-commands-word">Commands </span>:</button>
+        </>}
       </footer>}
       {switcher && <ReaderCommandPalette rows={[]} listKey="epub-tab-switcher" query={query}
         // Backspace over the `@` leaves the switcher, back to the book.

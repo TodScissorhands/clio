@@ -102,8 +102,8 @@ type Box = { left: number; top: number; width: number; height: number };
  * width, and the footer's top and height (the title element is empty, so the
  * footer's centring gives it no height of its own). While there is none, it
  * keeps the last box (a waking tab's footer comes back in the same place),
- * unless the shown footer has an input open, or an EPUB tab's reader shows
- * its own footer: then it reports hidden.
+ * unless the shown footer has an input open (an EPUB tab's tab switcher too),
+ * or an EPUB tab's reader shows its own footer: then it reports hidden.
  */
 function useTitleBox(target: HTMLElement | null): { box: Box | null; hidden: boolean } {
   const [box, setBox] = useState<Box | null>(null);
@@ -112,7 +112,7 @@ function useTitleBox(target: HTMLElement | null): { box: Box | null; hidden: boo
     if (!target) {
       const footer = document.querySelector<HTMLElement>('.workspace-slot[data-shown="true"] .status-bar');
       // Over an EPUB tab, the reader's own footer shows (EpubTabStandIn).
-      setHidden(!!footer?.dataset.overlay || !!document.querySelector('.epub-stand-in[data-own-footer="true"]'));
+      setHidden(!!footer?.dataset.overlay || !!document.querySelector('.epub-stand-in[data-own-footer="true"], .epub-stand-in[data-overlay="true"]'));
       return;
     }
     setHidden(false);
