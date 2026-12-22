@@ -27,6 +27,12 @@
  *   window and the look (EPUB preferences, light/dark, chrome size); the live
  *   page swaps in when ready. Keys pressed meanwhile go to the reader then.
  *   A picture that does not fit is not shown: the current document stays.
+ *   The likeliest to come back (the last two left, and the Ctrl+Tab
+ *   selection) are kept decoded, so they show without decoding.
+ * - A sleeping EPUB tab whose Ctrl+Tab tile stays selected PREWAKE_DELAY_MS
+ *   starts to wake under everything, outside the awake set (a third reader,
+ *   briefly). Released on it, the reader is its tab's and the awake rule puts
+ *   another to sleep; otherwise it retires.
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -41,7 +47,7 @@ import { tabKind } from "./tabs";
 import type { OpenMode, TabSwitcher } from "./useWorkspaceTabs";
 import { PICTURE_RELEASE_MARGIN_MS } from "./useWorkspaceTabs";
 import type { TabPicture } from "./tabPicture";
-import { encodeTabPicture, pictureFits, pictureFromPixels, releaseTabPicture } from "./tabPicture";
+import { decodeTabPicture, dropDecodedPicture, encodeTabPicture, pictureFits, pictureFromPixels, releaseTabPicture } from "./tabPicture";
 
 /** A hosted reader: its native session and its lifecycle in the shell. */
 export type HostedReader = { session: null; nativeId: string; lifecycle: ReaderSession };
@@ -105,6 +111,12 @@ export type QueuedKey = { key: string; code: string; shiftKey: boolean; ctrlKey:
 export const MAX_QUEUED_KEYS = 64;
 /** How long a reader's picture may take before it retires without one. */
 const CAPTURE_LIMIT_MS = 1500;
+/** How long a sleeping EPUB tab's Ctrl+Tab tile stays selected before its reader starts to wake. */
+export const PREWAKE_DELAY_MS = 150;
+/** How many sleeping EPUB tabs' pictures are kept decoded (each about 4 MB at 1280 × 800). */
+export const DECODED_PICTURES = 2;
+/** `waking` for a tab whose reader a Ctrl+Tab pre-wake is building. */
+const PREWOKEN = -1;
 
 /**
  * Whether a key the shell did not use while a waking EPUB tab's picture was
@@ -137,6 +149,10 @@ export function useEpubTabs(options: Options) {
   const readers = useRef(new Map<TabId, HostedReader>());
   // Tabs whose reader is being built, with the acquisition it runs under.
   const waking = useRef(new Map<TabId, number>());
+  // The reader a Ctrl+Tab selection started to wake, outside the awake set until its tab is shown.
+  const prewoken = useRef<{ id: TabId; promise: Promise<HostedReader | null>; cancelled: boolean } | null>(null);
+  // Tabs whose pictures are kept decoded, most recent first (DECODED_PICTURES).
+  const decodedOrder = useRef<TabId[]>([]);
   // Bumped when `readers` changes, so the main view follows.
   const [readersVersion, setReadersVersion] = useState(0);
   const changed = () => setReadersVersion(version => version + 1);
@@ -314,6 +330,76 @@ export function useEpubTabs(options: Options) {
       .catch((cause: unknown) => console.warn("The reader's commands did not open", cause));
   }, []);
 
+  /** Tab `id`'s picture stays decoded, with the DECODED_PICTURES - 1 others most recently kept. */
+  const keepDecoded = (id: TabId) => {
+    decodedOrder.current = [id, ...decodedOrder.current.filter(other => other !== id)];
+    for (const other of decodedOrder.current.splice(DECODED_PICTURES)) {
+      const picture = pictures.current.get(other);
+      if (picture && wakePictureRef.current?.picture !== picture) dropDecodedPicture(picture);
+    }
+  };
+
+  /** Builds a committed reader for tab `id` at its snapshot, or throws; `open()` false at a step retires it. */
+  const buildReader = async (id: TabId, open: () => boolean): Promise<HostedReader | null> => {
+    const tab = optionsRef.current.workspace.tabs.tabs.find(other => other.id === id);
+    if (!tab) return null;
+    const lifecycle = createReaderSession();
+    lifecycle.transition("open");
+    let nativeId: string | null = null;
+    try {
+      if (tab.path === null) throw new Error("the document is no longer available");
+      const native = await optionsRef.current.nativeGeneration();
+      nativeId = await invoke<string>("create_epub_session", { canonicalPath: tab.path, generation: native, snapshot: tab.snapshot ?? null, placement: "main" });
+      if (!open()) { void optionsRef.current.retire({ session: null, nativeId, lifecycle }); return null; }
+      await invoke("commit_epub_session", { sessionId: nativeId });
+      if (!open()) { void optionsRef.current.retire({ session: null, nativeId, lifecycle }); return null; }
+      lifecycle.transition("commit");
+      return { session: null, nativeId, lifecycle };
+    } catch (cause) {
+      if (nativeId) void optionsRef.current.retire({ session: null, nativeId, lifecycle });
+      throw cause;
+    }
+  };
+
+  /** A sleeping EPUB tab selected in Ctrl+Tab starts to wake, outside the awake set. */
+  const prewake = (id: TabId) => {
+    const entry = { id, cancelled: false, promise: Promise.resolve<HostedReader | null>(null) };
+    const open = () => !entry.cancelled && optionsRef.current.workspace.tabs.tabs.some(tab => tab.id === id);
+    entry.promise = buildReader(id, open).catch(() => null);
+    prewoken.current = entry;
+  };
+  /** The pre-wake goes unless its tab is the active one (its wake takes the reader). */
+  const endPrewake = (force = false) => {
+    const entry = prewoken.current;
+    if (!entry || (!force && entry.id === optionsRef.current.workspace.tabs.activeId)) return;
+    prewoken.current = null;
+    entry.cancelled = true;
+    void entry.promise.then(reader => {
+      if (!reader) return;
+      void optionsRef.current.retire(reader).then(value => {
+        const snapshot = parseReaderSnapshot(value);
+        if (snapshot && optionsRef.current.workspace.tabs.tabs.some(tab => tab.id === entry.id)) optionsRef.current.workspace.keepSnapshot(entry.id, snapshot);
+      });
+    });
+  };
+  // The Ctrl+Tab selection: its picture is decoded at once and, a sleeping
+  // EPUB tab's, its reader starts to wake after PREWAKE_DELAY_MS.
+  const switcher = workspace.switcher;
+  const selected = switcher ? switcher.order[switcher.index] ?? null : null;
+  useEffect(() => {
+    if (selected === null) { endPrewake(); return; }
+    const picture = pictures.current.get(selected);
+    if (picture) void decodeTabPicture(picture).then(() => { if (pictures.current.get(selected) === picture) keepDecoded(selected); });
+    const { tabs } = optionsRef.current.workspace;
+    if (!isTauriRuntime() || tabKind(tabs, selected) !== "epub" || readers.current.has(selected) || waking.current.has(selected)) {
+      endPrewake();
+      return;
+    }
+    if (prewoken.current?.id === selected) return;
+    const timer = window.setTimeout(() => { endPrewake(); prewake(selected); }, PREWAKE_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [selected]);
+
   /** Resolves once no tab is waking, or after CAPTURE_LIMIT_MS. */
   const afterWakes = async () => {
     const end = Date.now() + CAPTURE_LIMIT_MS;
@@ -337,7 +423,8 @@ export function useEpubTabs(options: Options) {
       const previous = pictures.current.get(id);
       pictures.current.set(id, picture);
       if (previous) releaseUnlessShown(previous);
-      void encodeTabPicture(picture);
+      // Its pixels stay decoded while it is among the last left.
+      void encodeTabPicture(picture, { keepDecoded: true }).then(() => keepDecoded(id));
     } catch (cause) {
       console.warn("No picture of the EPUB tab was taken", cause);
     } finally {
@@ -364,12 +451,14 @@ export function useEpubTabs(options: Options) {
   // Readers follow the tab rules: a tab closed, replaced or out of the awake set retires its reader.
   useEffect(() => {
     const { tabs } = workspace;
-    // A closed tab's picture goes with it.
+    // A closed tab's picture goes with it, and its pre-wake.
     for (const [id, picture] of pictures.current) {
       if (tabs.tabs.some(tab => tab.id === id)) continue;
       pictures.current.delete(id);
       releaseUnlessShown(picture);
     }
+    decodedOrder.current = decodedOrder.current.filter(id => tabs.tabs.some(tab => tab.id === id));
+    if (prewoken.current && !tabs.tabs.some(tab => tab.id === prewoken.current!.id)) endPrewake(true);
     for (const id of [...readers.current.keys()]) {
       const open = tabs.tabs.some(tab => tab.id === id);
       if (open && tabs.awake.includes(id)) continue;
@@ -378,12 +467,23 @@ export function useEpubTabs(options: Options) {
     }
   }, [workspace.tabs]);
 
-  /** Wakes EPUB tab `id`, shown and asleep: a new reader at its snapshot. */
+  /** The reader tab `id`'s pre-wake built, taken from it (null: none, or it failed). */
+  const prewokenReader = async (id: TabId): Promise<HostedReader | null> => {
+    const entry = prewoken.current;
+    if (entry?.id !== id) return null;
+    prewoken.current = null;
+    return entry.promise;
+  };
+
+  /** Wakes EPUB tab `id`, shown and asleep: a new reader at its snapshot (or the one its pre-wake built). */
   const wake = async (id: TabId) => {
-    const { acquire, isCurrentGeneration, nativeGeneration } = optionsRef.current;
+    const { acquire, isCurrentGeneration } = optionsRef.current;
     const tab = optionsRef.current.workspace.tabs.tabs.find(other => other.id === id);
     if (!tab) return;
-    const generation = acquire();
+    // A pre-wake still building: its acquisition starts once it is committed
+    // (a new one cancels uncommitted sessions).
+    const prewaking = prewoken.current?.id === id;
+    let generation = prewaking ? PREWOKEN : acquire();
     waking.current.set(id, generation);
     // Its picture is the shell's page until the reader is ready, if it still fits.
     const stored = pictures.current.get(id);
@@ -397,25 +497,24 @@ export function useEpubTabs(options: Options) {
       pictures.current.delete(id);
       releaseUnlessShown(stored);
     }
-    const lifecycle = createReaderSession();
-    lifecycle.transition("open");
-    let nativeId: string | null = null;
+    const open = () => isCurrentGeneration(generation) && optionsRef.current.workspace.tabs.tabs.some(other => other.id === id);
     try {
-      if (tab.path === null) throw new Error("the document is no longer available");
-      const native = await nativeGeneration();
-      nativeId = await invoke<string>("create_epub_session", { canonicalPath: tab.path, generation: native, snapshot: tab.snapshot ?? null, placement: "main" });
-      const open = () => isCurrentGeneration(generation) && optionsRef.current.workspace.tabs.tabs.some(other => other.id === id);
-      if (!open()) { void optionsRef.current.retire({ session: null, nativeId, lifecycle }); resync(); return; }
-      await invoke("commit_epub_session", { sessionId: nativeId });
-      if (!open()) { void optionsRef.current.retire({ session: null, nativeId, lifecycle }); resync(); return; }
-      lifecycle.transition("commit");
-      readers.current.set(id, { session: null, nativeId, lifecycle });
+      // A reader its Ctrl+Tab tile started to wake, if it was built; otherwise a new one.
+      const early = prewaking ? await prewokenReader(id) : null;
+      if (prewaking) {
+        if (waking.current.get(id) !== PREWOKEN) { if (early) void optionsRef.current.retire(early); return; }
+        generation = acquire();
+        waking.current.set(id, generation);
+      }
+      const reader = early && open() ? early : await buildReader(id, open);
+      if (early && reader !== early) void optionsRef.current.retire(early);
+      if (!reader) { resync(); return; }
+      readers.current.set(id, reader);
       changed();
       optionsRef.current.workspace.setEpubLive(id, true);
       optionsRef.current.onFirstPaint();
       resync();
     } catch (cause) {
-      if (nativeId) void optionsRef.current.retire({ session: null, nativeId, lifecycle });
       resync();
       if (!isCurrentGeneration(generation)) return;
       optionsRef.current.onError(`Could not reopen "${tab.name}": ${cause instanceof Error ? cause.message : String(cause)}`);
@@ -456,7 +555,7 @@ export function useEpubTabs(options: Options) {
   useEffect(() => {
     if (!isTauriRuntime() || !activeIsEpub || active === null || readers.current.has(active)) return;
     const building = waking.current.get(active);
-    if (building !== undefined && optionsRef.current.isCurrentGeneration(building)) return;
+    if (building !== undefined && (building === PREWOKEN || optionsRef.current.isCurrentGeneration(building))) return;
     void wake(active);
   }, [active, activeIsEpub, readersVersion]);
 
@@ -588,6 +687,16 @@ export function useEpubTabs(options: Options) {
       void invoke("retire_epub_session", { sessionId: reader.nativeId });
     }
     readers.current.clear();
+    const early = prewoken.current;
+    prewoken.current = null;
+    if (early) {
+      early.cancelled = true;
+      void early.promise.then(reader => {
+        if (!reader) return;
+        reader.lifecycle.transition("dispose");
+        void invoke("retire_epub_session", { sessionId: reader.nativeId });
+      });
+    }
     for (const picture of pictures.current.values()) releaseTabPicture(picture);
     pictures.current.clear();
     if (wakePictureRef.current) releaseTabPicture(wakePictureRef.current.picture);

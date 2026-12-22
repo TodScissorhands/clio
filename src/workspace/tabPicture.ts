@@ -17,6 +17,11 @@ export type TabPicture = {
   windowWidth: number; windowHeight: number;
   /** The PDF appearance when taken (see readAppearance): a different one makes the picture stale. */
   appearance: string;
+  /**
+   * Its pixels, kept decoded beside the JPEG so it shows without decoding
+   * (the likeliest sleeping EPUB tabs to come back; see decodeTabPicture).
+   */
+  decoded?: HTMLCanvasElement | null;
 };
 
 /**
@@ -151,7 +156,7 @@ function applyColorMatrix(context: CanvasRenderingContext2D, width: number, heig
 }
 
 /** Encodes a drawn picture as a JPEG and frees its canvas; false if it was released or failed. */
-export function encodeTabPicture(picture: TabPicture): Promise<boolean> {
+export function encodeTabPicture(picture: TabPicture, { keepDecoded = false }: { keepDecoded?: boolean } = {}): Promise<boolean> {
   const canvas = picture.canvas;
   if (!canvas || picture.url) return Promise.resolve(false);
   return new Promise(resolve => {
@@ -159,10 +164,32 @@ export function encodeTabPicture(picture: TabPicture): Promise<boolean> {
       if (!blob || picture.canvas !== canvas) { resolve(false); return; }
       picture.url = URL.createObjectURL(blob);
       picture.canvas = null;
-      canvas.width = 0; canvas.height = 0;
+      // Kept as its decoded pixels, or freed.
+      if (keepDecoded) picture.decoded = canvas;
+      else { canvas.width = 0; canvas.height = 0; }
       resolve(true);
     }, "image/jpeg", JPEG_QUALITY);
   });
+}
+
+/** Decodes `picture`'s JPEG into `decoded`, ahead of showing it (EPUB wake pictures). */
+export async function decodeTabPicture(picture: TabPicture): Promise<void> {
+  const url = picture.url;
+  if (!url || picture.decoded) return;
+  const image = new Image();
+  image.src = url;
+  try { await image.decode(); } catch { return; }
+  if (picture.url !== url || picture.decoded) return;
+  const canvas = document.createElement("canvas");
+  canvas.width = image.naturalWidth; canvas.height = image.naturalHeight;
+  canvas.getContext("2d")?.drawImage(image, 0, 0);
+  picture.decoded = canvas;
+}
+
+/** Frees `picture`'s decoded pixels; its JPEG stays. */
+export function dropDecodedPicture(picture: TabPicture): void {
+  if (picture.decoded) { picture.decoded.width = 0; picture.decoded.height = 0; }
+  picture.decoded = null;
 }
 
 const pictureKeys = new WeakMap<TabPicture, number>();
@@ -178,6 +205,7 @@ export function releaseTabPicture(picture: TabPicture): void {
   livePictures.delete(picture);
   if (picture.url) URL.revokeObjectURL(picture.url);
   if (picture.canvas) { picture.canvas.width = 0; picture.canvas.height = 0; }
+  dropDecodedPicture(picture);
   picture.url = null;
   picture.canvas = null;
 }

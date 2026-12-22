@@ -9,6 +9,7 @@ import { FoliateReader } from "../../src/epub/FoliateReader";
 import { initGlobalSettings, resetGlobalSettingsForTests, setEpubPlacement } from "../../src/settings/globalSettings";
 import type { ReaderSnapshot } from "../../src/reader/snapshot";
 import { livePicturesForTests } from "../../src/workspace/tabPicture";
+import { PREWAKE_DELAY_MS } from "../../src/workspace/useEpubTabs";
 import { foliateView } from "./foliate-test-reader";
 import "../../src/index.css";
 
@@ -739,6 +740,48 @@ const cases: Record<string, () => Promise<unknown>> = {
   // set leaves a picture, which is the shell's page while its tab wakes; keys
   // pressed meanwhile reach the reader once it is on screen. A picture taken
   // with other EPUB preferences is not shown: the current document stays.
+  async "H6 a sleeping EPUB tab held in Ctrl+Tab starts to wake, and only two stay awake"() {
+    readerBackend = null;
+    root?.unmount(); root = null; listeners.clear();
+    await mountApp();
+    await initGlobalSettings();
+    setEpubPlacement("main");
+    capturePixels = true;
+    const live = () => [...readers.values()].filter(reader => reader.live).length;
+    const creates = (name: string) => calls.filter(call => call.command === "create_epub_session" && call.args.canonicalPath === `/books/${name}`).length;
+    try {
+      await openEpub("pre-a.epub");
+      const a = sessionFor("pre-a.epub")!;
+      await read(a);
+      await openEpub("pre-b.epub", "new");
+      await read(sessionFor("pre-b.epub")!);
+      await openEpub("pre-c.epub", "new");
+      const c = sessionFor("pre-c.epub")!;
+      await read(c);
+      await until(() => !readers.get(a)?.live && live() === 2, "a third EPUB tab did not put the first to sleep");
+      // Its picture is kept decoded, ready to show at once.
+      await until(() => [...livePicturesForTests()].some(picture => picture.decoded), "the last tab left kept no decoded picture");
+      // Ctrl+Tab from the reader: the first tab (asleep) is selected; a tap does not wake it.
+      const before = creates("pre-a.epub");
+      emit("epub-tab-event", { sessionId: c, event: { kind: "relative", direction: 1 } });
+      await sleep(PREWAKE_DELAY_MS + 200);
+      check(creates("pre-a.epub") === before + 1, `held on its tile, the sleeping tab did not start to wake (${creates("pre-a.epub") - before})`);
+      check(pageTitle() === "pre-c.epub — Clio", "the selection changed the active tab");
+      // Escape: the reader built for it goes, and two readers stay.
+      emit("epub-tab-event", { sessionId: c, event: { kind: "cancel" } });
+      await until(() => live() === 2, `${live()} readers stayed after Escape`);
+      check(!readers.get(sessionFor("pre-a.epub")!)?.live, "the cancelled tab stayed awake");
+      // Held again and released on it: the reader built ahead is its tab's, with no second build.
+      emit("epub-tab-event", { sessionId: c, event: { kind: "relative", direction: 1 } });
+      await until(() => creates("pre-a.epub") === before + 2, "the second hold did not start to wake the tab");
+      const early = [...readers.entries()].filter(([, reader]) => reader.live).map(([id]) => id).find(id => id !== c && id !== sessionFor("pre-b.epub"))!;
+      emit("epub-tab-event", { sessionId: c, event: { kind: "ctrl_up" } });
+      await until(() => readerOnScreen(early), "the reader built ahead was not shown");
+      check(creates("pre-a.epub") === before + 2, "releasing on the tab built a second reader");
+      await until(() => live() === 2, `${live()} readers stayed awake after the switch`);
+      return { early };
+    } finally { capturePixels = false; holdCreate?.resolve(); holdCreate = null; setEpubPlacement("window"); }
+  },
   async "H5 a sleeping EPUB tab shows its picture until its reader is ready"() {
     readerBackend = null;
     // Apps of earlier cases still listen (they ask for their own readers): only this one may.
