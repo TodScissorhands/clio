@@ -4,6 +4,7 @@ import App from "../../src/App";
 import type { ReaderFileSource } from "../../src/platform/tauriReaderFiles";
 import type { ReadingPosition } from "../../src/platform/readingPosition";
 import { applyChromeSize, LOCAL_SETTINGS_KEYS } from "../../src/settings/globalSettings";
+import { DEFAULT_RECOLOR_SETTINGS, RecolorShaderRenderer } from "../../src/pdf/recolor";
 import { drawTabThumb, livePicturesForTests, PICTURE_ASPECT, THUMB_HEIGHT, THUMB_WIDTH } from "../../src/workspace/tabPicture";
 import type { TabPicture } from "../../src/workspace/tabPicture";
 import { PICTURE_RELEASE_MARGIN_MS } from "../../src/workspace/useWorkspaceTabs";
@@ -154,6 +155,23 @@ async function settled(measure: () => number) {
   }
   throw new Error(`the layout did not settle: ${last}`);
 }
+/** Waits until the slots and the live pictures have not changed for 2.5 s. */
+async function settleTabs() {
+  const ids = new WeakMap<TabPicture, number>();
+  let next = 0;
+  const signature = () => `${slots().map(slot => slot.dataset.slotKey).join(",")}|${[...livePicturesForTests()].map(picture => {
+    if (!ids.has(picture)) ids.set(picture, next++);
+    return ids.get(picture);
+  }).join(",")}|${document.querySelectorAll(".tab-picture").length}`;
+  let last = signature(), since = performance.now();
+  const deadline = performance.now() + 15_000;
+  while (performance.now() - since < 2_500) {
+    check(performance.now() < deadline, `the tabs did not settle: ${describe()}`);
+    await sleep(50);
+    const now = signature();
+    if (now !== last) { last = now; since = performance.now(); }
+  }
+}
 async function run() {
   pdf = new Uint8Array(await (await fetch("/status.pdf")).arrayBuffer());
   check(title() === "Clio" && slots().length === 1, `idle start: ${describe()}`);
@@ -234,22 +252,7 @@ async function run() {
   // SLEEP_FLUSH_LIMIT_MS, 2 s), so settled means 2.5 s with no change in the
   // slots or the live pictures.
   await dwell();
-  {
-    const ids = new WeakMap<TabPicture, number>();
-    let next = 0;
-    const signature = () => `${slots().map(slot => slot.dataset.slotKey).join(",")}|${[...livePicturesForTests()].map(picture => {
-      if (!ids.has(picture)) ids.set(picture, next++);
-      return ids.get(picture);
-    }).join(",")}|${document.querySelectorAll(".tab-picture").length}`;
-    let last = signature(), since = performance.now();
-    const deadline = performance.now() + 15_000;
-    while (performance.now() - since < 2_500) {
-      check(performance.now() < deadline, `the tabs did not settle: ${describe()}`);
-      await sleep(50);
-      const now = signature();
-      if (now !== last) { last = now; since = performance.now(); }
-    }
-  }
+  await settleTabs();
   await toggleColours(true);
   pictureSeen = false;
   const plain = () => [...livePicturesForTests()].filter(picture => picture.appearance === "plain");
@@ -263,6 +266,70 @@ async function run() {
   {
     const kept = [...plainBefore].filter(picture => livePicturesForTests().has(picture)).length;
     check(kept === plainBefore.size - 1, `D's stale picture was not released: ${kept} of ${plainBefore.size} earlier plain pictures kept`);
+  }
+  // Saved colours are in keep-hue (a pixel mode, preset at start): a woken
+  // page's canvas stays hidden until its recolour commits, so its recoloured
+  // picture must cover the slot until then, with no bare frame between them.
+  // A reader keeps the colours it mounted with, so only a tab woken since the
+  // colours went on sleeps with a recoloured picture: visit tabs (each wakes
+  // recoloured) until the one sleeping tab holds such a picture.
+  const names = ["a", "b", "c", "d", "e"];
+  const sleeper = () => {
+    const asleep = [...document.querySelectorAll(".tab-list .tab-name.is-asleep .tab-label")].map(label => label.textContent ?? "");
+    const recoloured = [...livePicturesForTests()].some(picture => picture.appearance !== "plain" && (picture.url || picture.canvas));
+    return asleep.length === 1 && recoloured ? asleep[0]! : null;
+  };
+  const visited: string[] = [];
+  for (const position of [2, 5, 3, 1]) {
+    await dwell();
+    await settleTabs();
+    if (sleeper()) break;
+    await digit(position, "alt");
+    await shown(`${names[position - 1]!.toUpperCase()}.pdf`);
+    visited.push(names[position - 1]!);
+  }
+  if (!sleeper()) { await dwell(); await settleTabs(); }
+  {
+    check(sleeper(), `no sleeping tab with a recoloured picture after visiting ${visited.join(", ")}: live ${JSON.stringify([...livePicturesForTests()].map(picture => [picture.appearance.slice(0, 40), picture.url ? "url" : picture.canvas ? "canvas" : "none"]))}`);
+    const name = sleeper()!.toUpperCase();
+    const position = "ABCDE".indexOf(name) + 1;
+    check(position > 0, `unexpected sleeping tab ${name}`);
+    const pageCanvas = () => {
+      const page = /Page (\d+) \//.exec(status())?.[1];
+      return page ? shownSlot()?.querySelector<HTMLCanvasElement>(`.page[data-page-number="${page}"] .canvasWrapper canvas`) ?? null : null;
+    };
+    const visible = (canvas: HTMLCanvasElement | null) => !!canvas && canvas.width > 0 && getComputedStyle(canvas).visibility !== "hidden";
+    let frames = 0, done = false, hiddenFrames = 0;
+    const bare: string[] = [];
+    const sample = () => {
+      frames += 1;
+      const canvas = pageCanvas();
+      const covered = !!document.querySelector(".tab-picture");
+      if (canvas && getComputedStyle(canvas).visibility === "hidden") hiddenFrames += 1;
+      if (!covered && !visible(canvas)) bare.push(`frame ${frames}: ${title()}, canvas ${canvas ? (canvas.width > 0 ? "hidden" : "empty") : "missing"}`);
+      if (title() === `${name}.pdf — Clio` && visible(canvas)) { done = true; return; }
+      requestAnimationFrame(sample);
+    };
+    // Here the shader finishes inside pagerendered, so the canvas is never
+    // hidden for a frame. Make it a slow shader, as on slower hardware or the
+    // CPU fallback: the same recolour, committed about 50 ms later.
+    const shader = RecolorShaderRenderer.getInstance();
+    const render = shader.render;
+    shader.render = (...args: Parameters<typeof render>) => new Promise<boolean>((resolve, reject) => {
+      window.setTimeout(() => { Promise.resolve(render.apply(shader, args)).then(resolve, reject); }, 50);
+    });
+    pictureSeen = false;
+    requestAnimationFrame(sample);
+    try {
+      await digit(position, "alt");
+      await until(() => done, () => `${name}'s page canvas never showed after the wake (${frames} frames): ${describe()}`);
+    } finally { shader.render = render; }
+    evidence.recolouredWake = { visited, tab: name, framesSampled: frames, hiddenCanvasFrames: hiddenFrames, pictureSeen, bare };
+    check(pictureSeen, `${name} woke without showing its recoloured picture`);
+    check(bare.length === 0, `the picture went before the recoloured page showed: ${bare.slice(0, 5).join("; ")}`);
+    await shown(`${name}.pdf`);
+    // Back on D, as before this case, so the tab history below is unchanged.
+    if (name !== "D") { await dwell(); await digit(4, "alt"); await shown("D.pdf"); }
   }
   await toggleColours(false);
   await digit(1, "alt");
@@ -642,6 +709,8 @@ async function run() {
 // The WebKit runner keeps localStorage per origin between runs, and each run gets a
 // random port: start from the default colours, whatever an earlier run left behind.
 for (const key of LOCAL_SETTINGS_KEYS) localStorage.removeItem(key);
+// Saved colours start off, in keep-hue: `r` turns on a pixel mode (see the recoloured wake).
+localStorage.setItem("clio:pdf-recolor-settings", JSON.stringify({ ...DEFAULT_RECOLOR_SETTINGS, recolorKeephue: true }));
 createRoot(document.getElementById("root")!).render(<StrictMode><App /></StrictMode>);
 void until(() => window.__tabsApp, () => "App not mounted").then(run)
   .then(() => bridge({ passed: true, evidence }), error => bridge({ passed: false, error: String(error), evidence, state: describe() }));

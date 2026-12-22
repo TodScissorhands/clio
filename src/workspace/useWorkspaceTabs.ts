@@ -41,7 +41,7 @@ import type { TabThumb } from "./tabPicture";
 import { currentChromeSize, DEFAULT_CHROME_SIZE } from "../settings/globalSettings";
 import type { TabPicture } from "./tabPicture";
 
-/** After the cover's fade, a little margin before its picture is freed. */
+/** After the cover goes, a little margin before its picture is freed. */
 export const PICTURE_RELEASE_MARGIN_MS = 80;
 
 type PdfSource = PdfReaderOpenRequest["source"];
