@@ -9,7 +9,8 @@
  * nine do not fit, the lit tab and its nearest neighbours are named and the
  * tabs beyond fold into one range at each edge (`‹1-31`, `40-64›`).
  */
-import { fullTitle, shortTitle } from "./tabTitles";
+import { fullTitle, shortTitle, tabFullTitle, tabShortTitle } from "./tabTitles";
+import type { Named } from "./tabTitles";
 
 /** A tab's name in the list is cut to this many characters, the ellipsis included. */
 export const LIST_NAME_LIMIT = 12;
@@ -33,8 +34,8 @@ export function cutName(text: string, limit: number): string {
 }
 
 /** A tab's name in the list: its short title (or full title when `full`) in hyphen form, cut. */
-export function listName(name: string, full: boolean): string {
-  const title = full ? fullTitle(name) : shortTitle(name);
+export function listName(name: string | Named, full: boolean): string {
+  const title = typeof name === "string" ? (full ? fullTitle(name) : shortTitle(name)) : (full ? tabFullTitle(name) : tabShortTitle(name));
   const form = hyphenForm(title) || title.toLowerCase();
   return cutName(form, full ? LIST_LIT_NAME_LIMIT : LIST_NAME_LIMIT);
 }
@@ -64,8 +65,8 @@ export function listTabText(tab: ListTab): string {
 }
 
 export type TabListInput = {
-  /** Tab names (file names) in tab order. */
-  names: readonly string[];
+  /** Tabs in tab order: file names, or tabs with their book titles. */
+  names: readonly (string | Named)[];
   /** The lit tab: the active tab, or the selected tab while the switcher shows. */
   lit: number;
   /** The active tab (flag `*`). */

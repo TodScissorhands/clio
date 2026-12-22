@@ -504,7 +504,7 @@ function App() {
             setActiveEpub(null);
             closeCommittedDocument();
           }} onOpenDocument={openDocument} nightMode={nightMode} onToggleNightMode={toggleNightMode} />}
-      {standInTab && <EpubTabStandIn name={standInTab.name} onTitleSlot={setStandInTitle} onFooterLeave={epubTabs.endHover}
+      {standInTab && <EpubTabStandIn name={standInTab.name} title={standInTab.title} onTitleSlot={setStandInTitle} onFooterLeave={epubTabs.endHover}
         location={epubTabs.locationOf(standInTab.id)} onFooterHeight={epubTabs.setFooterHeight} onCommands={epubTabs.openReaderCommands}
         switcher={standInSwitcher} query={epubTabs.switcherQuery ?? ""} onQueryChange={epubTabs.setSwitcherQuery}
         onCloseSwitcher={() => epubTabs.setSwitcherQuery(null)} />}

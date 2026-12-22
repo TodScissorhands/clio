@@ -20,7 +20,7 @@ import { currentIdleSettings, subscribeIdleSettings } from "../settings/globalSe
 import type { TabId, WorkspaceTab } from "./tabs";
 import type { TabSwitcher } from "./useWorkspaceTabs";
 import type { TabThumb } from "./tabPicture";
-import { fullTitle, shortTitle, WHISPER_MS } from "./tabTitles";
+import { tabFullTitle, tabShortTitle, WHISPER_MS } from "./tabTitles";
 import { planTabList } from "./tabList";
 import type { TabListPlan } from "./tabList";
 import "./TabChrome.css";
@@ -172,7 +172,7 @@ export function TabFooter({ target, tabs, activeId, awake, switcher, listed: ask
   const listed = switching || alt || hover || asked;
   const mode = switching ? "switcher" : alt || hover || asked ? "list" : whisper === activeId ? "whisper" : "rest";
   const selected = switching ? switcher.order[switcher.index] : activeId;
-  const tabOrder = tabs.map(tab => `${tab.id}:${tab.name}`).join("|");
+  const tabOrder = tabs.map(tab => `${tab.id}:${tab.name}:${tab.title ?? ""}`).join("|");
   const width = box?.width ?? 0;
 
   // Whether the list showed before this render: a switch made from the list
@@ -201,13 +201,13 @@ export function TabFooter({ target, tabs, activeId, awake, switcher, listed: ask
     const measure = textMeasure(`${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`);
     if (!measure) return;
     // One pixel spare for rounding between the canvas and the laid-out text.
-    setPlanned({ ids, plan: planTabList({ names: tabs.map(tab => tab.name), lit: ids.indexOf(selected), active: ids.indexOf(activeId),
+    setPlanned({ ids, plan: planTabList({ names: tabs, lit: ids.indexOf(selected), active: ids.indexOf(activeId),
       previous: previousId === null ? -1 : ids.indexOf(previousId) }, measure, Math.floor(width) - 1) });
   }, [width, tabOrder, activeId, previousId, selected]);
 
   const tone = (id: TabId, lit: boolean) => lit ? "tab-name is-lit" : awake.includes(id) ? "tab-name" : "tab-name is-asleep";
-  const name = (id: TabId) => tabs.find(tab => tab.id === id)?.name ?? "";
-  const title = mode === "whisper" ? fullTitle(name(activeId)) : shortTitle(name(activeId));
+  const named = (id: TabId) => tabs.find(tab => tab.id === id) ?? { name: "" };
+  const title = mode === "whisper" ? tabFullTitle(named(activeId)) : tabShortTitle(named(activeId));
   const style = box ? { left: box.left, top: box.top, width: box.width, height: box.height } : undefined;
 
   return (

@@ -298,16 +298,33 @@ pub(crate) fn end_kept_reader<R: Runtime>(app: &AppHandle<R>, id: &str) {
 /// A picture of an EPUB tab's page, for the shell to show while the tab wakes
 /// (as a sleeping PDF tab's picture): the reader webview's visible area as
 /// RGBA pixels, rows packed, after an 8-byte header of width and height (u32,
-/// little-endian). Shell only; only a reader hosted in the main window.
+/// little-endian). Shell only; only a reader hosted in the main window. With
+/// `thumb`, its Ctrl+Tab tile instead (an EPUB with no cover): the full width
+/// from the top, cut at the tile's aspect above the footer, shrunk by
+/// averaging to the tile's size (`shrink`).
 #[tauri::command]
-pub async fn capture_epub_tab(app: AppHandle, webview: Webview, session_id: String) -> Result<tauri::ipc::Response, String> {
+pub async fn capture_epub_tab(app: AppHandle, webview: Webview, session_id: String, thumb: Option<Thumb>) -> Result<tauri::ipc::Response, String> {
     super::caller::require_shell(super::caller::webview_label(&webview), "capture EPUB tabs")?;
+    if thumb.as_ref().is_some_and(|thumb| !thumb.valid()) { return Err("Invalid tile size".into()); }
     let reader = main_view(&app, Some(&session_id))?;
-    capture(reader).await.map(tauri::ipc::Response::new)
+    capture(reader, thumb).await.map(tauri::ipc::Response::new)
+}
+
+/// A tile's size in image pixels, and the share of the window's height
+/// (thousandths) its footer takes at the bottom, left out of the picture.
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Thumb { width: u32, height: u32, skip_bottom: u32 }
+
+impl Thumb {
+    const MAX_SIDE: u32 = 1024;
+    fn valid(&self) -> bool {
+        (1..=Self::MAX_SIDE).contains(&self.width) && (1..=Self::MAX_SIDE).contains(&self.height) && self.skip_bottom <= 500
+    }
 }
 
 #[cfg(target_os = "linux")]
-async fn capture<R: Runtime>(reader: Webview<R>) -> Result<Vec<u8>, String> {
+async fn capture<R: Runtime>(reader: Webview<R>, thumb: Option<Thumb>) -> Result<Vec<u8>, String> {
     let (sender, receiver) = std::sync::mpsc::channel::<Result<Vec<u8>, String>>();
     reader.with_webview(move |platform| {
         use webkit2gtk::{SnapshotOptions, SnapshotRegion, WebViewExt};
@@ -318,7 +335,10 @@ async fn capture<R: Runtime>(reader: Webview<R>) -> Result<Vec<u8>, String> {
                 let (width, height, stride) = (image.width(), image.height(), image.stride());
                 if image.format() != gtk::cairo::Format::ARgb32 || width <= 0 || height <= 0 { return Err("Unexpected picture format".into()); }
                 let data = image.data().map_err(|e| e.to_string())?;
-                Ok(rgba(&data, width as usize, height as usize, stride as usize))
+                Ok(match &thumb {
+                    Some(thumb) => shrink(&data, width as usize, height as usize, stride as usize, thumb),
+                    None => rgba(&data, width as usize, height as usize, stride as usize),
+                })
             });
             let _ = sender.send(pixels);
         });
@@ -342,8 +362,50 @@ fn rgba(data: &[u8], width: usize, height: usize, stride: usize) -> Vec<u8> {
     bytes
 }
 
+/// A Cairo ARGB32 pixel (premultiplied, a native-endian word) as (a, r, g, b).
+fn argb(pixel: &[u8]) -> [u32; 4] {
+    let word = u32::from_ne_bytes([pixel[0], pixel[1], pixel[2], pixel[3]]);
+    [word >> 24, (word >> 16) & 0xff, (word >> 8) & 0xff, word & 0xff]
+}
+
+/// A Ctrl+Tab tile from a Cairo ARGB32 picture: the full width from the top,
+/// as tall as the tile's aspect asks, but never into the bottom `skip_bottom`
+/// thousandths (the footer); each tile pixel the average of the box it
+/// covers, in straight RGBA, after the 8-byte header. A page shorter than the
+/// tile's aspect fills the tile's bottom with its last row's colour.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn shrink(data: &[u8], width: usize, height: usize, stride: usize, thumb: &Thumb) -> Vec<u8> {
+    let (out_w, out_h) = (thumb.width as usize, thumb.height as usize);
+    let available = (height - height * thumb.skip_bottom as usize / 1000).max(1);
+    let full = ((width * out_h + out_w / 2) / out_w).max(1);
+    let crop = full.min(available);
+    let used = ((crop * out_h + full / 2) / full).clamp(1, out_h);
+    let mut bytes = Vec::with_capacity(8 + out_w * out_h * 4);
+    for value in [out_w, out_h] { bytes.extend_from_slice(&(value as u32).to_le_bytes()); }
+    for oy in 0..used {
+        let (y0, y1) = (oy * crop / used, ((oy + 1) * crop / used).max(oy * crop / used + 1));
+        for ox in 0..out_w {
+            let (x0, x1) = (ox * width / out_w, ((ox + 1) * width / out_w).max(ox * width / out_w + 1));
+            let mut sum = [0u64; 4];
+            for row in data.chunks(stride).skip(y0).take(y1 - y0) {
+                for pixel in row[x0 * 4..x1 * 4].chunks_exact(4) {
+                    for (total, value) in sum.iter_mut().zip(argb(pixel)) { *total += value as u64; }
+                }
+            }
+            let count = ((y1 - y0) * (x1 - x0)) as u64;
+            let [a, r, g, b] = sum.map(|total| total / count);
+            let straight = |c: u64| (c * 255).checked_div(a).map_or(0, |value| value.min(255) as u8);
+            bytes.extend_from_slice(&[straight(r), straight(g), straight(b), a as u8]);
+        }
+    }
+    let last = bytes[bytes.len() - out_w * 4..].to_vec();
+    let colour = [last[0], last[1], last[2], last[3]];
+    for _ in used * out_w..out_h * out_w { bytes.extend_from_slice(&colour); }
+    bytes
+}
+
 #[cfg(not(target_os = "linux"))]
-async fn capture<R: Runtime>(_reader: Webview<R>) -> Result<Vec<u8>, String> { Err("Not available on this platform".into()) }
+async fn capture<R: Runtime>(_reader: Webview<R>, _thumb: Option<Thumb>) -> Result<Vec<u8>, String> { Err("Not available on this platform".into()) }
 
 /// What a reader hosted in the main window forwards to the shell (EPUB tabs):
 /// the tab keys it saw (`resolveTabKey` in `src/reader/interactions.ts`), the
@@ -373,6 +435,26 @@ pub enum TabEvent {
     /// reader shows its own footer instead (search, a message, the palette).
     /// The shell renders it only as text.
     Location { text: String, progress: Option<u8>, own_footer: bool },
+    /// The book's own title (its metadata), for the tab's name: text of at
+    /// most 300 characters, no control characters. Sent each time it is shown.
+    Title { title: String },
+    /// The book's cover for its Ctrl+Tab tile: straight RGBA, rows packed,
+    /// base64, at most MAX_COVER_WIDTH × MAX_COVER_HEIGHT.
+    Cover { width: u32, height: u32, pixels: String },
+    /// The book has no usable cover: the tile shows its page instead.
+    NoCover,
+}
+
+/// The largest cover a reader may send, in image pixels.
+const MAX_COVER_WIDTH: u32 = 820;
+const MAX_COVER_HEIGHT: u32 = 512;
+
+/// Whether `text` is exactly standard base64 (with padding) of `bytes` bytes.
+fn base64_of(text: &str, bytes: usize) -> bool {
+    let padding = (3 - bytes % 3) % 3;
+    text.len() == bytes.div_ceil(3) * 4
+        && text.bytes().rev().take(padding).all(|byte| byte == b'=')
+        && text.bytes().take(text.len() - padding).all(|byte| byte.is_ascii_alphanumeric() || byte == b'+' || byte == b'/')
 }
 
 /// The longest location text a reader may send, in characters.
@@ -385,6 +467,11 @@ impl TabEvent {
             TabEvent::Number { digit } => (1..=9).contains(digit),
             TabEvent::Location { text, progress, .. } =>
                 text.chars().count() <= MAX_LOCATION_CHARS && !text.chars().any(char::is_control) && progress.is_none_or(|progress| progress <= 100),
+            TabEvent::Title { title } =>
+                (1..=MAX_LOCATION_CHARS).contains(&title.chars().count()) && !title.chars().any(char::is_control),
+            TabEvent::Cover { width, height, pixels } =>
+                (1..=MAX_COVER_WIDTH).contains(width) && (1..=MAX_COVER_HEIGHT).contains(height)
+                    && base64_of(pixels, *width as usize * *height as usize * 4),
             _ => true,
         }
     }
@@ -873,6 +960,60 @@ mod tests {
         assert_eq!(bytes.len(), 8 + 2 * 2 * 4);
         assert_eq!(&bytes[8..16], &[255, 0, 0, 255, 127, 127, 127, 128]);
         assert_eq!(&bytes[8..16], &bytes[16..24]);
+    }
+
+    /// A `width` × `height` Cairo picture, stride padded by 4 bytes, each pixel `colour(x, y)` (ARGB words).
+    fn cairo(width: usize, height: usize, colour: impl Fn(usize, usize) -> u32) -> Vec<u8> {
+        let mut data = Vec::new();
+        for y in 0..height {
+            for x in 0..width { data.extend_from_slice(&colour(x, y).to_ne_bytes()); }
+            data.extend_from_slice(&[9, 9, 9, 9]);
+        }
+        data
+    }
+    fn tile(width: u32, height: u32, skip_bottom: u32) -> super::Thumb { super::Thumb { width, height, skip_bottom } }
+    fn pixel(bytes: &[u8], width: usize, x: usize, y: usize) -> [u8; 4] {
+        let at = 8 + (y * width + x) * 4;
+        [bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]
+    }
+
+    #[test]
+    fn a_tile_is_the_top_of_the_page_averaged_above_the_footer() {
+        // 16 × 20: red above row 10, blue below. A 16:10 tile of the full width is the top 10 rows: all red.
+        let data = cairo(16, 20, |_, y| if y < 10 { 0xffff0000 } else { 0xff0000ff });
+        let bytes = super::shrink(&data, 16, 20, 16 * 4 + 4, &tile(8, 5, 0));
+        assert_eq!(&bytes[..8], &[8, 0, 0, 0, 5, 0, 0, 0]);
+        assert_eq!(bytes.len(), 8 + 8 * 5 * 4);
+        assert!((0..5).all(|y| (0..8).all(|x| pixel(&bytes, 8, x, y) == [255, 0, 0, 255])), "colour order or the 16:10 cut");
+        // Averaged: alternate black and white columns make grey.
+        let stripes = cairo(16, 10, |x, _| if x % 2 == 0 { 0xff000000 } else { 0xffffffff });
+        assert_eq!(pixel(&super::shrink(&stripes, 16, 10, 68, &tile(8, 5, 0)), 8, 3, 2), [127, 127, 127, 255]);
+        // The footer is left out: with the bottom half skipped, a red top half fills the tile.
+        let footer = cairo(16, 12, |_, y| if y < 6 { 0xffff0000 } else { 0xff00ff00 });
+        let bytes = super::shrink(&footer, 16, 12, 68, &tile(8, 5, 500));
+        assert_eq!(pixel(&bytes, 8, 0, 2), [255, 0, 0, 255]);
+        // A short page (wider than 16:10 above the footer): the tile's bottom takes its last row's colour.
+        let short = cairo(16, 6, |_, y| if y < 3 { 0xffff0000 } else { 0xff0000ff });
+        let bytes = super::shrink(&short, 16, 6, 68, &tile(8, 5, 0));
+        assert_eq!(bytes.len(), 8 + 8 * 5 * 4);
+        assert_eq!((pixel(&bytes, 8, 0, 0), pixel(&bytes, 8, 0, 4)), ([255, 0, 0, 255], [0, 0, 255, 255]));
+        assert!(!tile(0, 5, 0).valid() && !tile(8, 2000, 0).valid() && !tile(8, 5, 501).valid() && tile(1024, 1024, 500).valid());
+    }
+
+    #[test]
+    fn covers_and_titles_are_checked() {
+        let cover = |width: u32, height: u32, pixels: String| TabEvent::Cover { width, height, pixels };
+        let base64 = |bytes: usize| { let mut text = "A".repeat(bytes.div_ceil(3) * 4); for _ in 0..(3 - bytes % 3) % 3 { text.pop(); } text + &"=".repeat((3 - bytes % 3) % 3) };
+        assert!(cover(2, 1, base64(8)).valid() && cover(820, 512, base64(820 * 512 * 4)).valid());
+        assert!(cover(1, 1, "AAAAAA==".into()).valid());
+        for bad in [cover(2, 1, base64(4)), cover(2, 1, base64(12)), cover(0, 1, String::new()), cover(821, 1, base64(821 * 4)),
+            cover(1, 513, base64(513 * 4)), cover(1, 1, "AAAAAA=A".into()), cover(1, 1, "AAA*AA==".into())] {
+            assert!(!bad.valid(), "{bad:?}");
+        }
+        let title = |text: &str| TabEvent::Title { title: text.into() };
+        assert!(title("The Brothers Karamazov").valid() && title(&"é".repeat(300)).valid() && title("Notes_on_a.epub").valid());
+        assert!(!title("").valid() && !title(&"é".repeat(301)).valid() && !title("Line\nbreak").valid() && !title("\u{7}").valid());
+        assert!(TabEvent::NoCover.valid());
     }
 
     #[test]

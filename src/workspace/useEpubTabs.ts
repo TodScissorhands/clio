@@ -46,8 +46,10 @@ import type { TabId, TabsState } from "./tabs";
 import { tabKind } from "./tabs";
 import type { OpenMode, TabSwitcher } from "./useWorkspaceTabs";
 import { PICTURE_RELEASE_MARGIN_MS } from "./useWorkspaceTabs";
-import type { TabPicture } from "./tabPicture";
-import { decodeTabPicture, dropDecodedPicture, encodeTabPicture, pictureFits, pictureFromPixels, releaseTabPicture } from "./tabPicture";
+import { tabFullTitle } from "./tabTitles";
+import type { TabPicture, TabThumb } from "./tabPicture";
+import { coverThumb, decodeTabPicture, dropDecodedPicture, encodeTabPicture, pageThumb, pictureFits, pictureFromPixels, releaseTabPicture, thumbSize } from "./tabPicture";
+import { currentChromeSize, DEFAULT_CHROME_SIZE } from "../settings/globalSettings";
 
 /** A hosted reader: its native session and its lifecycle in the shell. */
 export type HostedReader = { session: null; nativeId: string; lifecycle: ReaderSession };
@@ -63,6 +65,10 @@ type Workspace = {
   forwardedTabKey: (command: Extract<ForwardedTabEvent, { kind: "relative" | "number" | "move" | "new_tab" | "reopen_closed_tab" }>) => void;
   endSwitcher: (cancel: boolean) => void;
   noteInteraction: () => void;
+  setTitle: (id: TabId, title: string | null) => void;
+  setEpubThumb: (id: TabId, thumb: TabThumb, cover: boolean) => void;
+  hasCover: (id: TabId) => boolean;
+  tileBackground: () => string;
 };
 
 /** Where an EPUB tab's book is, for the shell's footer over it (`TabEvent::Location`). */
@@ -117,6 +123,8 @@ export const PREWAKE_DELAY_MS = 150;
 export const DECODED_PICTURES = 2;
 /** `waking` for a tab whose reader a Ctrl+Tab pre-wake is building. */
 const PREWOKEN = -1;
+/** A page tile not taken within this long is given up (the tile keeps what it had). */
+const TILE_LIMIT_MS = 500;
 
 /**
  * Whether a key the shell did not use while a waking EPUB tab's picture was
@@ -400,6 +408,43 @@ export function useEpubTabs(options: Options) {
     return () => window.clearTimeout(timer);
   }, [selected]);
 
+  // EPUB tabs whose page tile is being taken.
+  const tiles = useRef(new Set<TabId>());
+  /**
+   * Takes EPUB tab `id`'s tile from its page (it has no cover): never waited
+   * for, given up after TILE_LIMIT_MS, and skipped while one is under way.
+   */
+  const captureTile = (id: TabId) => {
+    const reader = readers.current.get(id);
+    if (!isTauriRuntime() || !reader || tiles.current.has(id) || optionsRef.current.workspace.hasCover(id)) return;
+    tiles.current.add(id);
+    const { width, height } = thumbSize(currentChromeSize() / DEFAULT_CHROME_SIZE, window.devicePixelRatio || 1);
+    const footer = footerHeight.current > 0 ? footerHeight.current : 24 * currentChromeSize() / DEFAULT_CHROME_SIZE;
+    const skipBottom = Math.min(500, Math.max(0, Math.round(1000 * footer / Math.max(1, window.innerHeight))));
+    let limit: number | undefined;
+    void Promise.race([
+      invoke<ArrayBuffer>("capture_epub_tab", { sessionId: reader.nativeId, thumb: { width, height, skipBottom } }),
+      new Promise<never>((_, reject) => { limit = window.setTimeout(() => reject(new Error("timed out")), TILE_LIMIT_MS); }),
+    ]).then(data => {
+      const thumb = data instanceof ArrayBuffer ? pageThumb(data) : null;
+      if (thumb) optionsRef.current.workspace.setEpubThumb(id, thumb, false);
+    }, (cause: unknown) => console.warn("No tile of the EPUB tab was taken", cause))
+      .finally(() => { window.clearTimeout(limit); tiles.current.delete(id); });
+  };
+
+  // A tab with no cover gets its page as its tile when Ctrl+Tab starts or `b`
+  // opens over it, and when it is left.
+  const switcherOpen = workspace.switcher !== null || switcherQuery !== null;
+  useEffect(() => {
+    if (switcherOpen && active !== null && tabKind(optionsRef.current.workspace.tabs, active) === "epub") captureTile(active);
+  }, [switcherOpen]);
+  const lastActive = useRef(active);
+  useEffect(() => {
+    const left = lastActive.current;
+    lastActive.current = active;
+    if (left !== null && left !== active && tabKind(optionsRef.current.workspace.tabs, left) === "epub") captureTile(left);
+  }, [active]);
+
   /** Resolves once no tab is waking, or after CAPTURE_LIMIT_MS. */
   const afterWakes = async () => {
     const end = Date.now() + CAPTURE_LIMIT_MS;
@@ -517,7 +562,7 @@ export function useEpubTabs(options: Options) {
     } catch (cause) {
       resync();
       if (!isCurrentGeneration(generation)) return;
-      optionsRef.current.onError(`Could not reopen "${tab.name}": ${cause instanceof Error ? cause.message : String(cause)}`);
+      optionsRef.current.onError(`Could not reopen "${tabFullTitle(tab)}": ${cause instanceof Error ? cause.message : String(cause)}`);
       // The tab cannot wake: close it. Its snapshot stays reopenable.
       optionsRef.current.workspace.closeTabId(id);
     } finally {
@@ -612,6 +657,19 @@ export function useEpubTabs(options: Options) {
     const { workspace } = optionsRef.current;
     if (id === null) return;
     if (event.kind === "busy") { workspace.setBusy(id, event.busy); return; }
+    // The book's title and tile: kept for its tab whether or not it is shown.
+    if (event.kind === "title") {
+      const title = Array.from(event.title.replace(/\p{Cc}+/gu, " ").replace(/\s+/g, " ").trim()).slice(0, 300).join("");
+      workspace.setTitle(id, title || null);
+      return;
+    }
+    if (event.kind === "cover") {
+      const thumb = coverThumb(event, workspace.tileBackground(), currentChromeSize() / DEFAULT_CHROME_SIZE);
+      if (thumb) workspace.setEpubThumb(id, thumb, true);
+      else captureTile(id);
+      return;
+    }
+    if (event.kind === "no_cover") { captureTile(id); return; }
     if (event.kind === "location") {
       const { text, progress, own_footer: ownFooter } = event;
       setLocations(locations => {

@@ -412,7 +412,11 @@ export type ForwardedTabEvent =
   // Ready to be swapped in, for the showing told with this token (Rust takes it).
   | { kind: "ready"; shown: number }
   // Where the book is, for the shell's footer over it (Rust checks the text and percent).
-  | { kind: "location"; text: string; progress: number | null; own_footer: boolean };
+  | { kind: "location"; text: string; progress: number | null; own_footer: boolean }
+  // The book's title, and its cover (base64 RGBA) or none, for the shell's tab name and tile.
+  | { kind: "title"; title: string }
+  | { kind: "cover"; width: number; height: number; pixels: string }
+  | { kind: "no_cover" };
 
 /**
  * Workspace tab keys: Ctrl+T, Ctrl+Shift+T, Ctrl+Tab, Ctrl+Shift+Tab,

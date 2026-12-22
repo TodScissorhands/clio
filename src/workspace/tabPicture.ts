@@ -472,3 +472,75 @@ export function drawTitleCard(title: string, style: TitleCardStyle, scale = 1): 
   canvas.width = 0; canvas.height = 0;
   return { url, width, height, density: ratio, area: { left: 0, top: 0, width: width / ratio, height: height / ratio } };
 }
+
+/**
+ * Where a cover of `width` × `height` sits in a tile of `tileWidth` ×
+ * `tileHeight`: whole (never cropped), as large as fits but never larger than
+ * itself, centred. The sides around it take the ramp's darkest stop.
+ */
+export function coverPlacement(width: number, height: number, tileWidth: number, tileHeight: number): CanvasRect {
+  const scale = Math.min(1, tileWidth / width, tileHeight / height);
+  const w = Math.max(1, Math.round(width * scale)), h = Math.max(1, Math.round(height * scale));
+  return { x: Math.round((tileWidth - w) / 2), y: Math.round((tileHeight - h) / 2), width: w, height: h };
+}
+
+/** A tile's `area`: the strip it shows of the window, here its top at the window's width. */
+const windowArea = (): Box => ({ left: 0, top: 0, width: window.innerWidth, height: window.innerWidth * PICTURE_ASPECT });
+
+/** Encodes a drawn tile canvas as a TabThumb and frees the canvas. */
+function encodeTile(canvas: HTMLCanvasElement): TabThumb {
+  const [type, quality] = thumbEncoding(density());
+  const url = canvas.toDataURL(type, quality);
+  const thumb: TabThumb = { url, width: canvas.width, height: canvas.height, density: density(), area: windowArea() };
+  canvas.width = 0; canvas.height = 0;
+  return thumb;
+}
+
+/**
+ * An EPUB tab's tile from its cover (sent by its reader as base64 RGBA,
+ * checked in Rust): checked again, made opaque, and drawn whole and centred
+ * on a tile of thumbSize for chrome `scale` filled with `background` (the
+ * ramp's darkest stop). Null if the pixels do not match their size.
+ */
+export function coverThumb(cover: { width: number; height: number; pixels: string }, background: string, scale = 1): TabThumb | null {
+  const { width, height } = cover;
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 || width > 820 || height > 512) return null;
+  let bytes: Uint8ClampedArray<ArrayBuffer>;
+  try {
+    const binary = atob(cover.pixels);
+    if (binary.length !== width * height * 4) return null;
+    bytes = new Uint8ClampedArray(new ArrayBuffer(binary.length));
+    for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
+  } catch { return null; }
+  for (let index = 3; index < bytes.length; index += 4) bytes[index] = 255;
+  const source = document.createElement("canvas");
+  source.width = width; source.height = height;
+  const tile = document.createElement("canvas");
+  const size = thumbSize(scale, density());
+  tile.width = size.width; tile.height = size.height;
+  const sourceContext = source.getContext("2d"), context = tile.getContext("2d");
+  if (!sourceContext || !context) { source.width = 0; tile.width = 0; return null; }
+  sourceContext.putImageData(new ImageData(bytes, width, height), 0, 0);
+  context.fillStyle = background;
+  context.fillRect(0, 0, tile.width, tile.height);
+  context.imageSmoothingEnabled = true;
+  context.imageSmoothingQuality = "high";
+  const at = coverPlacement(width, height, tile.width, tile.height);
+  context.drawImage(source, at.x, at.y, at.width, at.height);
+  source.width = 0; source.height = 0;
+  return encodeTile(tile);
+}
+
+/** An EPUB tab's tile from its page (capture_epub_tab with a tile size): packed RGBA after the 8-byte header. */
+export function pageThumb(data: ArrayBuffer): TabThumb | null {
+  if (data.byteLength < 8) return null;
+  const header = new DataView(data, 0, 8);
+  const width = header.getUint32(0, true), height = header.getUint32(4, true);
+  if (!width || !height || width > 1024 || height > 1024 || data.byteLength !== 8 + width * height * 4) return null;
+  const tile = document.createElement("canvas");
+  tile.width = width; tile.height = height;
+  const context = tile.getContext("2d");
+  if (!context) return null;
+  context.putImageData(new ImageData(new Uint8ClampedArray(data, 8), width, height), 0, 0);
+  return encodeTile(tile);
+}

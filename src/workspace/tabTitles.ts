@@ -20,7 +20,29 @@ export function fullTitle(name: string): string {
 
 /** The first words of the full title, up to SHORT_TITLE_LIMIT characters; one long word is cut with an ellipsis. */
 export function shortTitle(name: string): string {
-  const full = fullTitle(name);
+  return shortened(fullTitle(name));
+}
+
+/** A tab, a closed tab or a switcher entry: its file name and, if known, its book's own title. */
+export type Named = { name: string; title?: string | null };
+
+/**
+ * How a tab is named everywhere (footer, whisper, lists, previews, window
+ * title, messages): the book's own title as it is, else the file name
+ * without its extension and with separators read as spaces. Only file names
+ * are cleaned: a real title keeps a `.epub` ending and its underscores.
+ */
+export function tabFullTitle(tab: Named): string {
+  return tab.title || fullTitle(tab.name);
+}
+
+/** The short form of tabFullTitle. */
+export function tabShortTitle(tab: Named): string {
+  return shortened(tabFullTitle(tab));
+}
+
+/** `full` cut to its first words, up to SHORT_TITLE_LIMIT characters. */
+export function shortened(full: string): string {
   if (full.length <= SHORT_TITLE_LIMIT) return full;
   let short = "";
   for (const word of full.split(" ")) {

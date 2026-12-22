@@ -35,11 +35,11 @@ import type { PdfReaderOpenRequest } from "../pdf/engine";
 import type { ReaderSnapshot } from "../reader/snapshot";
 import {
   activateByNumber, activateRelative, activateTab, activeTab, closeTab, createTabs, moveTab, openTab, promoteRecent, reopenClosedTab,
-  replaceTab, setTabBusy, setTabLive, storeSnapshot, tabForPath, tabKind,
+  replaceTab, setTabBusy, setTabLive, setTabTitle, storeSnapshot, tabForPath, tabKind,
 } from "./tabs";
 import type { TabId, TabsState } from "./tabs";
 import type { TabKeyCommand } from "../reader/interactions";
-import { fullTitle } from "./tabTitles";
+import { tabFullTitle } from "./tabTitles";
 import { beginSwitch, markPainted, markShown } from "./switchTiming";
 import { drawTabPicture, drawTabThumb, drawTitleCard, encodeTabPicture, pictureFits, releaseTabPicture } from "./tabPicture";
 import type { TitleCardStyle } from "./tabPicture";
@@ -193,6 +193,10 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
   const thumbs = useRef(new Map<TabId, TabThumb>());
   // Each EPUB tab's title card, with what it was drawn for.
   const titleCards = useRef(new Map<TabId, { key: string; thumb: TabThumb }>());
+  // Each EPUB tab's tile: its cover, else a picture of its page (sent through setEpubThumb).
+  const epubThumbs = useRef(new Map<TabId, { thumb: TabThumb; cover: boolean }>());
+  // Bumped when an EPUB tile arrives, so open previews show it at once.
+  const [, setThumbsVersion] = useState(0);
   /** The previously active tab (flag "-" in the palette's tab switcher). */
   const previousId = useRef<TabId | null>(null);
   // Promotes the shown tab in the recent order (tabs.ts promoteRecent) once
@@ -370,6 +374,7 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
   const dropPictures = (tabs: TabsState) => {
     for (const id of thumbs.current.keys()) if (!tabs.tabs.some(tab => tab.id === id)) thumbs.current.delete(id);
     for (const id of titleCards.current.keys()) if (!tabs.tabs.some(tab => tab.id === id)) titleCards.current.delete(id);
+    for (const id of epubThumbs.current.keys()) if (!tabs.tabs.some(tab => tab.id === id)) epubThumbs.current.delete(id);
     for (const [id, picture] of pictures.current) {
       if (tabs.tabs.some(tab => tab.id === id)) continue;
       pictures.current.delete(id);
@@ -505,7 +510,7 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
           return;
         }
       }
-      optionsRef.current.onError(`Could not reopen "${tab.name}": ${cause instanceof Error ? cause.message : String(cause)}`);
+      optionsRef.current.onError(`Could not reopen "${tabFullTitle(tab)}": ${cause instanceof Error ? cause.message : String(cause)}`);
       // The tab cannot wake: close it. Its snapshot stays reopenable.
       apply(closeTab(modelRef.current.tabs, id));
     }
@@ -711,7 +716,7 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
     const open = new Set(tabs.map(tab => tab.id));
     const previous = previousId.current !== null && open.has(previousId.current) && previousId.current !== activeId ? previousId.current : null;
     return {
-      tabs: tabs.map(tab => ({ id: tab.id, name: tab.name, awake: awake.includes(tab.id),
+      tabs: tabs.map(tab => ({ id: tab.id, name: tab.name, title: tab.title ?? null, awake: awake.includes(tab.id),
         page: tab.snapshot?.position.kind === "pdf" ? tab.snapshot.position.page : null })),
       activeId,
       previousId: previous,
@@ -727,12 +732,15 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
   const thumb = useCallback((id: TabId) => {
     const tab = modelRef.current.tabs.tabs.find(other => other.id === id);
     if (tab?.kind !== "epub") return thumbs.current.get(id) ?? null;
+    // Its cover or page; a title card only until one of them has arrived.
+    const tile = epubThumbs.current.get(id);
+    if (tile) return tile.thumb;
     const style = optionsRef.current.titleCardStyle();
     if (!style) return null;
-    const key = `${tab.name}|${style.background}|${style.color}|${style.font}|${currentChromeSize()}|${window.devicePixelRatio}`;
+    const key = `${tabFullTitle(tab)}|${style.background}|${style.color}|${style.font}|${currentChromeSize()}|${window.devicePixelRatio}`;
     const cached = titleCards.current.get(id);
     if (cached?.key === key) return cached.thumb;
-    const card = drawTitleCard(fullTitle(tab.name), style, currentChromeSize() / DEFAULT_CHROME_SIZE);
+    const card = drawTitleCard(tabFullTitle(tab), style, currentChromeSize() / DEFAULT_CHROME_SIZE);
     if (card) titleCards.current.set(id, { key, thumb: card });
     return card;
   }, []);
@@ -846,6 +854,16 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
   const keepSnapshot = useCallback((id: TabId, snapshot: ReaderSnapshot) => {
     commit({ ...modelRef.current, tabs: storeSnapshot(modelRef.current.tabs, id, snapshot) });
   }, []);
+  /** EPUB tab `id`'s book title (its reader's metadata). */
+  const setTitle = useCallback((id: TabId, title: string | null) => apply(setTabTitle(modelRef.current.tabs, id, title)), []);
+  /** EPUB tab `id`'s tile: its cover (kept), or a picture of its page (never over a cover). */
+  const setEpubThumb = useCallback((id: TabId, thumb: TabThumb, cover: boolean) => {
+    if (!modelRef.current.tabs.tabs.some(tab => tab.id === id) || (!cover && epubThumbs.current.get(id)?.cover)) return;
+    epubThumbs.current.set(id, { thumb, cover });
+    setThumbsVersion(version => version + 1);
+  }, []);
+  /** Whether EPUB tab `id`'s tile is its cover (a page picture is not taken then). */
+  const hasCover = useCallback((id: TabId) => !!epubThumbs.current.get(id)?.cover, []);
   /** Closes tab `id` by the tab rules (Ctrl+W in an EPUB tab, or a tab that cannot wake). */
   const closeTabId = useCallback((id: TabId) => apply(closeTab(modelRef.current.tabs, id)), []);
   /** Saves PDF tab `id`'s position now, before another document replaces it. */
@@ -961,11 +979,14 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
     /** The page on screen when its slot went as an EPUB tab took over, until its reader is swapped in. */
     screenPicture,
     screenSwapped,
-    activeName: activeTab(model.tabs)?.name ?? null,
+    /** The active tab's name for the window title: its book title, else its file name. */
+    activeName: (() => { const tab = activeTab(model.tabs); return tab ? tab.title || tab.name : null; })(),
     open, keepPathless, showPath, hasTabs, activeKind, discardCandidates, callbacks,
     /** Retries the active tab's wake if a newer acquisition superseded it and opened nothing. */
     retryActive, flushAll, closeAll, activateNumber, activateNext, reopenClosed, activateId, switcherTabs, resume,
-    commitEpub, setEpubLive, setBusy, keepSnapshot, closeTabId, flushTab, forwardedTabKey, endSwitcher,
+    commitEpub, setEpubLive, setBusy, keepSnapshot, closeTabId, flushTab, forwardedTabKey, endSwitcher, setTitle, setEpubThumb, hasCover,
+    /** The ground beside a cover in its tile: the ramp's darkest stop, as a title card's. */
+    tileBackground: () => optionsRef.current.titleCardStyle()?.background ?? "#000",
     /** The Ctrl+Tab switcher while it is open. */
     switcher,
     /** Tab `id`'s switcher thumbnail, if one was drawn. */

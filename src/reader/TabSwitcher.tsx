@@ -17,7 +17,7 @@ import {
 import type { SwitcherEntry, SwitcherInput } from "./tabSwitcherModel";
 import { entryWidth, listDirection, placeEntry, rowViewStart } from "./paletteModel";
 import { PositionLine } from "./PositionLine";
-import { fullTitle, shortTitle } from "../workspace/tabTitles";
+import { shortened, tabFullTitle } from "../workspace/tabTitles";
 import type { TabThumb } from "../workspace/tabPicture";
 
 /** The shell's tabs as a reader sees them (App.tsx; stable for the reader's life). */
@@ -50,7 +50,7 @@ const CTRL_MOVES: Record<string, Direction> = { KeyH: "left", KeyJ: "down", KeyK
 
 /** A Recent cell's name: the tab's short title, cut with an ellipsis only at the cell's real width (CSS). */
 export function recentName(name: string): string {
-  return shortTitle(name);
+  return shortened(name);
 }
 
 function marked(label: string, ranges: readonly MatchRange[]): ReactNode {
@@ -73,8 +73,8 @@ function marked(label: string, ranges: readonly MatchRange[]): ReactNode {
 export function useTabSwitcher(source: TabSwitcherSource | null, filter: string, room: { width: number; height: number; size: number }, listId: string, measure: ((text: string) => number) | null = null) {
   const scale = room.size / 11;
   const filtered = filter.trim().length > 0;
-  // Titles are matched and shown without their file extension.
-  const input: SwitcherInput | null = source ? { ...source.input, tabs: source.input.tabs.map(tab => ({ ...tab, name: fullTitle(tab.name) })) } : null;
+  // Tabs are matched and shown by their book titles, else their file names without the extension.
+  const input: SwitcherInput | null = source ? { ...source.input, tabs: source.input.tabs.map(tab => ({ ...tab, name: tabFullTitle(tab) })) } : null;
   const entries = input ? switcherEntries(input, filter) : [];
   // Recent shows only past 7 open tabs, unfiltered, with a recent tab: 4 equal cells.
   const recent = input ? recentEntries(input, filter) : [];

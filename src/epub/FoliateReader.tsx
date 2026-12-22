@@ -6,7 +6,7 @@ import { captureEpubSelection, resolveEpubAnchor } from "./selectionAnchors";
 import { isHighlightRecord, unavailable } from "../reader/highlightAnchors";
 import { useBookmarks, bookmarkListKey } from "../reader/useBookmarks";
 import { bookmarkRows } from "./bookmarks";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { loadEpubReadingPosition, saveEpubReadingPosition } from "../platform/readingPosition";
 import { Channel, invoke } from "@tauri-apps/api/core";
@@ -26,13 +26,15 @@ import type { EpubPreferenceField } from "../reader/appearanceCommands";
 import { getEpubCommandStates } from "../reader/commandState";
 import { EPUB_READER_COMMANDS, useReaderKeyboard } from "../reader/interactions";
 import type { ForwardedTabEvent, ReaderCommand, ReaderCommandId, ReaderOverlay } from "../reader/interactions";
-import { fullTitle, shortTitle, WHISPER_MS } from "../workspace/tabTitles";
+import { tabFullTitle, tabShortTitle, WHISPER_MS } from "../workspace/tabTitles";
+import { thumbSize } from "../workspace/tabPicture";
+import { bookTitle, readCover } from "./bookCover";
 import { MARK_LIST_KEYS, ReaderCommandPalette, useChromeSize } from "../reader/ReaderCommandPalette";
 import { helpEntries, isFiltering, nextTimeHint, numberHint, paletteRoot, parsePaletteQuery, ROOT_KEYS, rootPlaceholder } from "../reader/paletteModel";
 import type { RootEntry, RootId } from "../reader/paletteModel";
 import { commandNames, firstKey, rankPalette } from "../reader/paletteEntries";
 import type { PaletteEntry } from "../reader/paletteEntries";
-import { adoptChromeSettings, applyChromeSize, CHROME_SIZES, currentChromeSize, persistChromeSize, setChromeSessionSaver, subscribeChromeSize, type Appearance, type ChromeSize } from "../settings/globalSettings";
+import { adoptChromeSettings, applyChromeSize, CHROME_SIZES, currentChromeSize, DEFAULT_CHROME_SIZE, persistChromeSize, setChromeSessionSaver, subscribeChromeSize, type Appearance, type ChromeSize } from "../settings/globalSettings";
 import { useNightMode } from "../settings/useNightMode";
 import { useNavigationHistory } from "../reader/navigationHistory";
 import { closeWithin, createReaderSession, guard, onAbort } from "../reader/session";
@@ -42,6 +44,8 @@ import "../reader/ReaderStatus.css";
 import "../App.css";
 import "./FoliateReader.css";
 
+/** After it was first shown, the reader waits this long (its page settled) before it reads its cover. */
+const COVER_IDLE_MS = 400;
 type EpubPaletteScreen = "root" | "contents" | "marks" | "highlights" | "theme" | "size" | "view" | "page" | "preferences" | "preference-field";
 type Props = { sessionId?: string; canonicalPath?: string | null; prepared?: FoliateSession; onClose?: () => void; onOpenDocument?: () => void; nightMode?: boolean; onToggleNightMode?: () => void };
 /** The chapter for the shell's footer: one line, no control characters, at most 300 characters (Rust's limits). */
@@ -979,6 +983,24 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   // As a tab, the shell draws the footer over this reader, as over a PDF, from
   // the location sent here; this footer shows only while it has something of
   // its own (search, a message, the palette).
+  // The book's own title, for its tab's name (the shell's and this footer).
+  const title = useMemo(() => bookTitle(book?.metadata?.title), [book]);
+  // Sent each time it is shown: the shell may not have known this reader before.
+  useEffect(() => {
+    if (tab && title && shownCount > 0) forwardTab({ kind: "title", title });
+  }, [tab, title, shownCount, forwardTab]);
+  // Its cover for the Ctrl+Tab tile, read once after it was first shown, when idle.
+  const coverSent = useRef(false);
+  useEffect(() => {
+    if (!tab || !book || shownCount === 0 || coverSent.current) return;
+    const target = thumbSize(currentChromeSize() / DEFAULT_CHROME_SIZE, window.devicePixelRatio || 1).height;
+    const timer = window.setTimeout(() => {
+      coverSent.current = true;
+      void readCover(() => book.getCover?.() ?? Promise.resolve(null), target)
+        .then(cover => forwardTab(cover ? { kind: "cover", ...cover } : { kind: "no_cover" }));
+    }, COVER_IDLE_MS);
+    return () => window.clearTimeout(timer);
+  }, [tab, book, shownCount, forwardTab]);
   const ownFooter = overlay !== null || !!message || !!highlights.feedback || !!paletteHint || matches.length > 0;
   const percent = progress === null ? null : Math.round(progress * 100);
   useEffect(() => {
@@ -1001,7 +1023,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       onPointerEnter={tab ? () => forwardTab({ kind: "footer_hover", inside: true }) : undefined}
       onPointerLeave={tab ? () => forwardTab({ kind: "footer_hover", inside: false }) : undefined}>
       {/* As a tab, the book's short title on the left like a PDF tab; its full title whispers after a switch. */}
-      {tab && overlay !== "search" && <span className="status-title epub-status__title" title={fullTitle(tab.name)}>{whisper ? fullTitle(tab.name) : shortTitle(tab.name)}</span>}
+      {tab && overlay !== "search" && <span className="status-title epub-status__title" title={tabFullTitle({ name: tab.name, title })}>{whisper ? tabFullTitle({ name: tab.name, title }) : tabShortTitle({ name: tab.name, title })}</span>}
       {highlights.feedback && <span className="status-feedback" role="status">{highlights.feedback}</span>}
       {overlay === "search" ? <form className="foliate-search" role="search" onSubmit={event => { event.preventDefault(); void runSearch(); }}>
         <label htmlFor="epub-search" className="visually-hidden">Search document</label>

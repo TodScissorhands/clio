@@ -35,12 +35,15 @@ export type WorkspaceTab = {
   kind: TabKind;
   /** Canonical path; null for a pathless (browser/test) document. */
   path: string | null;
+  /** The file name; the tab is shown by its `title` when it has one (tabTitles.ts). */
   name: string;
+  /** The book's own title (an EPUB's metadata, from its reader), kept through sleep, close and reopen. */
+  title?: string | null;
   /** The snapshot handed over when this tab's reader was last retired. */
   snapshot: ReaderSnapshot | null;
 };
 
-export type ClosedTab = { id: TabId; kind: TabKind; path: string | null; name: string; snapshot: ReaderSnapshot | null };
+export type ClosedTab = { id: TabId; kind: TabKind; path: string | null; name: string; title?: string | null; snapshot: ReaderSnapshot | null };
 
 export type TabsState = {
   /**
@@ -76,7 +79,7 @@ export type TabsState = {
 };
 
 /** `kind` defaults to "pdf". */
-export type OpenTabRequest = { path: string | null; name: string; snapshot?: ReaderSnapshot | null; kind?: TabKind };
+export type OpenTabRequest = { path: string | null; name: string; title?: string | null; snapshot?: ReaderSnapshot | null; kind?: TabKind };
 
 export const DEFAULT_AWAKE_LIMIT = 4;
 export const MAX_AWAKE_LIMIT = 8;
@@ -181,7 +184,7 @@ export const tabKind = (state: TabsState, id: TabId | null): TabKind | null =>
   state.tabs.find(tab => tab.id === id)?.kind ?? null;
 
 const newTab = (id: TabId, request: OpenTabRequest): WorkspaceTab =>
-  ({ id, kind: request.kind ?? "pdf", path: request.path, name: request.name, snapshot: request.snapshot ?? null });
+  ({ id, kind: request.kind ?? "pdf", path: request.path, name: request.name, title: request.title ?? null, snapshot: request.snapshot ?? null });
 
 /**
  * Opens a document in a new tab and makes it active. A path that is already
@@ -265,7 +268,7 @@ export function moveTab(state: TabsState, id: TabId, delta: 1 | -1): TabsState {
 
 /** Adds `tab` to the closed list, one entry per path; `openPath` is now open, so it leaves the list. */
 function rememberClosed(closed: readonly ClosedTab[], tab: WorkspaceTab, openPath: string | null = null): readonly ClosedTab[] {
-  const entry: ClosedTab = { id: tab.id, kind: tab.kind, path: tab.path, name: tab.name, snapshot: tab.snapshot };
+  const entry: ClosedTab = { id: tab.id, kind: tab.kind, path: tab.path, name: tab.name, title: tab.title ?? null, snapshot: tab.snapshot };
   const rest = closed.filter(other => other.path === null || (other.path !== tab.path && other.path !== openPath));
   return [entry, ...rest].slice(0, MAX_CLOSED_TABS);
 }
@@ -295,9 +298,17 @@ export function reopenClosedTab(state: TabsState): TabsState {
   const [entry, ...closed] = state.closed;
   if (!entry) return state;
   const base = { ...state, closed };
-  const reopened = openTab(base, { path: entry.path, name: entry.name, snapshot: entry.snapshot, kind: entry.kind });
+  const reopened = openTab(base, { path: entry.path, name: entry.name, title: entry.title ?? null, snapshot: entry.snapshot, kind: entry.kind });
   // At MAX_TABS nothing opens and the entry stays reopenable.
   return reopened === base ? state : reopened;
+}
+
+/** Tab `id`'s book title (an EPUB reader's metadata); null or empty: none. Unchanged when it is the same. */
+export function setTabTitle(state: TabsState, id: TabId, title: string | null): TabsState {
+  const tab = state.tabs.find(other => other.id === id);
+  const next = title || null;
+  if (!tab || (tab.title ?? null) === next) return state;
+  return { ...state, tabs: state.tabs.map(other => other.id === id ? { ...other, title: next } : other) };
 }
 
 /**

@@ -31,6 +31,7 @@ let nextCallback = 1;
 let nativeGeneration = 0;
 let nextSession = 1;
 let dialog: Held<string | null> | null = null;
+let holdTile: Held<void> | null = null;
 let readerBackend: ((command: string, args: Record<string, unknown>) => Promise<unknown>) | null = null;
 let heldSettings: Held<unknown> | null = null;
 // The snapshot a reader leaves when it drains (Rust deposits it for the final retire).
@@ -41,7 +42,7 @@ const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 function check(value: unknown, message: string): asserts value { if (!value) throw new Error(message); }
 async function until(predicate: () => unknown, message: string | (() => string), ms = 10_000) {
   const end = performance.now() + ms;
-  while (!predicate()) { check(performance.now() < end, `Timed out: ${typeof message === "string" ? message : message()}`); await sleep(20); }
+  while (!(await predicate())) { check(performance.now() < end, `Timed out: ${typeof message === "string" ? message : message()}`); await sleep(20); }
 }
 function emit(event: string, payload: unknown) {
   for (const id of listeners.get(event) ?? []) callbacks.get(id)?.({ event, id, payload });
@@ -101,8 +102,8 @@ function mainView(args: Record<string, unknown>) {
 let capturePixels = false;
 /** Holds create_epub_session (a reader opening its book: Rust answers once it is ready). */
 let holdCreate: Held<void> | null = null;
-function picturePixels() {
-  const width = window.innerWidth, height = window.innerHeight;
+function picturePixels(size?: { width: number; height: number }) {
+  const width = size?.width ?? window.innerWidth, height = size?.height ?? window.innerHeight;
   const data = new ArrayBuffer(8 + width * height * 4);
   const header = new DataView(data, 0, 8);
   header.setUint32(0, width, true); header.setUint32(4, height, true);
@@ -137,7 +138,10 @@ runtime.__TAURI_INTERNALS__ = {
         return null;
       case "plugin:window|set_title": return null;
       case "show_main_view": mainView(args); return null;
-      case "capture_epub_tab": return capturePixels && readers.get(String(args.sessionId))?.live ? picturePixels() : null;
+      case "capture_epub_tab":
+        // A tile (with `thumb`): held while `holdTile` is, to show nothing waits for it.
+        if (args.thumb) { await holdTile?.promise; return readers.get(String(args.sessionId))?.live ? picturePixels(args.thumb as { width: number; height: number }) : null; }
+        return capturePixels && readers.get(String(args.sessionId))?.live ? picturePixels() : null;
       case "begin_epub_acquisition":
         // Rust cancels every uncommitted session and closes its window.
         for (const reader of [...readers.values()]) if (!reader.committed) destroyReader(reader);
@@ -750,6 +754,64 @@ const cases: Record<string, () => Promise<unknown>> = {
   // set leaves a picture, which is the shell's page while its tab wakes; keys
   // pressed meanwhile reach the reader once it is on screen. A picture taken
   // with other EPUB preferences is not shown: the current document stays.
+  async "H7 an EPUB tab is named by its book's title, and its tile is its cover, else its page"() {
+    readerBackend = null;
+    root?.unmount(); root = null; listeners.clear();
+    await mountApp();
+    await initGlobalSettings();
+    setEpubPlacement("main");
+    const tiles = () => calls.filter(call => call.command === "capture_epub_tab" && call.args.thumb);
+    // The tile shown for tab number `n` (1-based) while Ctrl+Tab previews show, as its centre pixel.
+    const tilePixel = async (n: number) => {
+      const image = document.querySelectorAll<HTMLImageElement>(".tab-tiles .tab-tile img")[n - 1];
+      if (!image) return null;
+      await image.decode().catch(() => undefined);
+      const canvas = document.createElement("canvas");
+      canvas.width = image.naturalWidth; canvas.height = image.naturalHeight;
+      const context = canvas.getContext("2d")!;
+      context.drawImage(image, 0, 0);
+      return [...context.getImageData(canvas.width >> 1, canvas.height >> 1, 1, 1).data].join();
+    };
+    try {
+      await openEpub("covered.epub");
+      const covered = sessionFor("covered.epub")!;
+      await read(covered);
+      // Its title arrives after the tab exists: the footer, window title and lists use it.
+      emit("epub-tab-event", { sessionId: covered, event: { kind: "title", title: "The Idiot.epub" } });
+      await until(() => document.title === "The Idiot.epub — Clio", () => `the window title is "${document.title}"`);
+      // Its cover (blue, 2 × 3): the tile shows it, and no page picture is taken for it.
+      const blue = btoa(String.fromCharCode(...Array.from({ length: 2 * 3 * 4 }, (_, index) => [20, 40, 220, 255][index % 4]!)));
+      emit("epub-tab-event", { sessionId: covered, event: { kind: "cover", width: 2, height: 3, pixels: blue } });
+      await openEpub("pages.epub", "new");
+      const pages = sessionFor("pages.epub")!;
+      await read(pages);
+      check(tiles().every(call => call.args.sessionId !== covered), "a page tile was taken for a book with a cover");
+      // No cover: its page is taken as its tile, without anything waiting for it.
+      holdTile = Promise.withResolvers();
+      emit("epub-tab-event", { sessionId: pages, event: { kind: "no_cover" } });
+      await until(() => tiles().some(call => call.args.sessionId === pages), "no page tile was asked for a book without a cover");
+      const asked = tiles().find(call => call.args.sessionId === pages)!.args.thumb as { width: number; height: number; skipBottom: number };
+      check(asked.width > asked.height && asked.skipBottom > 0 && asked.skipBottom <= 500, `tile asked ${JSON.stringify(asked)}`);
+      // Ctrl+Tab while that capture is held: the previews show at once, the waiting tab as its title card.
+      emit("epub-tab-event", { sessionId: pages, event: { kind: "relative", direction: 1 } });
+      await until(() => document.querySelector('.tab-tiles[data-visible="true"]'), "the previews did not show while a capture was slow");
+      await until(async () => (await tilePixel(1)) !== null, "the covered tab has no tile");
+      const coverPixel = await tilePixel(1);
+      check(coverPixel === "20,40,220,255", `the covered tab's tile shows ${coverPixel}`);
+      const cardPixel = await tilePixel(2);
+      check(cardPixel !== "200,30,30,255", "the page tile showed before it was taken");
+      // The capture lands: the open previews show the page at once.
+      holdTile.resolve(); holdTile = null;
+      let pagePixel: string | null = null;
+      await until(async () => (pagePixel = await tilePixel(2)) === "200,30,30,255", () => `the page tile did not show: ${pagePixel}`);
+      emit("epub-tab-event", { sessionId: pages, event: { kind: "cancel" } });
+      // A broken cover (wrong length) is no cover: the page is taken instead.
+      const before = tiles().length;
+      emit("epub-tab-event", { sessionId: pages, event: { kind: "cover", width: 4, height: 4, pixels: blue } });
+      await until(() => tiles().length > before, "a broken cover did not fall back to the page");
+      return { coverPixel, pagePixel };
+    } finally { holdTile?.resolve(); holdTile = null; setEpubPlacement("window"); }
+  },
   async "H6 a sleeping EPUB tab held in Ctrl+Tab starts to wake, and only two stay awake"() {
     readerBackend = null;
     root?.unmount(); root = null; listeners.clear();

@@ -41,8 +41,8 @@ async function mount(){
 }
 (async()=>{
  await mount();
- // The footer names the book like a tab: short at rest.
- await until(()=>title()==="A Rather Long Book Title","short title on the left");
+ // The footer names the book like a tab, by its own title (its metadata), not its file name.
+ await until(()=>title()==="Acquisition A","the book's title on the left");
  // Its location goes to the shell, whose footer lies over this one (hidden, keeping its place).
  await until(()=>forwarded.some(event=>event.kind==="location"),"the location was not sent");
  const sent=forwarded.filter(event=>event.kind==="location").at(-1);
@@ -119,8 +119,13 @@ async function mount(){
  // Reading: one read per showing, reset when it is shown again.
  forwarded.length=0;
  lifecycle!("shown:7");await sleep();
- // The location again (the shell may not have known this reader yet), then ready.
- check(JSON.stringify(kinds())==='["location","ready"]'&&forwarded[1].shown===7,`ready ${JSON.stringify(forwarded)}`);
+ // Its title and location again (the shell may not have known this reader yet), then ready.
+ check(JSON.stringify(kinds())==='["title","location","ready"]'&&forwarded[0].title==="Acquisition A"&&forwarded[2].shown===7,`ready ${JSON.stringify(forwarded)}`);
+ // Once shown, it reads its cover (Foliate takes this book's only image, a white 1 × 1 PNG):
+ // drawn on white, sent as base64 RGBA of exactly its size.
+ await until(()=>kinds().includes("no_cover")||kinds().includes("cover"),"no cover answer after it was shown");
+ const cover=forwarded.find(event=>event.kind==="cover");
+ check(cover&&cover.width===1&&cover.height===1&&atob(cover.pixels).length===4&&Object.keys(cover).length===4,`cover ${JSON.stringify(forwarded)}`);
  forwarded.length=0;
  area().dispatchEvent(new PointerEvent("pointerdown",{bubbles:true}));area().dispatchEvent(new PointerEvent("pointerdown",{bubbles:true}));await sleep();
  check(JSON.stringify(kinds())==='["read"]',`reads ${JSON.stringify(forwarded)}`);
@@ -131,8 +136,8 @@ async function mount(){
  check(JSON.stringify(forwarded)==='[{"kind":"footer_hover","inside":true},{"kind":"footer_hover","inside":false}]',`hover ${JSON.stringify(forwarded)}`);
  // A switch made with no list showing: the full title whispers, then the short one comes back.
  lifecycle!("whisper");
- await until(()=>title()==="A Rather Long Book Title For The Footer","full title whispered");
- await until(()=>title()==="A Rather Long Book Title","short title back after the whisper");
+ await until(()=>title()==="Acquisition A","full title whispered");
+ await until(()=>title()==="Acquisition A","short title back after the whisper");
  // In its own window: nothing is forwarded, b says there are no tabs, no title.
  hosted=false;
  await mount();

@@ -16,11 +16,13 @@ import { useLayoutEffect, useState } from "react";
 import { ReaderCommandPalette } from "../reader/ReaderCommandPalette";
 import type { TabSwitcherSource } from "../reader/TabSwitcher";
 import { currentHints } from "../settings/globalSettings";
-import { fullTitle } from "./tabTitles";
+import { tabFullTitle } from "./tabTitles";
 import type { EpubLocation } from "./useEpubTabs";
 
 type Props = {
   name: string;
+  /** The book's own title, if known. */
+  title?: string | null;
   /** The footer's empty title box, which TabFooter covers (the same role as a PDF reader's). */
   onTitleSlot: (element: HTMLElement | null) => void;
   /** The pointer left the footer (the list it showed for a hovered EPUB footer ends). */
@@ -38,7 +40,7 @@ type Props = {
   onCloseSwitcher: () => void;
 };
 
-export function EpubTabStandIn({ name, onTitleSlot, onFooterLeave, location, onFooterHeight, onCommands, switcher, query, onQueryChange, onCloseSwitcher }: Props) {
+export function EpubTabStandIn({ name, title, onTitleSlot, onFooterLeave, location, onFooterHeight, onCommands, switcher, query, onQueryChange, onCloseSwitcher }: Props) {
   const [footer, setFooter] = useState<HTMLElement | null>(null);
   useLayoutEffect(() => {
     if (!footer) { onFooterHeight(0); return; }
@@ -50,7 +52,7 @@ export function EpubTabStandIn({ name, onTitleSlot, onFooterLeave, location, onF
   }, [footer, onFooterHeight]);
   const own = location?.ownFooter ?? false;
   return (
-    <div className="epub-stand-in" aria-label={`${fullTitle(name)} (EPUB)`} data-own-footer={own ? "true" : undefined}>
+    <div className="epub-stand-in" aria-label={`${tabFullTitle({ name, title })} (EPUB)`} data-own-footer={own ? "true" : undefined}>
       <div className="epub-stand-in__area" onPointerMove={onFooterLeave} />
       {!own && <footer ref={setFooter} className="status-bar epub-stand-in__footer" aria-hidden="true" onPointerLeave={onFooterLeave}
         data-commands-hint={currentHints().commandsSeen ? undefined : "true"}>
