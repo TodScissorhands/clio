@@ -43,6 +43,12 @@ import type { TabPicture } from "./tabPicture";
 
 /** After the cover goes, a little margin before its picture is freed. */
 export const PICTURE_RELEASE_MARGIN_MS = 80;
+/**
+ * A cover (a waking tab's picture, or the outgoing page over a newly opened
+ * PDF) goes if its slot reports no first paint this long after it appeared,
+ * so it never hides a document for good (as IDLE_PAINT_CAP_MS for the idle art).
+ */
+export const COVER_PAINT_CAP_MS = 3000;
 
 type PdfSource = PdfReaderOpenRequest["source"];
 export type OpenMode = "replace" | "new";
@@ -155,8 +161,10 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
   const prewakeTimer = useRef<{ timeout?: number; idle?: number }>({});
   // Each tab's last view, taken when it stops being shown; memory only.
   const pictures = useRef(new Map<TabId, TabPicture>());
-  // Per slot: frees a woken tab's picture once its cover has faded.
+  // Per slot: frees a woken tab's picture once its cover has gone.
   const releaseTimers = useRef(new Map<number, number>());
+  // Per slot: removes a cover still up COVER_PAINT_CAP_MS after it appeared.
+  const coverTimers = useRef(new Map<number, number>());
   // Each tab's page picture for the Ctrl+Tab tiles and the palette preview (a PNG data URL), memory only.
   const thumbs = useRef(new Map<TabId, TabThumb>());
   // Each EPUB tab's title card, with what it was drawn for.
@@ -172,8 +180,41 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
   const [titleSlots, setTitleSlots] = useState<ReadonlyMap<number, HTMLElement>>(new Map());
 
   const commit = (next: Model) => {
+    const previous = modelRef.current;
     modelRef.current = next;
     setModel(next);
+    coversChanged(previous, next);
+  };
+  /**
+   * A cover picture that left every slot is freed here unless it is a tab's
+   * stored wake picture (`pictures`): the outgoing page shown over a newly
+   * opened PDF belongs to no tab, whichever way its slot loses it (painted,
+   * closed, slept, discarded, replaced by a newer cover). A cover that
+   * appears starts its COVER_PAINT_CAP_MS cap.
+   */
+  const coversChanged = (previous: Model, next: Model) => {
+    const shown = new Set(next.slots.map(slot => slot.picture));
+    const stored = new Set(pictures.current.values());
+    for (const slot of previous.slots) {
+      if (slot.picture && !shown.has(slot.picture) && !stored.has(slot.picture)) releaseTabPicture(slot.picture);
+    }
+    for (const [key, timer] of coverTimers.current) {
+      const slot = next.slots.find(other => other.key === key);
+      if (!slot?.picture || slot.painted) { window.clearTimeout(timer); coverTimers.current.delete(key); }
+    }
+    for (const slot of next.slots) {
+      if (!slot.picture || slot.painted) continue;
+      const before = previous.slots.find(other => other.key === slot.key);
+      if (before?.picture === slot.picture && !before.painted && coverTimers.current.has(slot.key)) continue;
+      window.clearTimeout(coverTimers.current.get(slot.key));
+      const { key, picture } = slot;
+      coverTimers.current.set(key, window.setTimeout(() => {
+        coverTimers.current.delete(key);
+        const current = modelRef.current;
+        const covered = current.slots.find(other => other.key === key);
+        if (covered?.picture === picture && !covered.painted) commit({ ...current, slots: withSlot(current.slots, key, { picture: null }) });
+      }, COVER_PAINT_CAP_MS));
+    }
   };
   const withSlot = (slots: readonly ReaderSlot[], key: number, change: Partial<ReaderSlot>) =>
     slots.map(slot => slot.key === key ? { ...slot, ...change } : slot);
@@ -350,8 +391,10 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
   };
   useEffect(() => () => {
     for (const timer of releaseTimers.current.values()) window.clearTimeout(timer);
+    for (const timer of coverTimers.current.values()) window.clearTimeout(timer);
     // Unmounting drops every picture: release them, so none outlives the workspace.
     for (const picture of pictures.current.values()) releaseTabPicture(picture);
+    for (const slot of modelRef.current.slots) if (slot.picture) releaseTabPicture(slot.picture);
     pictures.current.clear();
     window.clearTimeout(prewakeTimer.current.timeout);
     if (prewakeTimer.current.idle !== undefined) window.cancelIdleCallback?.(prewakeTimer.current.idle);
@@ -510,8 +553,25 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
     sourceTabs.current.set(source, tabId);
     const kept = pendingPathless.current.get(source);
     if (kept) pathlessBytes.current.set(tabId, kept);
+    // The page shown until now stays on screen, as a cover over this slot,
+    // until the new document paints: drawn now, while React has not yet
+    // rendered the commit and the old canvases are still in the page. Ctrl+O
+    // draws its own slot, Ctrl+T the previous tab's (every slot has the same
+    // box). Nothing painted to draw (the idle screen, a cover still up): the
+    // slot keeps the cover it has, if any. Never a tab's wake picture or thumbnail.
+    let picture = slot.picture;
+    if (intent?.mode !== "wake") {
+      const shown = current.slots.find(other => other.key === shownSlotKey(current));
+      const elements = shown?.committed && shown.painted ? optionsRef.current.slotElements(shown.key) : null;
+      const outgoing = elements ? drawTabPicture(elements.slot, elements.viewport) : null;
+      if (outgoing) {
+        // A replaced tab's wake picture still covering this slot belongs to the old document.
+        if (slot.picture && slot.tabId !== null && pictures.current.get(slot.tabId) === slot.picture) pictures.current.delete(slot.tabId);
+        picture = outgoing;
+      }
+    }
     // A new document has not painted yet (Ctrl+O replaces a painted one).
-    apply(tabs, { ...current, slots: withSlot(current.slots, key, { role: "tab", tabId, committed: true, request: null, painted: false }) });
+    apply(tabs, { ...current, slots: withSlot(current.slots, key, { role: "tab", tabId, committed: true, request: null, painted: false, picture }) });
   };
 
   const callbacks = useCallback((key: number): SlotCallbacks => {

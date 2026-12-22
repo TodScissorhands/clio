@@ -18,7 +18,7 @@ import type { EpubPlacement } from "./settings/globalSettings";
 import { useNightMode } from "./settings/useNightMode";
 import { useWorkspaceTabs } from "./workspace/useWorkspaceTabs";
 import { TabPictureCover } from "./workspace/TabPictureCover";
-import { recolorAppearanceKey } from "./workspace/tabPicture";
+import { pictureKey, recolorAppearanceKey } from "./workspace/tabPicture";
 import type { OpenMode } from "./workspace/useWorkspaceTabs";
 import { IdleScreen } from "./workspace/IdleScreen";
 import { TabFooter, TabSwitcherTiles, useMetalRamp } from "./workspace/TabChrome";
@@ -519,7 +519,7 @@ function App() {
             onReopenTab={workspace.reopenClosed}
             tabs={tabSwitcherSource}
           />
-          {slot.picture && <TabPictureCover picture={slot.picture} painted={slot.painted} />}
+          {slot.picture && <TabPictureCover key={pictureKey(slot.picture)} picture={slot.picture} painted={slot.painted} />}
           </div>
         );
       })}
