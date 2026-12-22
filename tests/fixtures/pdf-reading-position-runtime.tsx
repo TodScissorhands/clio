@@ -72,6 +72,11 @@ async function page(number: number) {
   await until(() => status().includes(`Page ${number} /`) && document.querySelector(`.page[data-page-number="${number}"] .textLayer`), `page ${number} not painted: ${status()}`);
 }
 let pdf: Uint8Array;
+// The page move's own debounced save (200 ms) lands before a case holds saves,
+// so the save a case observes is the one its close or replacement flushes.
+async function saved(path: string, page: number) {
+  await until(() => records.get(path)?.page === page, `debounced save of page ${page} missing for ${path}`);
+}
 async function open(path: string) {
   const commits = window.__positionCommits;
   await window.__positionApp.open({ kind: "pdf", bytes: pdf.slice(), name: path.split("/").pop()!, path });
@@ -112,8 +117,8 @@ async function run() {
   check(records.get("/canonical/A.pdf")?.page === 3, "older completion overwrote newer page");
 
   // Preparation succeeds before retirement starts; A stays mounted until saved.
+  await page(2); await saved("/canonical/A.pdf", 2);
   calls.length = 0; hold = true;
-  await page(2);
   const replacing = open("/canonical/B.pdf");
   await until(() => calls.length === 1, "replacement did not flush A");
   check(title() === "A.pdf — Clio", "replacement retired A before persistence");
@@ -152,7 +157,13 @@ async function run() {
   await sleep(100);
   check(calls.length === 0, "ordinary scroll bypassed debounce");
   const offset = Math.max(0, (viewer.getBoundingClientRect().top - painted.getBoundingClientRect().top) / painted.getBoundingClientRect().height);
-  await command("Close document");
+  // Ctrl+W at once, inside the 200 ms delay (the palette can take longer), so
+  // the saved offset can only come from the close's own flush.
+  viewer.focus();
+  const savesAtClose = calls.length;
+  viewer.dispatchEvent(new KeyboardEvent("keydown", { key: "w", ctrlKey: true, bubbles: true, cancelable: true }));
+  viewer.dispatchEvent(new KeyboardEvent("keyup", { key: "w", ctrlKey: true, bubbles: true }));
+  check(savesAtClose === 0, `a save was made before the Ctrl+W close: ${savesAtClose}`);
   await until(() => document.title === "Clio", "scrolled close missing");
   const scrolled = records.get("/canonical/restored.pdf")!;
   check(scrolled.page === 2 && Math.abs(scrolled.offset - offset) < 0.01 && scrolled.offset > 0.1, "close discarded valid scroll offset");
@@ -161,7 +172,7 @@ async function run() {
   check(status().includes("Page 2 /"), "scrolled reopen lost page");
 
   // Cross-format acquisition awaits the same final snapshot.
-  await page(3); calls.length = 0; hold = true;
+  await page(3); await saved("/canonical/restored.pdf", 3); calls.length = 0; hold = true;
   const epubBytes = new Uint8Array(await (await fetch("/status.epub")).arrayBuffer());
   const epubOpening = window.__positionApp.open({ kind: "epub", bytes: epubBytes, name: "status.epub", path: null });
   await until(() => calls.length === 1, "EPUB replacement did not flush");
@@ -172,7 +183,7 @@ async function run() {
   evidence.crossFormat = records.get("/canonical/restored.pdf");
 
   // A failed final save must keep the document; a later save must still work.
-  await open("/canonical/failure.pdf"); await page(2);
+  await open("/canonical/failure.pdf"); await page(2); await saved("/canonical/failure.pdf", 2);
   calls.length = 0; hold = true; await command("Close document");
   await until(() => calls.length === 1, "failed close did not save");
   calls[0]!.reject(new Error("injected write failure")); await sleep(100);
@@ -180,7 +191,7 @@ async function run() {
   hold = false; await command("Close document"); await until(() => document.title === "Clio", "retry after rejected save failed");
   check(records.get("/canonical/failure.pdf")?.page === 2, "rejected tail blocked later save");
 
-  await open("/canonical/timeout.pdf"); await page(2);
+  await open("/canonical/timeout.pdf"); await page(2); await saved("/canonical/timeout.pdf", 2);
   calls.length = 0; hold = true; await command("Close document");
   await until(() => document.querySelector('[role="alert"]')?.textContent?.includes("timed out"), "close timeout not reported");
   check(title() === "timeout.pdf — Clio", "timeout retired reader");
@@ -193,8 +204,10 @@ async function run() {
   evidence.failureAndTimeout = "retained old reader, ordered retry succeeded";
 
   // Unexpected unmount does not read detached geometry or update another UI.
-  await open("/canonical/unmount.pdf"); await page(2);
-  calls.length = 0; hold = true; await until(() => calls.length === 1, "unmount save not pending");
+  // Hold saves before the move: its 200 ms save can land inside page(2).
+  await open("/canonical/unmount.pdf"); await sleep(400);
+  calls.length = 0; hold = true;
+  await page(2); await until(() => calls.length === 1, "unmount save not pending");
   root.unmount();
   root = createRoot(document.getElementById("root")!);
   root.render(<StrictMode><App /></StrictMode>);
@@ -234,6 +247,28 @@ async function run() {
   await open("/canonical/after-cancel.pdf");
   check(title() === "after-cancel.pdf — Clio" && !document.querySelector(".loading-indicator"), `open after the cancelled load did not commit: "${title()}"`);
   evidence.closeWhileLoading = "load cancelled; B kept at page 3; next PDF committed";
+
+  // Continuous movement (steps under 200 ms apart for over 1.5 s) still saves
+  // at least once a second while it lasts, and the last position once it stops.
+  await command("Close document"); await until(() => title() === "Clio", "close before continuous movement did not finish");
+  await open("/canonical/continuous.pdf");
+  await command("Toggle continuous scrolling"); await sleep(900);
+  calls.length = 0;
+  const moving = document.querySelector<HTMLElement>(".document-viewport")!;
+  const movementStart = performance.now();
+  let steps = 0;
+  while (performance.now() - movementStart < 1600) { moving.scrollTop += 3; steps += 1; await sleep(100); }
+  const duringMovement = calls.length;
+  const stoppedAt = moving.getBoundingClientRect().top;
+  const stoppedPage = Number(/Page (\d+) \//.exec(status())?.[1]);
+  const stoppedRect = document.querySelector<HTMLElement>(`.page[data-page-number="${stoppedPage}"]`)!.getBoundingClientRect();
+  const stoppedOffset = Math.max(0, (stoppedAt - stoppedRect.top) / stoppedRect.height);
+  check(duringMovement >= 1, `no save during ${steps} movements over ${Math.round(performance.now() - movementStart)} ms`);
+  await sleep(500);
+  const last = calls.at(-1)!;
+  evidence.continuousMovement = { steps, duringMovement, after: calls.length, last: last.position, stoppedPage, stoppedOffset };
+  check(calls.length > duringMovement && last.path === "/canonical/continuous.pdf" && last.position.page === stoppedPage
+    && Math.abs(last.position.offset - stoppedOffset) < 0.01 && stoppedOffset > 0, `last position not saved after the movement stopped: ${JSON.stringify(evidence.continuousMovement)}`);
 
   // Item 8B: closing captures a snapshot after the final save; reopening with
   // it restores position, zoom, spread, continuous scrolling and search.

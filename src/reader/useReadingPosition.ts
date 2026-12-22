@@ -5,6 +5,11 @@ import type { ReadingPosition } from "../platform/readingPosition";
 import { saveReadingPosition } from "../platform/readingPosition";
 import { CLOSE_TIMEOUT_MS } from "./session";
 
+/** A position is saved this long after the last movement… */
+export const POSITION_SAVE_SETTLE_MS = 200;
+/** …and at least this often while movement continues. */
+export const POSITION_SAVE_MAX_WAIT_MS = 1000;
+
 export function useReadingPosition({
   path,
   pageNumber,
@@ -23,6 +28,8 @@ export function useReadingPosition({
   onError: (message: string) => void;
 }) {
   const positionSaveTimerRef = useRef<number | null>(null);
+  // When the current run of movement began: the first schedule since the timer last fired or was cleared.
+  const movementStartRef = useRef<number | null>(null);
   const pendingRestoreRef = useRef<ReadingPosition | null>(null);
   const appliedRestorationScrollTopRef = useRef<number | null>(null);
   const initialPageRef = useRef<number | null>(null);
@@ -72,11 +79,15 @@ export function useReadingPosition({
   const schedulePositionSave = useCallback(() => {
     if (!pathRef.current || suppressPositionSaveRef.current || pendingRestoreRef.current !== null) return;
     if (positionSaveTimerRef.current !== null) window.clearTimeout(positionSaveTimerRef.current);
+    const now = performance.now();
+    movementStartRef.current ??= now;
+    const delay = Math.min(POSITION_SAVE_SETTLE_MS, Math.max(0, movementStartRef.current + POSITION_SAVE_MAX_WAIT_MS - now));
     positionSaveTimerRef.current = window.setTimeout(() => {
       positionSaveTimerRef.current = null;
+      movementStartRef.current = null;
       const snapshot = capturePosition();
       if (snapshot) void enqueuePosition(snapshot);
-    }, 700);
+    }, delay);
   }, [capturePosition, enqueuePosition]);
 
   const flushPositionSave = useCallback(async () => {
@@ -84,6 +95,7 @@ export function useReadingPosition({
       window.clearTimeout(positionSaveTimerRef.current);
       positionSaveTimerRef.current = null;
     }
+    movementStartRef.current = null;
     // Snapshot before awaiting anything: retirement may remove the live geometry.
     const snapshot = capturePosition();
     const pending = snapshot ? enqueuePosition(snapshot) : pathRef.current
@@ -117,6 +129,7 @@ export function useReadingPosition({
       window.clearTimeout(positionSaveTimerRef.current);
       positionSaveTimerRef.current = null;
     }
+    movementStartRef.current = null;
     if (retryRafRef.current !== null) {
       cancelAnimationFrame(retryRafRef.current);
       retryRafRef.current = null;
@@ -197,6 +210,7 @@ export function useReadingPosition({
         window.clearTimeout(positionSaveTimerRef.current);
         positionSaveTimerRef.current = null;
       }
+      movementStartRef.current = null;
       if (retryRafRef.current !== null) {
         cancelAnimationFrame(retryRafRef.current);
         retryRafRef.current = null;
