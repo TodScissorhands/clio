@@ -6,7 +6,7 @@ import type { ReadingPosition } from "../../src/platform/readingPosition";
 import { applyChromeSize, LOCAL_SETTINGS_KEYS } from "../../src/settings/globalSettings";
 import { drawTabThumb, livePicturesForTests, PICTURE_ASPECT, THUMB_HEIGHT, THUMB_WIDTH } from "../../src/workspace/tabPicture";
 import type { TabPicture } from "../../src/workspace/tabPicture";
-import { PICTURE_FADE_MS } from "../../src/workspace/TabPictureCover";
+import { PICTURE_RELEASE_MARGIN_MS } from "../../src/workspace/useWorkspaceTabs";
 import "../../src/index.css";
 
 declare global {
@@ -203,15 +203,15 @@ async function run() {
   check(pictureSeen, "A woke without showing its picture");
   await until(() => !document.querySelector(".tab-picture"), () => `the picture stayed over the live page: ${describe()}`);
   await until(() => slots().length === 4, () => `waking did not put a tab outside the awake set to sleep: ${describe()}`);
-  // Once the cover has faded, A's picture is released and gone from the map.
+  // Once the cover has gone, A's picture is released and gone from the map.
   {
     const covered = coverPicture as TabPicture | null;
     const shownPicture = coverSource === "canvas" ? null : covered && beforeWake.has(covered) ? covered : null;
     check(coverSource === "canvas" || shownPicture, `the cover's picture ${coverSource} was not a stored picture`);
-    await sleep(PICTURE_FADE_MS + 200);
+    await sleep(PICTURE_RELEASE_MARGIN_MS + 200);
     const live = livePicturesForTests();
-    if (shownPicture) check(!live.has(shownPicture) && shownPicture.url === null, `A's picture was not released after the fade (${live.size} live)`);
-    else check([...beforeWake].some(picture => !live.has(picture)), "no picture was released after A woke and its cover faded");
+    if (shownPicture) check(!live.has(shownPicture) && shownPicture.url === null, `A's picture was not released after the cover went (${live.size} live)`);
+    else check([...beforeWake].some(picture => !live.has(picture)), "no picture was released after A woke and its cover went");
     evidence.wakeRelease = `${beforeWake.size} → ${live.size} live pictures, cover ${coverSource === "canvas" ? "canvas" : "image"}`;
   }
 
