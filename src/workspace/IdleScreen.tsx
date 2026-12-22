@@ -29,8 +29,9 @@
  * background, which follows night mode and PDF recoloring). While the shell is
  * only chrome over an EPUB tab's reader (`transparent`), the webview, html,
  * body and the layer are transparent (the webview's colour has alpha 0) and
- * the art is gone; the window keeps its opaque colour, so only the webview is
- * ever transparent.
+ * the art is gone (a book opened from the art crossfades from it, as a PDF
+ * does, once it is on screen under the shell); the window keeps its opaque
+ * colour, so only the webview is ever transparent.
  */
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -217,11 +218,19 @@ export function IdleScreen({ bookOpen, ready, paintSignal, readerColor, readerKe
 
   // The reader's colour may have changed: night mode, another tab or book, PDF recoloring.
   useEffect(() => { if (ready && !liveRef.current) followReader(); }, [readerKey, ready]);
-  // Over an EPUB tab's reader nothing behind the chrome paints: the art goes at once.
+  // Over an EPUB tab's reader nothing behind the chrome paints. A book opened
+  // from the art is on screen under it now, its page ready: the art crossfades
+  // out over it, as over a PDF's first page (only the webview, html and body
+  // turn transparent; the layer keeps the art's colour as it fades).
   useEffect(() => {
     if (!ready) return;
-    if (transparent && liveRef.current) dispose(liveRef.current);
-    else if (!liveRef.current) followReader();
+    const live = liveRef.current;
+    if (transparent && live && live.phase !== "shown") {
+      for (const element of [document.documentElement, document.body]) element.style.backgroundColor = "transparent";
+      setNativeBackdrop(FALLBACK_BACKDROP, true);
+      crossfade(live);
+    } else if (transparent && live) dispose(live);
+    else if (!live) followReader();
   }, [transparent, ready]);
   useEffect(() => subscribeRecolorSettings(() => { if (!liveRef.current) followReader(); }), []);
 

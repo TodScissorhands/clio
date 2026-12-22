@@ -10,6 +10,7 @@ import { initGlobalSettings, resetGlobalSettingsForTests, setEpubPlacement } fro
 import type { ReaderSnapshot } from "../../src/reader/snapshot";
 import { livePicturesForTests } from "../../src/workspace/tabPicture";
 import { PREWAKE_DELAY_MS } from "../../src/workspace/useEpubTabs";
+import { IDLE_CROSSFADE_MS } from "../../src/workspace/IdleScreen";
 import { foliateView } from "./foliate-test-reader";
 import "../../src/index.css";
 
@@ -692,7 +693,16 @@ const cases: Record<string, () => Promise<unknown>> = {
       check(document.querySelector('.workspace-slot[data-shown="true"] .document-viewport'), "the empty reader went before the swap");
       holdReady.resolve(); holdReady = null;
       await until(() => readerOnScreen(sessionFor("hosted-four.epub")!), "the reader was not swapped in");
+      // Then the art crossfades out over the book, as over a PDF's first page:
+      // the page under it shows through (html and body transparent) as it fades.
+      const host = document.querySelector<HTMLElement>(".idle-screen-host")!;
+      const swappedAt = performance.now();
+      await until(() => host.style.opacity === "0" && host.style.transition.includes("opacity"), "the art did not crossfade over the EPUB");
+      check(idleArt() && getComputedStyle(document.documentElement).backgroundColor === "rgba(0, 0, 0, 0)"
+        && getComputedStyle(document.body).backgroundColor === "rgba(0, 0, 0, 0)", "the book did not show through the fading art");
       await until(() => !idleArt(), "the idle screen stayed under the EPUB", 5000);
+      const faded = performance.now() - swappedAt;
+      check(faded >= IDLE_CROSSFADE_MS * 0.6, `the art went in ${Math.round(faded)} ms, not crossfading`);
       await until(() => !document.querySelector(".workspace-slot"), "the empty reader stayed mounted after the swap");
       destroyReader(readers.get(sessionFor("hosted-four.epub")!)!);
       await until(idleArt, "the idle screen did not come back after the EPUB closed", 5000);
