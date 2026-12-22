@@ -349,11 +349,12 @@ fn host_in_main<R: Runtime>(app: &AppHandle<R>, builder: tauri::webview::Webview
 }
 
 /// Terminates a closing reader's WebKit web process, so its memory goes now.
-/// Otherwise WebKitGTK keeps a closed webview's process in its process cache
-/// for about five minutes, and since every book has its own origin a cached
-/// process is never reused by another reader. Queued on the main thread ahead
-/// of the close; a failure is only logged and never blocks closing. The mock
-/// runtime runs nothing here.
+/// Otherwise the process stays alive after the webview closes (still there
+/// 6½ minutes later in a release build; cause not determined). Called from
+/// close_reader and, for a reader in its own window that the window manager
+/// closes, from its `CloseRequested` event; a second call on an ended process
+/// does nothing. Queued on the main thread ahead of the close; a failure is
+/// only logged and never blocks closing. The mock runtime runs nothing here.
 fn end_web_process<R: Runtime>(reader: &Webview<R>) {
     #[cfg(target_os = "linux")]
     if let Err(error) = reader.with_webview(|webview| {
@@ -473,8 +474,13 @@ pub async fn create_epub_session(app: AppHandle, webview: Webview, sessions: Sta
             .map(|reader| {
                 let id_on_close = id.clone();
                 let app_on_close = app.clone();
-                reader.on_window_event(move |event| {
-                    if matches!(event, tauri::WindowEvent::Destroyed) { reader_closed(&app_on_close, &id_on_close); }
+                reader.on_window_event(move |event| match event {
+                    // A window-manager close skips close_reader; by `Destroyed` the webview is gone.
+                    tauri::WindowEvent::CloseRequested { .. } => {
+                        if let Some(webview) = reader_webview(&app_on_close, &id_on_close) { end_web_process(&webview); }
+                    }
+                    tauri::WindowEvent::Destroyed => reader_closed(&app_on_close, &id_on_close),
+                    _ => {}
                 });
                 reader.as_ref().clone()
             }),
