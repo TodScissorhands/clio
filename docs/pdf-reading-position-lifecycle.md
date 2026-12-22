@@ -4,7 +4,7 @@ PDF positions retain the existing canonical-path `{page, offset}` records and IP
 
 ## Ownership and ordering
 
-- Active reading keeps the 700 ms debounce. The PDF hook snapshots connected, visible page/viewer geometry synchronously; incomplete, nonfinite and restoration-suppressed positions are not saved.
+- Active reading saves a position 200 ms after the last movement (`POSITION_SAVE_SETTLE_MS`), and at least once every 1000 ms while movement continues (`POSITION_SAVE_MAX_WAIT_MS`). The run of movement starts at the first schedule after the timer last fired or was cleared (by a flush, a queued restoration or the path cleanup). Closing the main window from the window manager is not intercepted, so it can still lose up to about the last second of movement. The PDF hook snapshots connected, visible page/viewer geometry synchronously; incomplete, nonfinite and restoration-suppressed positions are not saved.
 - Same-path writes follow a hook-owned promise tail. A later logical position cannot invoke storage before an earlier write settles. Different paths remain independent. A rejected write does not permanently block later writes.
 - Close document, prepared PDF replacement and prepared PDF→EPUB replacement await a final snapshot before retiring geometry/task ownership. Same-path reopening loads its record **after** flushing the outgoing PDF.
 - Explicit retirement has a five-second deadline. Failure/timeout retains the outgoing document and reports an error. IPC is not cancellable: timeout does not remove the queue or allow later writes to overtake the pending write.
