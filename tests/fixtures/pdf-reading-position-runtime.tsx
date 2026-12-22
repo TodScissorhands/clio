@@ -157,7 +157,13 @@ async function run() {
   await sleep(100);
   check(calls.length === 0, "ordinary scroll bypassed debounce");
   const offset = Math.max(0, (viewer.getBoundingClientRect().top - painted.getBoundingClientRect().top) / painted.getBoundingClientRect().height);
-  await command("Close document");
+  // Ctrl+W at once, inside the 200 ms delay (the palette can take longer), so
+  // the saved offset can only come from the close's own flush.
+  viewer.focus();
+  const savesAtClose = calls.length;
+  viewer.dispatchEvent(new KeyboardEvent("keydown", { key: "w", ctrlKey: true, bubbles: true, cancelable: true }));
+  viewer.dispatchEvent(new KeyboardEvent("keyup", { key: "w", ctrlKey: true, bubbles: true }));
+  check(savesAtClose === 0, `a save was made before the Ctrl+W close: ${savesAtClose}`);
   await until(() => document.title === "Clio", "scrolled close missing");
   const scrolled = records.get("/canonical/restored.pdf")!;
   check(scrolled.page === 2 && Math.abs(scrolled.offset - offset) < 0.01 && scrolled.offset > 0.1, "close discarded valid scroll offset");
@@ -198,8 +204,10 @@ async function run() {
   evidence.failureAndTimeout = "retained old reader, ordered retry succeeded";
 
   // Unexpected unmount does not read detached geometry or update another UI.
-  await open("/canonical/unmount.pdf"); await page(2);
-  calls.length = 0; hold = true; await until(() => calls.length === 1, "unmount save not pending");
+  // Hold saves before the move: its 200 ms save can land inside page(2).
+  await open("/canonical/unmount.pdf"); await sleep(400);
+  calls.length = 0; hold = true;
+  await page(2); await until(() => calls.length === 1, "unmount save not pending");
   root.unmount();
   root = createRoot(document.getElementById("root")!);
   root.render(<StrictMode><App /></StrictMode>);
