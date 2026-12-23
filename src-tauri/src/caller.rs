@@ -124,6 +124,8 @@ mod tests {
             "allow-begin-epub-acquisition",
             // The file picker opened or its open ended: one empty reader starts, or goes.
             "allow-spare-epub-reader",
+            // The desktop's own file picker; `dialog:allow-open` is the fallback.
+            "allow-pick-book-file",
             // The shell chooses what the main window shows: itself or a hosted reader.
             "allow-show-main-view",
             // A picture of an EPUB tab's page, shown while it wakes (as a PDF tab's).

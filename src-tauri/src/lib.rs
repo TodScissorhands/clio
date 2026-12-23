@@ -8,6 +8,7 @@ mod spare_reader;
 mod data_migration;
 mod navigation;
 mod epub_origin;
+mod file_picker;
 mod main_view;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -467,7 +468,12 @@ pub fn run() {
         .manage(highlights::Highlights::default())
         .manage(pdf_bookmarks::PdfBookmarkSessions::default())
         .manage(settings::SettingsLock::default())
+        .manage(file_picker::FocusLosses::default())
         .on_window_event(|window, event| {
+            // Tells a picker that opened from one that never did (file_picker.rs).
+            if matches!(event, tauri::WindowEvent::Focused(false)) {
+                window.state::<file_picker::FocusLosses>().record(window.label());
+            }
             // Closing the shell window: a reader on screen is no longer kept until a swap.
             if window.label() == caller::SHELL && matches!(event, tauri::WindowEvent::CloseRequested { .. }) {
                 main_view::shutdown(window.app_handle());
@@ -505,6 +511,7 @@ pub fn run() {
             epub_session::show_main_view,
             epub_session::capture_epub_tab,
             epub_session::forward_epub_tab_event,
+            file_picker::pick_book_file,
             canonicalize_pdf_path,
             read_pdf_file,
             canonicalize_epub_path,
@@ -1205,11 +1212,12 @@ mod tests {
 mod command_authorization {
     use std::collections::BTreeSet;
 
-    const SOURCES: [(&str, &str); 4] = [
+    const SOURCES: [(&str, &str); 5] = [
         ("lib.rs", include_str!("lib.rs")),
         ("settings.rs", include_str!("settings.rs")),
         ("pdf_bookmarks.rs", include_str!("pdf_bookmarks.rs")),
         ("epub_session.rs", include_str!("epub_session.rs")),
+        ("file_picker.rs", include_str!("file_picker.rs")),
     ];
     // Built with concat! so this module's own text never matches them.
     const COMMAND: &str = concat!("#[tauri", "::command]");
@@ -1295,7 +1303,7 @@ mod command_authorization {
         let reader = capability_commands(include_str!("../capabilities/epub-reader.json"));
         let defined: BTreeSet<_> = commands().into_iter().map(|(_, name, _, _)| name).collect();
         assert_eq!(defined, handler(), "every defined command is registered, and only those");
-        assert_eq!((shell.len(), reader.len()), (22, 11), "the command lists were read");
+        assert_eq!((shell.len(), reader.len()), (23, 11), "the command lists were read");
         for name in &defined {
             assert!(shell.contains(*name) ^ reader.contains(*name), "{name} must be in exactly one capability");
         }
@@ -1318,7 +1326,7 @@ mod command_authorization {
             }
             checked += 1;
         }
-        assert_eq!(checked, 33);
+        assert_eq!(checked, 34);
     }
 
     #[test]
