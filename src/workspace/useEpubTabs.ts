@@ -712,7 +712,15 @@ export function useEpubTabs(options: Options) {
     if (event.kind === "alt_up") { setAltHeld(false); return; }
     const id = tabFor(nativeId);
     const { workspace } = optionsRef.current;
-    if (id === null) return;
+    if (id === null) {
+      // Its tab was just closed (Ctrl+W), but until the swap it has the
+      // keyboard: a tab key pressed now is for the tab that took its place.
+      if (nativeId !== screenSessionRef.current) return;
+      if (event.kind === "close") { if (workspace.tabs.activeId !== null) workspace.closeTabId(workspace.tabs.activeId); }
+      else if (event.kind === "relative" || event.kind === "number" || event.kind === "move" || event.kind === "new_tab" || event.kind === "reopen_closed_tab") workspace.forwardedTabKey(event);
+      else if (event.kind === "ctrl_up" || event.kind === "cancel") workspace.endSwitcher(event.kind === "cancel");
+      return;
+    }
     // Ctrl+W: the next tab shows now; the reader leaves the tabs, so it retires (saving its place) out of sight.
     if (event.kind === "close") { workspace.closeTabId(id); return; }
     if (event.kind === "busy") { workspace.setBusy(id, event.busy); return; }

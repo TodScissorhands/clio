@@ -933,8 +933,22 @@ const cases: Record<string, () => Promise<unknown>> = {
       check(closing.live && !closing.saved && forcedRetirements(again).length === 0, "the closed reader ended before its place was saved");
       closing.save.resolve();
       await until(() => closing.saved && !closing.live && forcedRetirements(again).length === 1, "the closed reader did not end after saving");
+      // Until the swap the closed tab's reader has the keyboard: a key pressed at once after Ctrl+W is not lost.
+      await openEpub("eight-quick.epub", "new");
+      for (const second of ["reopen_closed_tab", "close"]) {
+        const quick = sessionFor("eight-quick.epub")!;
+        await until(() => readerOnScreen(quick), "the tab to close was not shown");
+        holdReady = Promise.withResolvers(); holdShellReady = Promise.withResolvers();
+        emit("epub-tab-event", { sessionId: quick, event: { kind: "close" } });
+        await until(() => pageTitle() !== "eight-quick.epub — Clio", "Ctrl+W did not close the tab");
+        const next = pageTitle();
+        check(readerOnScreen(quick), "the closed tab's reader had already left the screen");
+        emit("epub-tab-event", { sessionId: quick, event: { kind: second } });
+        await until(() => second === "close" ? pageTitle() !== next : pageTitle() === "eight-quick.epub — Clio", `${second} right after Ctrl+W was lost`);
+        holdReady.resolve(); holdReady = null; holdShellReady.resolve(); holdShellReady = null;
+      }
       return { arrivals: arrivals.length };
-    } finally { capturePixels = false; holdCreate?.resolve(); holdCreate = null; setEpubPlacement("window"); }
+    } finally { capturePixels = false; holdCreate?.resolve(); holdCreate = null; holdReady?.resolve(); holdReady = null; holdShellReady?.resolve(); holdShellReady = null; setEpubPlacement("window"); }
   },
   async "H5 a sleeping EPUB tab shows its picture until its reader is ready"() {
     readerBackend = null;
