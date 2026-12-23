@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-spare-epub-reader"
+description = "Enables the spare_epub_reader command without any pre-configured scope."
+commands.allow = ["spare_epub_reader"]
+
+[[permission]]
+identifier = "deny-spare-epub-reader"
+description = "Denies the spare_epub_reader command without any pre-configured scope."
+commands.deny = ["spare_epub_reader"]

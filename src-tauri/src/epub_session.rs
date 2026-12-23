@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering};
 use tauri::{AppHandle, Emitter, EventTarget, Manager, Runtime, State, Webview, WebviewWindowBuilder, WebviewUrl};
 use tauri::ipc::{Channel, JavaScriptChannelId};
+use super::spare_reader::{self, Destination};
 
 #[derive(Default)]
 pub struct Sessions(pub Arc<Mutex<HashMap<String, Session>>>);
@@ -512,25 +513,31 @@ pub fn forward_epub_tab_event(app: AppHandle, webview: Webview, sessions: State<
 /// The navigation rules every reader webview is built with, in its own window
 /// or inside the main one, so the two cannot drift: its own page once, then
 /// only its own `srcdoc`/blank and `blob:` frames.
-struct ReaderGuards { initial: Arc<std::sync::atomic::AtomicBool>, navigated: tauri::Url }
+/// A spare reader has no page yet, and may navigate nowhere (`spare_reader.rs`).
+struct ReaderGuards { initial: Arc<std::sync::atomic::AtomicBool>, destination: Destination }
 
 impl ReaderGuards {
-    fn new(navigated: tauri::Url) -> Self { ReaderGuards { initial: Arc::new(std::sync::atomic::AtomicBool::new(true)), navigated } }
+    fn new(destination: Destination) -> Self { ReaderGuards { initial: Arc::new(std::sync::atomic::AtomicBool::new(true)), destination } }
 
     fn navigation(&self) -> impl Fn(&tauri::Url) -> bool + Send + 'static {
         let initial = Arc::clone(&self.initial);
-        let navigated = self.navigated.clone();
+        let destination = self.destination.clone();
         move |url| {
+            let Some(navigated) = destination.page() else { return false };
             // The trusted bootstrap is a one-time transition, never a publication
             // destination: any other top-level navigation attempt uses it up.
             let first = !matches!(url.scheme(), "about" | "blob") && initial.swap(false, Ordering::SeqCst);
-            super::navigation::reader_navigation_allowed(url, &navigated, first)
+            let allowed = super::navigation::reader_navigation_allowed(url, navigated, first);
+            if allowed && first { destination.reached(); }
+            allowed
         }
     }
 
     fn page_load<W>(&self) -> impl for<'a> Fn(W, tauri::webview::PageLoadPayload<'a>) + Send + Sync + 'static {
         let initial = Arc::clone(&self.initial);
-        move |_, _| { initial.store(false, Ordering::SeqCst); }
+        let destination = self.destination.clone();
+        // A spare's refused first load may still be reported after it was sent to its book.
+        move |_, payload| if destination.page().is_some_and(|page| page == payload.url()) { initial.store(false, Ordering::SeqCst); }
     }
 }
 
@@ -622,6 +629,37 @@ pub fn begin_epub_acquisition(app: AppHandle, webview: Webview, sessions: State<
     Ok(generation)
 }
 
+/// Closes the spare reader `id`, ending its web process.
+fn close_spare<R: Runtime>(app: &AppHandle<R>, id: &str) {
+    if let Some(reader) = reader_webview(app, id) && let Err(error) = close_reader(&reader) { eprintln!("Could not close the spare reader: {error}"); }
+}
+
+/// The file picker opened (`wanted`): a spare reader starts. Its open is over:
+/// the spare goes, with its web process, unless a book took it. Linux only:
+/// elsewhere building a reader hides what is on screen.
+#[tauri::command]
+pub async fn spare_epub_reader(app: AppHandle, webview: Webview, wanted: bool) -> Result<(), String> {
+    super::caller::require_shell(super::caller::webview_label(&webview), "start readers")?;
+    if !wanted {
+        spare_reader::end(&app, |id| close_spare(&app, id)).await;
+        return Ok(());
+    }
+    if !cfg!(target_os = "linux") { return Ok(()); }
+    let host = app.clone();
+    spare_reader::start(&app, || NEXT_SESSION.fetch_add(1, Ordering::Relaxed).to_string(), |id, destination| async move {
+        let guards = ReaderGuards::new(destination);
+        // Refused by its own guard: the load starts the web process and commits nothing.
+        let nowhere = tauri::Url::parse(&format!("{}://spare/", super::epub_origin::SCHEME)).expect("valid URL");
+        let built = super::main_view::host(&host, &id, tauri::webview::WebviewBuilder::new(format!("epub-{id}"), WebviewUrl::CustomProtocol(nowhere))
+            .focused(false)
+            .on_navigation(guards.navigation())
+            .on_new_window(deny_new_window)
+            .on_page_load(guards.page_load())).await;
+        if built.is_err() { super::main_view::closing(&host, &id); }
+        built.map(|_| ())
+    }).await
+}
+
 fn authorized_sessions<'a>(sessions: &'a Sessions, caller: &str, id: &str) -> Result<std::sync::MutexGuard<'a, HashMap<String, Session>>, String> {
     if !super::caller::Caller::from_label(caller).is_reader_of(id) { return Err("Wrong reader window".into()); }
     let state = sessions.0.lock().map_err(|e| e.to_string())?;
@@ -660,9 +698,14 @@ pub async fn create_epub_session(app: AppHandle, webview: Webview, sessions: Sta
         let backdrop = reader_backdrop(&opening_preferences(&super::settings::settings_file(&store)?, &settings_lock.0));
         Ok((path, bytes, backdrop))
     }).await?;
-    if generation != OPEN_GENERATION.load(Ordering::SeqCst) { return Err("Superseded EPUB acquisition".into()); }
+    // The picker's spare reader, if any: this book's from here on.
+    let spare = if placement == Placement::Main { spare_reader::take(&app).await } else { None };
+    if generation != OPEN_GENERATION.load(Ordering::SeqCst) {
+        if let Some(spare) = spare { spare_reader::discard(&spare, |id| close_spare(&app, id)); }
+        return Err("Superseded EPUB acquisition".into());
+    }
     let title = format!("{} — Clio", std::path::Path::new(&path).file_name().and_then(|name| name.to_str()).unwrap_or("EPUB"));
-    let id = NEXT_SESSION.fetch_add(1, Ordering::Relaxed).to_string();
+    let id = spare.as_ref().map_or_else(|| NEXT_SESSION.fetch_add(1, Ordering::Relaxed).to_string(), |spare| spare.id.clone());
     let host = super::epub_origin::book_host(&path);
     let reader_url = super::epub_origin::reader_url(&host, &id);
     let navigated_url = super::epub_origin::navigated_reader_url(&host, &id);
@@ -670,8 +713,19 @@ pub async fn create_epub_session(app: AppHandle, webview: Webview, sessions: Sta
     sessions.0.lock().map_err(|e| e.to_string())?.insert(id.clone(), Session { path, bytes, ready: Some(ready), generation, committed: false, lifecycle: None, snapshot, host });
     let label = format!("epub-{id}");
     if let Ok(mut readers) = app.state::<Readers>().0.lock() { readers.insert(id.clone(), placement); }
-    let guards = ReaderGuards::new(navigated_url);
-    let built = match placement {
+    let built = match (spare, ReaderGuards::new(Destination::known(navigated_url.clone()))) {
+        // Its session is in place: the spare goes to this book's address, its first and only page.
+        (Some(spare), _) => {
+            let sent = reader_webview(&app, &id).ok_or_else(|| "The reader closed".to_string())
+                .and_then(|reader| {
+                    let _ = reader.set_background_color(Some(backdrop));
+                    if !spare.destination.set(navigated_url) { return Err("The reader already has a publication".into()); }
+                    reader.navigate(reader_url).map_err(|e| e.to_string()).map(|()| reader)
+                });
+            if sent.is_err() { spare_reader::discard(&spare, |id| close_spare(&app, id)); }
+            sent
+        }
+        (None, guards) => match placement {
         Placement::Window => WebviewWindowBuilder::new(&app, &label, WebviewUrl::CustomProtocol(reader_url))
             // Preparation needs a mapped allocation, but only commit takes focus.
             .title(title).inner_size(900.0, 700.0).focused(false)
@@ -702,6 +756,7 @@ pub async fn create_epub_session(app: AppHandle, webview: Webview, sessions: Sta
             .on_navigation(guards.navigation())
             .on_new_window(deny_new_window)
             .on_page_load(guards.page_load())).await,
+        },
     };
     match built {
         Ok(reader) => {
@@ -1563,12 +1618,13 @@ mod hosted_reader_tests {
             .register_uri_scheme_protocol(super::super::epub_origin::SCHEME, |_, _| tauri::http::Response::new(std::borrow::Cow::Borrowed(&[][..])))
             .manage(Sessions::default())
             .manage(Readers::default())
+            .manage(spare_reader::SpareReader::default())
             .manage(super::super::main_view::MainView::default())
             .manage(super::super::bookmarks::Bookmarks::default())
             // Every command "runs" here. The ACL refuses a command before any handler
             // runs, from the capability files compiled into the context, so a command
             // that resolves means the caller holds its permission.
-            .invoke_handler(|invoke| { invoke.resolver.resolve("ran"); true })
+            .invoke_handler(spare_reader::gated(|invoke| { invoke.resolver.resolve("ran"); true }))
             .build(tauri::generate_context!(test = true))
             .expect("mock app")
     }
@@ -1610,6 +1666,79 @@ mod hosted_reader_tests {
         // No core permission at all: a hosted reader cannot listen to the shell's events.
         assert!(invoke(&reader, READER_URL, "plugin:event|listen").is_err());
         assert!(invoke(&reader, READER_URL, "plugin:window|set_title").is_err());
+    }
+
+    /// The webview `epub-7` of `host`, started as the spare; its guards as built.
+    fn spare(app: &App<MockRuntime>) -> ReaderGuards {
+        let mut guards = None;
+        tauri::async_runtime::block_on(spare_reader::start(app.handle(), || "7".into(), |_, destination| {
+            guards = Some(ReaderGuards::new(destination));
+            async { Ok(()) }
+        })).unwrap();
+        guards.expect("built")
+    }
+
+    #[test]
+    fn a_spare_reader_has_no_permission_until_it_reaches_its_book() {
+        let app = app();
+        let (shell, reader) = host(&app);
+        let guards = spare(&app);
+        let navigate = guards.navigation();
+        let commands: Vec<String> = serde_json::from_str::<serde_json::Value>(include_str!("../capabilities/epub-reader.json")).unwrap()["permissions"]
+            .as_array().unwrap().iter().map(|name| name.as_str().unwrap().strip_prefix("allow-").unwrap().replace('-', "_")).collect();
+        assert_eq!(commands.len(), 11);
+        let refused = |when: &str| for cmd in &commands {
+            for url in [READER_URL, SHELL_URL, "about:blank"] { assert!(invoke(&reader, url, cmd).is_err(), "{when}: a spare called {cmd} from {url}"); }
+        };
+        refused("waiting");
+        assert!(invoke(&shell, SHELL_URL, "load_settings").is_ok(), "the shell is not affected");
+        // It can go nowhere, not even to a blank page or a book's address.
+        let page: tauri::Url = READER_URL.parse().unwrap();
+        for url in [READER_URL, "clio-epub://spare/", "about:blank", "about:srcdoc", SHELL_URL, "https://example.com/"] {
+            assert!(!navigate(&url.parse().unwrap()), "a spare went to {url}");
+        }
+        // Nor be shown, nor served anything.
+        assert!(main_view(app.handle(), Some("7")).is_err());
+        // Taken for a book, it may go to that book's page only, and may call nothing before that.
+        let taken = tauri::async_runtime::block_on(spare_reader::take(app.handle())).expect("the spare");
+        assert!(taken.destination.set(page.clone()));
+        refused("taken");
+        assert!(!navigate(&"clio-epub://bfedcba9876543210fedcba9876543210/epub-reader.html?epubSession=7".parse().unwrap()));
+        refused("sent elsewhere");
+    }
+
+    #[test]
+    fn a_spare_reader_becomes_one_books_reader_and_never_a_second_ones() {
+        let app = app();
+        let (_shell, reader) = host(&app);
+        let guards = spare(&app);
+        let navigate = guards.navigation();
+        // Asked for again while there is one: no second.
+        tauri::async_runtime::block_on(spare_reader::start(app.handle(), || panic!("a second spare"), |_, _| async { Ok(()) })).unwrap();
+        let taken = tauri::async_runtime::block_on(spare_reader::take(app.handle())).expect("the spare");
+        assert!(tauri::async_runtime::block_on(spare_reader::take(app.handle())).is_none(), "taken twice");
+        let page: tauri::Url = READER_URL.parse().unwrap();
+        assert!(taken.destination.set(page.clone()));
+        assert!(!taken.destination.set("clio-epub://bfedcba9876543210fedcba9876543210/epub-reader.html?epubSession=7".parse().unwrap()), "sent to a second book");
+        assert!(navigate(&page), "its book's page");
+        assert!(invoke(&reader, READER_URL, "forward_epub_tab_event").is_ok(), "a reader like any other now");
+        assert!(invoke(&reader, READER_URL, "read_pdf_file").is_err());
+        assert!(!navigate(&page), "once only");
+        // The open is over: the reader a book took stays.
+        tauri::async_runtime::block_on(spare_reader::end(app.handle(), |id| panic!("closed the book's reader {id}")));
+        assert!(app.handle().get_webview("epub-7").is_some());
+    }
+
+    #[test]
+    fn a_cancelled_picker_closes_the_spare_reader() {
+        let app = app();
+        let (_shell, _reader) = host(&app);
+        spare(&app);
+        tauri::async_runtime::block_on(spare_reader::end(app.handle(), |id| close_spare(app.handle(), id)));
+        assert!(app.handle().get_webview("epub-7").is_none(), "its webview is gone");
+        assert!(app.handle().get_window("main").is_some(), "the shell's window stays");
+        assert!(tauri::async_runtime::block_on(spare_reader::take(app.handle())).is_none(), "no book can get it");
+        tauri::async_runtime::block_on(spare_reader::end(app.handle(), |_| panic!("closed twice")));
     }
 
     #[test]

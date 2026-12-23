@@ -7,7 +7,7 @@ fn main() {
             "load_epub_session_position", "save_epub_session_position", "close_epub_session",
             "ready_epub_session", "commit_epub_session", "retire_epub_session",
             "request_epub_open", "show_main_view", "forward_epub_tab_event", "capture_epub_tab",
-            "begin_epub_acquisition", "epub_bookmarks", "epub_highlights", "pdf_highlights",
+            "begin_epub_acquisition", "spare_epub_reader", "epub_bookmarks", "epub_highlights", "pdf_highlights",
             "activate_pdf_bookmarks", "retire_pdf_bookmarks", "pdf_bookmarks",
             "load_settings", "save_settings", "migrate_local_settings", "save_epub_session_preferences",
             "save_epub_session_chrome", "load_epub_session_chrome",

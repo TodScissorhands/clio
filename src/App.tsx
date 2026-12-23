@@ -362,15 +362,29 @@ function App() {
       fileInputRef.current?.click();
       return;
     }
+    // While the picker is open an empty reader starts, for an EPUB picked to open in.
+    // Over (cancelled, a PDF, a failure, or a book that took it), it goes if it was not used.
+    const spare = initGlobalSettings()
+      .then(() => currentWorkspaceSettings().epubPlacement === "main" ? invoke("spare_epub_reader", { wanted: true }) : undefined)
+      .catch((cause: unknown) => console.warn("No reader was started ahead", cause));
+    let spareEnded = false;
+    const endSpare = () => {
+      if (spareEnded) return;
+      spareEnded = true;
+      void spare.then(() => invoke("spare_epub_reader", { wanted: false }))
+        .catch((cause: unknown) => console.warn("The reader started ahead was not closed", cause));
+    };
     void (async () => {
       try {
         const source = await pickNativeReaderFile();
+        if (source?.kind !== "epub") endSpare();
         if (source && generation === openGenerationRef.current) await openReaderSource(source, generation, mode);
       } catch (cause) {
         if (generation === openGenerationRef.current) {
           setOpenError(cause instanceof Error ? cause.message : String(cause));
         }
       } finally {
+        endSpare();
         const id = activeEpubRef.current?.nativeId;
         // An EPUB tab's reader takes the keyboard back (the picker had it).
         if (workspaceRef.current?.activeKind() === "epub") epubTabs.resync();

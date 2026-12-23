@@ -1042,6 +1042,48 @@ const cases: Record<string, () => Promise<unknown>> = {
     check(rejected.length === 0, `reader called the uncommitted session: ${rejected.join(",")}`);
     return { listed, marks: marks.length };
   },
+  // While the picker is open an empty reader waits; it goes unless a book took it (Rust: spare_reader.rs).
+  async "S1 a spare reader starts with the picker and ends with its open"() {
+    readerBackend = null;
+    root?.unmount(); root = null; listeners.clear();
+    await mountApp();
+    await initGlobalSettings();
+    pdfBytes ??= new Uint8Array(await (await fetch("/status.pdf")).arrayBuffer());
+    const spares = (from: number) => calls.slice(from).filter(call => call.command === "spare_epub_reader").map(call => call.args.wanted).join();
+    const pick = async () => {
+      const from = calls.length; dialog = null;
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "o", code: "KeyO", ctrlKey: true, bubbles: true, cancelable: true }));
+      await until(() => dialog, "picker did not open");
+      return from;
+    };
+    try {
+      setEpubPlacement("main");
+      const picked = async (what: string, answer: string | null) => {
+        const from = await pick();
+        await until(() => spares(from) === "true", `${what}: no spare started with the picker: ${spares(from)}`);
+        dialog!.resolve(answer);
+        await until(() => spares(from) === "true,false", `${what}: the spare was not ended: ${spares(from)}`);
+        if (answer) await until(() => document.title === `${answer.split("/").pop()} — Clio`, `${what} did not open`);
+        await sleep(100);
+        check(spares(from) === "true,false", `${what}: ${spares(from)}`);
+      };
+      await picked("cancel", null);
+      await picked("a PDF", "/books/spare.pdf");
+      // The picker itself fails.
+      const from = await pick();
+      dialog!.reject(new Error("no picker"));
+      await until(() => spares(from) === "true,false", () => `a failure kept the spare: ${spares(from)}`);
+      // EPUBs in their own windows: none is started.
+      setEpubPlacement("window");
+      const own = await pick();
+      dialog!.resolve(null);
+      await sleep(150);
+      check(!spares(own).includes("true"), "a spare started for a reader in its own window");
+      setEpubPlacement("main");
+      await picked("an EPUB", "/books/spare.epub");
+      return { ended: true };
+    } finally { setEpubPlacement("window"); dialog = null; }
+  },
 };
 
 const host = window as unknown as { webkit: { messageHandlers: { test: { postMessage: (message: string) => void } } } };
