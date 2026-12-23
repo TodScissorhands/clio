@@ -11,7 +11,8 @@ palette | key colon
 clean up | key Escape Escape | quiet
 Space turns the page | key space
 Shift+Space turns back | key shift+space | same=page_40
-Down on a whole page | key Down | still
+Down turns the page | key Down
+Up turns back | key Up | same=page_40
 Right turns the page | key Right
 Left turns back | key Left | same=page_40
 l turns the page | key l

@@ -270,8 +270,9 @@ export function resolvePdfNavigationAction(
   const isUp = key === "ArrowUp" || key.toLowerCase() === "k";
   const isDown = key === "ArrowDown" || key.toLowerCase() === "j";
 
-  if (isUp) return { kind: "pan", direction: "up" };
-  if (isDown) return { kind: "pan", direction: "down" };
+  // A page that fits the window's height has nothing to pan: Up and Down turn it, as in a paged EPUB.
+  if (isUp) return overflow.vertical ? { kind: "pan", direction: "up" } : { kind: "navigate", direction: -1 };
+  if (isDown) return overflow.vertical ? { kind: "pan", direction: "down" } : { kind: "navigate", direction: 1 };
 
   if (isLeft) {
     return overflow.horizontal ? { kind: "pan", direction: "left" } : { kind: "navigate", direction: -1 };

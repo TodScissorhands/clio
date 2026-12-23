@@ -72,7 +72,7 @@ Theme, Size, View, typography and colour choices apply at once and keep their li
 
 ## Moving through a book
 
-The same table for both formats. A fitted PDF page is one that fits the window whole; "pan" moves inside a page larger than the window. None of these act while typing or with a button focused.
+The same table for both formats. A fitted PDF page is one that fits the window whole (for Down and Up, its height is enough); "pan" moves inside a page larger than the window. None of these act while typing or with a button focused.
 
 | Keys | PDF, page fitted | PDF, page larger than the window | Paged EPUB | Continuous PDF | Continuous EPUB |
 | --- | --- | --- | --- | --- | --- |
@@ -80,8 +80,8 @@ The same table for both formats. A fitted PDF page is one that fits the window w
 | Shift+Space, PageUp | Previous page | Pan a screen, then previous page | Previous page | Scroll back a screen | Scroll back a screen |
 | Right, `l` | Next page | Pan right if it is wider than the window, otherwise next page | Next page | Scroll right | Nothing |
 | Left, `h` | Previous page | Pan left if it is wider than the window, otherwise previous page | Previous page | Scroll left | Nothing |
-| Down, `j` | Nothing (nothing to pan) | Pan down, stopping at the page's end | Next page | Scroll a line | Scroll a line |
-| Up, `k` | Nothing (nothing to pan) | Pan up, stopping at the page's start | Previous page | Scroll back a line | Scroll back a line |
+| Down, `j` | Next page | Pan down, stopping at the page's end | Next page | Scroll a line | Scroll a line |
+| Up, `k` | Previous page | Pan up, stopping at the page's start | Previous page | Scroll back a line | Scroll back a line |
 
 "Page" is the logical group: a spread turns as one.
 

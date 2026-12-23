@@ -315,10 +315,25 @@ async function run() {
   await back(); await on(1, "C has its own history");
   check(!document.querySelector(".error-banner"), `error: ${document.querySelector(".error-banner")?.textContent}`);
 
+  // A page fitted to the window: Down and Up turn it. Fitted to the width it is
+  // taller than the window: they scroll it and stop at its end.
+  viewport().focus();
+  await press({ key: "ArrowDown", code: "ArrowDown" }); await on(2, "Down on a fitted page");
+  await press({ key: "j", code: "KeyJ" }); await on(3, "j on a fitted page");
+  await press({ key: "k", code: "KeyK" }); await on(2, "k on a fitted page");
+  await press({ key: "ArrowUp", code: "ArrowUp" }); await on(1, "Up on a fitted page");
+  await press({ key: "=" }); await sleep(300);
+  const top = viewport().scrollTop;
+  await press({ key: "ArrowDown", code: "ArrowDown" }); await sleep(100);
+  check(page() === 1 && viewport().scrollTop > top, `Down on a tall page did not scroll it: ${describe()}`);
+  for (let i = 0; i < 60; i++) await press({ key: "ArrowDown", code: "ArrowDown" });
+  await stays(1, "Down at the end of a tall page");
+  await press({ key: "Home", code: "Home" }); await on(1, "Home on a tall page");
+
   // Continuous scrolling: every page press goes its full distance, across page
   // changes (whose reading anchor used to end the scroll), when pressed quickly
   // and held. A held key keeps pace with the view and stops soon after release.
-  viewport().focus(); await press({ key: "=" }); await press({ key: "c" }); await sleep(300);
+  viewport().focus(); await press({ key: "c" }); await sleep(300);
   await press({ key: "Home", code: "Home" }); await on(1, "Home in continuous");
   const rest = async () => {
     for (let last = NaN, still = 0; still < 12; await sleep(25)) { const top = viewport().scrollTop; still = top === last ? still + 1 : 0; last = top; }
@@ -345,15 +360,16 @@ async function run() {
   await moved("three quick Spaces", quickly(Space, 3), 3 * step);
   await moved("three quick PageUps", quickly(PageUp, 3), -3 * step);
   {
+    const from = viewport().scrollTop;
     down(PageDown);
     for (let i = 0; i < 30; i++) { await sleep(33); down({ ...PageDown, repeat: true }); }
     up(PageDown);
-    const released = viewport().scrollTop;
+    const released = viewport().scrollTop - from;
     await rest();
-    const after = viewport().scrollTop, limit = viewport().scrollHeight - viewport().clientHeight;
+    const after = viewport().scrollTop - from, limit = viewport().scrollHeight - viewport().clientHeight - from;
     moves.push(`held 1 s ${Math.round(released)}, then ${Math.round(after - released)}`);
-    check(after === limit || released > 1.5 * step, `a held PageDown moved only ${released}`);
-    check(after - released <= 1.6 * step && (after === limit || Math.abs(after / step - Math.round(after / step)) < 0.01), `after release the view ran on by ${after - released} to ${after}`);
+    check(Math.abs(after - limit) < 1 || released > 1.5 * step, `a held PageDown moved only ${released}`);
+    check(after - released <= 1.6 * step && (Math.abs(after - limit) < 1 || Math.abs(after / step - Math.round(after / step)) < 0.01), `after release the view ran on by ${after - released} to ${after}`);
   }
   evidence.continuousPaging = moves;
   await press({ key: "Home", code: "Home" }); await on(1, "Home after continuous paging");
