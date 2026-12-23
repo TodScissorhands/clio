@@ -17,7 +17,7 @@ permissions:
 
 env:
   # Keep this equal to the number of entries in the native job's shard matrix.
-  NATIVE_SHARDS: 2
+  NATIVE_SHARDS: 3
 
 jobs:
   changes:
@@ -106,7 +106,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
-            libgtk-3-dev librsvg2-dev libssl-dev pkg-config patchelf
+            libgtk-3-dev librsvg2-dev libssl-dev pkg-config patchelf \
+            xvfb xauth
 
       - name: Install locked frontend dependencies
         run: bun install --frozen-lockfile
@@ -123,6 +124,48 @@ jobs:
       - name: Test native Rust commands
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml
 
+      - name: Test the native tests that need a display
+        run: xvfb-run -a cargo test --locked --manifest-path src-tauri/Cargo.toml -- --ignored layers_
+
+  # The real app, driven by real keys: what the mocked WebKitGTK tests cannot see.
+  smoke:
+    name: App smoke test
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.14"
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Bun packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install native build and test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            libgtk-3-dev librsvg2-dev libssl-dev pkg-config patchelf \
+            xvfb xdotool dbus-daemon
+
+      - name: Install locked frontend dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build the app and drive it
+        run: bash scripts/test-app-smoke.sh
+
   native:
     name: Bun / WebKitGTK (shard ${{ matrix.shard }})
     needs: changes
@@ -132,7 +175,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
@@ -179,7 +222,7 @@ jobs:
   # at this job if a required check is added later.
   verify:
     name: Verify
-    needs: [changes, docs, fast, native]
+    needs: [changes, docs, fast, native, smoke]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5

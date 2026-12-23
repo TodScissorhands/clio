@@ -56,6 +56,8 @@ function observationPlugin() {
   };
 }
 
+// "complete" replaces EPUBs with PDFs and covers reading itself; "epub-only"
+// covers only what changes when no PDF is ever opened.
 test.skipIf(!probe || probe.exitCode !== 0).each(["complete", "epub-only"] as const)("real App %s EPUB status, shared document identity and acquisition ownership in WebKitGTK", async mode => {
   const directory = await mkdtemp(join(tmpdir(), "clio-reader-status-"));
   let server: Server<undefined> | undefined;
@@ -106,13 +108,11 @@ test.skipIf(!probe || probe.exitCode !== 0).each(["complete", "epub-only"] as co
     }
     const result = JSON.parse(stdout);
     expect(result.passed).toBe(true);
-    expect(result.cases.map((entry: { width: number; height: number; dark: boolean }) => [entry.width, entry.height, entry.dark])).toEqual([
+    expect(result.cases.map((entry: { width: number; height: number; dark: boolean }) => [entry.width, entry.height, entry.dark])).toEqual(mode === "epub-only" ? [] : [
       [420, 600, false], [1000, 700, false], [1440, 800, false],
       [420, 600, true], [1000, 700, true], [1440, 800, true],
     ]);
     expect(result.coverage).toEqual(mode === "epub-only" ? [
-      "paged-and-page-turns", "nested-fragments-aliases-and-parent-gap", "continuous-scroll-and-layout-switch",
-      "six-geometries-and-appearances", "resize-freshness", "empty-toc-and-section-fallback",
       "cfi-close-reopen", "failed-epub-replacement", "epub-supersession-and-close-continues", "browser-array-buffer-ordering", "literal-filename",
     ] : [
       "paged-and-page-turns", "nested-fragments-aliases-and-parent-gap", "continuous-scroll-and-layout-switch",

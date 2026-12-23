@@ -839,8 +839,9 @@ async function keyboardMotionProbe() {
   }
 }
 
-async function run() {
-  await until(() => app && document.querySelector(".document-viewport"), "real App did not mount");
+// Everything that does not depend on which format replaces an EPUB. It opens no
+// PDF, so only the complete run needs it: the EPUB-only run would repeat it exactly.
+async function readingCoverage(): Promise<object[]> {
   check(document.title === "Clio", "closed App title is not Clio");
   await destinationProbe();
   await chapterReversalProbe();
@@ -1122,6 +1123,13 @@ async function run() {
     await display(target); await until(() => label() === `Section ${location()!.start.index + 1}` && /%/.test(detail()), "empty TOC navigation did not update section"); assertStatus(true, true);
   }
   coverage.push("empty-toc-and-section-fallback");
+  return cases;
+}
+
+async function run() {
+  await until(() => app && document.querySelector(".document-viewport"), "real App did not mount");
+  const cases = epubOnly ? [] : await readingCoverage();
+  if (epubOnly) await resize(420, 600);
 
   await direct("status.epub", "restored.epub", "/status-fixture.epub"); await readyEpub();
   await display("EPUB/section-0.xhtml#deep"); focusReader(); await key("PageDown"); await readyEpub();

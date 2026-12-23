@@ -31,6 +31,8 @@ GDK_SCALE=1 GDK_DPI_SCALE=1 xvfb-run -a bash scripts/test-webkit-required.sh
 bun run typecheck
 bun run build
 cargo test --manifest-path src-tauri/Cargo.toml
+xvfb-run -a cargo test --manifest-path src-tauri/Cargo.toml -- --ignored layers_
+bash scripts/test-app-smoke.sh
 git diff --check
 ```
 

@@ -5,23 +5,30 @@
 //   bun scripts/test-shards.ts <index> <count>   print shard <index> (1-based)
 //   bun scripts/test-shards.ts --check <count>   verify shards cover every file once
 //
-// Durations are seconds from CI (Verify run 48247354997, 2026-12-09). They only
+// Durations are seconds from CI (Verify run 50985513492, 2026-12-22), except
+// reader-status, whose EPUB-only case was cut since (measured locally). They only
 // balance the shards: a missing or stale entry never drops a file, it is just
 // placed with DEFAULT_SECONDS.
 
 const MEASURED_SECONDS: Record<string, number> = {
-  "tests/reader-status-runtime.test.ts": 386,
-  "tests/reader-command-state-runtime.test.ts": 113,
-  "tests/pdf-detail-rendering-runtime.test.ts": 93,
-  "tests/pdf-zoom-release-runtime.test.ts": 48,
-  "tests/epub-preferences-runtime.test.ts": 43,
-  "tests/reader-command-palette.test.ts": 32,
-  "tests/reader-feedback.test.ts": 24,
-  "tests/foliate-runtime.test.ts": 22,
-  "tests/pdf-search-rendering-runtime.test.ts": 21,
-  "tests/pdf-reading-position-runtime.test.ts": 21,
+  "tests/reader-status-runtime.test.ts": 210,
+  "tests/reader-command-state-runtime.test.ts": 131,
+  "tests/pdf-detail-rendering-runtime.test.ts": 85,
+  "tests/workspace-tabs-runtime.test.ts": 77,
+  "tests/pdf-zoom-release-runtime.test.ts": 49,
+  "tests/epub-preferences-runtime.test.ts": 47,
+  "tests/pdf-reading-position-runtime.test.ts": 32,
+  "tests/epub-retirement-runtime.test.ts": 25,
+  "tests/foliate-runtime.test.ts": 24,
+  "tests/reader-feedback.test.ts": 22,
+  "tests/reader-command-palette.test.ts": 21,
   "tests/pdf-bookmarks-runtime.test.ts": 18,
-  "tests/epub-bookmarks-runtime.test.ts": 10,
+  "tests/pdf-search-rendering-runtime.test.ts": 17,
+  "tests/pdf-navigation-runtime.test.ts": 12,
+  "tests/epub-content-keyboard-native-runtime.test.ts": 12,
+  "tests/epub-internal-links-native-runtime.test.ts": 10,
+  "tests/pdf-state-purity-runtime.test.ts": 9,
+  "tests/pdf-cooperative-rendering-runtime.test.ts": 9,
 };
 const DEFAULT_SECONDS = 5;
 

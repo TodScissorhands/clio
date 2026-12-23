@@ -65,6 +65,15 @@ The approved unchanged/refine/consolidate/09E/deferred split lives in [DESIGN.md
 5. **Review and merge** — Review the exact diff, security boundaries, lifecycle cleanup and manual user-facing behavior. Merge after required CI and acceptance; record limitations concisely.
 6. **Continue** — New findings become prioritized GitHub Issues. Reopen architecture only for a demonstrated boundary failure, recurring real-world regression, or an explicitly approved feature requirement.
 
+### Test time
+
+CI runs on every PR, so its slowest job is what every PR waits for. In Verify run 50985513492 (2026-12-22) that was a WebKitGTK shard: 543 s of tests, 1046 s over both shards, of which 397 s was one file running the same reading checks twice.
+
+- **Done with item 7:** `tests/reader-status-runtime.test.ts` runs the shared checks once (its EPUB-only case keeps only what differs without a PDF); three shards, balanced with fresh timings; the app smoke test in its own parallel job.
+- **Next:** split the longest scenarios (`reader-status` 200 s, `reader-command-state` 131 s, `workspace-tabs` 77 s) into files that can land on different shards. Until then more shards do not help: no shard can be shorter than its longest file.
+- **Then:** replace fixed waits in the runtime fixtures with waits for the state they stand for, one file at a time, each compared with the old timing over repeated runs.
+- **Rules:** a check is removed only when another test makes the same one, and the PR says which. Timing-sensitive files never run beside each other on one runner. Prefer a pure test, then a WebKitGTK one; the smoke test only gets what needs the real app.
+
 ### Triage and time budget
 
 - **P0:** exploitable security issue, data loss, reproducible full-app lockup, or essential reading blocked. Address before accepting affected work.
