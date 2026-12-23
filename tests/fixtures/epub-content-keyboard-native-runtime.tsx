@@ -198,6 +198,29 @@ async function modeCases(mode: "paged" | "continuous") {
     cases.push(`${mode}: click text, ${label} moves the reader`);
   }
 
+  // Quick page presses while the page still moves all count, each a full screen.
+  if (mode === "continuous") {
+    await ready();
+    const view = reader() as unknown as { next: (distance?: number) => Promise<unknown> };
+    const next = view.next;
+    let started = 0, running = 0, overlapped = false;
+    view.next = async distance => {
+      started++; overlapped ||= running > 0; running++;
+      try { return await next.call(view, distance); } finally { running--; }
+    };
+    const before = position(reader());
+    for (let i = 0; i < 3; i++) {
+      const target = document.activeElement ?? document.body;
+      target.dispatchEvent(new KeyboardEvent("keydown", { key: "PageDown", code: "PageDown", bubbles: true, cancelable: true }));
+      target.dispatchEvent(new KeyboardEvent("keyup", { key: "PageDown", code: "PageDown", bubbles: true }));
+      await new Promise(resolve => setTimeout(resolve, 40));
+    }
+    await until(() => started === 3 && running === 0, "continuous: three quick PageDowns did not move three screens");
+    view.next = next;
+    check(!overlapped && position(reader()) !== before, "continuous: quick PageDowns overlapped or did not move");
+    cases.push("continuous: three quick PageDowns move three screens");
+  }
+
   // 4. Click text, ']' changes chapter and '[' comes back; ':' still works afterwards without a new click.
   await ready();
   const section = reader().renderer.primaryIndex;

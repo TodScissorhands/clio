@@ -91,6 +91,7 @@ function TestReader() {
     getPdfZoomOverflow: () => ({ horizontal: true, vertical: true }),
     panPdf: (direction) => { routed.push(`pan:${direction}`); return true; },
     scrollContinuous: (direction, amount) => { routed.push(`${amount}:${direction}`); },
+    scrollPdfPage: (direction) => { routed.push(`page:${direction}`); },
     scrollPdfContinuous: (direction) => { routed.push(`scroll:${direction}`); },
     navigatePageWithBoundary: (direction) => { routed.push(direction > 0 ? "next_page" : "previous_page"); },
     setOverlay: next => { if (next === "commands") { setScreen("root"); setQuery(""); setPreview(currentPaletteSettings().tabPreview); } setOverlay(next); },
@@ -323,12 +324,11 @@ async function checkModifierRouting() {
         }
       }
       await expectRoute({ key: "o", code: "KeyO", ctrlKey: true }, ["open_document"]);
-      // Space is Page Down and Shift+Space Page Up everywhere (a continuous PDF
-      // scrolls by the browser's own), but not with a button or a text field focused.
-      const pages = kind === "epub" && continuous ? ["page:1", "page:-1"] : kind === "pdf" && continuous ? [undefined, undefined] : ["next_page", "previous_page"];
+      // Space is Page Down and Shift+Space Page Up everywhere, but not with a button or a text field focused.
+      const pages = continuous ? ["page:1", "page:-1"] : ["next_page", "previous_page"];
       for (const [i, shiftKey] of [false, true].entries()) {
-        await expectRoute({ key: " ", code: "Space", shiftKey }, pages[i] ? [pages[i]!] : []);
-        await expectRoute({ key: shiftKey ? "PageUp" : "PageDown", code: shiftKey ? "PageUp" : "PageDown" }, pages[i] ? [pages[i]!] : []);
+        await expectRoute({ key: " ", code: "Space", shiftKey }, [pages[i]!]);
+        await expectRoute({ key: shiftKey ? "PageUp" : "PageDown", code: shiftKey ? "PageUp" : "PageDown" }, [pages[i]!]);
         for (const id of ["background-button", "ordinary-input", "ordinary-textarea"]) {
           document.getElementById(id)!.focus();
           await expectRoute({ key: " ", code: "Space", shiftKey }, []);

@@ -85,6 +85,8 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   },[highlightOwner,highlights.records]);
 
   const keyboardMovement = useRef<View | null>(null);
+  /** Page presses made while a keyboard movement runs, forward less back. */
+  const queuedPages = useRef(0);
   const [book, setBook] = useState<Book | null>(null);
   const [mounted, setMounted] = useState<FoliateSession | null>(null);
   const [message, setMessage] = useState("Opening publication…");
@@ -246,16 +248,27 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   };
   const scrollContinuous = async (direction: number, amount: "line" | "page", repeat: boolean) => {
     const view = viewRef.current;
-    if (!view || mode !== "continuous" || keyboardMovement.current === view) return;
+    if (!view || mode !== "continuous") return;
+    if (keyboardMovement.current === view) {
+      // Page presses made while it moves follow it, each its full distance; a held key's repeats do not pile up.
+      if (amount === "page" && !repeat) queuedPages.current += direction;
+      return;
+    }
     keyboardMovement.current = view;
+    queuedPages.current = 0;
     const renderer = view.renderer;
     const animated = renderer.getAttribute("animated");
     renderer.toggleAttribute("animated", !window.matchMedia("(prefers-reduced-motion: reduce)").matches);
     try {
       // Foliate owns distances, animation completion and adjacent-section turns.
-      // Drop repeat input while moving; never queue another destination.
+      // Drop a held key's repeats while moving; only fresh page presses follow on.
       // Keep taps fine; accepted native repeats cover four lines per animation.
       await turnPage(direction, amount === "line" ? (repeat ? 160 : 40) : undefined);
+      while (queuedPages.current && viewRef.current === view && view.renderer.getAttribute("flow") === "scrolled") {
+        const next = Math.sign(queuedPages.current);
+        queuedPages.current -= next;
+        await turnPage(next);
+      }
     } finally {
       if (animated === null) renderer.removeAttribute("animated");
       else renderer.setAttribute("animated", animated);

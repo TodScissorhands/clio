@@ -6,6 +6,7 @@ import {
   getNextZoomFactor,
   getPagePanDelta,
   getPagedWheelAction,
+  pageScrollTarget,
   getWheelZoomDirection,
   isPageZoomedIn,
 } from "../src/reader/layout";
@@ -282,9 +283,11 @@ describe("PDF keyboard navigation", () => {
     for (const [key, direction] of directions) {
       expect(resolveContinuousPdfNavigationAction(key, false)).toEqual({ kind: "scroll", direction });
     }
-    for (const key of ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "PageUp", "PageDown"]) {
+    for (const key of ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"]) {
       expect(resolveContinuousPdfNavigationAction(key, false)).toEqual({ kind: "native" });
     }
+    expect(resolveContinuousPdfNavigationAction("PageDown", false)).toEqual({ kind: "page", direction: 1 });
+    expect(resolveContinuousPdfNavigationAction("PageUp", false)).toEqual({ kind: "page", direction: -1 });
     expect(resolveContinuousPdfNavigationAction("J", true)).toEqual({ kind: "navigate", direction: 1 });
     expect(resolveContinuousPdfNavigationAction("K", true)).toEqual({ kind: "navigate", direction: -1 });
     expect(resolveContinuousPdfNavigationAction("Home", false)).toBeNull();
@@ -579,5 +582,25 @@ describe("PDF Control-wheel zoom", () => {
     expect(getNextZoomFactor(2.99, 1)).toBe(3);
     expect(getNextZoomFactor(0.5, 1)).toBeCloseTo(0.525, 12);
     expect(getNextZoomFactor(3, -1)).toBeCloseTo(3 / 1.05, 12);
+  });
+});
+
+describe("page keys in continuous scrolling", () => {
+  const at = (scrollTop: number, target: number | null, direction: -1 | 1, repeat = false) =>
+    pageScrollTarget({ scrollTop, target, height: 1000, max: 10_000, direction, repeat });
+  test("each press adds a full step to where the view is going, clamped to the document", () => {
+    expect(at(0, null, 1)).toBe(800);
+    expect(at(100, 800, 1)).toBe(1600);
+    expect(at(150, 1600, 1)).toBe(2400);
+    expect(at(9_900, null, 1)).toBe(10_000);
+    expect(at(300, null, -1)).toBe(0);
+  });
+  test("turning round starts from what is on screen", () => {
+    expect(at(1000, 1600, -1)).toBe(200);
+  });
+  test("a held key's repeats wait until under half a step is left", () => {
+    expect(at(100, 800, 1, true)).toBeNull();
+    expect(at(500, 800, 1, true)).toBe(1600);
+    expect(at(800, null, 1, true)).toBe(1600);
   });
 });

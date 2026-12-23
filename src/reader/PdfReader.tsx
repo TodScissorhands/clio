@@ -46,6 +46,7 @@ import {
   getWheelZoomDirection,
   getNextZoomFactor,
   getPagePanDelta,
+  pageScrollTarget,
   hasViewportSizeChanged,
   MIN_SPREAD_PAGE_WIDTH,
   measureAvailableViewport,
@@ -235,7 +236,12 @@ function PdfReaderView({
   const pdfViewerElementRef = useRef<HTMLDivElement>(null);
   const pdfViewerRef = useRef<PdfViewerHandle["current"]>(null);
   const pageElementsRef = useRef<(HTMLDivElement | null)[]>([]);
-  const scrollAnchorRef = useRef<{ page: number; top: number } | null>(null);
+  /**
+   * Where a page's top was in the viewport before a layout change, to put it back after.
+   * `scrollTop` is set for a page change while scrolling: then only a shift of the layout
+   * is made good, not the scrolling since.
+   */
+  const scrollAnchorRef = useRef<{ page: number; top: number; scrollTop?: number } | null>(null);
   const viewerSizeRef = useRef(viewerSize);
   viewerSizeRef.current = viewerSize;
   const zoomAnchorRef = useRef<ZoomAnchor | null>(null);
@@ -550,7 +556,25 @@ function PdfReaderView({
     requestAnimationFrame(() => { if (overlayRef.current === null) viewerRef.current?.focus(); });
   }, []);
 
+  // Where the page keys are taking a continuous view, while it moves.
+  const pageScrollTargetRef = useRef<number | null>(null);
+  const pageScrollRestRef = useRef<number | undefined>(undefined);
+  const scrollToPageTarget = (viewer: HTMLElement, target: number) => {
+    pageScrollTargetRef.current = target;
+    viewer.scrollTo({ top: target, behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+    notePageScroll();
+  };
+  /** Forgets the target once the view has come to rest. */
+  const notePageScroll = () => {
+    if (pageScrollTargetRef.current === null) return;
+    window.clearTimeout(pageScrollRestRef.current);
+    pageScrollRestRef.current = window.setTimeout(() => { pageScrollTargetRef.current = null; }, 200);
+  };
+  useEffect(() => () => window.clearTimeout(pageScrollRestRef.current), []);
+
+  /** Another movement (a jump, the wheel, the pointer) takes over from a pending search reveal and page keys. */
   const cancelSearchReveal = useCallback(() => {
+    pageScrollTargetRef.current = null;
     pendingSearchRevealRef.current = null;
     if (searchRevealFrameRef.current !== null) cancelAnimationFrame(searchRevealFrameRef.current);
     searchRevealFrameRef.current = null;
@@ -605,6 +629,7 @@ function PdfReaderView({
         scrollAnchorRef.current = {
           page: nextPage,
           top: page.getBoundingClientRect().top - viewer.getBoundingClientRect().top,
+          ...(snapshotStateRef.current.continuousScrolling ? { scrollTop: viewer.scrollTop } : {}),
         };
       }
       pageNumberRef.current = nextPage;
@@ -706,7 +731,14 @@ function PdfReaderView({
     const page = anchor && pageElementsRef.current[anchor.page - 1];
     if (!anchor || !viewer || !page) return;
     const top = page.getBoundingClientRect().top - viewer.getBoundingClientRect().top;
-    viewer.scrollTop += top - anchor.top;
+    const scrolled = anchor.scrollTop === undefined ? 0 : viewer.scrollTop - anchor.scrollTop;
+    const shift = top - anchor.top + scrolled;
+    // Any write, even of the same value, ends the browser's own scroll animation (PageDown, Space, arrows).
+    if (anchor.scrollTop === undefined || Math.abs(shift) > 0.5) viewer.scrollTop += shift;
+    // The layout moved under a page key: its scroll goes on to the same place in the book.
+    if (anchor.scrollTop !== undefined && Math.abs(shift) > 0.5 && pageScrollTargetRef.current !== null) {
+      scrollToPageTarget(viewer, pageScrollTargetRef.current + shift);
+    }
     scrollAnchorRef.current = null;
   }, [zoomState, viewerSize, pageSizes, viewMode, continuousScrolling, pageElementsVersion, pageScale, pageNumber, applyZoomAnchor]);
   useLayoutEffect(() => {
@@ -1182,6 +1214,16 @@ function PdfReaderView({
     });
   }, [cancelSearchReveal]);
 
+  const scrollPdfPage = useCallback((direction: -1 | 1, repeat: boolean) => {
+    const viewer = viewerRef.current;
+    if (!viewer) return;
+    const target = pageScrollTarget({ scrollTop: viewer.scrollTop, target: pageScrollTargetRef.current, height: viewer.clientHeight,
+      max: viewer.scrollHeight - viewer.clientHeight, direction, repeat });
+    if (target === null) return;
+    cancelSearchReveal();
+    scrollToPageTarget(viewer, target);
+  }, [cancelSearchReveal]);
+
   const panPdfPage = useCallback((direction: -1 | 1): boolean => {
     cancelSearchReveal();
     const container = viewerRef.current;
@@ -1631,6 +1673,7 @@ function PdfReaderView({
       navigatePageWithBoundary,
       scrollPdfToPageEdge,
       scrollPdfContinuous,
+      scrollPdfPage,
       setOverlay: (next) => {
         if (next === "commands") { openCommandIndex(); return; }
 
@@ -1948,7 +1991,7 @@ function PdfReaderView({
         <div
           className="document-viewport"
           ref={viewerRef}
-          onScroll={handleViewportScroll}
+          onScroll={() => { notePageScroll(); handleViewportScroll(); }}
           onWheelCapture={cancelSearchReveal}
           onPointerDownCapture={cancelSearchReveal}
           onTouchStartCapture={cancelSearchReveal}

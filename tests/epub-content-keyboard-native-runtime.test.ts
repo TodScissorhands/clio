@@ -70,6 +70,7 @@ test.skipIf(!probe || probe.exitCode !== 0)("native click on EPUB text, then key
       "continuous: click text, ':' opens the Index",
       "continuous: click text, PageDown moves the reader",
       "continuous: click text, j moves the reader",
+      "continuous: three quick PageDowns move three screens",
       "continuous: click text, ] and [ change chapter and ':' still works",
       "continuous: click text, n is a search-match key and does nothing without a search",
     ]);

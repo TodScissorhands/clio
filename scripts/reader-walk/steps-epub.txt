@@ -33,6 +33,8 @@ PageDown | key Next | slow=600
 PageUp | key Prior | same=continuous slow=600
 Space scrolls the same | key space | same=PageDown slow=600
 Shift+Space scrolls back | key shift+space | same=PageUp slow=600
+Three quick PageDowns | key Next Next Next | slow=1500
+Three quick PageUps | key Prior Prior Prior | same=PageUp slow=1500
 back to pages | key c | quiet
 page before the switcher | wait 0.5 | quiet
 Ctrl+O from the tab switcher, a broken file | key b ; wait 0.4 ; key ctrl+o ; sh $WALK_BROKEN ; sh $WALK_ACCEPT | slow=1500

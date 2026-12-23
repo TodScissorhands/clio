@@ -204,6 +204,8 @@ type ReaderKeyboardActions = {
   runCommand: (command: ReaderCommandId) => void;
   scrollContinuous?: (direction: -1 | 1, amount: "page" | "line", repeat: boolean) => void;
   scrollPdfContinuous?: (direction: PdfPanDirection) => void;
+  /** Continuous PDF: a screen on or back; `repeat` for a held key's repeats. */
+  scrollPdfPage?: (direction: -1 | 1, repeat: boolean) => void;
   isPdfZoomedIn?: () => boolean;
   getPdfZoomOverflow?: () => PdfZoomOverflow;
   panPdf?: (direction: PdfPanDirection) => boolean;
@@ -282,6 +284,7 @@ export function resolvePdfNavigationAction(
 }
 export type ContinuousPdfNavigationAction =
   | { kind: "scroll"; direction: PdfPanDirection }
+  | { kind: "page"; direction: -1 | 1 }
   | { kind: "navigate"; direction: -1 | 1 }
   | { kind: "native" };
 
@@ -291,8 +294,9 @@ export function resolveContinuousPdfNavigationAction(
 ): ContinuousPdfNavigationAction | null {
   if (shiftKey && key.toLowerCase() === "j") return { kind: "navigate", direction: 1 };
   if (shiftKey && key.toLowerCase() === "k") return { kind: "navigate", direction: -1 };
-  // The browser scrolls the focused page for these itself; Space is its Page Down.
-  if (key.startsWith("Arrow") || key === "PageUp" || key === "PageDown" || key === " ") return { kind: "native" };
+  // The browser's own paging does not add a press made while it still moves: Clio scrolls these.
+  if (key === "PageDown" || key === "PageUp") return { kind: "page", direction: key === "PageDown" ? 1 : -1 };
+  if (key.startsWith("Arrow")) return { kind: "native" };
   const direction: PdfPanDirection | null =
     key.toLowerCase() === "h" ? "left" :
     key.toLowerCase() === "l" ? "right" :
@@ -822,8 +826,13 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
         controlCommand === "goto_beginning" ? { kind: "document-edge", edge: "top" } :
         controlCommand === "goto_end" ? { kind: "document-edge", edge: "bottom" } : null;
       if (current.state.continuousScrolling && (unmodified || controlNavigation)) {
-        const action = controlAction ?? resolveContinuousPdfNavigationAction(event.key, event.shiftKey);
+        const action = controlAction ?? resolveContinuousPdfNavigationAction(readingKey(event), event.shiftKey);
         if (action?.kind === "native") return;
+        if (action?.kind === "page") {
+          event.preventDefault();
+          current.actions.scrollPdfPage?.(action.direction, isKeyRepeat(event));
+          return;
+        }
         if (action?.kind === "scroll") {
           event.preventDefault();
           current.actions.scrollPdfContinuous?.(action.direction);

@@ -315,6 +315,50 @@ async function run() {
   await back(); await on(1, "C has its own history");
   check(!document.querySelector(".error-banner"), `error: ${document.querySelector(".error-banner")?.textContent}`);
 
+  // Continuous scrolling: every page press goes its full distance, across page
+  // changes (whose reading anchor used to end the scroll), when pressed quickly
+  // and held. A held key keeps pace with the view and stops soon after release.
+  viewport().focus(); await press({ key: "=" }); await press({ key: "c" }); await sleep(300);
+  await press({ key: "Home", code: "Home" }); await on(1, "Home in continuous");
+  const rest = async () => {
+    for (let last = NaN, still = 0; still < 12; await sleep(25)) { const top = viewport().scrollTop; still = top === last ? still + 1 : 0; last = top; }
+  };
+  const down = (init: KeyboardEventInit) => document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }));
+  const up = (init: KeyboardEventInit) => document.activeElement!.dispatchEvent(new KeyboardEvent("keyup", { bubbles: true, ...init }));
+  await rest();
+  const step = Math.round(viewport().clientHeight * 0.8), moves: string[] = [];
+  const moved = async (what: string, run: () => Promise<unknown>, expected: number) => {
+    const from = viewport().scrollTop;
+    await run(); await rest();
+    const distance = viewport().scrollTop - from;
+    moves.push(`${what} ${Math.round(distance)}/${Math.round(expected)}`);
+    check(Math.abs(distance - expected) < 3, `continuous ${what}: moved ${distance}, not ${expected} (${moves.join(", ")})`);
+  };
+  const quickly = (init: KeyboardEventInit, times: number) => async () => {
+    for (let i = 0; i < times; i++) { down(init); up(init); await sleep(60); }
+  };
+  const PageDown = { key: "PageDown", code: "PageDown" }, PageUp = { key: "PageUp", code: "PageUp" };
+  const Space = { key: " ", code: "Space" }, ShiftSpace = { ...Space, shiftKey: true };
+  for (let i = 0; i < 4; i++) await moved(`PageDown ${i + 1}`, () => press(PageDown), step);
+  check(page() > 1, `four screens stayed on page ${page()}`);
+  for (let i = 0; i < 4; i++) await moved(`Shift+Space ${i + 1}`, () => press(ShiftSpace), -step);
+  await moved("three quick Spaces", quickly(Space, 3), 3 * step);
+  await moved("three quick PageUps", quickly(PageUp, 3), -3 * step);
+  {
+    down(PageDown);
+    for (let i = 0; i < 30; i++) { await sleep(33); down({ ...PageDown, repeat: true }); }
+    up(PageDown);
+    const released = viewport().scrollTop;
+    await rest();
+    const after = viewport().scrollTop, limit = viewport().scrollHeight - viewport().clientHeight;
+    moves.push(`held 1 s ${Math.round(released)}, then ${Math.round(after - released)}`);
+    check(after === limit || released > 1.5 * step, `a held PageDown moved only ${released}`);
+    check(after - released <= 1.6 * step && (after === limit || Math.abs(after / step - Math.round(after / step)) < 0.01), `after release the view ran on by ${after - released} to ${after}`);
+  }
+  evidence.continuousPaging = moves;
+  await press({ key: "Home", code: "Home" }); await on(1, "Home after continuous paging");
+  await press({ key: "c" }); await sleep(200); await on(1, "back to pages");
+
   // Last: real X11 Backspace / Shift+Backspace reach the reader. (Page timers can
   // stall once the view moves into the native window, so nothing follows.)
   window.__snapshotDone = false;

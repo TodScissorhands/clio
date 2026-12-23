@@ -28,7 +28,6 @@ Stable orientation: [PROJECT.md](PROJECT.md). Planning detail: [docs/ROADMAP.md]
 
 ## Known gaps
 
-- Continuous PDF: PageDown, PageUp and Space (the browser's own scrolling) often stop after about a sixth of a screen, so PageUp does not return to where PageDown left. The reader walk flags it.
 - EPUB jumps (percent, back, a search result) show an empty page for a moment, and the footer is empty for a frame or two when the palette opens over an EPUB or Ctrl+Tab ends on one; a PDF search result can flash too. The reader walk flags these.
 - While an error shows over an EPUB tab, keys other than Escape and the tab keys do nothing. In an EPUB tab the palette's Tabs row is disabled although `b` works. The footer keeps the word "Commands" over an EPUB after the palette has been opened; a PDF's drops it.
 - **09C not fully accepted.** EPUB keyboard delivery has native X11 and headless-sway evidence only; niri, physical keyboards, IME and dev mode are untested.
