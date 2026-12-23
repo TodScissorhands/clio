@@ -48,6 +48,8 @@ import "./FoliateReader.css";
 const COVER_IDLE_MS = 400;
 type EpubPaletteScreen = "root" | "contents" | "marks" | "highlights" | "theme" | "size" | "view" | "page" | "preferences" | "preference-field";
 type Props = { sessionId?: string; canonicalPath?: string | null; prepared?: FoliateSession; onClose?: () => void; onOpenDocument?: () => void; nightMode?: boolean; onToggleNightMode?: () => void };
+/** The longest a reader about to be shown waits for its percent, which the shell's footer shows with it. */
+const PROGRESS_WAIT_MS = 200;
 /** The chapter for the shell's footer: one line, no control characters, at most 300 characters (Rust's limits). */
 export function tabLocationText(location: string): string {
   return Array.from(location.replace(/[\p{Cc}\s]+/gu, " ").trim()).slice(0, 300).join("");
@@ -109,6 +111,8 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   // The location last sent to the shell's footer, as JSON (null: send again).
   const locationSent = useRef<string | null>(null);
   const [shownCount, setShownCount] = useState(0);
+  // Resolves once this book's percent was first worked out (or could not be).
+  const progressKnown = useRef<Promise<void>>(Promise.resolve());
   const forwardTab = useCallback((event: ForwardedTabEvent) => {
     if (!sessionId) return;
     void invoke("forward_epub_tab_event", { sessionId, event }).catch((error: unknown) => console.warn("A tab event was not forwarded", error));
@@ -129,7 +133,9 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       // Ready for the swap (main_view.rs): committed, then two frames drawn
       // after being told, so its page is current when it comes to the front.
       const token = Number(shown[1]);
+      // Its percent is known by then too, so the footer changes once with it.
       void (untilCommittedRef.current?.() ?? Promise.resolve())
+        .then(() => Promise.race([progressKnown.current, new Promise<void>(resolve => setTimeout(resolve, PROGRESS_WAIT_MS))]))
         .then(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
         .then(() => forwardTab({ kind: "ready", shown: token }), () => undefined);
     }
@@ -709,6 +715,8 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     untilCommittedRef.current = untilCommitted;
     let restoring = true;
     setProgress(null);
+    let markProgressKnown = () => {};
+    progressKnown.current = new Promise<void>(resolve => { markProgressKnown = resolve; });
     permitSave.current = false;
     scrollStart.current = null;
     let owned: FoliateSession | undefined;
@@ -815,6 +823,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
           if (progressOperation.aborted || viewRef.current !== currentView) return;
           const fraction = result?.fraction;
           setProgress(typeof fraction === "number" && Number.isFinite(fraction) && fraction >= 0 && fraction <= 1 ? fraction : null);
+          markProgressKnown();
         });
         const reason = (event as CustomEvent<{ reason: string | null }> | undefined)?.detail.reason;
         const navigated = event && !restoring && (reason === "navigation" || reason === "page" || reason === "snap"

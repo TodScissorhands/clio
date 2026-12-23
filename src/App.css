@@ -71,10 +71,11 @@
 /*
  * A waking EPUB tab's picture (useEpubTabs), the shell's page until its
  * reader swaps in: over any page the shell held and its status bar (2), under
- * the spinner (4), errors (5) and palette (10).
+ * the spinner (4), errors (5) and palette (10). Its footer's title is the
+ * shell's (.tab-footer), which comes later in the page at the same level.
  */
 .epub-wake-picture {
-  z-index: 3;
+  z-index: 2;
 }
 
 .workspace-slot[data-picture="true"] .loading-indicator {

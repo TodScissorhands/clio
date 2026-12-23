@@ -19,6 +19,16 @@ import { currentHints } from "../settings/globalSettings";
 import { tabFullTitle } from "./tabTitles";
 import type { EpubLocation } from "./useEpubTabs";
 
+/** Where an EPUB tab's book is, in the shell's footer: over its reader, and under its picture while it wakes. */
+export function EpubFooterLocation({ location }: { location: EpubLocation | null }) {
+  return (
+    <span className="status-document epub-stand-in__location">
+      {location?.progress != null && <span className="epub-stand-in__progress">{location.progress}% · </span>}
+      <span className="epub-stand-in__chapter">{location?.text || "EPUB"}</span>
+    </span>
+  );
+}
+
 type Props = {
   name: string;
   /** The book's own title, if known. */
@@ -60,10 +70,7 @@ export function EpubTabStandIn({ name, title, onTitleSlot, onFooterLeave, locati
         {/* With the tab switcher open its input takes the footer, as a PDF's palette does. */}
         {!switcher && <>
           <span className="status-title" ref={onTitleSlot} />
-          <span className="status-document epub-stand-in__location">
-            {location?.progress != null && <span className="epub-stand-in__progress">{location.progress}% · </span>}
-            <span className="epub-stand-in__chapter">{location?.text || "EPUB"}</span>
-          </span>
+          <EpubFooterLocation location={location} />
           <button className="status-commands" tabIndex={-1} onPointerDown={event => event.preventDefault()} onClick={onCommands}>
             <span className="status-commands-word">Commands </span>:</button>
         </>}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import PdfReader from "./reader/PdfReader";
 import { FoliateReader } from "./epub/FoliateReader";
 import { prepareFoliateSession } from "./epub/foliateSession";
@@ -22,7 +22,7 @@ import { pictureKey, recolorAppearanceKey } from "./workspace/tabPicture";
 import type { OpenMode } from "./workspace/useWorkspaceTabs";
 import { IdleScreen } from "./workspace/IdleScreen";
 import { TabFooter, TabSwitcherTiles, useMetalRamp } from "./workspace/TabChrome";
-import { EpubTabStandIn } from "./workspace/EpubTabStandIn";
+import { EpubFooterLocation, EpubTabStandIn } from "./workspace/EpubTabStandIn";
 import { useEpubTabs } from "./workspace/useEpubTabs";
 import type { HostedReader } from "./workspace/useEpubTabs";
 import type { ForwardedTabEvent } from "./reader/interactions";
@@ -435,10 +435,15 @@ function App() {
   const titleSlot = workspace.screenKey === null ? undefined : workspace.titleSlots.get(workspace.screenKey);
   // The held page's footer title box, when the page on screen is a picture.
   const [pictureTitle, setPictureTitle] = useState<HTMLElement | null>(null);
+  const [epubPictureTitle, setEpubPictureTitle] = useState<HTMLElement | null>(null);
   // A waking EPUB tab's picture is the shell's page, over anything it held. It
   // is drawn before it shows (the shell lies over the reader on screen).
-  const epubPicture = epubInWindow ? null : epubTabs.wakePicture;
-  const screenPicture = shellPage && workspace.screenKey === null && !epubPicture ? workspace.screenPicture : null;
+  // Until it is drawn the page before stays, with its footer: that may be the
+  // picture of an EPUB tab left while it was waking.
+  const epubPictures = epubInWindow ? [] : [epubTabs.heldPicture, epubTabs.wakePicture]
+    .filter((shown, index, all) => shown !== null && all.findIndex(other => other?.picture === shown.picture) === index) as NonNullable<typeof epubTabs.wakePicture>[];
+  const epubPictureShown = shellPage ? epubTabs.screenPicture : null;
+  const screenPicture = shellPage && workspace.screenKey === null && !epubPictureShown ? workspace.screenPicture : null;
   // The EPUB tab stand-in's footer title box, which the tab footer covers.
   const [standInTitle, setStandInTitle] = useState<HTMLElement | null>(null);
   // The stand-in's tab switcher: the tabs read when it opens, like a PDF reader's.
@@ -451,8 +456,16 @@ function App() {
     onSwitch: id => { epubTabs.setSwitcherQuery(null); workspace.activateId(id); },
   }, [epubTabs.switcherQuery === null, tabPreview]);
   // Over a reader the shell stands in for its tab: transparent but for its chrome.
-  const standInId = epubTabs.screenTab ?? workspace.tabs.activeId;
-  const standInTab = !epubInWindow && epubTabs.onScreen === "epub" ? workspace.tabs.tabs.find(tab => tab.id === standInId) : undefined;
+  // The footer names the page on screen, not the tab asked for: from the switch
+  // until the next page is on screen it stays as it was, tabs included (the tab
+  // on screen may have closed), then both change together.
+  const screenTabId = epubTabs.onScreen === "epub" ? epubTabs.screenTab : epubPictureShown ? epubPictureShown.id : workspace.screenTab;
+  const current = { tabs: workspace.tabs.tabs, activeId: workspace.tabs.activeId, awake: workspace.tabs.awake };
+  const lastFooter = useRef(current);
+  const footerSettled = epubInWindow || screenTabId === workspace.tabs.activeId;
+  const footer = footerSettled ? current : lastFooter.current;
+  useLayoutEffect(() => { if (footerSettled) lastFooter.current = current; });
+  const standInTab = !epubInWindow && epubTabs.onScreen === "epub" ? footer.tabs.find(tab => tab.id === screenTabId) : undefined;
 
   return (
     <main ref={mainRef} className="clio-app" data-night-mode={nightMode ? "true" : "false"} data-screen={epubTabs.onScreen} style={metalRamp}>
@@ -551,18 +564,25 @@ function App() {
       })}
       {screenPicture && <div className="workspace-slot" data-shown="true" aria-hidden="true">
         <TabPictureCover key={pictureKey(screenPicture)} picture={screenPicture} painted={false} />
-        <footer className="status-bar"><span className="status-title" ref={setPictureTitle} /></footer>
-      </div>}
-      {epubPicture && <div className="workspace-slot epub-wake-picture" data-shown={shellPage ? "true" : "false"} aria-hidden="true">
-        <TabPictureCover key={pictureKey(epubPicture)} picture={epubPicture} painted={false} onDrawn={() => epubTabs.pictureDrawn(epubPicture)} />
         <footer className="status-bar"><span className="status-title" ref={setPictureTitle} />
+          <span className="status-document">{screenPicture.status}</span>
           <span className="status-commands"><span className="status-commands-word">Commands </span>:</span></footer>
       </div>}
-      {!epubInWindow && workspace.tabs.activeId !== null && <TabFooter target={(standInTab ? standInTitle : screenPicture || epubPicture ? pictureTitle : titleSlot) ?? null}
-        tabs={workspace.tabs.tabs} activeId={workspace.tabs.activeId} awake={workspace.tabs.awake} switcher={workspace.switcher}
+      {epubPictures.map(({ id, picture }) => {
+        const shown = epubPictureShown?.picture === picture;
+        return <div key={pictureKey(picture)} className="workspace-slot epub-wake-picture" data-shown={shown ? "true" : "false"} aria-hidden="true">
+          <TabPictureCover picture={picture} painted={false} onDrawn={() => epubTabs.pictureDrawn(picture)} />
+          <footer className="status-bar"><span className="status-title" ref={shown ? setEpubPictureTitle : undefined} />
+            <EpubFooterLocation location={epubTabs.locationOf(id)} />
+            <span className="status-commands"><span className="status-commands-word">Commands </span>:</span></footer>
+        </div>;
+      })}
+      {!epubInWindow && footer.activeId !== null && <TabFooter
+        target={(standInTab ? standInTitle : epubPictureShown ? epubPictureTitle : screenPicture ? pictureTitle : titleSlot) ?? null}
+        tabs={footer.tabs} activeId={footer.activeId} awake={footer.awake} switcher={workspace.switcher}
         listed={!!standInTab && epubTabs.listAsked} />}
       {!epubInWindow && <TabSwitcherTiles switcher={workspace.switcher} awake={workspace.tabs.awake} thumb={workspace.thumb} />}
-      <IdleScreen bookOpen={epubInWindow || !!epubPicture || !(shellPage && workspace.screenTab === null)} ready={settingsReady} paintSignal={firstPaint}
+      <IdleScreen bookOpen={epubInWindow || !!epubPictures.length || !(shellPage && workspace.screenTab === null)} ready={settingsReady} paintSignal={firstPaint}
         transparent={!epubInWindow && epubTabs.onScreen === "epub"}
         readerColor={readerColor} readerKey={`${nightMode}|${workspace.screenKey}|${workspace.tabs.activeId}|${activeEpub?.generation ?? ""}`} />
     </main>

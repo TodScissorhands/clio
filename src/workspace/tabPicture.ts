@@ -22,6 +22,8 @@ export type TabPicture = {
    * (the likeliest sleeping EPUB tabs to come back; see decodeTabPicture).
    */
   decoded?: HTMLCanvasElement | null;
+  /** What the footer said beside the title (the page number), for a picture that stands in for the page on screen. */
+  status?: string;
 };
 
 /**

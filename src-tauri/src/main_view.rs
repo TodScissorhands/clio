@@ -60,6 +60,12 @@ impl Screen {
     fn shell_shown(&self) -> bool { !matches!(self, Screen::Reader { .. }) }
 }
 
+/// From one reader to another the shell's footer must change with the page, in
+/// another webview: once the reader is ready the shell is told it arrives,
+/// draws its footer and says so (`shell_ready`), and only then the page swaps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FooterTurn { NotNeeded, Waiting, Asked, Drawn }
+
 #[derive(Debug)]
 struct Pending {
     request: u64,
@@ -68,6 +74,7 @@ struct Pending {
     token: Option<u64>,
     reader_ready: bool,
     shell_ready: bool,
+    footer: FooterTurn,
     whisper: bool,
 }
 
@@ -119,6 +126,8 @@ pub(crate) struct Step {
     /// Tell this reader it is shown, with this token.
     pub(crate) tell: Option<(String, u64)>,
     pub(crate) swapped: Option<Swapped>,
+    /// Tell the shell this reader is about to be on screen, for this request: it draws its footer.
+    pub(crate) arriving: Option<(u64, String)>,
     /// Start the time limit for this request.
     pub(crate) cap: Option<u64>,
 }
@@ -195,7 +204,8 @@ impl Swap {
             _ => None,
         };
         let shell_ready = !self.shell_must_draw(&next);
-        self.pending = Some(Pending { request, next, token: token.as_ref().map(|(_, token)| *token), reader_ready: token.is_none(), shell_ready, whisper });
+        let footer = if self.layered && self.current.reader().is_some() && token.is_some() { FooterTurn::Waiting } else { FooterTurn::NotNeeded };
+        self.pending = Some(Pending { request, next, token: token.as_ref().map(|(_, token)| *token), reader_ready: token.is_none(), shell_ready, footer, whisper });
         let mut step = self.settle();
         step.tell = token;
         if step.swapped.is_none() { step.cap = Some(request); }
@@ -207,14 +217,19 @@ impl Swap {
         let Some(pending) = self.pending.as_mut() else { return Step::default() };
         if pending.next.reader() != Some(id) || pending.token != Some(token) { return Step::default(); }
         pending.reader_ready = true;
+        if pending.footer == FooterTurn::Waiting {
+            pending.footer = FooterTurn::Asked;
+            return Step { arriving: Some((pending.request, id.to_owned())), ..Step::default() };
+        }
         self.settle()
     }
 
-    /// The shell drew what request `request` asked for.
+    /// The shell drew what request `request` asked for, or the arriving reader's footer.
     pub(crate) fn shell_ready(&mut self, request: u64) -> Step {
         let Some(pending) = self.pending.as_mut() else { return Step::default() };
         if pending.request != request { return Step::default(); }
         pending.shell_ready = true;
+        if pending.footer == FooterTurn::Asked { pending.footer = FooterTurn::Drawn; }
         self.settle()
     }
 
@@ -237,7 +252,7 @@ impl Swap {
     }
 
     fn settle(&mut self) -> Step {
-        let ready = self.pending.as_ref().is_some_and(|pending| !self.layered || (pending.reader_ready && pending.shell_ready));
+        let ready = self.pending.as_ref().is_some_and(|pending| !self.layered || (pending.reader_ready && pending.shell_ready && matches!(pending.footer, FooterTurn::NotNeeded | FooterTurn::Drawn)));
         Step { swapped: ready.then(|| self.finish()), ..Step::default() }
     }
 
@@ -355,11 +370,19 @@ pub(crate) fn set_footer<R: Runtime>(app: &AppHandle<R>, footer: u32) -> Result<
 #[derive(Clone, Debug, serde::Serialize)]
 struct SwappedEvent { request: Option<u64>, screen: Screen }
 
+/// The shell's cue to draw the footer of the reader about to be on screen.
+#[derive(Clone, Debug, serde::Serialize)]
+struct ArrivingEvent { request: u64, session: String }
+
 /// Carries out a step: tells the next reader it is shown, starts the time
 /// limit, and lays the webviews out on the main thread (where a swap also
 /// closes a kept reader, whispers and tells the shell). No lock is held while waiting.
 pub(crate) fn run<R: Runtime>(app: &AppHandle<R>, step: Step) {
     if let Some((id, token)) = &step.tell { super::epub_session::tell_shown(app, id, *token); }
+    if let Some((request, session)) = step.arriving {
+        let _ = app.emit_to(tauri::EventTarget::webview(super::caller::SHELL), "main-view-arriving", ArrivingEvent { request, session });
+        return;
+    }
     if let Some(request) = step.cap {
         let handle = app.clone();
         std::thread::spawn(move || {
@@ -730,6 +753,12 @@ mod tests {
 
     fn r(id: &str) -> Screen { Screen::Reader { session: id.into() } }
     fn c(id: &str) -> Screen { Screen::Chrome { session: id.into() } }
+    /// Reader `id` is ready over another one: the shell is told, draws its footer, and then it swaps.
+    fn arrives(swap: &mut Swap, id: &str, token: u64, request: u64) -> Swapped {
+        let step = swap.reader_ready(id, token);
+        assert_eq!(step, Step { arriving: Some((request, id.into())), ..Step::default() }, "the page waits for its footer");
+        swap.shell_ready(request).swapped.expect("page and footer change together")
+    }
 
     #[test]
     fn a_reader_swaps_in_only_once_it_is_ready() {
@@ -813,7 +842,7 @@ mod tests {
         let step = swap.request(3, c("8"), false);
         assert_eq!(step.tell, Some(("8".into(), 2)));
         assert_eq!(swap.layout(), Layout { top: Some("7".into()), leaving: None, under: vec!["8".into()], shell: ShellLayer::Shown, focus: Focus::Shell, footer: 0 });
-        assert_eq!(swap.reader_ready("8", 2).swapped.unwrap().screen, c("8"));
+        assert_eq!(arrives(&mut swap, "8", 2, 3).screen, c("8"));
         // Alt released: the reader under it takes the keyboard at once.
         assert_eq!(swap.request(4, r("8"), false).swapped.unwrap().screen, r("8"));
         assert_eq!(swap.layout().focus, Focus::Reader("8".into()));
@@ -839,7 +868,7 @@ mod tests {
         assert_eq!(swap.layout().top, Some("7".into()), "its webview stays on screen");
         assert_eq!(swap.close("7"), Closing::Kept, "a second close keeps it too");
         swap.request(2, r("8"), false);
-        let swapped = swap.reader_ready("8", 2).swapped.unwrap();
+        let swapped = arrives(&mut swap, "8", 2, 2);
         assert_eq!((swapped.close, swapped.linger), (None, Some(1)), "it stays under the next one until that is painted");
         assert_eq!(swap.layout().leaving, Some("7".into()));
         assert_eq!(swap.lingered(2), None, "another swap's time does nothing");
@@ -895,19 +924,19 @@ mod tests {
         swap.request(1, r("7"), false);
         swap.reader_ready("7", 1);
         swap.request(2, r("8"), false);
-        assert_eq!(swap.reader_ready("8", 2).swapped.unwrap().linger, Some(1));
+        assert_eq!(arrives(&mut swap, "8", 2, 2).linger, Some(1));
         assert_eq!((swap.layout().top, swap.layout().leaving), (Some("8".into()), Some("7".into())));
         // Closed while it is under the next one (Ctrl+W, out of sight): it goes with it.
         assert_eq!(swap.close("7"), Closing::Kept);
         // Another swap before its time: it goes at once, and only the last page stays.
         swap.request(3, r("9"), false);
-        let swapped = swap.reader_ready("9", 3).swapped.unwrap();
+        let swapped = arrives(&mut swap, "9", 3, 3);
         assert_eq!((swapped.close, swapped.linger), (Some("7".into()), Some(2)));
         assert_eq!(swap.layout().leaving, Some("8".into()));
         // Back to it at once: it is the page on screen again, not one that leaves.
         swap.request(4, r("8"), false);
         assert_eq!(swap.layout().under, Vec::<String>::new(), "it is shown already");
-        assert_eq!(swap.reader_ready("8", 4).swapped.unwrap().linger, Some(3));
+        assert_eq!(arrives(&mut swap, "8", 4, 4).linger, Some(3));
         assert_eq!((swap.layout().top, swap.layout().leaving), (Some("8".into()), Some("9".into())));
         assert_eq!(swap.lingered(2), None);
         assert_eq!(swap.layout().leaving, Some("9".into()));

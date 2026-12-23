@@ -230,7 +230,10 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
       if (leaving !== null && screenSlotKey(next) === null && optionsRef.current.shellPageShown()) {
         const elements = optionsRef.current.slotElements(leaving);
         const picture = elements ? drawTabPicture(elements.slot, elements.viewport) : null;
-        if (picture) setScreenPicture(picture);
+        if (picture) {
+          picture.status = elements?.slot.querySelector(".status-document")?.textContent ?? "";
+          setScreenPicture(picture);
+        }
       }
     } else setScreenPicture(null);
     modelRef.current = next;

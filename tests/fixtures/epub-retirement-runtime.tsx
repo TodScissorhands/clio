@@ -61,12 +61,17 @@ function destroyReader(reader: FakeReader) {
  * The swap (main_view.rs), modelled: what is on screen, and a waiting request.
  * A reader says it is ready 20 ms after it is asked for, unless `holdReady`
  * holds it; the shell's own ready (show_main_view with `ready`) completes a
- * request that needs the shell to draw (it was hidden, or turns opaque).
+ * request that needs the shell to draw (it was hidden, or turns opaque). From
+ * one reader to another the shell first draws the next one's footer
+ * (main-view-arriving) and says so; `arrivals` records what it showed then.
  */
 type Screen = { kind: "shell" } | { kind: "reader" | "chrome"; session: string };
 let screen: Screen = { kind: "shell" };
 let waiting: { request: number; next: Screen } | null = null;
 let holdReady: Held<void> | null = null;
+/** Each arrival the shell answered: the reader still on screen, and the footer's title drawn for the next. */
+const arrivals: { onScreen: string | null; session: string; title: string | null }[] = [];
+let arriving: { request: number; session: string } | null = null;
 let holdShellReady: Held<void> | null = null;
 /** When each shell ready arrived, with the slot on screen then (painted canvas or picture). */
 const shellReadies: { request: number; painted: boolean }[] = [];
@@ -88,7 +93,10 @@ function mainView(args: Record<string, unknown>) {
   const request = Number(args.request);
   const next: Screen = target === null ? { kind: "shell" } : { kind: args.chrome ? "chrome" : "reader", session: target };
   if (args.ready) {
-    shellReadies.push({ request, painted: shownPainted() });
+    if (arriving?.request === request) {
+      arrivals.push({ onScreen: screen.kind === "shell" ? null : screen.session, session: arriving.session, title: document.querySelector(".tab-title")?.textContent ?? null });
+      arriving = null;
+    } else shellReadies.push({ request, painted: shownPainted() });
     void (holdShellReady?.promise ?? Promise.resolve()).then(() => { if (waiting?.request === request) swapTo(waiting.next, request); });
     return;
   }
@@ -96,7 +104,12 @@ function mainView(args: Record<string, unknown>) {
   const shellMustDraw = next.kind === "shell" ? screen.kind !== "shell" : next.kind === "chrome" && screen.kind === "reader";
   waiting = { request, next };
   if (shellMustDraw) return;
-  void (holdReady?.promise ?? Promise.resolve()).then(() => sleep(20)).then(() => { if (waiting?.request === request) swapTo(next, request); });
+  void (holdReady?.promise ?? Promise.resolve()).then(() => sleep(20)).then(() => {
+    if (waiting?.request !== request) return;
+    if (screen.kind === "shell" || next.kind === "shell" || screen.session === next.session) { swapTo(next, request); return; }
+    arriving = { request, session: next.session };
+    emit("main-view-arriving", arriving);
+  });
 }
 /** capture_epub_tab answers with a window-sized picture of one colour (200, 30, 30). */
 let capturePixels = false;
@@ -852,6 +865,62 @@ const cases: Record<string, () => Promise<unknown>> = {
       check(creates("pre-a.epub") === before + 2, "releasing on the tab built a second reader");
       await until(() => live() === 2, `${live()} readers stayed awake after the switch`);
       return { early };
+    } finally { capturePixels = false; holdCreate?.resolve(); holdCreate = null; setEpubPlacement("window"); }
+  },
+  // The page and its footer change together, once, and neither is ever blank.
+  async "H8 the footer stays with the page on screen"() {
+    readerBackend = null;
+    root?.unmount(); root = null; listeners.clear();
+    await mountApp();
+    await initGlobalSettings();
+    setEpubPlacement("main");
+    capturePixels = true;
+    /** The title a person sees: the text, only if no other layer covers it (`footerShown` cannot tell). */
+    const seenTitle = () => {
+      const footer = document.querySelector<HTMLElement>(".tab-footer")!;
+      if (footer.hidden) return null;
+      const box = footer.getBoundingClientRect();
+      footer.style.pointerEvents = "auto";
+      const top = document.elementFromPoint(box.left + 4, box.top + box.height / 2);
+      footer.style.pointerEvents = "";
+      return top && footer.contains(top) ? footer.querySelector(".tab-title")!.textContent : `covered by ${top?.className}`;
+    };
+    const pictureFooter = () => document.querySelector('.epub-wake-picture[data-shown="true"] .status-document')?.textContent ?? null;
+    const locate = (id: string, text: string) => emit("epub-tab-event", { sessionId: id, event: { kind: "location", text, progress: 7, own_footer: false } });
+    try {
+      await openEpub("eight-a.epub");
+      const a = sessionFor("eight-a.epub")!;
+      await until(() => readerOnScreen(a), "the first book was not shown");
+      locate(a, "Alpha"); await read(a);
+      // From one reader to the next: the next one's footer is drawn before its page is swapped in, not after.
+      await openEpub("eight-b.epub", "new");
+      const b = sessionFor("eight-b.epub")!;
+      await until(() => readerOnScreen(b), "the second book was not shown");
+      const turned = arrivals.find(arrival => arrival.session === b);
+      check(turned?.onScreen === a && turned.title?.startsWith("eight-b"), `the footer did not turn with the page: ${JSON.stringify(arrivals)}`);
+      locate(b, "Beta"); await read(b);
+      await openEpub("eight-c.epub", "new");
+      const c = sessionFor("eight-c.epub")!;
+      await until(() => readerOnScreen(c), "the third book was not shown");
+      locate(c, "Gamma"); await read(c);
+      await until(() => !readers.get(a)?.live && livePicturesForTests().size === 1, "the first tab did not go to sleep with a picture");
+      // It wakes: over its picture the footer has its title, uncovered, and its place in the book.
+      capturePixels = false;
+      holdCreate = Promise.withResolvers();
+      await tabKey("1");
+      await until(() => pictureFooter() !== null, "the picture was not shown");
+      check(seenTitle()?.startsWith("eight-a"), `the title over the picture: ${seenTitle()}`);
+      check(pictureFooter() === "7% · Alpha", `the place over the picture: ${pictureFooter()}`);
+      // Left for a sleeping tab with no picture before it woke: the picture and its footer stay, nothing else shows.
+      await until(() => !readers.get(b)?.live, "the second tab stayed awake");
+      await tabKey("2");
+      await until(() => document.title === "eight-b.epub — Clio", "the second tab was not made active");
+      await sleep(200);
+      check(pictureFooter() === "7% · Alpha" && seenTitle()?.startsWith("eight-a"), `the page left did not stay with its footer: ${pictureFooter()} ${seenTitle()}`);
+      holdCreate.resolve(); holdCreate = null;
+      await until(() => sessionFor("eight-b.epub") !== b && readerOnScreen(sessionFor("eight-b.epub")!), "the second tab did not wake");
+      await until(() => !document.querySelector(".epub-wake-picture") && seenTitle()?.startsWith("eight-b"), "the picture stayed over the woken book");
+      return { arrivals: arrivals.length };
     } finally { capturePixels = false; holdCreate?.resolve(); holdCreate = null; setEpubPlacement("window"); }
   },
   async "H5 a sleeping EPUB tab shows its picture until its reader is ready"() {

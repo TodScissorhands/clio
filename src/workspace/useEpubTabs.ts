@@ -155,6 +155,8 @@ export function useEpubTabs(options: Options) {
   const { workspace } = options;
   // Each live EPUB tab's reader, by tab.
   const readers = useRef(new Map<TabId, HostedReader>());
+  // The tab of every reader there was, by session: a closed one may still be on screen.
+  const sessionTabs = useRef(new Map<string, TabId>());
   // Tabs whose reader is being built, with the acquisition it runs under.
   const waking = useRef(new Map<TabId, number>());
   // The reader a Ctrl+Tab selection started to wake, outside the awake set until its tab is shown.
@@ -198,6 +200,8 @@ export function useEpubTabs(options: Options) {
   const [swapped, setSwapped] = useState<MainScreen>({ kind: "shell" });
   const swappedRef = useRef(swapped);
   swappedRef.current = swapped;
+  // The reader about to replace the one on screen: the footer turns to it first, then the page (main-view-arriving).
+  const [arriving, setArriving] = useState<string | null>(null);
   // The shell's last request (show_main_view), numbered so a late answer is told apart.
   const [requested, setRequested] = useState<MainRequest | null>(null);
   const requestedRef = useRef(requested);
@@ -213,11 +217,33 @@ export function useEpubTabs(options: Options) {
   const wakePictureRef = useRef(wakePicture);
   wakePictureRef.current = wakePicture;
   const [drawnPicture, setDrawnPicture] = useState<TabPicture | null>(null);
+  const drawnPictureRef = useRef(drawnPicture);
+  drawnPictureRef.current = drawnPicture;
+  // The picture on screen when its tab was left (or closed) while it still woke: it stays until the next page is on screen.
+  const [heldPicture, setHeldPicture] = useState<{ id: TabId; picture: TabPicture } | null>(null);
+  const heldPictureRef = useRef(heldPicture);
+  heldPictureRef.current = heldPicture;
+  const holdPicture = (next: { id: TabId; picture: TabPicture } | null) => {
+    const last = heldPictureRef.current;
+    if (last === next) return;
+    heldPictureRef.current = next;
+    setHeldPicture(next);
+    // Its tab may still show it on its next wake; otherwise it is freed.
+    if (last && last.picture !== next?.picture && pictures.current.get(last.id) !== last.picture && wakePictureRef.current?.picture !== last.picture) {
+      window.setTimeout(() => releaseTabPicture(last.picture), PICTURE_RELEASE_MARGIN_MS);
+    }
+  };
+  /** The page before is drawn over now: nothing holds the picture before it. */
+  const pictureDrawn = (picture: TabPicture) => {
+    drawnPictureRef.current = picture;
+    setDrawnPicture(picture);
+    if (wakePictureRef.current?.picture === picture) holdPicture(null);
+  };
   // Keys pressed while the picture was up, for the reader once it is on screen.
   const queuedKeys = useRef<{ id: TabId; keys: QueuedKey[] } | null>(null);
   /** Frees `picture` unless it is the one shown. */
   const releaseUnlessShown = (picture: TabPicture) => {
-    if (wakePictureRef.current?.picture !== picture) releaseTabPicture(picture);
+    if (wakePictureRef.current?.picture !== picture && heldPictureRef.current?.picture !== picture) releaseTabPicture(picture);
   };
   // While a waking tab's picture is the shell's page, that page is ready once the picture is drawn.
   const pageReady = wakePicture ? drawnPicture === wakePicture.picture : options.pageReady;
@@ -260,9 +286,12 @@ export function useEpubTabs(options: Options) {
     const next = { request: ++requestCount.current, target, chrome };
     requestedRef.current = next;
     setRequested(next);
+    setArriving(null);
     void invoke("show_main_view", { target, whisper, chrome, request: next.request })
       .catch((cause: unknown) => console.warn("The main window view was not changed", cause));
   };
+  const holdPictureRef = useRef(holdPicture);
+  holdPictureRef.current = holdPicture;
   const syncRef = useRef(sync);
   syncRef.current = sync;
   useEffect(() => sync(), [active, chromeUp, readersVersion, swapped, wakePicture]);
@@ -292,12 +321,24 @@ export function useEpubTabs(options: Options) {
       swappedRef.current = payload.screen;
       screenSessionRef.current = payload.screen.kind === "shell" ? null : payload.screen.session;
       setSwapped(payload.screen);
-      if (payload.screen.kind !== "shell") optionsRef.current.onSwapped();
+      setArriving(null);
+      if (payload.screen.kind !== "shell") { optionsRef.current.onSwapped(); holdPictureRef.current(null); }
       if (payload.screen.kind === "reader") readerShown(payload.screen.session);
+    });
+    // A reader is ready to replace the one on screen: its footer is drawn now, and the page follows it.
+    const unlistenArriving = listen<{ request: number; session: string }>("main-view-arriving", ({ payload: { request, session } }) => {
+      if (requestedRef.current?.request !== request) return;
+      setArriving(session);
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        const current = requestedRef.current;
+        if (current?.request !== request) return;
+        void invoke("show_main_view", { target: current.target, chrome: current.chrome, request, ready: true })
+          .catch((cause: unknown) => console.warn("The main window view was not changed", cause));
+      }));
     });
     // The EPUB preferences changed: pictures taken before fit only if they change back.
     const unlistenLook = listen<unknown>("epub-preferences-saved", ({ payload }) => { savedLook.current = JSON.stringify(payload); });
-    return () => { void unlisten.then(stop => stop()); void unlistenLook.then(stop => stop()); };
+    return () => { void unlisten.then(stop => stop()); void unlistenArriving.then(stop => stop()); void unlistenLook.then(stop => stop()); };
   }, []);
 
   /**
@@ -555,6 +596,7 @@ export function useEpubTabs(options: Options) {
       if (early && reader !== early) void optionsRef.current.retire(early);
       if (!reader) { resync(); return; }
       readers.current.set(id, reader);
+      sessionTabs.current.set(reader.nativeId, id);
       changed();
       optionsRef.current.workspace.setEpubLive(id, true);
       optionsRef.current.onFirstPaint();
@@ -569,10 +611,17 @@ export function useEpubTabs(options: Options) {
       if (waking.current.get(id) === generation) waking.current.delete(id);
     }
   };
-  // Leaving a waking tab takes its picture down (it stays for the next wake) and drops the keys meant for it.
-  useEffect(() => {
+  // Leaving a waking tab drops the keys meant for it. Its picture (kept for its
+  // next wake) stays on screen until another EPUB tab's page is; a PDF tab's page is the shell's at once.
+  useLayoutEffect(() => {
     const shown = wakePictureRef.current;
-    if (shown && shown.id !== active) { wakePictureRef.current = null; setWakePicture(null); }
+    if (shown && shown.id !== active) {
+      wakePictureRef.current = null;
+      setWakePicture(null);
+      if (activeIsEpub && drawnPictureRef.current === shown.picture && swappedRef.current.kind === "shell") holdPicture(shown);
+      else if (pictures.current.get(shown.id) !== shown.picture) releaseUnlessShown(shown.picture);
+    }
+    if (!activeIsEpub) holdPicture(null);
     if (queuedKeys.current && queuedKeys.current.id !== active) queuedKeys.current = null;
   }, [active]);
   // A failed wake (the tab closes) or one superseded leaves no picture up.
@@ -613,6 +662,7 @@ export function useEpubTabs(options: Options) {
     const id = optionsRef.current.workspace.commitEpub(document, mode);
     if (id === null) { optionsRef.current.onError(TOO_MANY_TABS); return false; }
     readers.current.set(id, reader);
+    sessionTabs.current.set(reader.nativeId, id);
     changed();
     optionsRef.current.onFirstPaint();
     resync();
@@ -671,9 +721,11 @@ export function useEpubTabs(options: Options) {
     }
     if (event.kind === "no_cover") { captureTile(id); return; }
     if (event.kind === "location") {
-      const { text, progress, own_footer: ownFooter } = event;
+      const { text, own_footer: ownFooter } = event;
       setLocations(locations => {
         const last = locations.get(id);
+        // A woken reader names its chapter before it has worked out the percent: the last one stands until then.
+        const progress = event.progress ?? (last?.text === text ? last.progress : null);
         if (last && last.text === text && last.progress === progress && last.ownFooter === ownFooter) return locations;
         return new Map(locations).set(id, { text, progress, ownFooter });
       });
@@ -758,6 +810,7 @@ export function useEpubTabs(options: Options) {
     for (const picture of pictures.current.values()) releaseTabPicture(picture);
     pictures.current.clear();
     if (wakePictureRef.current) releaseTabPicture(wakePictureRef.current.picture);
+    if (heldPictureRef.current) releaseTabPicture(heldPictureRef.current.picture);
   }, []);
 
   return {
@@ -765,8 +818,8 @@ export function useEpubTabs(options: Options) {
     activeIsEpub,
     /** What the shell draws: its page ("shell") or only its chrome over the reader on screen ("epub"). */
     onScreen,
-    /** The EPUB tab whose reader is on screen, if any. */
-    screenTab: screenSession === null ? null : tabFor(screenSession),
+    /** The EPUB tab whose reader is on screen, or arriving there with its footer (also one closed since, until the next is). */
+    screenTab: screenSession === null ? null : sessionTabs.current.get(arriving ?? screenSession) ?? null,
     /** The footer's tab list is asked for by the shown reader (Alt, footer hover). */
     listAsked: altAsked || hoverAsked,
     endHover,
@@ -780,8 +833,11 @@ export function useEpubTabs(options: Options) {
     /** "Commands :" in the shell's footer over a reader: its palette opens, as with `:`. */
     openReaderCommands,
     /** The picture shown as the shell's page while its EPUB tab wakes. */
-    wakePicture: wakePicture?.picture ?? null,
+    wakePicture,
+    /** The picture that is the shell's page now: that one once it is drawn, until then the one before, if any. */
+    screenPicture: wakePicture && drawnPicture === wakePicture.picture ? wakePicture : heldPicture,
+    heldPicture,
     /** The wake picture is drawn on the shell's page. */
-    pictureDrawn: setDrawnPicture,
+    pictureDrawn,
   };
 }
