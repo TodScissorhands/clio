@@ -58,7 +58,7 @@ def until(predicate, what, seconds=20):
         if app.poll() is not None:
             raise AssertionError(f"the app exited with {app.returncode} while waiting: {what}")
         time.sleep(0.05)
-    raise AssertionError(f"{what} (title: {title()!r}, windows: {list(windows().values())})")
+    raise AssertionError(f"{what} (title: {title()!r}, windows: {windows()}, X focus: {xdo('getwindowfocus')})")
 
 
 def key(*keys):
@@ -107,16 +107,19 @@ def open_with(shortcut, path):
     dialog = until(asked, f"{shortcut} opens the file picker")
     xdo("windowfocus", "--sync", dialog)
     time.sleep(0.3)
-    key("ctrl+l", "ctrl+a")
-    xdo("type", "--delay", "8", str(path))
 
-    # The path completion popup can take a Return for itself.
+    # Typed anew each time: a picker still being laid out drops keys, which cuts
+    # the path short. The path completion popup can also take a Return for itself.
     def accepted():
-        time.sleep(0.4)
-        if picker():
-            key("Return")
+        key("ctrl+l", "ctrl+a")
+        xdo("type", "--delay", "8", str(path))
+        for _ in range(2):
             time.sleep(0.4)
-        return not picker()
+            if picker():
+                key("Return")
+                time.sleep(0.4)
+            if not picker():
+                return True
     until(accepted, "the file picker closes")
     focus()
 

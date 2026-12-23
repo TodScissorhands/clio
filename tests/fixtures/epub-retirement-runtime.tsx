@@ -496,6 +496,8 @@ const cases: Record<string, () => Promise<unknown>> = {
   // in its own window, with no placement argument, and the PDF tabs' footer stays.
   async "H0 with the setting on its own window a native EPUB opens as before"() {
     readerBackend = null;
+    // The app of the case before still listens, and would ask for its reader again.
+    root?.unmount(); root = null; listeners.clear();
     await mountApp();
     await initGlobalSettings();
     setEpubPlacement("window");
@@ -664,6 +666,7 @@ const cases: Record<string, () => Promise<unknown>> = {
     try {
       await openEpub("hosted-two.epub", "new");
       const id = sessionFor("hosted-two.epub")!;
+      await until(() => readerOnScreen(id), "the EPUB tab was not swapped in"); // Else the shell never leaves, and has nothing to announce.
       emit("epub-request-open", id);
       await until(() => dialog, "picker did not open");
       dialog!.resolve("/books/second.pdf"); dialog = null;
