@@ -22,18 +22,24 @@
  * have no slot: their reader is a webview hosted in the main window, which
  * App.tsx opens, wakes, retires and shows. This hook only keeps their tab
  * state (commitEpub, setEpubLive, closeTabId ...) and never wakes them.
+ *
+ * What is on screen (screenTab) is kept apart from the active tab: the
+ * current document stays until the next one is ready (main_view.rs). A PDF
+ * slot that was on screen is shown until the swap; one that went (closed or
+ * replaced) is kept as a picture (screenPicture). screenReady says the
+ * active tab's slot has painted, or shows a picture.
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { resolveTabKey } from "../reader/interactions";
+import { isKeyRepeat, resolveTabKey } from "../reader/interactions";
 import type { PdfReaderOpenRequest } from "../pdf/engine";
 import type { ReaderSnapshot } from "../reader/snapshot";
 import {
   activateByNumber, activateRelative, activateTab, activeTab, closeTab, createTabs, moveTab, openTab, promoteRecent, reopenClosedTab,
-  replaceTab, setTabBusy, setTabLive, storeSnapshot, tabForPath, tabKind,
+  replaceTab, setTabBusy, setTabLive, setTabTitle, storeSnapshot, tabForPath, tabKind,
 } from "./tabs";
 import type { TabId, TabsState } from "./tabs";
 import type { TabKeyCommand } from "../reader/interactions";
-import { fullTitle } from "./tabTitles";
+import { tabFullTitle } from "./tabTitles";
 import { beginSwitch, markPainted, markShown } from "./switchTiming";
 import { drawTabPicture, drawTabThumb, drawTitleCard, encodeTabPicture, pictureFits, releaseTabPicture } from "./tabPicture";
 import type { TitleCardStyle } from "./tabPicture";
@@ -91,7 +97,13 @@ export type SlotCallbacks = {
  */
 export type TabSwitcher = { order: readonly TabId[]; index: number; visible: boolean };
 
-type Model = { tabs: TabsState; slots: readonly ReaderSlot[]; nextKey: number };
+/**
+ * `screenTab`: the PDF tab the shell has on screen (null: the idle reader).
+ * It follows the active tab, except while an EPUB tab is active: the shell
+ * keeps drawing what it had until the EPUB's reader is swapped in over it
+ * (main_view.rs), so going to an EPUB never shows an empty page.
+ */
+type Model = { tabs: TabsState; slots: readonly ReaderSlot[]; nextKey: number; screenTab: TabId | null };
 /** "replace-epub": a PDF opened with Ctrl+O from EPUB tab `tabId` replaces that tab once it commits. */
 type Intent = { mode: OpenMode | "wake"; slotKey: number } | { mode: "replace-epub"; slotKey: number; tabId: TabId };
 
@@ -129,6 +141,8 @@ export type WorkspaceTabsOptions = {
   slotElements: (key: number) => { slot: HTMLElement; viewport: HTMLElement } | null;
   /** The appearance key (recolorAppearanceKey) a reader woken now would show, or null if unknown. */
   currentAppearance: () => string | null;
+  /** Whether the shell has its own page on screen (not only chrome over an EPUB tab's reader). */
+  shellPageShown: () => boolean;
   /** The colours and font of an EPUB tab's title card (the tab picture it has instead of a page). */
   titleCardStyle: () => TitleCardStyle | null;
 };
@@ -140,13 +154,23 @@ function shownSlotKey({ tabs, slots }: Model): number | null {
   return slots.find(slot => slot.role === "tab" && slot.tabId === id)?.key ?? null;
 }
 
+/** The slot the shell has on screen (see `screenTab`), if it is still mounted. */
+function screenSlotKey({ screenTab, slots }: Model): number | null {
+  if (screenTab === null) return slots.find(slot => slot.role === "idle")?.key ?? null;
+  return slots.find(slot => slot.role === "tab" && slot.tabId === screenTab)?.key ?? null;
+}
+
+/** `screenTab` for `tabs`: the active tab, unless it is an EPUB tab (then `held`, what was on screen). */
+const screenTabFor = (tabs: TabsState, held: TabId | null): TabId | null =>
+  tabs.activeId !== null && tabKind(tabs, tabs.activeId) === "epub" ? held : tabs.activeId;
+
 const idleSlot = (key: number): ReaderSlot =>
   ({ key, role: "idle", tabId: null, request: null, committed: false, wakeGeneration: null, sleeping: false, painted: false, picture: null });
 
 export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
   const optionsRef = useRef(options);
   optionsRef.current = options;
-  const modelRef = useRef<Model>({ tabs: createTabs(), slots: [idleSlot(0)], nextKey: 1 });
+  const modelRef = useRef<Model>({ tabs: createTabs(), slots: [idleSlot(0)], nextKey: 1, screenTab: null });
   const [model, setModel] = useState(modelRef.current);
   const intents = useRef(new WeakMap<PdfSource, Intent>());
   // Routes snapshots, including late ones from replaced or closed documents.
@@ -169,6 +193,10 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
   const thumbs = useRef(new Map<TabId, TabThumb>());
   // Each EPUB tab's title card, with what it was drawn for.
   const titleCards = useRef(new Map<TabId, { key: string; thumb: TabThumb }>());
+  // Each EPUB tab's tile: its cover, else a picture of its page (sent through setEpubThumb).
+  const epubThumbs = useRef(new Map<TabId, { thumb: TabThumb; cover: boolean }>());
+  // Bumped when an EPUB tile arrives, so open previews show it at once.
+  const [, setThumbsVersion] = useState(0);
   /** The previously active tab (flag "-" in the palette's tab switcher). */
   const previousId = useRef<TabId | null>(null);
   // Promotes the shown tab in the recent order (tabs.ts promoteRecent) once
@@ -178,9 +206,36 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
   const switcherRef = useRef<TabSwitcher | null>(null);
   const switcherTimer = useRef<number | undefined>(undefined);
   const [titleSlots, setTitleSlots] = useState<ReadonlyMap<number, HTMLElement>>(new Map());
+  // The page the shell had on screen when its slot went (closed or replaced)
+  // while an EPUB tab became active: shown in its place until the EPUB's
+  // reader is swapped in (screenSwapped), like the opening cover over a new PDF.
+  const [screenPicture, setScreenPictureState] = useState<TabPicture | null>(null);
+  const screenPictureRef = useRef<TabPicture | null>(null);
+  const setScreenPicture = (picture: TabPicture | null) => {
+    const previous = screenPictureRef.current;
+    if (previous === picture) return;
+    screenPictureRef.current = picture;
+    setScreenPictureState(picture);
+    if (previous) releaseTabPicture(previous);
+  };
 
-  const commit = (next: Model) => {
+  const commit = (proposed: Model) => {
     const previous = modelRef.current;
+    const next = { ...proposed, screenTab: screenTabFor(proposed.tabs, previous.screenTab) };
+    // The slot on screen goes while an EPUB tab takes over: draw it now,
+    // before React renders the commit, while its canvases are still in the page.
+    const leaving = screenSlotKey(previous);
+    const active = next.tabs.activeId;
+    if (active !== null && tabKind(next.tabs, active) === "epub") {
+      if (leaving !== null && screenSlotKey(next) === null && optionsRef.current.shellPageShown()) {
+        const elements = optionsRef.current.slotElements(leaving);
+        const picture = elements ? drawTabPicture(elements.slot, elements.viewport) : null;
+        if (picture) {
+          picture.status = elements?.slot.querySelector(".status-document")?.textContent ?? "";
+          setScreenPicture(picture);
+        }
+      }
+    } else setScreenPicture(null);
     modelRef.current = next;
     setModel(next);
     coversChanged(previous, next);
@@ -242,8 +297,12 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
       const closing = base.slots.find(slot => slot.role === "tab" && slot.tabId === base.tabs.activeId);
       slots.push(idleSlot(closing ? closing.key : nextKey++));
     }
-    // With tabs open the idle reader is not needed, unless it is opening a document.
-    if (tabs.tabs.length) slots = slots.filter(slot => slot.role !== "idle" || slot.request !== null);
+    // With tabs open the idle reader is not needed, unless it is opening a
+    // document, or is still on screen: the first tab is an EPUB tab whose
+    // reader has not been swapped in yet (the idle reader stays until then).
+    const idleOnScreen = base.screenTab === null && tabs.activeId !== null && tabKind(tabs, tabs.activeId) === "epub"
+      && optionsRef.current.shellPageShown();
+    if (tabs.tabs.length) slots = slots.filter(slot => slot.role !== "idle" || slot.request !== null || idleOnScreen);
     for (const id of pathlessBytes.current.keys()) {
       if (!open.has(id) && !tabs.closed.some(entry => entry.id === id)) pathlessBytes.current.delete(id);
     }
@@ -252,7 +311,7 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
     const leaving = base.tabs.activeId;
     if (leaving !== null && leaving !== tabs.activeId) { captureThumb(leaving); previousId.current = leaving; }
     if (tabs.activeId !== base.tabs.activeId) scheduleDwell(tabs.activeId);
-    commit({ tabs, slots, nextKey });
+    commit({ tabs, slots, nextKey, screenTab: base.screenTab });
     for (const key of startSleeping) void sleep(key);
     ensureActiveReader();
     schedulePrewake();
@@ -318,6 +377,7 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
   const dropPictures = (tabs: TabsState) => {
     for (const id of thumbs.current.keys()) if (!tabs.tabs.some(tab => tab.id === id)) thumbs.current.delete(id);
     for (const id of titleCards.current.keys()) if (!tabs.tabs.some(tab => tab.id === id)) titleCards.current.delete(id);
+    for (const id of epubThumbs.current.keys()) if (!tabs.tabs.some(tab => tab.id === id)) epubThumbs.current.delete(id);
     for (const [id, picture] of pictures.current) {
       if (tabs.tabs.some(tab => tab.id === id)) continue;
       pictures.current.delete(id);
@@ -396,6 +456,8 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
     for (const picture of pictures.current.values()) releaseTabPicture(picture);
     for (const slot of modelRef.current.slots) if (slot.picture) releaseTabPicture(slot.picture);
     pictures.current.clear();
+    if (screenPictureRef.current) releaseTabPicture(screenPictureRef.current);
+    screenPictureRef.current = null;
     window.clearTimeout(prewakeTimer.current.timeout);
     if (prewakeTimer.current.idle !== undefined) window.cancelIdleCallback?.(prewakeTimer.current.idle);
   }, []);
@@ -451,7 +513,7 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
           return;
         }
       }
-      optionsRef.current.onError(`Could not reopen "${tab.name}": ${cause instanceof Error ? cause.message : String(cause)}`);
+      optionsRef.current.onError(`Could not reopen "${tabFullTitle(tab)}": ${cause instanceof Error ? cause.message : String(cause)}`);
       // The tab cannot wake: close it. Its snapshot stays reopenable.
       apply(closeTab(modelRef.current.tabs, id));
     }
@@ -657,7 +719,7 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
     const open = new Set(tabs.map(tab => tab.id));
     const previous = previousId.current !== null && open.has(previousId.current) && previousId.current !== activeId ? previousId.current : null;
     return {
-      tabs: tabs.map(tab => ({ id: tab.id, name: tab.name, awake: awake.includes(tab.id),
+      tabs: tabs.map(tab => ({ id: tab.id, name: tab.name, title: tab.title ?? null, awake: awake.includes(tab.id),
         page: tab.snapshot?.position.kind === "pdf" ? tab.snapshot.position.page : null })),
       activeId,
       previousId: previous,
@@ -673,12 +735,15 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
   const thumb = useCallback((id: TabId) => {
     const tab = modelRef.current.tabs.tabs.find(other => other.id === id);
     if (tab?.kind !== "epub") return thumbs.current.get(id) ?? null;
+    // Its cover or page; a title card only until one of them has arrived.
+    const tile = epubThumbs.current.get(id);
+    if (tile) return tile.thumb;
     const style = optionsRef.current.titleCardStyle();
     if (!style) return null;
-    const key = `${tab.name}|${style.background}|${style.color}|${style.font}|${currentChromeSize()}|${window.devicePixelRatio}`;
+    const key = `${tabFullTitle(tab)}|${style.background}|${style.color}|${style.font}|${currentChromeSize()}|${window.devicePixelRatio}`;
     const cached = titleCards.current.get(id);
     if (cached?.key === key) return cached.thumb;
-    const card = drawTitleCard(fullTitle(tab.name), style, currentChromeSize() / DEFAULT_CHROME_SIZE);
+    const card = drawTitleCard(tabFullTitle(tab), style, currentChromeSize() / DEFAULT_CHROME_SIZE);
     if (card) titleCards.current.set(id, { key, thumb: card });
     return card;
   }, []);
@@ -792,6 +857,16 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
   const keepSnapshot = useCallback((id: TabId, snapshot: ReaderSnapshot) => {
     commit({ ...modelRef.current, tabs: storeSnapshot(modelRef.current.tabs, id, snapshot) });
   }, []);
+  /** EPUB tab `id`'s book title (its reader's metadata). */
+  const setTitle = useCallback((id: TabId, title: string | null) => apply(setTabTitle(modelRef.current.tabs, id, title)), []);
+  /** EPUB tab `id`'s tile: its cover (kept), or a picture of its page (never over a cover). */
+  const setEpubThumb = useCallback((id: TabId, thumb: TabThumb, cover: boolean) => {
+    if (!modelRef.current.tabs.tabs.some(tab => tab.id === id) || (!cover && epubThumbs.current.get(id)?.cover)) return;
+    epubThumbs.current.set(id, { thumb, cover });
+    setThumbsVersion(version => version + 1);
+  }, []);
+  /** Whether EPUB tab `id`'s tile is its cover (a page picture is not taken then). */
+  const hasCover = useCallback((id: TabId) => !!epubThumbs.current.get(id)?.cover, []);
   /** Closes tab `id` by the tab rules (Ctrl+W in an EPUB tab, or a tab that cannot wake). */
   const closeTabId = useCallback((id: TabId) => apply(closeTab(modelRef.current.tabs, id)), []);
   /** Saves PDF tab `id`'s position now, before another document replaces it. */
@@ -826,7 +901,7 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
       const command = resolveTabKey(event);
       if (!command) return;
       event.preventDefault();
-      runTabKeyRef.current(command, event.repeat);
+      runTabKeyRef.current(command, isKeyRepeat(event));
     };
     const onKeyUp = (event: KeyboardEvent) => {
       if (switcherRef.current && (event.key === "Control" || !event.ctrlKey)) closeSwitcher(false);
@@ -859,10 +934,33 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
       if (!tabs.closed.some(entry => entry.id === id)) pathlessBytes.current.delete(id);
     }
     dropPictures(tabs);
-    commit({ tabs, slots: [idleSlot(current.nextKey)], nextKey: current.nextKey + 1 });
+    commit({ tabs, slots: [idleSlot(current.nextKey)], nextKey: current.nextKey + 1, screenTab: null });
+  }, []);
+  /** The EPUB tab's reader is on screen now: the shell's held page is no longer needed. */
+  /** A reader is on screen: the picture and an idle reader kept for the shell's page go. */
+  const screenSwapped = useCallback(() => {
+    setScreenPicture(null);
+    const current = modelRef.current;
+    if (current.tabs.tabs.length && current.slots.some(slot => slot.role === "idle" && slot.request === null)) {
+      // Not commit: nothing on screen changes here, so no picture is drawn.
+      const next = { ...current, slots: current.slots.filter(slot => slot.role !== "idle" || slot.request !== null) };
+      modelRef.current = next;
+      setModel(next);
+    }
   }, []);
 
   const shownKey = useMemo(() => shownSlotKey(model), [model]);
+  const screenKey = useMemo(() => screenSlotKey(model), [model]);
+  /**
+   * What the shell has on screen is ready to be seen: the PDF tab's slot has
+   * painted, or shows its picture (a wake picture or the outgoing page), or
+   * it is the idle reader.
+   */
+  const screenReady = useMemo(() => {
+    if (model.screenTab === null) return true;
+    const slot = model.slots.find(other => other.key === screenKey);
+    return !!slot && (slot.painted || slot.picture !== null);
+  }, [model, screenKey]);
   useLayoutEffect(() => {
     if (shownKey !== null) markShown(model.tabs.activeId);
   }, [shownKey, model.tabs.activeId]);
@@ -876,11 +974,22 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
     tabs: model.tabs,
     slots: model.slots,
     shownKey,
-    activeName: activeTab(model.tabs)?.name ?? null,
+    /** The slot the shell has on screen: the active tab's, or what it had before an EPUB tab became active. */
+    screenKey,
+    /** The PDF tab on screen in the shell (null: the idle reader). */
+    screenTab: model.screenTab,
+    screenReady,
+    /** The page on screen when its slot went as an EPUB tab took over, until its reader is swapped in. */
+    screenPicture,
+    screenSwapped,
+    /** The active tab's name for the window title: its book title, else its file name. */
+    activeName: (() => { const tab = activeTab(model.tabs); return tab ? tab.title || tab.name : null; })(),
     open, keepPathless, showPath, hasTabs, activeKind, discardCandidates, callbacks,
     /** Retries the active tab's wake if a newer acquisition superseded it and opened nothing. */
     retryActive, flushAll, closeAll, activateNumber, activateNext, reopenClosed, activateId, switcherTabs, resume,
-    commitEpub, setEpubLive, setBusy, keepSnapshot, closeTabId, flushTab, forwardedTabKey, endSwitcher,
+    commitEpub, setEpubLive, setBusy, keepSnapshot, closeTabId, flushTab, forwardedTabKey, endSwitcher, setTitle, setEpubThumb, hasCover,
+    /** The ground beside a cover in its tile: the ramp's darkest stop, as a title card's. */
+    tileBackground: () => optionsRef.current.titleCardStyle()?.background ?? "#000",
     /** The Ctrl+Tab switcher while it is open. */
     switcher,
     /** Tab `id`'s switcher thumbnail, if one was drawn. */

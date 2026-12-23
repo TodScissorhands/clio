@@ -17,6 +17,13 @@ export type TabPicture = {
   windowWidth: number; windowHeight: number;
   /** The PDF appearance when taken (see readAppearance): a different one makes the picture stale. */
   appearance: string;
+  /**
+   * Its pixels, kept decoded beside the JPEG so it shows without decoding
+   * (the likeliest sleeping EPUB tabs to come back; see decodeTabPicture).
+   */
+  decoded?: HTMLCanvasElement | null;
+  /** What the footer said beside the title (the page number), for a picture that stands in for the page on screen. */
+  status?: string;
 };
 
 /**
@@ -105,6 +112,30 @@ export function drawTabPicture(slot: HTMLElement, viewport: HTMLElement): TabPic
 }
 
 /**
+ * An EPUB tab's picture from `capture_epub_tab`'s pixels (an 8-byte header of
+ * width and height, then packed RGBA rows), covering the whole window as the
+ * reader webview does. `appearance` is what it was taken with (see
+ * pictureFits). Null for malformed data.
+ */
+export function pictureFromPixels(data: ArrayBuffer, appearance: string): TabPicture | null {
+  if (data.byteLength < 8) return null;
+  const header = new DataView(data, 0, 8);
+  const width = header.getUint32(0, true), height = header.getUint32(4, true);
+  if (!width || !height || data.byteLength !== 8 + width * height * 4) return null;
+  const work = document.createElement("canvas");
+  work.width = width; work.height = height;
+  const context = work.getContext("2d");
+  if (!context) return null;
+  context.putImageData(new ImageData(new Uint8ClampedArray(data, 8), width, height), 0, 0);
+  const picture: TabPicture = {
+    canvas: work, url: null, left: 0, top: 0, width: window.innerWidth, height: window.innerHeight,
+    windowWidth: window.innerWidth, windowHeight: window.innerHeight, appearance,
+  };
+  livePictures.add(picture);
+  return picture;
+}
+
+/**
  * Applies an SVG feColorMatrix `values` list (4×5, sRGB, offsets in 0..1) to
  * the drawn pixels, as the reader's CSS filter does on screen. Transparent
  * pixels (between pages) are left for the background.
@@ -127,7 +158,7 @@ function applyColorMatrix(context: CanvasRenderingContext2D, width: number, heig
 }
 
 /** Encodes a drawn picture as a JPEG and frees its canvas; false if it was released or failed. */
-export function encodeTabPicture(picture: TabPicture): Promise<boolean> {
+export function encodeTabPicture(picture: TabPicture, { keepDecoded = false }: { keepDecoded?: boolean } = {}): Promise<boolean> {
   const canvas = picture.canvas;
   if (!canvas || picture.url) return Promise.resolve(false);
   return new Promise(resolve => {
@@ -135,10 +166,32 @@ export function encodeTabPicture(picture: TabPicture): Promise<boolean> {
       if (!blob || picture.canvas !== canvas) { resolve(false); return; }
       picture.url = URL.createObjectURL(blob);
       picture.canvas = null;
-      canvas.width = 0; canvas.height = 0;
+      // Kept as its decoded pixels, or freed.
+      if (keepDecoded) picture.decoded = canvas;
+      else { canvas.width = 0; canvas.height = 0; }
       resolve(true);
     }, "image/jpeg", JPEG_QUALITY);
   });
+}
+
+/** Decodes `picture`'s JPEG into `decoded`, ahead of showing it (EPUB wake pictures). */
+export async function decodeTabPicture(picture: TabPicture): Promise<void> {
+  const url = picture.url;
+  if (!url || picture.decoded) return;
+  const image = new Image();
+  image.src = url;
+  try { await image.decode(); } catch { return; }
+  if (picture.url !== url || picture.decoded) return;
+  const canvas = document.createElement("canvas");
+  canvas.width = image.naturalWidth; canvas.height = image.naturalHeight;
+  canvas.getContext("2d")?.drawImage(image, 0, 0);
+  picture.decoded = canvas;
+}
+
+/** Frees `picture`'s decoded pixels; its JPEG stays. */
+export function dropDecodedPicture(picture: TabPicture): void {
+  if (picture.decoded) { picture.decoded.width = 0; picture.decoded.height = 0; }
+  picture.decoded = null;
 }
 
 const pictureKeys = new WeakMap<TabPicture, number>();
@@ -154,6 +207,7 @@ export function releaseTabPicture(picture: TabPicture): void {
   livePictures.delete(picture);
   if (picture.url) URL.revokeObjectURL(picture.url);
   if (picture.canvas) { picture.canvas.width = 0; picture.canvas.height = 0; }
+  dropDecodedPicture(picture);
   picture.url = null;
   picture.canvas = null;
 }
@@ -374,8 +428,9 @@ const density = () => window.devicePixelRatio || 1;
 export type TitleCardStyle = { background: string; color: string; font: string };
 
 /**
- * An EPUB tab's picture: a title card, since the shell cannot read a reader
- * webview's pixels. The tab picture's size (THUMB_WIDTH × THUMB_HEIGHT at 11 px
+ * An EPUB tab's picture in the previews: a title card, since the shell cannot
+ * read a reader webview's pixels. Only for preview tiles: it is never shown in
+ * place of a document (the reader stays on screen, under the shell). The tab picture's size (THUMB_WIDTH × THUMB_HEIGHT at 11 px
  * chrome, scaled, times the density), filled with the ramp's darkest stop, the
  * full title in the chrome font at the chrome size, left-aligned from the
  * footer's padding and cut to two lines with an ellipsis. No rendering of the
@@ -418,4 +473,76 @@ export function drawTitleCard(title: string, style: TitleCardStyle, scale = 1): 
   const url = canvas.toDataURL(type, quality);
   canvas.width = 0; canvas.height = 0;
   return { url, width, height, density: ratio, area: { left: 0, top: 0, width: width / ratio, height: height / ratio } };
+}
+
+/**
+ * Where a cover of `width` × `height` sits in a tile of `tileWidth` ×
+ * `tileHeight`: whole (never cropped), as large as fits but never larger than
+ * itself, centred. The sides around it take the ramp's darkest stop.
+ */
+export function coverPlacement(width: number, height: number, tileWidth: number, tileHeight: number): CanvasRect {
+  const scale = Math.min(1, tileWidth / width, tileHeight / height);
+  const w = Math.max(1, Math.round(width * scale)), h = Math.max(1, Math.round(height * scale));
+  return { x: Math.round((tileWidth - w) / 2), y: Math.round((tileHeight - h) / 2), width: w, height: h };
+}
+
+/** A tile's `area`: the strip it shows of the window, here its top at the window's width. */
+const windowArea = (): Box => ({ left: 0, top: 0, width: window.innerWidth, height: window.innerWidth * PICTURE_ASPECT });
+
+/** Encodes a drawn tile canvas as a TabThumb and frees the canvas. */
+function encodeTile(canvas: HTMLCanvasElement): TabThumb {
+  const [type, quality] = thumbEncoding(density());
+  const url = canvas.toDataURL(type, quality);
+  const thumb: TabThumb = { url, width: canvas.width, height: canvas.height, density: density(), area: windowArea() };
+  canvas.width = 0; canvas.height = 0;
+  return thumb;
+}
+
+/**
+ * An EPUB tab's tile from its cover (sent by its reader as base64 RGBA,
+ * checked in Rust): checked again, made opaque, and drawn whole and centred
+ * on a tile of thumbSize for chrome `scale` filled with `background` (the
+ * ramp's darkest stop). Null if the pixels do not match their size.
+ */
+export function coverThumb(cover: { width: number; height: number; pixels: string }, background: string, scale = 1): TabThumb | null {
+  const { width, height } = cover;
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 || width > 820 || height > 512) return null;
+  let bytes: Uint8ClampedArray<ArrayBuffer>;
+  try {
+    const binary = atob(cover.pixels);
+    if (binary.length !== width * height * 4) return null;
+    bytes = new Uint8ClampedArray(new ArrayBuffer(binary.length));
+    for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
+  } catch { return null; }
+  for (let index = 3; index < bytes.length; index += 4) bytes[index] = 255;
+  const source = document.createElement("canvas");
+  source.width = width; source.height = height;
+  const tile = document.createElement("canvas");
+  const size = thumbSize(scale, density());
+  tile.width = size.width; tile.height = size.height;
+  const sourceContext = source.getContext("2d"), context = tile.getContext("2d");
+  if (!sourceContext || !context) { source.width = 0; tile.width = 0; return null; }
+  sourceContext.putImageData(new ImageData(bytes, width, height), 0, 0);
+  context.fillStyle = background;
+  context.fillRect(0, 0, tile.width, tile.height);
+  context.imageSmoothingEnabled = true;
+  context.imageSmoothingQuality = "high";
+  const at = coverPlacement(width, height, tile.width, tile.height);
+  context.drawImage(source, at.x, at.y, at.width, at.height);
+  source.width = 0; source.height = 0;
+  return encodeTile(tile);
+}
+
+/** An EPUB tab's tile from its page (capture_epub_tab with a tile size): packed RGBA after the 8-byte header. */
+export function pageThumb(data: ArrayBuffer): TabThumb | null {
+  if (data.byteLength < 8) return null;
+  const header = new DataView(data, 0, 8);
+  const width = header.getUint32(0, true), height = header.getUint32(4, true);
+  if (!width || !height || width > 1024 || height > 1024 || data.byteLength !== 8 + width * height * 4) return null;
+  const tile = document.createElement("canvas");
+  tile.width = width; tile.height = height;
+  const context = tile.getContext("2d");
+  if (!context) return null;
+  context.putImageData(new ImageData(new Uint8ClampedArray(data, 8), width, height), 0, 0);
+  return encodeTile(tile);
 }

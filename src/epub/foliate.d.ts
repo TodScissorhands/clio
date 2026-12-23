@@ -4,7 +4,10 @@ declare module "foliate-js/view.js" {
     transformTarget: EventTarget;
     sections: { id: string; linear?: string; spineProperties?: string[]; createDocument: () => Promise<Document> }[];
     toc?: TOCItem[];
-    metadata?: { title?: string };
+    /** A string, or a map of languages to strings. */
+    metadata?: { title?: string | Record<string, string> };
+    /** The cover image, if the book has one (its media type as the blob's type). */
+    getCover?(): Promise<Blob | null>;
     destroy(): void;
   };
   export type SearchMatch = { cfi: string; excerpt: { pre: string; match: string; post: string } };

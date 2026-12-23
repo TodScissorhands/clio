@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import {
   MAX_CLOSED_TABS, MAX_TABS, activateByNumber, activateTab, activeTab, awakeChanges, closeTab, createTabs,
   activateRelative, isAwake, moveTab, openTab, promoteRecent, reopenClosedTab, replaceTab, setTabBusy, setTabLive, storeSnapshot, tabForPath,
-  tabKind, tabNumber, MAX_AWAKE_EPUBS,
+  tabKind, tabNumber, MAX_AWAKE_EPUBS, setTabTitle,
 } from "../src/workspace/tabs";
 import type { TabsState } from "../src/workspace/tabs";
 import { pointerMoved } from "../src/workspace/useEpubTabs";
@@ -428,9 +428,36 @@ test("an unread or not-live EPUB neighbour is skipped; the active EPUB is always
   // Active even before its reader is live, so the shell wakes it in the foreground.
   expect(awakeNames(state)).toEqual(["3.epub", "1.pdf", "2.pdf"]);
   state = setTabLive(state, idOf(state, "3.epub"), true);
-  // Shown but not read yet: leaving it puts it to sleep, like any glanced PDF past the limit.
+  // Shown but not read yet: its reader is live, so it keeps an EPUB place in the background.
   state = activateTab(state, idOf(state, "1.pdf"));
-  expect(awakeNames(state)).toEqual(["1.pdf", "2.pdf"]);
+  expect(awakeNames(state)).toEqual(["1.pdf", "2.pdf", "3.epub"]);
+});
+
+test("with a PDF active both EPUB places go to background EPUBs, lap after lap", () => {
+  let state = createTabs();
+  for (const n of [1, 2]) state = openBook(state, n);
+  state = read(openTab(state, doc(3)));
+  expect(awakeNames(state)).toEqual(["3.pdf", "1.epub", "2.epub"]);
+  // EPUB, EPUB, PDF and round again, twice: neither EPUB ever sleeps.
+  for (let lap = 0; lap < 2; lap++) {
+    for (const name of ["1.epub", "2.epub", "3.pdf"]) {
+      state = read(activateTab(state, idOf(state, name)));
+      expect(new Set(awakeNames(state))).toEqual(new Set(["1.epub", "2.epub", "3.pdf"]));
+    }
+  }
+});
+
+test("the EPUB places come right after the active tab and its neighbours, within the limit", () => {
+  let state = openAll(4);
+  for (const n of [5, 6]) state = openBook(state, n);
+  state = read(activateTab(state, idOf(state, "2.pdf")));
+  // 2 active, 3 and 1 its neighbours, then the most recently read EPUB: still four in all.
+  expect(awakeNames(state)).toEqual(["2.pdf", "3.pdf", "1.pdf", "6.epub"]);
+  // Three live EPUBs: at most two are awake.
+  state = openBook(state, 7);
+  state = read(activateTab(state, idOf(state, "1.pdf")));
+  const epubs = awakeNames(state).filter(name => name.endsWith(".epub"));
+  expect(epubs).toEqual(["7.epub", "6.epub"]);
 });
 
 test("a busy live EPUB stays awake past the cap until released", () => {
@@ -464,4 +491,29 @@ test("over an EPUB tab's stand-in only a real pointer move counts, never the fir
   expect(pointerMoved({ x: 5, y: 5 }, { screenX: 5, screenY: 5 })).toBe(false);
   expect(pointerMoved({ x: 5, y: 5 }, { screenX: 6, screenY: 5 })).toBe(true);
   expect(pointerMoved({ x: 5, y: 5 }, { screenX: 5, screenY: 4 })).toBe(true);
+});
+
+test("an EPUB tab is named by its book's title, kept through sleep, close and reopen, and dropped on replace", async () => {
+  const { tabFullTitle, tabShortTitle } = await import("../src/workspace/tabTitles");
+  let state = openBook(createTabs(), 1);
+  const id = state.activeId!;
+  expect(tabFullTitle(state.tabs[0]!)).toBe("1");
+  state = setTabTitle(state, id, "Notes_on the Underground.epub");
+  // A real title keeps its ending and underscores; only file names are cleaned.
+  expect(tabFullTitle(state.tabs[0]!)).toBe("Notes_on the Underground.epub");
+  expect(tabShortTitle({ name: "x.epub", title: "The Brothers Karamazov, a Novel in Four Parts" })).toBe("The Brothers Karamazov");
+  expect(tabFullTitle({ name: "foo_bar.epub", title: null })).toBe("foo bar");
+  expect(setTabTitle(state, id, "Notes_on the Underground.epub")).toBe(state);
+  // Asleep: it is still the tab's.
+  state = setTabLive(state, id, false);
+  expect(state.tabs[0]!.title).toBe("Notes_on the Underground.epub");
+  // Closed and reopened: the title comes back with it.
+  state = closeTab(state, id);
+  expect(state.closed[0]!.title).toBe("Notes_on the Underground.epub");
+  state = reopenClosedTab(state);
+  expect(state.tabs[0]!.title).toBe("Notes_on the Underground.epub");
+  expect(state.tabs[0]!.name).toBe("1.epub");
+  // Replaced (Ctrl+O): the new document starts without one.
+  state = replaceTab(state, state.activeId!, { path: "/books/2.epub", name: "2.epub", kind: "epub" });
+  expect(state.tabs.find(tab => tab.name === "2.epub")!.title ?? null).toBeNull();
 });

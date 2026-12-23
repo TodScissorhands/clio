@@ -35,6 +35,9 @@ windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 # closing EPUB reader terminates its web process (close_reader).
 [target.'cfg(target_os = "linux")'.dependencies]
 webkit2gtk = "2.0.2"
+# The version Tauri already uses: the main window's webviews are layered in a
+# GtkOverlay (main_view.rs), and its `cairo` types carry reader snapshots.
+gtk = "0.18"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

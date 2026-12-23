@@ -28,8 +28,10 @@ const RULE = 1;
 
 export type SwitcherTab = {
   id: number;
-  /** The full title. */
+  /** The file name (TabSwitcher shows tabFullTitle). */
   name: string;
+  /** The book's own title, if known. */
+  title?: string | null;
   awake: boolean;
   /** The last-seen page, if known. */
   page: number | null;

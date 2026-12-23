@@ -26,9 +26,20 @@
  * newly exposed area (growing the window). While the art is mounted the
  * window, the webview, html, body and the layer take the theme's darkest stop;
  * otherwise the window and webview take the reader's colour (its viewport
- * background, which follows night mode and PDF recoloring).
+ * background, which follows night mode and PDF recoloring). While the shell is
+ * only chrome over an EPUB tab's reader (`transparent`), html, body and the
+ * layer are transparent and the art is gone (a book opened from the art
+ * crossfades from it, as a PDF does, once it is on screen under the shell).
+ *
+ * On Linux, where the shell lies over the readers, its webview's own colour is
+ * transparent from the start and never changes (layers::install in
+ * main_view.rs): the page alone decides, in the one frame that draws it. A
+ * webview colour changed from here arrives in a frame of its own choosing, and
+ * two changes can arrive in the wrong order: either way an opaque, empty shell
+ * covered the book. The window's opaque colour shows through instead.
  */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { mountIdleScreen } from "../ambient/idle";
 import type { IdleScreen as IdleScreenHandle, IdleTheme } from "../ambient/idle";
@@ -62,17 +73,18 @@ export function opaqueRgb(css: string): Rgb | null {
   return parts.slice(0, 3).map(v => Math.round(Math.min(255, Math.max(0, v)))) as Rgb;
 }
 
+/** The shell's webview is a layer over the readers, transparent for good (Linux; main_view.rs). */
+const layered = () => /Linux/.test(navigator.userAgent);
 let nativeBackdrop = "";
-/** In the app, colours the window and webview; only changes are sent. */
+/** In the app, colours the window (and the webview, where it is not a layer); only changes are sent. */
 function setNativeBackdrop(color: Rgb | string) {
   const key = String(color);
   if (!isTauriRuntime() || key === nativeBackdrop) return;
   nativeBackdrop = key;
-  void getCurrentWebviewWindow().setBackgroundColor(color)
-    .catch((error: unknown) => console.warn("Window background colour not set", error));
+  void (layered() ? getCurrentWindow() : getCurrentWebviewWindow()).setBackgroundColor(color).catch((error: unknown) => console.warn("Window background colour not set", error));
 }
 
-/** html, body and the idle layer: the art's colour, or none (the page is unchanged under the reader). */
+/** html, body and the idle layer: the art's colour, none (the page is unchanged under the reader), or transparent. */
 function setPageBackdrop(host: HTMLElement | null, color: string | null) {
   for (const element of [document.documentElement, document.body, host]) {
     if (element) element.style.backgroundColor = color ?? "";
@@ -81,9 +93,11 @@ function setPageBackdrop(host: HTMLElement | null, color: string | null) {
 
 const reducedMotion = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-export function IdleScreen({ bookOpen, ready, paintSignal, readerColor, readerKey }: {
+export function IdleScreen({ bookOpen, ready, paintSignal, readerColor, readerKey, transparent = false }: {
   /** A document is committed and shown in this window. */
   bookOpen: boolean;
+  /** The shell is only chrome over an EPUB tab's reader: nothing behind its chrome may paint. */
+  transparent?: boolean;
   /** Settings have loaded. */
   ready: boolean;
   /** Changes each time the shown reader paints its document's first page. */
@@ -98,12 +112,18 @@ export function IdleScreen({ bookOpen, ready, paintSignal, readerColor, readerKe
   const [enabled, setEnabled] = useState(() => currentIdleSettings().enabled);
   const readerColorRef = useRef(readerColor);
   readerColorRef.current = readerColor;
+  const transparentRef = useRef(transparent);
+  transparentRef.current = transparent;
 
-  /** No art: the window takes the reader's colour once its DOM is current. */
+  /** No art: the window takes the reader's colour once its DOM is current; over a reader the page is transparent. */
   const followReader = () => {
+    if (transparentRef.current) {
+      setPageBackdrop(hostRef.current, "transparent");
+      return;
+    }
     setPageBackdrop(hostRef.current, null);
     requestAnimationFrame(() => {
-      if (!liveRef.current) setNativeBackdrop(opaqueRgb(readerColorRef.current()) ?? FALLBACK_BACKDROP);
+      if (!liveRef.current && !transparentRef.current) setNativeBackdrop(opaqueRgb(readerColorRef.current()) ?? FALLBACK_BACKDROP);
     });
   };
 
@@ -191,6 +211,22 @@ export function IdleScreen({ bookOpen, ready, paintSignal, readerColor, readerKe
 
   // The reader's colour may have changed: night mode, another tab or book, PDF recoloring.
   useEffect(() => { if (ready && !liveRef.current) followReader(); }, [readerKey, ready]);
+  // Over an EPUB tab's reader nothing behind the chrome paints. A book opened
+  // from the art is on screen under it now, its page ready: the art crossfades
+  // out over it, as over a PDF's first page (only the webview, html and body
+  // turn transparent; the layer keeps the art's colour as it fades). html and
+  // body turn in the same frame as the rest of the page: a layout effect.
+  useLayoutEffect(() => {
+    if (!ready || !transparent) return;
+    for (const element of [document.documentElement, document.body]) element.style.backgroundColor = "transparent";
+  }, [transparent, ready]);
+  useEffect(() => {
+    if (!ready) return;
+    const live = liveRef.current;
+    if (transparent && live && live.phase !== "shown") crossfade(live);
+    else if (transparent && live) dispose(live);
+    else if (!live) followReader();
+  }, [transparent, ready]);
   useEffect(() => subscribeRecolorSettings(() => { if (!liveRef.current) followReader(); }), []);
 
   useEffect(() => () => dispose(liveRef.current), []);

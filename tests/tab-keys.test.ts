@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { resolveDirectReaderKey, resolveTabKey } from "../src/reader/interactions";
+import { createKeyRepeatTracker, resolveDirectReaderKey, resolveTabKey } from "../src/reader/interactions";
 
 const key = (key: string, modifiers: Partial<{ ctrl: boolean; alt: boolean; shift: boolean; meta: boolean }> = {}, code = "") => ({
   key, code, ctrlKey: !!modifiers.ctrl, altKey: !!modifiers.alt, shiftKey: !!modifiers.shift, metaKey: !!modifiers.meta,
@@ -118,4 +118,37 @@ test("no direct key is a tab key, and no tab key is a direct key", () => {
     expect(resolveDirectReaderKey(key("t", { ctrl: true }, "KeyT"), kind)).toBeNull();
     expect(resolveDirectReaderKey(key("1", { alt: true }, "Digit1"), kind)).toBeNull();
   }
+});
+
+test("a press is a repeat only if this page saw the key go down since it last got the keyboard", () => {
+  const keys = createKeyRepeatTracker();
+  // A held key still repeats.
+  expect(keys.press("AltLeft", false)).toBe(false);
+  expect(keys.press("AltLeft", true)).toBe(true);
+  expect(keys.press("AltLeft", true)).toBe(true);
+  // Pressed here, released in another webview: WebKit still thinks it is down,
+  // so the next press says repeat. Blur forgot it, so it counts as new.
+  keys.reset();
+  expect(keys.press("AltLeft", true)).toBe(false);
+  expect(keys.press("AltLeft", true)).toBe(true);
+  // Keyup forgets only that key.
+  keys.press("KeyB", false);
+  keys.release("AltLeft");
+  expect(keys.press("AltLeft", true)).toBe(false);
+  expect(keys.press("KeyB", true)).toBe(true);
+  // Never a repeat unless WebKit says so too.
+  expect(keys.press("KeyB", false)).toBe(false);
+});
+
+test("keys pressed while a waking EPUB tab's picture shows wait for its book, but not lone modifiers or used keys", async () => {
+  const { queuedKeyFor } = await import("../src/workspace/useEpubTabs");
+  const event = (key: string, code: string, extra: Partial<KeyboardEvent> = {}) =>
+    ({ key, code, shiftKey: false, ctrlKey: false, altKey: false, metaKey: false, defaultPrevented: false, isComposing: false, ...extra }) as KeyboardEvent;
+  expect(queuedKeyFor(event("PageDown", "PageDown"))).toEqual({ key: "PageDown", code: "PageDown", shiftKey: false, ctrlKey: false, altKey: false, metaKey: false });
+  expect(queuedKeyFor(event(" ", "Space", { shiftKey: true }))?.shiftKey).toBe(true);
+  for (const modifier of ["Control", "Shift", "Alt", "Meta", "AltGraph", "CapsLock"]) expect(queuedKeyFor(event(modifier, `${modifier}Left`))).toBeNull();
+  // A key the shell used (a tab key) or one typed into an IME is not the book's.
+  expect(queuedKeyFor(event("Tab", "Tab", { ctrlKey: true, defaultPrevented: true }))).toBeNull();
+  expect(queuedKeyFor(event("a", "KeyA", { isComposing: true }))).toBeNull();
+  expect(queuedKeyFor(event("x".repeat(33), "KeyX"))).toBeNull();
 });

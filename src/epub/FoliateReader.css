@@ -25,3 +25,5 @@
 }
 /* As a tab: the book's short title on the left, like a PDF tab's footer; a switch changes only its text. */
 .epub-status__title { display: block; text-overflow: ellipsis; }
+/* As a tab with nothing of its own in the footer, the shell's footer lies over this one (EpubTabStandIn). */
+.epub-status[data-shell-footer="true"] { visibility: hidden; }

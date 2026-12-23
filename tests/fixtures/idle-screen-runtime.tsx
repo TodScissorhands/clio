@@ -168,7 +168,10 @@ async function run(pdf: Uint8Array) {
   check(samples.filter(x => x.stage && !x.painted).every(x => x.opacity === 1), "the art faded before the first page painted");
   check(fading.every(x => x.committed && x.painted), "a fading frame had no painted page under it (a blank moment)");
   check(samples.filter(x => !x.stage).every(x => x.painted), "the page was not painted when the art left");
-  const fadeMs = gone.at - fading[0]!.t;
+  // From the last sampled frame still at full opacity: a slow frame at the
+  // start of the fade would otherwise make it look too short.
+  const fadeStart = samples.filter(x => x.stage && x.opacity === 1 && x.t < fading[0]!.t).at(-1)?.t ?? fading[0]!.t;
+  const fadeMs = gone.at - fadeStart;
   check(fadeMs >= IDLE_CROSSFADE_MS * 0.6 && fadeMs < IDLE_CROSSFADE_MS + 400, `crossfade took ${Math.round(fadeMs)} ms`);
   check(gone.painted && count("fadeOut") === 0, "unmounted without a painted page, or faded to a colour");
   check(backdrops().every(colour => colour === "none"), `backdrop stayed under the reader: ${backdrops()}`);

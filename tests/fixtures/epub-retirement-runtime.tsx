@@ -8,6 +8,9 @@ import App from "../../src/App";
 import { FoliateReader } from "../../src/epub/FoliateReader";
 import { initGlobalSettings, resetGlobalSettingsForTests, setEpubPlacement } from "../../src/settings/globalSettings";
 import type { ReaderSnapshot } from "../../src/reader/snapshot";
+import { livePicturesForTests } from "../../src/workspace/tabPicture";
+import { PREWAKE_DELAY_MS } from "../../src/workspace/useEpubTabs";
+import { IDLE_CROSSFADE_MS } from "../../src/workspace/IdleScreen";
 import { foliateView } from "./foliate-test-reader";
 import "../../src/index.css";
 
@@ -28,6 +31,7 @@ let nextCallback = 1;
 let nativeGeneration = 0;
 let nextSession = 1;
 let dialog: Held<string | null> | null = null;
+let holdTile: Held<void> | null = null;
 let readerBackend: ((command: string, args: Record<string, unknown>) => Promise<unknown>) | null = null;
 let heldSettings: Held<unknown> | null = null;
 // The snapshot a reader leaves when it drains (Rust deposits it for the final retire).
@@ -36,19 +40,88 @@ const leftSnapshots = new Map<string, unknown>();
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 function check(value: unknown, message: string): asserts value { if (!value) throw new Error(message); }
-async function until(predicate: () => unknown, message: string, ms = 10_000) {
+async function until(predicate: () => unknown, message: string | (() => string), ms = 10_000) {
   const end = performance.now() + ms;
-  while (!predicate()) { check(performance.now() < end, `Timed out: ${message}`); await sleep(20); }
+  while (!(await predicate())) { check(performance.now() < end, `Timed out: ${typeof message === "string" ? message : message()}`); await sleep(20); }
 }
 function emit(event: string, payload: unknown) {
   for (const id of listeners.get(event) ?? []) callbacks.get(id)?.({ event, id, payload });
 }
 /** The reader window is destroyed: Rust drops the session and tells the shell. */
+/** How many times each reader's webview closed. */
+const closedWebviews = new Map<string, number>();
 function destroyReader(reader: FakeReader) {
   if (!reader.live) return;
   reader.live = false;
+  closedWebviews.set(reader.id, (closedWebviews.get(reader.id) ?? 0) + 1);
   readers.delete(reader.id);
   emit("epub-session-closed", reader.id);
+}
+/**
+ * The swap (main_view.rs), modelled: what is on screen, and a waiting request.
+ * A reader says it is ready 20 ms after it is asked for, unless `holdReady`
+ * holds it; the shell's own ready (show_main_view with `ready`) completes a
+ * request that needs the shell to draw (it was hidden, or turns opaque). From
+ * one reader to another the shell first draws the next one's footer
+ * (main-view-arriving) and says so; `arrivals` records what it showed then.
+ */
+type Screen = { kind: "shell" } | { kind: "reader" | "chrome"; session: string };
+let screen: Screen = { kind: "shell" };
+let waiting: { request: number; next: Screen } | null = null;
+let holdReady: Held<void> | null = null;
+/** Each arrival the shell answered: the reader still on screen, and the footer's title drawn for the next. */
+const arrivals: { onScreen: string | null; session: string; title: string | null }[] = [];
+let arriving: { request: number; session: string } | null = null;
+let holdShellReady: Held<void> | null = null;
+/** When each shell ready arrived, with the slot on screen then (painted canvas or picture). */
+const shellReadies: { request: number; painted: boolean }[] = [];
+const sameScreen = (a: Screen, b: Screen) => a.kind === b.kind && (a.kind === "shell" || a.session === (b as { session: string }).session);
+function swapTo(next: Screen, request: number | null, later = false) {
+  screen = next; waiting = null;
+  if (later) setTimeout(() => emit("main-view-swapped", { request, screen: next }));
+  else emit("main-view-swapped", { request, screen: next });
+}
+function shownPainted() {
+  const slot = document.querySelector('.workspace-slot[data-shown="true"]');
+  return Boolean(slot && ([...slot.querySelectorAll<HTMLCanvasElement>(".page canvas")].some(canvas => canvas.width > 0) || slot.querySelector(".tab-picture")));
+}
+function mainView(args: Record<string, unknown>) {
+  // Keys for the reader on screen (pressed while its picture showed), or the
+  // height of the shell's footer over a reader: nothing on screen changes.
+  if (args.keys || args.footer !== undefined) return;
+  const target = (args.target ?? null) as string | null;
+  const request = Number(args.request);
+  const next: Screen = target === null ? { kind: "shell" } : { kind: args.chrome ? "chrome" : "reader", session: target };
+  if (args.ready) {
+    if (arriving?.request === request) {
+      arrivals.push({ onScreen: screen.kind === "shell" ? null : screen.session, session: arriving.session, title: document.querySelector(".tab-title")?.textContent ?? null });
+      arriving = null;
+    } else shellReadies.push({ request, painted: shownPainted() });
+    void (holdShellReady?.promise ?? Promise.resolve()).then(() => { if (waiting?.request === request) swapTo(waiting.next, request); });
+    return;
+  }
+  if (sameScreen(next, screen)) { swapTo(next, request, true); return; }
+  const shellMustDraw = next.kind === "shell" ? screen.kind !== "shell" : next.kind === "chrome" && screen.kind === "reader";
+  waiting = { request, next };
+  if (shellMustDraw) return;
+  void (holdReady?.promise ?? Promise.resolve()).then(() => sleep(20)).then(() => {
+    if (waiting?.request !== request) return;
+    if (screen.kind === "shell" || next.kind === "shell" || screen.session === next.session) { swapTo(next, request); return; }
+    arriving = { request, session: next.session };
+    emit("main-view-arriving", arriving);
+  });
+}
+/** capture_epub_tab answers with a window-sized picture of one colour (200, 30, 30). */
+let capturePixels = false;
+/** Holds create_epub_session (a reader opening its book: Rust answers once it is ready). */
+let holdCreate: Held<void> | null = null;
+function picturePixels(size?: { width: number; height: number }) {
+  const width = size?.width ?? window.innerWidth, height = size?.height ?? window.innerHeight;
+  const data = new ArrayBuffer(8 + width * height * 4);
+  const header = new DataView(data, 0, 8);
+  header.setUint32(0, width, true); header.setUint32(4, height, true);
+  new Uint8Array(data, 8).set(Uint8Array.from({ length: width * height * 4 }, (_, index) => [200, 30, 30, 255][index % 4]!));
+  return data;
 }
 const named = (command: string, id: string) => calls.filter(call => call.command === command && call.args.sessionId === id);
 const forcedRetirements = (id: string) => named("retire_epub_session", id).filter(call => !call.args.drain);
@@ -77,6 +150,11 @@ runtime.__TAURI_INTERNALS__ = {
         for (const [event, ids] of listeners) listeners.set(event, ids.filter(id => id !== args.eventId));
         return null;
       case "plugin:window|set_title": return null;
+      case "show_main_view": mainView(args); return null;
+      case "capture_epub_tab":
+        // A tile (with `thumb`): held while `holdTile` is, to show nothing waits for it.
+        if (args.thumb) { await holdTile?.promise; return readers.get(String(args.sessionId))?.live ? picturePixels(args.thumb as { width: number; height: number }) : null; }
+        return capturePixels && readers.get(String(args.sessionId))?.live ? picturePixels() : null;
       case "begin_epub_acquisition":
         // Rust cancels every uncommitted session and closes its window.
         for (const reader of [...readers.values()]) if (!reader.committed) destroyReader(reader);
@@ -87,6 +165,7 @@ runtime.__TAURI_INTERNALS__ = {
       case "read_pdf_file": return pdfBytes ? pdfBytes.slice().buffer : null;
       case "load_settings": return heldSettings ? heldSettings.promise : null;
       case "create_epub_session": {
+        if (holdCreate) await holdCreate.promise;
         if (args.generation !== nativeGeneration) throw "Superseded EPUB acquisition";
         const id = String(nextSession++);
         sessionsByPath.set(String(args.canonicalPath), id);
@@ -125,6 +204,7 @@ runtime.__TAURI_INTERNALS__ = {
 let root: Root | null = null;
 async function mountApp() {
   root?.unmount();
+  screen = { kind: "shell" }; waiting = null; holdReady = null; holdShellReady = null; shellReadies.length = 0;
   delete (window as Partial<Window>).__retirementApp;
   root = createRoot(document.getElementById("root")!);
   root.render(<StrictMode><App /></StrictMode>);
@@ -144,8 +224,21 @@ async function openPdf(name: string) {
 /** The idle screen's art is mounted (its host element always is). */
 const idleArt = () => (document.querySelector(".idle-screen-host")?.childElementCount ?? 0) > 0;
 /** What the shell last asked the main window to show (show_main_view): a reader's session, or itself (null). */
-const shownCalls = () => calls.filter(call => call.command === "show_main_view").map(call => call.args as { target: string | null; whisper?: boolean });
+const shownCalls = () => calls.filter(call => call.command === "show_main_view" && !call.args.ready && call.args.footer === undefined).map(call => call.args as { target: string | null; whisper?: boolean; chrome?: boolean });
 const lastShown = () => shownCalls().at(-1)?.target ?? null;
+/** The shell asked to come over reader `id` with its chrome. */
+const chromeOver = (id: string) => { const last = shownCalls().at(-1); return last?.target === id && last.chrome === true; };
+/** Reader `id` is on screen alone, with the keyboard. */
+const readerOnScreen = (id: string) => screen.kind === "reader" && screen.session === id;
+/** Over a reader, the shell is transparent behind its chrome: no slot, cover, idle art or title text paints. */
+function transparentOverReader() {
+  const app = document.querySelector<HTMLElement>(".clio-app");
+  const clear = (element: Element | null) => !element || ["transparent", "rgba(0, 0, 0, 0)"].includes(getComputedStyle(element).backgroundColor);
+  return Boolean(app && app.dataset.screen === "epub" && clear(app) && clear(document.documentElement) && clear(document.body)
+    && clear(document.querySelector(".epub-stand-in")) && clear(document.querySelector(".epub-stand-in__area"))
+    && !document.querySelector('.workspace-slot[data-shown="true"]') && !idleArt()
+    && !document.querySelector(".epub-stand-in__area")?.textContent);
+}
 /** The shown reader was used (a page turn, a click): it forwards "read", so its tab counts as read now. */
 async function read(id: string) {
   emit("epub-tab-event", { sessionId: id, event: { kind: "read" } });
@@ -210,6 +303,42 @@ async function mountReader(id: string, opening: { position: unknown; snapshot: u
   send("committed");
   await sleep(300);
   return { send };
+}
+
+/**
+ * Three EPUB tabs `<prefix>-a` to `-c`; A slept once, leaving snapshot `old`,
+ * woke from it, and is shown and read further. B is asleep.
+ */
+async function sleptOnce(prefix: string) {
+  check(capturedEpub, "needs the captured snapshot");
+  readerBackend = null;
+  root?.unmount(); root = null; listeners.clear();
+  await mountApp();
+  await initGlobalSettings();
+  setEpubPlacement("main");
+  const names = ["a", "b", "c"].map(letter => `${prefix}-${letter}.epub`);
+  const old: ReaderSnapshot = { ...capturedEpub, search: { query: "First sleep", active: 0 } };
+  const creates = (name: string) => calls.filter(call => call.command === "create_epub_session" && call.args.canonicalPath === `/books/${name}`);
+  const awake = (tab: number) => !!readers.get(sessionFor(names[tab - 1]!)!)?.live;
+  /** Ctrl+number, until the tab's reader is on screen and counts as read. */
+  const show = async (tab: number) => {
+    await tabKey(String(tab));
+    await until(() => document.title === `${names[tab - 1]} — Clio` && readerOnScreen(sessionFor(names[tab - 1]!)!), `tab ${tab} was not shown`);
+    await read(sessionFor(names[tab - 1]!)!);
+  };
+  drainSnapshot = old;
+  for (const [index, name] of names.entries()) {
+    await openEpub(name, index ? "new" : "replace");
+    await until(() => readerOnScreen(sessionFor(name)!), `${name} was not shown`);
+    await read(sessionFor(name)!);
+  }
+  const first = sessionFor(names[0]!)!;
+  await until(() => forcedRetirements(first).length === 1, "A did not go to sleep");
+  await sleep(50);
+  await show(1);
+  check(JSON.stringify(creates(names[0]!).at(-1)!.args.snapshot) === JSON.stringify(old), "A did not wake at the snapshot it left");
+  await until(() => !awake(2), "B did not go to sleep");
+  return { old, creates, awake, show };
 }
 
 const cases: Record<string, () => Promise<unknown>> = {
@@ -334,6 +463,21 @@ const cases: Record<string, () => Promise<unknown>> = {
     capturedEpub = snapshot;
     return { snapshot };
   },
+  // Keys the shell queued while this tab's picture showed are played to the reader once it is shown.
+  async "R4 a reader plays the keys queued while its picture showed"() {
+    const reader = await mountReader("24", { position: null, snapshot: null });
+    const start = foliateView()!.lastLocation!.cfi;
+    reader.send("keys:not json");
+    reader.send(`keys:${JSON.stringify([{ key: 5 }])}`);
+    await sleep(300);
+    check(foliateView()!.lastLocation!.cfi === start, "malformed keys moved the reader");
+    const pageDown = { key: "PageDown", code: "PageDown", shiftKey: false, ctrlKey: false, altKey: false, metaKey: false };
+    reader.send(`keys:${JSON.stringify([pageDown])}`);
+    await until(() => foliateView()!.lastLocation!.cfi !== start, "the queued key did not turn the page");
+    reader.send("retire");
+    await until(() => named("close_epub_session", "24").length === 1, "reader did not close");
+    return { moved: true };
+  },
   // A drain that times out closes without a snapshot: only a completed drain hands one over.
   async "8C timed-out drain closes without a snapshot"() {
     const saves: Held<void>[] = [];
@@ -388,6 +532,8 @@ const cases: Record<string, () => Promise<unknown>> = {
   // in its own window, with no placement argument, and the PDF tabs' footer stays.
   async "H0 with the setting on its own window a native EPUB opens as before"() {
     readerBackend = null;
+    // The app of the case before still listens, and would ask for its reader again.
+    root?.unmount(); root = null; listeners.clear();
     await mountApp();
     await initGlobalSettings();
     setEpubPlacement("window");
@@ -399,9 +545,9 @@ const cases: Record<string, () => Promise<unknown>> = {
     return { args: Object.keys(created[0]!.args) };
   },
   // workspace.epubPlacement "main": an EPUB opens as a tab beside the PDF
-  // tabs. The shell stands in for it (title card, tab footer) and shows its
-  // reader whenever no tab chrome is up; the tab keys come from the shell or,
-  // while the reader has the keyboard, forwarded by it.
+  // tabs. What is on screen stays until the next is ready (the swap); over the
+  // reader the shell is transparent but for its chrome and tab footer; the tab
+  // keys come from the shell or, while the reader has the keyboard, forwarded by it.
   async "H1 an EPUB in the main window is a tab beside the PDF tabs"() {
     readerBackend = null;
     await mountApp();
@@ -410,14 +556,35 @@ const cases: Record<string, () => Promise<unknown>> = {
     const slots = document.querySelectorAll(".workspace-slot").length;
     setEpubPlacement("main");
     try {
+      // PDF to EPUB: the PDF stays on screen, with its footer, until the reader is ready.
+      holdReady = Promise.withResolvers();
       await openEpub("hosted.epub", "new");
       const id = sessionFor("hosted.epub")!;
       const created = calls.filter(call => call.command === "create_epub_session" && call.args.canonicalPath === "/books/hosted.epub");
       check(created.length === 1 && created[0]!.args.placement === "main", `placement not passed: ${JSON.stringify(created[0]?.args)}`);
+      await until(() => lastShown() === id, `the shell did not ask for the new reader: ${JSON.stringify(shownCalls())}`);
+      await sleep(300);
+      check(screen.kind === "shell" && document.querySelector('.workspace-slot[data-shown="true"] .textLayer') && footerShown()
+        && !document.querySelector(".epub-stand-in") && document.querySelector<HTMLElement>(".clio-app")?.dataset.screen === "shell",
+        "the PDF did not stay on screen until the swap");
+      holdReady.resolve(); holdReady = null;
+      await until(() => readerOnScreen(id), "the reader was not swapped in");
       check(document.querySelectorAll(".workspace-slot").length === slots && document.querySelector(".workspace-slot .textLayer"), "the PDF tab did not stay awake beside the EPUB tab");
-      check(document.querySelector(".epub-stand-in") && footerShown(), "the EPUB tab has no stand-in with the tab footer");
-      await until(() => lastShown() === id, `the shell did not show the new reader: ${JSON.stringify(shownCalls())}`);
+      await until(() => document.querySelector(".epub-stand-in") && footerShown() && transparentOverReader(), "over the reader the shell is not transparent with the tab footer");
       await until(() => !idleArt(), "the idle screen stayed under the EPUB", 5000);
+      // One footer, as over a PDF: the shell's, with the location the reader sends,
+      // its height told to Rust so the shell takes the pointer there.
+      emit("epub-tab-event", { sessionId: id, event: { kind: "location", text: "Book I", progress: 12, own_footer: false } });
+      const chapter = () => document.querySelector(".epub-stand-in__location")?.textContent ?? null;
+      await until(() => chapter() === "12% · Book I", () => `the shell's footer did not show the location: ${chapter()}`);
+      const heights = () => calls.filter(call => call.command === "show_main_view" && call.args.footer !== undefined).map(call => call.args.footer as number);
+      await until(() => (heights().at(-1) ?? 0) > 0, () => `the footer height was not told: ${heights()}`);
+      // Search in the reader: its own footer shows, the shell's goes and takes no pointer.
+      emit("epub-tab-event", { sessionId: id, event: { kind: "location", text: "Book I", progress: 12, own_footer: true } });
+      await until(() => !document.querySelector(".epub-stand-in__footer") && heights().at(-1) === 0 && document.querySelector<HTMLElement>(".tab-footer")?.hidden,
+        "the shell's footer stayed over the reader's own");
+      emit("epub-tab-event", { sessionId: id, event: { kind: "location", text: "Book I", progress: 12, own_footer: false } });
+      await until(() => chapter() === "12% · Book I" && (heights().at(-1) ?? 0) > 0, "the shell's footer did not come back");
       // Read, so it stays awake beside the PDF tab (an unread EPUB tab sleeps when left).
       await read(id);
       // Ctrl+1 in the shell: the PDF tab, kept awake, not read again; the shell shows itself.
@@ -427,32 +594,41 @@ const cases: Record<string, () => Promise<unknown>> = {
       // Ctrl+2: back to the EPUB tab's reader, still awake, whispering its title (no list showed).
       await tabKey("2");
       await until(() => document.title === "hosted.epub — Clio" && lastShown() === id, "Ctrl+2 did not show the EPUB tab's reader");
+      // Its location is kept, so the footer is right at once.
+      await until(() => document.querySelector(".epub-stand-in"), "the reader was not swapped in for its footer");
+      check(chapter() === "12% · Book I", `the location was lost across the switch: ${chapter()}`);
       check(shownCalls().at(-1)!.whisper === true, `the switch did not whisper: ${JSON.stringify(shownCalls().at(-1))}`);
       check(calls.filter(call => call.command === "create_epub_session" && call.args.canonicalPath === "/books/hosted.epub").length === 1, "the awake EPUB tab was reopened");
       // The reader has the keyboard and forwards Ctrl+1.
       emit("epub-tab-event", { sessionId: id, event: { kind: "number", digit: 1 } });
       await until(() => document.title === "status.pdf — Clio", "a forwarded Ctrl+1 did not switch");
-      // A forwarded key from a reader that is not shown is ignored.
+      // A forwarded key from a reader that is neither active nor on screen is ignored.
+      await until(() => screen.kind === "shell", "the PDF was not swapped in");
+      check(shellReadies.at(-1)?.painted, "the shell said it was ready before its page painted");
       emit("epub-tab-event", { sessionId: id, event: { kind: "number", digit: 2 } });
       await sleep(200);
       check(document.title === "status.pdf — Clio", "a hidden reader switched tabs");
       check(calls.filter(call => call.command === "read_pdf_file").length === reads, "the PDF tab was read again instead of kept awake");
       await tabKey("2");
       await until(() => lastShown() === id, "Ctrl+2 did not show the reader again");
-      // b in the reader: the shell stands in with the tab switcher; Escape gives the reader back.
+      await until(() => readerOnScreen(id), "the reader was not swapped in again");
+      // b in the reader: the shell comes over it with the tab switcher; Escape gives the reader the keyboard back.
       emit("epub-tab-event", { sessionId: id, event: { kind: "switcher" } });
-      await until(() => document.querySelector(".epub-stand-in .command-palette") && lastShown() === null, "the switcher did not show over the stand-in");
+      await until(() => document.querySelector(".epub-stand-in .command-palette") && chromeOver(id), "the switcher did not show over the reader");
+      await until(() => screen.kind === "chrome" && transparentOverReader(), "the shell did not come over the reader, transparent");
       await key("Escape");
-      await until(() => !document.querySelector(".command-palette") && lastShown() === id, "Escape did not give the reader back");
-      // Alt held in the reader: the shell shows the tab list at once; releasing it gives the reader back.
-      emit("epub-tab-event", { sessionId: id, event: { kind: "alt_down" } });
-      await until(() => document.querySelector('.tab-footer[data-mode="list"]') && lastShown() === null, "Alt did not show the tab list");
-      emit("epub-tab-event", { sessionId: id, event: { kind: "alt_up" } });
-      await until(() => lastShown() === id, "releasing Alt did not give the reader back");
+      await until(() => !document.querySelector(".command-palette") && lastShown() === id && !chromeOver(id), "Escape did not give the reader back");
+      // Alt held in the reader, three times in a row: the shell shows the tab list at once each time; releasing it gives the reader back.
+      for (let hold = 0; hold < 3; hold++) {
+        emit("epub-tab-event", { sessionId: id, event: { kind: "alt_down" } });
+        await until(() => document.querySelector('.tab-footer[data-mode="list"]') && chromeOver(id), `Alt did not show the tab list (hold ${hold + 1})`);
+        emit("epub-tab-event", { sessionId: id, event: { kind: "alt_up" } });
+        await until(() => lastShown() === id && !chromeOver(id), `releasing Alt did not give the reader back (hold ${hold + 1})`);
+      }
       // Pointer moves over the stand-in: WebKit's synthetic move when the shell
       // is shown (the first one) and a move to the same place keep Alt; a real
       // move with Alt held keeps it; a real move with Alt released ends it.
-      const listed = () => document.querySelector('.tab-footer[data-mode="list"]') && lastShown() === null;
+      const listed = () => document.querySelector('.tab-footer[data-mode="list"]') && chromeOver(id);
       emit("epub-tab-event", { sessionId: id, event: { kind: "alt_down" } });
       await until(listed, "Alt did not show the tab list again");
       await pointer(100, 100, {});
@@ -462,9 +638,9 @@ const cases: Record<string, () => Promise<unknown>> = {
       await pointer(140, 120, { altKey: true });
       check(listed(), "a real move with Alt held ended Alt");
       await pointer(180, 140, {});
-      await until(() => lastShown() === id && !document.querySelector('.tab-footer[data-mode="list"]'), "a real move with Alt released did not end it");
+      await until(() => lastShown() === id && !chromeOver(id) && !document.querySelector('.tab-footer[data-mode="list"]'), "a real move with Alt released did not end it");
       // The same for a held Ctrl+Tab: its previews stay until a real move with Ctrl released opens the selection.
-      const previews = () => document.querySelector('.tab-tiles[data-visible="true"]') && lastShown() === null;
+      const previews = () => document.querySelector('.tab-tiles[data-visible="true"]') && chromeOver(id);
       emit("epub-tab-event", { sessionId: id, event: { kind: "relative", direction: 1 } });
       await until(previews, "a forwarded Ctrl+Tab held did not show the previews");
       await pointer(100, 100, {});
@@ -476,7 +652,17 @@ const cases: Record<string, () => Promise<unknown>> = {
       await pointer(180, 140, {});
       await until(() => document.title === "status.pdf — Clio", "a real move with Ctrl released did not open the selection");
       await tabKey("2");
-      await until(() => lastShown() === id, "Ctrl+2 did not show the reader again");
+      await until(() => lastShown() === id && readerOnScreen(id), "Ctrl+2 did not show the reader again");
+      // A second Ctrl+Tab during a swap is not lost: the reader still on screen has the keyboard.
+      holdShellReady = Promise.withResolvers();
+      emit("epub-tab-event", { sessionId: id, event: { kind: "number", digit: 1 } });
+      await until(() => pageTitle() === "status.pdf — Clio" && shellReadies.length > 0, "the forwarded Ctrl+1 did not switch");
+      check(readerOnScreen(id), "the swap was not under way");
+      emit("epub-tab-event", { sessionId: id, event: { kind: "relative", direction: 1 } });
+      emit("epub-tab-event", { sessionId: id, event: { kind: "ctrl_up" } });
+      await until(() => pageTitle() === "hosted.epub — Clio", "a Ctrl+Tab during the swap was lost");
+      holdShellReady.resolve(); holdShellReady = null;
+      await until(() => readerOnScreen(id), "the reader did not come back");
       // Ctrl+O in the reader replaces its tab: the old reader drains and retires.
       emit("epub-request-open", id);
       await until(() => dialog, "picker did not open");
@@ -486,6 +672,19 @@ const cases: Record<string, () => Promise<unknown>> = {
       await until(() => !readers.get(id)?.live, "the replaced EPUB tab's reader was not retired");
       await until(() => lastShown() === next, "the shell did not show the replacing reader");
       check(document.querySelectorAll(".tab-footer .tab-name").length > 0 && named("retire_epub_session", id).some(call => call.args.drain), "the replaced reader was not drained");
+      await until(() => readerOnScreen(next), "the replacing reader was not swapped in");
+      check(closedWebviews.get(id) === 1, `the replaced reader's webview closed ${closedWebviews.get(id)} times`);
+      // The replaced book comes back with Ctrl+Shift+T, from its saved place.
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "T", code: "KeyT", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+      window.dispatchEvent(new KeyboardEvent("keyup", { key: "T", code: "KeyT", ctrlKey: true, shiftKey: true, bubbles: true }));
+      await until(() => pageTitle() === "hosted.epub — Clio" && calls.filter(call => call.command === "create_epub_session" && call.args.canonicalPath === "/books/hosted.epub").length === 2,
+        "Ctrl+Shift+T did not bring the replaced book back");
+      const back = sessionFor("hosted.epub")!;
+      await until(() => readerOnScreen(back), "the reopened book was not swapped in");
+      check(closedWebviews.get(id) === 1, "the replaced reader's webview closed again");
+      // Ctrl+W in it: back to the replacing reader on its left.
+      destroyReader(readers.get(back)!);
+      await until(() => readerOnScreen(next) && pageTitle() === "hosted-next.epub — Clio", "closing the reopened book did not go back to the replacing reader");
       // The reader closes itself (Ctrl+W in the reader): its tab closes and the PDF tab shows.
       destroyReader(readers.get(next)!);
       await until(() => document.title === "status.pdf — Clio" && footerShown() && !document.querySelector(".epub-stand-in"), `the PDF tab did not come back: "${document.title}"`);
@@ -503,12 +702,15 @@ const cases: Record<string, () => Promise<unknown>> = {
     try {
       await openEpub("hosted-two.epub", "new");
       const id = sessionFor("hosted-two.epub")!;
+      await until(() => readerOnScreen(id), "the EPUB tab was not swapped in"); // Else the shell never leaves, and has nothing to announce.
       emit("epub-request-open", id);
       await until(() => dialog, "picker did not open");
       dialog!.resolve("/books/second.pdf"); dialog = null;
       await until(() => document.title === "second.pdf — Clio" && footerShown() && !document.querySelector(".epub-stand-in"), `the PDF did not replace the EPUB tab: "${document.title}"`);
       await until(() => !readers.get(id)?.live, "the replaced EPUB tab's reader was not retired");
       await until(() => lastShown() === null, "the shell did not show itself for the PDF");
+      await until(() => screen.kind === "shell", "the PDF was not swapped in");
+      check(shellReadies.at(-1)?.painted, "Ctrl+O: the swap came before the PDF painted");
       // An already-open path shows its tab; an EPUB tab left behind stays open.
       await openEpub("hosted-three.epub", "new");
       const three = sessionFor("hosted-three.epub")!;
@@ -521,6 +723,12 @@ const cases: Record<string, () => Promise<unknown>> = {
       await window.__retirementApp.open({ kind: "epub", name: "hosted-three.epub", path: "/books/hosted-three.epub", bytes: null }, undefined, "new");
       await until(() => document.title === "hosted-three.epub — Clio" && lastShown() === three, "the open EPUB tab was not shown");
       check(calls.filter(call => call.command === "create_epub_session").length === sessions, "an open EPUB was opened again");
+      await until(() => readerOnScreen(three), "the open EPUB tab was not swapped in");
+      // Ctrl+T from the EPUB tab: a new PDF tab, swapped in only once it has painted.
+      await window.__retirementApp.open({ kind: "pdf", name: "third.pdf", path: "/books/third.pdf", bytes: pdfBytes!.slice() }, undefined, "new");
+      await until(() => pageTitle() === "third.pdf — Clio", "Ctrl+T did not open the PDF");
+      await until(() => screen.kind === "shell", "the new PDF was not swapped in");
+      check(shellReadies.at(-1)?.painted, "Ctrl+T: the swap came before the PDF painted");
       return { replaced: id, kept: three };
     } finally { setEpubPlacement("window"); }
   },
@@ -532,8 +740,26 @@ const cases: Record<string, () => Promise<unknown>> = {
     await until(idleArt, "the idle screen did not show at start");
     setEpubPlacement("main");
     try {
+      // The idle screen stays on screen until the reader is swapped in.
+      holdReady = Promise.withResolvers();
       await openEpub("hosted-four.epub");
+      await sleep(400);
+      check(idleArt() && screen.kind === "shell", "the idle screen went before the swap");
+      // The empty reader under it stays too (with the art off it is what shows): no blank shell.
+      check(document.querySelector('.workspace-slot[data-shown="true"] .document-viewport'), "the empty reader went before the swap");
+      holdReady.resolve(); holdReady = null;
+      await until(() => readerOnScreen(sessionFor("hosted-four.epub")!), "the reader was not swapped in");
+      // Then the art crossfades out over the book, as over a PDF's first page:
+      // the page under it shows through (html and body transparent) as it fades.
+      const host = document.querySelector<HTMLElement>(".idle-screen-host")!;
+      const swappedAt = performance.now();
+      await until(() => host.style.opacity === "0" && host.style.transition.includes("opacity"), "the art did not crossfade over the EPUB");
+      check(idleArt() && getComputedStyle(document.documentElement).backgroundColor === "rgba(0, 0, 0, 0)"
+        && getComputedStyle(document.body).backgroundColor === "rgba(0, 0, 0, 0)", "the book did not show through the fading art");
       await until(() => !idleArt(), "the idle screen stayed under the EPUB", 5000);
+      const faded = performance.now() - swappedAt;
+      check(faded >= IDLE_CROSSFADE_MS * 0.6, `the art went in ${Math.round(faded)} ms, not crossfading`);
+      await until(() => !document.querySelector(".workspace-slot"), "the empty reader stayed mounted after the swap");
       destroyReader(readers.get(sessionFor("hosted-four.epub")!)!);
       await until(idleArt, "the idle screen did not come back after the EPUB closed", 5000);
       return { back: true };
@@ -576,6 +802,259 @@ const cases: Record<string, () => Promise<unknown>> = {
       return { woke: again };
     } finally { setEpubPlacement("window"); drainSnapshot = null; }
   },
+  // EPUB wake pictures (as a sleeping PDF tab's): a reader leaving the awake
+  // set leaves a picture, which is the shell's page while its tab wakes; keys
+  // pressed meanwhile reach the reader once it is on screen. A picture taken
+  // with other EPUB preferences is not shown: the current document stays.
+  async "H7 an EPUB tab is named by its book's title, and its tile is its cover, else its page"() {
+    readerBackend = null;
+    root?.unmount(); root = null; listeners.clear();
+    await mountApp();
+    await initGlobalSettings();
+    setEpubPlacement("main");
+    const tiles = () => calls.filter(call => call.command === "capture_epub_tab" && call.args.thumb);
+    // The tile shown for tab number `n` (1-based) while Ctrl+Tab previews show, as its centre pixel.
+    const tilePixel = async (n: number) => {
+      const image = document.querySelectorAll<HTMLImageElement>(".tab-tiles .tab-tile img")[n - 1];
+      if (!image) return null;
+      await image.decode().catch(() => undefined);
+      const canvas = document.createElement("canvas");
+      canvas.width = image.naturalWidth; canvas.height = image.naturalHeight;
+      const context = canvas.getContext("2d")!;
+      context.drawImage(image, 0, 0);
+      return [...context.getImageData(canvas.width >> 1, canvas.height >> 1, 1, 1).data].join();
+    };
+    try {
+      await openEpub("covered.epub");
+      const covered = sessionFor("covered.epub")!;
+      await read(covered);
+      // Its title arrives after the tab exists: the footer, window title and lists use it.
+      emit("epub-tab-event", { sessionId: covered, event: { kind: "title", title: "The Idiot.epub" } });
+      await until(() => document.title === "The Idiot.epub — Clio", () => `the window title is "${document.title}"`);
+      // Its cover (blue, 2 × 3): the tile shows it, and no page picture is taken for it.
+      const blue = btoa(String.fromCharCode(...Array.from({ length: 2 * 3 * 4 }, (_, index) => [20, 40, 220, 255][index % 4]!)));
+      emit("epub-tab-event", { sessionId: covered, event: { kind: "cover", width: 2, height: 3, pixels: blue } });
+      await openEpub("pages.epub", "new");
+      const pages = sessionFor("pages.epub")!;
+      await read(pages);
+      check(tiles().every(call => call.args.sessionId !== covered), "a page tile was taken for a book with a cover");
+      // No cover: its page is taken as its tile, without anything waiting for it.
+      holdTile = Promise.withResolvers();
+      emit("epub-tab-event", { sessionId: pages, event: { kind: "no_cover" } });
+      await until(() => tiles().some(call => call.args.sessionId === pages), "no page tile was asked for a book without a cover");
+      const asked = tiles().find(call => call.args.sessionId === pages)!.args.thumb as { width: number; height: number; skipBottom: number };
+      check(asked.width > asked.height && asked.skipBottom > 0 && asked.skipBottom <= 500, `tile asked ${JSON.stringify(asked)}`);
+      // Ctrl+Tab while that capture is held: the previews show at once, the waiting tab as its title card.
+      emit("epub-tab-event", { sessionId: pages, event: { kind: "relative", direction: 1 } });
+      await until(() => document.querySelector('.tab-tiles[data-visible="true"]'), "the previews did not show while a capture was slow");
+      await until(async () => (await tilePixel(1)) !== null, "the covered tab has no tile");
+      const coverPixel = await tilePixel(1);
+      check(coverPixel === "20,40,220,255", `the covered tab's tile shows ${coverPixel}`);
+      const cardPixel = await tilePixel(2);
+      check(cardPixel !== "200,30,30,255", "the page tile showed before it was taken");
+      // The capture lands: the open previews show the page at once.
+      holdTile.resolve(); holdTile = null;
+      let pagePixel: string | null = null;
+      await until(async () => (pagePixel = await tilePixel(2)) === "200,30,30,255", () => `the page tile did not show: ${pagePixel}`);
+      emit("epub-tab-event", { sessionId: pages, event: { kind: "cancel" } });
+      // A broken cover (wrong length) is no cover: the page is taken instead.
+      const before = tiles().length;
+      emit("epub-tab-event", { sessionId: pages, event: { kind: "cover", width: 4, height: 4, pixels: blue } });
+      await until(() => tiles().length > before, "a broken cover did not fall back to the page");
+      return { coverPixel, pagePixel };
+    } finally { holdTile?.resolve(); holdTile = null; setEpubPlacement("window"); }
+  },
+  async "H6 a sleeping EPUB tab held in Ctrl+Tab starts to wake, and only two stay awake"() {
+    readerBackend = null;
+    root?.unmount(); root = null; listeners.clear();
+    await mountApp();
+    await initGlobalSettings();
+    setEpubPlacement("main");
+    capturePixels = true;
+    const live = () => [...readers.values()].filter(reader => reader.live).length;
+    const creates = (name: string) => calls.filter(call => call.command === "create_epub_session" && call.args.canonicalPath === `/books/${name}`).length;
+    try {
+      await openEpub("pre-a.epub");
+      const a = sessionFor("pre-a.epub")!;
+      await read(a);
+      await openEpub("pre-b.epub", "new");
+      await read(sessionFor("pre-b.epub")!);
+      await openEpub("pre-c.epub", "new");
+      const c = sessionFor("pre-c.epub")!;
+      await read(c);
+      await until(() => !readers.get(a)?.live && live() === 2, "a third EPUB tab did not put the first to sleep");
+      // Its picture is kept decoded, ready to show at once.
+      await until(() => [...livePicturesForTests()].some(picture => picture.decoded), "the last tab left kept no decoded picture");
+      // Ctrl+Tab from the reader: the first tab (asleep) is selected; a tap does not wake it.
+      const before = creates("pre-a.epub");
+      emit("epub-tab-event", { sessionId: c, event: { kind: "relative", direction: 1 } });
+      await sleep(PREWAKE_DELAY_MS + 200);
+      check(creates("pre-a.epub") === before + 1, `held on its tile, the sleeping tab did not start to wake (${creates("pre-a.epub") - before})`);
+      check(pageTitle() === "pre-c.epub — Clio", "the selection changed the active tab");
+      // Escape: the reader built for it goes, and two readers stay.
+      emit("epub-tab-event", { sessionId: c, event: { kind: "cancel" } });
+      await until(() => live() === 2, `${live()} readers stayed after Escape`);
+      check(!readers.get(sessionFor("pre-a.epub")!)?.live, "the cancelled tab stayed awake");
+      // Held again and released on it: the reader built ahead is its tab's, with no second build.
+      emit("epub-tab-event", { sessionId: c, event: { kind: "relative", direction: 1 } });
+      await until(() => creates("pre-a.epub") === before + 2, "the second hold did not start to wake the tab");
+      const early = [...readers.entries()].filter(([, reader]) => reader.live).map(([id]) => id).find(id => id !== c && id !== sessionFor("pre-b.epub"))!;
+      emit("epub-tab-event", { sessionId: c, event: { kind: "ctrl_up" } });
+      await until(() => readerOnScreen(early), "the reader built ahead was not shown");
+      check(creates("pre-a.epub") === before + 2, "releasing on the tab built a second reader");
+      await until(() => live() === 2, `${live()} readers stayed awake after the switch`);
+      return { early };
+    } finally { capturePixels = false; holdCreate?.resolve(); holdCreate = null; setEpubPlacement("window"); }
+  },
+  // The page and its footer change together, once, and neither is ever blank.
+  async "H8 the footer stays with the page on screen, and Ctrl+W shows the next tab at once"() {
+    readerBackend = null;
+    root?.unmount(); root = null; listeners.clear();
+    await mountApp();
+    await initGlobalSettings();
+    setEpubPlacement("main");
+    capturePixels = true;
+    /** The title a person sees: the text, only if no other layer covers it (`footerShown` cannot tell). */
+    const seenTitle = () => {
+      const footer = document.querySelector<HTMLElement>(".tab-footer")!;
+      if (footer.hidden) return null;
+      const box = footer.getBoundingClientRect();
+      footer.style.pointerEvents = "auto";
+      const top = document.elementFromPoint(box.left + 4, box.top + box.height / 2);
+      footer.style.pointerEvents = "";
+      return top && footer.contains(top) ? footer.querySelector(".tab-title")!.textContent : `covered by ${top?.className}`;
+    };
+    const pictureFooter = () => document.querySelector('.epub-wake-picture[data-shown="true"] .status-document')?.textContent ?? null;
+    const locate = (id: string, text: string) => emit("epub-tab-event", { sessionId: id, event: { kind: "location", text, progress: 7, own_footer: false } });
+    try {
+      await openEpub("eight-a.epub");
+      const a = sessionFor("eight-a.epub")!;
+      await until(() => readerOnScreen(a), "the first book was not shown");
+      locate(a, "Alpha"); await read(a);
+      // From one reader to the next: the next one's footer is drawn before its page is swapped in, not after.
+      await openEpub("eight-b.epub", "new");
+      const b = sessionFor("eight-b.epub")!;
+      await until(() => readerOnScreen(b), "the second book was not shown");
+      const turned = arrivals.find(arrival => arrival.session === b);
+      check(turned?.onScreen === a && turned.title?.startsWith("eight-b"), `the footer did not turn with the page: ${JSON.stringify(arrivals)}`);
+      locate(b, "Beta"); await read(b);
+      await openEpub("eight-c.epub", "new");
+      const c = sessionFor("eight-c.epub")!;
+      await until(() => readerOnScreen(c), "the third book was not shown");
+      locate(c, "Gamma"); await read(c);
+      await until(() => !readers.get(a)?.live && livePicturesForTests().size === 1, "the first tab did not go to sleep with a picture");
+      // It wakes: over its picture the footer has its title, uncovered, and its place in the book.
+      capturePixels = false;
+      holdCreate = Promise.withResolvers();
+      await tabKey("1");
+      await until(() => pictureFooter() !== null, "the picture was not shown");
+      check(seenTitle()?.startsWith("eight-a"), `the title over the picture: ${seenTitle()}`);
+      check(pictureFooter() === "7% · Alpha", `the place over the picture: ${pictureFooter()}`);
+      // Left for a sleeping tab with no picture before it woke: the picture and its footer stay, nothing else shows.
+      await until(() => !readers.get(b)?.live, "the second tab stayed awake");
+      await tabKey("2");
+      await until(() => document.title === "eight-b.epub — Clio", "the second tab was not made active");
+      await sleep(200);
+      check(pictureFooter() === "7% · Alpha" && seenTitle()?.startsWith("eight-a"), `the page left did not stay with its footer: ${pictureFooter()} ${seenTitle()}`);
+      holdCreate.resolve(); holdCreate = null;
+      await until(() => sessionFor("eight-b.epub") !== b && readerOnScreen(sessionFor("eight-b.epub")!), "the second tab did not wake");
+      await until(() => !document.querySelector(".epub-wake-picture") && seenTitle()?.startsWith("eight-b"), "the picture stayed over the woken book");
+      // Ctrl+W: the tab goes at once; its reader is retired (drained, then ended) afterwards.
+      const again = sessionFor("eight-b.epub")!, closing = readers.get(again)!;
+      closing.save = Promise.withResolvers();
+      emit("epub-tab-event", { sessionId: again, event: { kind: "close" } });
+      await until(() => document.title !== "eight-b.epub — Clio", "Ctrl+W did not close the tab");
+      await until(() => named("retire_epub_session", again).some(call => call.args.drain), "the closed reader was not asked to save its place");
+      await sleep(200);
+      check(closing.live && !closing.saved && forcedRetirements(again).length === 0, "the closed reader ended before its place was saved");
+      closing.save.resolve();
+      await until(() => closing.saved && !closing.live && forcedRetirements(again).length === 1, "the closed reader did not end after saving");
+      // Until the swap the closed tab's reader has the keyboard: a key pressed at once after Ctrl+W is not lost.
+      await openEpub("eight-quick.epub", "new");
+      for (const second of ["reopen_closed_tab", "close"]) {
+        const quick = sessionFor("eight-quick.epub")!;
+        await until(() => readerOnScreen(quick), "the tab to close was not shown");
+        holdReady = Promise.withResolvers(); holdShellReady = Promise.withResolvers();
+        emit("epub-tab-event", { sessionId: quick, event: { kind: "close" } });
+        await until(() => pageTitle() !== "eight-quick.epub — Clio", "Ctrl+W did not close the tab");
+        const next = pageTitle();
+        check(readerOnScreen(quick), "the closed tab's reader had already left the screen");
+        emit("epub-tab-event", { sessionId: quick, event: { kind: second } });
+        await until(() => second === "close" ? pageTitle() !== next : pageTitle() === "eight-quick.epub — Clio", `${second} right after Ctrl+W was lost`);
+        holdReady.resolve(); holdReady = null; holdShellReady.resolve(); holdShellReady = null;
+      }
+      return { arrivals: arrivals.length };
+    } finally { capturePixels = false; holdCreate?.resolve(); holdCreate = null; holdReady?.resolve(); holdReady = null; holdShellReady?.resolve(); holdShellReady = null; setEpubPlacement("window"); }
+  },
+  async "H5 a sleeping EPUB tab shows its picture until its reader is ready"() {
+    readerBackend = null;
+    // Apps of earlier cases still listen (they ask for their own readers): only this one may.
+    root?.unmount(); root = null; listeners.clear();
+    await mountApp();
+    await initGlobalSettings();
+    setEpubPlacement("main");
+    capturePixels = true;
+    const h5Start = calls.length;
+    const diag = () => JSON.stringify({ screen, log: calls.slice(h5Start).filter(call => ["show_main_view", "create_epub_session", "retire_epub_session", "capture_epub_tab", "commit_epub_session"].includes(call.command)).map(call => `${Math.round(call.at)} ${call.command} ${JSON.stringify(call.args).slice(0, 120)}`), picture: !!document.querySelector(".epub-wake-picture"), title: pageTitle() });
+    const pressPageDown = () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "PageDown", code: "PageDown", bubbles: true, cancelable: true }));
+      window.dispatchEvent(new KeyboardEvent("keyup", { key: "PageDown", code: "PageDown", bubbles: true }));
+    };
+    try {
+      await openEpub("pic-a.epub");
+      const a = sessionFor("pic-a.epub")!;
+      await read(a);
+      await openEpub("pic-b.epub", "new");
+      await read(sessionFor("pic-b.epub")!);
+      await openEpub("pic-c.epub", "new");
+      await read(sessionFor("pic-c.epub")!);
+      await until(() => !readers.get(a)?.live, "a third EPUB tab did not put the first to sleep");
+      const captured = calls.findIndex(call => call.command === "capture_epub_tab" && call.args.sessionId === a);
+      const retired = calls.findIndex(call => call.command === "retire_epub_session" && call.args.sessionId === a);
+      check(captured >= 0 && captured < retired, "the picture was not taken before the reader retired");
+      await until(() => livePicturesForTests().size === 1, "the sleeping tab kept no picture");
+      // Shown again: its picture is the shell's page at once, until its reader is ready.
+      holdCreate = Promise.withResolvers();
+      await tabKey("1");
+      await until(() => screen.kind === "shell" && document.querySelector(".epub-wake-picture canvas"), () => `the picture was not shown while the tab woke: ${diag()}`);
+      check(lastShown() === null, "the shell did not ask to show its picture");
+      check(shellReadies.at(-1)?.painted, "the picture was swapped in before it was drawn");
+      const canvas = document.querySelector<HTMLCanvasElement>(".epub-wake-picture canvas")!;
+      const pixel = [...canvas.getContext("2d")!.getImageData(canvas.width >> 1, canvas.height >> 1, 1, 1).data];
+      check(pixel.join() === "200,30,30,255", `the picture shows ${pixel.join()}`);
+      check(pageTitle() === "pic-a.epub — Clio" && footerShown(), "the waking tab has no footer over its picture");
+      // Keys pressed now wait for the book; tab keys still work (none pressed here).
+      pressPageDown(); pressPageDown();
+      await sleep(60);
+      check(screen.kind === "shell" && document.querySelector(".epub-wake-picture"), "the picture went before the reader was ready");
+      holdCreate.resolve(); holdCreate = null;
+      await until(() => sessionFor("pic-a.epub") !== a, "the sleeping tab got no new reader");
+      const again = sessionFor("pic-a.epub")!;
+      await until(() => readerOnScreen(again), () => `the woken reader was not swapped in: ${diag()}`);
+      await until(() => calls.some(call => call.command === "show_main_view" && call.args.keys), "the keys pressed meanwhile were not passed on");
+      const passed = calls.find(call => call.command === "show_main_view" && call.args.keys)!.args as { target: string; keys: { key: string }[] };
+      check(passed.target === again && passed.keys.length === 2 && passed.keys.every(key => key.key === "PageDown"), `passed on ${JSON.stringify(passed)}`);
+      await until(() => !document.querySelector(".epub-wake-picture"), "the picture stayed after the swap");
+      // The woken tab's picture is freed; the tab that went to sleep for it left one.
+      await until(() => livePicturesForTests().size === 1, `${livePicturesForTests().size} pictures kept after the wake`);
+      await read(again);
+      // Other EPUB preferences: the picture no longer fits, so the current document stays until the reader is ready.
+      emit("epub-preferences-saved", { version: 1, theme: "sepia" });
+      holdCreate = Promise.withResolvers();
+      const before = shownCalls().length;
+      await tabKey("2");
+      await sleep(300);
+      check(!document.querySelector(".epub-wake-picture"), "a picture taken with other preferences was shown");
+      check(shownCalls().slice(before).every(call => call.target !== null) && readerOnScreen(again), "the current document did not stay on screen");
+      holdCreate.resolve(); holdCreate = null;
+      await until(() => readerOnScreen(sessionFor("pic-b.epub")!), "the tab with a stale picture did not wake");
+      await until(() => livePicturesForTests().size === 1, `${livePicturesForTests().size} pictures kept: the stale one was not freed`);
+      // The workspace going away frees every picture.
+      (root as Root | null)?.unmount(); root = null;
+      check(livePicturesForTests().size === 0, `${livePicturesForTests().size} pictures outlived the workspace`);
+      return { pixel };
+    } finally { capturePixels = false; holdReady = null; holdCreate?.resolve(); holdCreate = null; setEpubPlacement("window"); }
+  },
   // R3: the reader is ready before the shell commits its session. Highlights
   // and a bookmark made before commit wait for the commit signal on the
   // reader's channel; nothing polls or reaches the uncommitted session.
@@ -615,6 +1094,178 @@ const cases: Record<string, () => Promise<unknown>> = {
     await until(() => listed >= 1, "highlights did not load after commit", 3000);
     check(rejected.length === 0, `reader called the uncommitted session: ${rejected.join(",")}`);
     return { listed, marks: marks.length };
+  },
+  // Alt held: the tab list stays up through every switch until Alt is released, and never after.
+  async "H9 a held Alt keeps the tab list through switches between a PDF, awake and sleeping EPUBs"() {
+    readerBackend = null;
+    root?.unmount(); root = null; listeners.clear();
+    await mountApp();
+    await initGlobalSettings();
+    setEpubPlacement("main");
+    capturePixels = true;
+    const mode = () => document.querySelector<HTMLElement>(".tab-footer")?.dataset.mode ?? "none";
+    const alt = (type: "keydown" | "keyup") => window.dispatchEvent(new KeyboardEvent(type, { key: "Alt", code: "AltLeft", altKey: type === "keydown", bubbles: true, cancelable: true }));
+    const altNumber = (digit: number) => window.dispatchEvent(new KeyboardEvent("keydown", { key: String(digit), code: `Digit${digit}`, altKey: true, bubbles: true, cancelable: true }));
+    /** Every mode the footer showed while `run` ran. */
+    const modes = async (run: () => Promise<unknown>) => {
+      const seen = new Set([mode()]);
+      const observer = new MutationObserver(() => seen.add(mode()));
+      observer.observe(document.getElementById("root")!, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-mode"] });
+      await run(); observer.disconnect();
+      return [...seen].join();
+    };
+    const active = (name: string) => until(() => document.title === `${name} — Clio`, `${name} was not made active`);
+    const names = ["alt-a.epub", "alt-b.epub", "alt-c.epub"];
+    const awake = () => names.filter(name => readers.get(sessionFor(name)!)?.live);
+    const shown = (name: string) => until(() => screen.kind !== "shell" && screen.session === sessionFor(name), `${name} was not shown`);
+    try {
+      await openPdf("alt.pdf");
+      for (const name of names) { await openEpub(name, "new"); await until(() => readerOnScreen(sessionFor(name)!), `${name} was not shown`); await read(sessionFor(name)!); }
+      await until(() => awake().length === 2, "no EPUB tab went to sleep");
+      // Pressed in the reader, which forwards it; the shell then has the keyboard.
+      emit("epub-tab-event", { sessionId: sessionFor("alt-c.epub")!, event: { kind: "alt_down" } });
+      await until(() => mode() === "list" && screen.kind === "chrome", "Alt did not show the list");
+      const seen = await modes(async () => {
+        for (const digit of [3, 2, 4, 1, 3, 2, 1, 4]) {
+          const name = digit === 1 ? "alt.pdf" : names[digit - 2]!;
+          altNumber(digit); await active(name);
+          if (digit === 1) await until(() => screen.kind === "shell", "the PDF was not shown"); else await shown(name);
+          await sleep(250);
+        }
+      });
+      check(seen === "list", `the footer showed ${seen} while Alt was held`);
+      alt("keyup");
+      await until(() => mode() !== "list" && screen.kind === "reader", "releasing Alt left the list up");
+      // Pressed over a PDF: the list goes on over an EPUB, whose reader does not take the keyboard yet.
+      emit("epub-tab-event", { sessionId: sessionFor("alt-c.epub")!, event: { kind: "number", digit: 1 } });
+      await until(() => screen.kind === "shell", "the PDF was not shown");
+      alt("keydown");
+      await until(() => mode() === "list", "Alt over a PDF did not show the list");
+      check(await modes(async () => { altNumber(4); await active("alt-c.epub"); await shown("alt-c.epub"); await sleep(250); }) === "list", "the list went between a PDF and an EPUB");
+      check(screen.kind === "chrome", "the reader took the keyboard while Alt was held");
+      alt("keyup");
+      await until(() => mode() !== "list" && screen.kind === "reader", "releasing Alt over the EPUB left the list up");
+      // Released in the middle of a switch to a sleeping tab: seen by the shell, or forwarded by the reader before.
+      for (const release of ["shell", "reader"]) {
+        const from = (screen as { session: string }).session;
+        emit("epub-tab-event", { sessionId: from, event: { kind: "alt_down" } });
+        await until(() => mode() === "list" && screen.kind === "chrome", "Alt did not show the list again");
+        const asleep = names.find(name => !awake().includes(name))!;
+        holdCreate = Promise.withResolvers();
+        altNumber(names.indexOf(asleep) + 2); await active(asleep);
+        if (release === "shell") alt("keyup"); else emit("epub-tab-event", { sessionId: from, event: { kind: "alt_up" } });
+        await until(() => mode() !== "list", `released in the ${release} mid-switch, the list stayed`);
+        holdCreate.resolve(); holdCreate = null;
+        await until(() => readerOnScreen(sessionFor(asleep)!), `${asleep} did not wake`);
+        check(mode() !== "list", "the list came back after the switch");
+      }
+      // The window loses focus: no release will come. The shell sees it only while it has the keyboard; the window's event always tells.
+      for (const lose of [() => window.dispatchEvent(new Event("blur")), () => emit("tauri://blur", null)]) {
+        emit("epub-tab-event", { sessionId: (screen as { session: string }).session, event: { kind: "alt_down" } });
+        await until(() => mode() === "list" && screen.kind === "chrome", "Alt did not show the list a last time");
+        lose();
+        await until(() => mode() !== "list" && screen.kind === "reader", "the list stayed after the window lost focus");
+      }
+      return { seen };
+    } finally { capturePixels = false; holdCreate?.resolve(); holdCreate = null; setEpubPlacement("window"); }
+  },
+  // A reader drains only after its picture, about a second after its tab was left. A tab shown
+  // again before that must open at the saved position (no snapshot), never at its previous sleep's.
+  async "H10 a tab shown again before its reader drained does not wake at an older snapshot"() {
+    const { old, creates, awake, show } = await sleptOnce("late");
+    try {
+      // Read further, then left for B, then for C, which puts it to sleep again while C wakes.
+      await show(2);
+      await until(() => !awake(3), "C did not go to sleep");
+      drainSnapshot = { ...old, search: { query: "Second sleep", active: 0 } };
+      const left = sessionFor("late-a.epub")!;
+      check(awake(1), "A was asleep before C was shown");
+      const held = holdCreate = Promise.withResolvers<void>();
+      const count = creates("late-a.epub").length;
+      await tabKey("3");
+      await until(() => document.title === "late-c.epub — Clio", "C was not made active");
+      await sleep(300);
+      check(readers.get(left)?.live, "A's reader had already drained");
+      await tabKey("1");
+      await until(() => creates("late-a.epub").length === count + 1, "A did not start to wake");
+      const early = creates("late-a.epub").at(-1)!.args.snapshot;
+      check(early === null, `A woke at an older snapshot: ${JSON.stringify(early)}`);
+      await sleep(600);
+      held.resolve(); holdCreate = null;
+      // The old reader's snapshot comes only now, with the newer reader live: it is not A's place any more.
+      await until(() => !readers.get(left)?.live && forcedRetirements(left).length === 1, "A's old reader did not retire");
+      const newer = sessionFor("late-a.epub")!;
+      await until(() => newer !== left && readerOnScreen(newer), "A was not shown again");
+      await read(newer);
+      await sleep(100);
+      drainSnapshot = null;
+      await show(2); await show(3);
+      await until(() => !readers.get(newer)?.live && forcedRetirements(newer).length === 1, "A did not go to sleep a third time");
+      await show(1);
+      const last = creates("late-a.epub").at(-1)!.args.snapshot;
+      check(last === null, `the old reader's late snapshot was kept: ${JSON.stringify(last)}`);
+      return { creates: creates("late-a.epub").length };
+    } finally { holdCreate?.resolve(); holdCreate = null; drainSnapshot = null; setEpubPlacement("window"); }
+  },
+  async "H11 a tab closed and reopened before its reader drained does not open at an older snapshot"() {
+    const { creates } = await sleptOnce("shut");
+    try {
+      const left = sessionFor("shut-a.epub")!, closing = readers.get(left)!;
+      const count = creates("shut-a.epub").length;
+      closing.save = Promise.withResolvers();
+      emit("epub-tab-event", { sessionId: left, event: { kind: "close" } });
+      await until(() => pageTitle() !== "shut-a.epub — Clio", "Ctrl+W did not close A");
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "T", code: "KeyT", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+      await until(() => creates("shut-a.epub").length === count + 1, "Ctrl+Shift+T did not reopen A");
+      check(closing.live && !closing.saved, "A's reader had already drained");
+      const early = creates("shut-a.epub").at(-1)!.args.snapshot;
+      check(early === null, `A reopened at an older snapshot: ${JSON.stringify(early)}`);
+      closing.save.resolve();
+      await until(() => !closing.live, "the closed reader did not end");
+      return { reopened: sessionFor("shut-a.epub")! };
+    } finally { drainSnapshot = null; setEpubPlacement("window"); }
+  },
+  // While the picker is open an empty reader waits; it goes unless a book took it (Rust: spare_reader.rs).
+  async "S1 a spare reader starts with the picker and ends with its open"() {
+    readerBackend = null;
+    root?.unmount(); root = null; listeners.clear();
+    await mountApp();
+    await initGlobalSettings();
+    pdfBytes ??= new Uint8Array(await (await fetch("/status.pdf")).arrayBuffer());
+    const spares = (from: number) => calls.slice(from).filter(call => call.command === "spare_epub_reader").map(call => call.args.wanted).join();
+    const pick = async () => {
+      const from = calls.length; dialog = null;
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "o", code: "KeyO", ctrlKey: true, bubbles: true, cancelable: true }));
+      await until(() => dialog, "picker did not open");
+      return from;
+    };
+    try {
+      setEpubPlacement("main");
+      const picked = async (what: string, answer: string | null) => {
+        const from = await pick();
+        await until(() => spares(from) === "true", `${what}: no spare started with the picker: ${spares(from)}`);
+        dialog!.resolve(answer);
+        await until(() => spares(from) === "true,false", `${what}: the spare was not ended: ${spares(from)}`);
+        if (answer) await until(() => document.title === `${answer.split("/").pop()} — Clio`, `${what} did not open`);
+        await sleep(100);
+        check(spares(from) === "true,false", `${what}: ${spares(from)}`);
+      };
+      await picked("cancel", null);
+      await picked("a PDF", "/books/spare.pdf");
+      // The picker itself fails.
+      const from = await pick();
+      dialog!.reject(new Error("no picker"));
+      await until(() => spares(from) === "true,false", () => `a failure kept the spare: ${spares(from)}`);
+      // EPUBs in their own windows: none is started.
+      setEpubPlacement("window");
+      const own = await pick();
+      dialog!.resolve(null);
+      await sleep(150);
+      check(!spares(own).includes("true"), "a spare started for a reader in its own window");
+      setEpubPlacement("main");
+      await picked("an EPUB", "/books/spare.epub");
+      return { ended: true };
+    } finally { setEpubPlacement("window"); dialog = null; }
   },
 };
 

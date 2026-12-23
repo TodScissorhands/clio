@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-capture-epub-tab"
+description = "Enables the capture_epub_tab command without any pre-configured scope."
+commands.allow = ["capture_epub_tab"]
+
+[[permission]]
+identifier = "deny-capture-epub-tab"
+description = "Denies the capture_epub_tab command without any pre-configured scope."
+commands.deny = ["capture_epub_tab"]

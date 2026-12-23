@@ -6,7 +6,7 @@ import { captureEpubSelection, resolveEpubAnchor } from "./selectionAnchors";
 import { isHighlightRecord, unavailable } from "../reader/highlightAnchors";
 import { useBookmarks, bookmarkListKey } from "../reader/useBookmarks";
 import { bookmarkRows } from "./bookmarks";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { loadEpubReadingPosition, saveEpubReadingPosition } from "../platform/readingPosition";
 import { Channel, invoke } from "@tauri-apps/api/core";
@@ -26,13 +26,15 @@ import type { EpubPreferenceField } from "../reader/appearanceCommands";
 import { getEpubCommandStates } from "../reader/commandState";
 import { EPUB_READER_COMMANDS, useReaderKeyboard } from "../reader/interactions";
 import type { ForwardedTabEvent, ReaderCommand, ReaderCommandId, ReaderOverlay } from "../reader/interactions";
-import { fullTitle, shortTitle, WHISPER_MS } from "../workspace/tabTitles";
+import { tabFullTitle, tabShortTitle, WHISPER_MS } from "../workspace/tabTitles";
+import { thumbSize } from "../workspace/tabPicture";
+import { bookTitle, readCover } from "./bookCover";
 import { MARK_LIST_KEYS, ReaderCommandPalette, useChromeSize } from "../reader/ReaderCommandPalette";
 import { helpEntries, isFiltering, nextTimeHint, numberHint, paletteRoot, parsePaletteQuery, ROOT_KEYS, rootPlaceholder } from "../reader/paletteModel";
 import type { RootEntry, RootId } from "../reader/paletteModel";
 import { commandNames, firstKey, rankPalette } from "../reader/paletteEntries";
 import type { PaletteEntry } from "../reader/paletteEntries";
-import { adoptChromeSettings, applyChromeSize, CHROME_SIZES, currentChromeSize, persistChromeSize, setChromeSessionSaver, subscribeChromeSize, type Appearance, type ChromeSize } from "../settings/globalSettings";
+import { adoptChromeSettings, applyChromeSize, CHROME_SIZES, currentChromeSize, DEFAULT_CHROME_SIZE, persistChromeSize, setChromeSessionSaver, subscribeChromeSize, type Appearance, type ChromeSize } from "../settings/globalSettings";
 import { useNightMode } from "../settings/useNightMode";
 import { useNavigationHistory } from "../reader/navigationHistory";
 import { closeWithin, createReaderSession, guard, onAbort } from "../reader/session";
@@ -42,8 +44,34 @@ import "../reader/ReaderStatus.css";
 import "../App.css";
 import "./FoliateReader.css";
 
+/** After it was first shown, the reader waits this long (its page settled) before it reads its cover. */
+const COVER_IDLE_MS = 400;
 type EpubPaletteScreen = "root" | "contents" | "marks" | "highlights" | "theme" | "size" | "view" | "page" | "preferences" | "preference-field";
 type Props = { sessionId?: string; canonicalPath?: string | null; prepared?: FoliateSession; onClose?: () => void; onOpenDocument?: () => void; nightMode?: boolean; onToggleNightMode?: () => void };
+/** The longest a reader about to be shown waits for its percent, which the shell's footer shows with it. */
+const PROGRESS_WAIT_MS = 200;
+/** The chapter for the shell's footer: one line, no control characters, at most 300 characters (Rust's limits). */
+export function tabLocationText(location: string): string {
+  return Array.from(location.replace(/[\p{Cc}\s]+/gu, " ").trim()).slice(0, 300).join("");
+}
+
+/**
+ * Plays keys the shell queued while this tab's picture showed (useEpubTabs),
+ * in order, as a press and release each, to the focused element: the reader's
+ * own key handling takes them as if typed now.
+ */
+export function replayQueuedKeys(json: string, target: EventTarget | null = document.activeElement ?? document.body): void {
+  let keys: unknown;
+  try { keys = JSON.parse(json); } catch { return; }
+  if (!Array.isArray(keys) || !target) return;
+  for (const key of keys) {
+    if (!key || typeof key !== "object" || typeof key.key !== "string" || typeof key.code !== "string") continue;
+    const init: KeyboardEventInit = { key: key.key, code: key.code, shiftKey: !!key.shiftKey, ctrlKey: !!key.ctrlKey, altKey: !!key.altKey, metaKey: !!key.metaKey, bubbles: true, cancelable: true, composed: true };
+    target.dispatchEvent(new KeyboardEvent("keydown", init));
+    target.dispatchEvent(new KeyboardEvent("keyup", init));
+  }
+}
+
 export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onOpenDocument, nightMode, onToggleNightMode }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
@@ -80,6 +108,11 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   const [tab, setTab] = useState<{ name: string } | null>(null);
   const [whisper, setWhisper] = useState(false);
   const readSent = useRef(false);
+  // The location last sent to the shell's footer, as JSON (null: send again).
+  const locationSent = useRef<string | null>(null);
+  const [shownCount, setShownCount] = useState(0);
+  // Resolves once this book's percent was first worked out (or could not be).
+  const progressKnown = useRef<Promise<void>>(Promise.resolve());
   const forwardTab = useCallback((event: ForwardedTabEvent) => {
     if (!sessionId) return;
     void invoke("forward_epub_tab_event", { sessionId, event }).catch((error: unknown) => console.warn("A tab event was not forwarded", error));
@@ -90,11 +123,26 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     readSent.current = true;
     forwardTab({ kind: "read" });
   }, [tab, forwardTab]);
-  // The shell's lifecycle messages beyond commit and retire: shown again, and whisper the title.
+  // The shell's lifecycle messages beyond commit and retire: about to be shown
+  // ("shown:<token>"), and whisper the title (once on screen).
   const lifecycleMessageRef = useRef<(message: string) => void>(() => {});
   lifecycleMessageRef.current = message => {
-    if (message === "shown") readSent.current = false;
+    const shown = /^shown:(\d+)$/.exec(message);
+    if (shown) {
+      readSent.current = false;
+      // Ready for the swap (main_view.rs): committed, then two frames drawn
+      // after being told, so its page is current when it comes to the front.
+      const token = Number(shown[1]);
+      // Its percent is known by then too, so the footer changes once with it.
+      void (untilCommittedRef.current?.() ?? Promise.resolve())
+        .then(() => Promise.race([progressKnown.current, new Promise<void>(resolve => setTimeout(resolve, PROGRESS_WAIT_MS))]))
+        .then(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+        .then(() => forwardTab({ kind: "ready", shown: token }), () => undefined);
+    }
+    if (shown) { locationSent.current = null; setShownCount(count => count + 1); } // Sent again: the shell may not have known this reader.
     if (message === "whisper") setWhisper(true);
+    // Keys pressed while the shell showed this tab's picture (it was waking), now that it is on screen.
+    if (message.startsWith("keys:")) replayQueuedKeys(message.slice(5));
   };
   useEffect(() => {
     if (!whisper) return;
@@ -391,6 +439,9 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       case "next_item": moveMatch(1); break;
       case "previous_item": moveMatch(-1); break;
       case "close_document":
+        // As a tab, the shell shows the next tab at once, then retires this
+        // reader out of sight ("retire": it saves its place, then closes).
+        if (tab) { forwardTab({ kind: "close" }); break; }
         highlightSessionRef.current?.retire();
         if (sessionId) void writeQueue.current.finally(() => invoke("close_epub_session", { sessionId }));
         else onClose?.();
@@ -667,6 +718,8 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     untilCommittedRef.current = untilCommitted;
     let restoring = true;
     setProgress(null);
+    let markProgressKnown = () => {};
+    progressKnown.current = new Promise<void>(resolve => { markProgressKnown = resolve; });
     permitSave.current = false;
     scrollStart.current = null;
     let owned: FoliateSession | undefined;
@@ -704,10 +757,13 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     opening?.catch(() => {});
     const open = async () => {
       let stored: EpubPreferences | null = null;
+      // A saved place or snapshot to go to: the book's start is not laid out first.
+      let restorePlace = false;
       if (opening) {
         const result = await guard(alive, opening.then(value => value, () => null));
         if (result?.preferences != null) stored = normalizeEpubPreferences(result.preferences);
         if (result?.chrome != null) adoptChromeSettings(result.chrome);
+        restorePlace = result?.position != null || result?.snapshot != null;
         const opened = result as { hosted?: unknown; name?: unknown } | null;
         if (opened?.hosted === true && typeof opened.name === "string") setTab({ name: opened.name });
       }
@@ -719,7 +775,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
           if (!response.ok) throw new Error(`Publication unavailable (${response.status})`);
           return response.arrayBuffer();
         }));
-        owned = await prepareFoliateSession(new File([bytes], "publication.epub", { type: "application/epub+zip" }), alive, stored ?? DEFAULT_EPUB_PREFERENCES);
+        owned = await prepareFoliateSession(new File([bytes], "publication.epub", { type: "application/epub+zip" }), alive, stored ?? DEFAULT_EPUB_PREFERENCES, { start: !restorePlace });
       }
       if (!owned || alive.aborted) return;
       view = owned.view;
@@ -770,6 +826,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
           if (progressOperation.aborted || viewRef.current !== currentView) return;
           const fraction = result?.fraction;
           setProgress(typeof fraction === "number" && Number.isFinite(fraction) && fraction >= 0 && fraction <= 1 ? fraction : null);
+          markProgressKnown();
         });
         const reason = (event as CustomEvent<{ reason: string | null }> | undefined)?.detail.reason;
         const navigated = event && !restoring && (reason === "navigation" || reason === "page" || reason === "snap"
@@ -828,7 +885,11 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
           if (alive.aborted) return;
           setMessage("Saved EPUB position could not be restored. Original retained until you navigate.");
         }
-      } else { setMessage(positionWarning); }
+      } else {
+        // Opened without its start laid out (a place was expected, then none was usable).
+        if (!view.lastLocation) { await view.init({ showTextStart: true }); if (alive.aborted) return; }
+        setMessage(positionWarning);
+      }
       if (!alive.aborted) {
         restoring = false;
         session.transition("commit");
@@ -841,11 +902,12 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
         if (sessionId) {
           // The shell's lifecycle messages for this reader only:
           // "committed" (R3) releases waiting highlight and bookmark transactions;
+          // "shown:<token>", "whisper" and "keys:<json>" go to lifecycleMessageRef;
           // "retire" (R5) drains queued position saves (bounded by closeWithin's
           // timeout), then closes the session ourselves.
           const lifecycle = new Channel<string>(message => {
             if (message === "committed") { markCommitted(); return; }
-            if (message === "shown" || message === "whisper") { lifecycleMessageRef.current(message); return; }
+            if (message.startsWith("shown:") || message === "whisper" || message.startsWith("keys:")) { lifecycleMessageRef.current(message); return; }
             if (message !== "retire") return;
             // Snapshot first, then drain only saves already queued; start no new
             // ones. The snapshot goes to the shell only if the drain completed.
@@ -930,6 +992,37 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   const excerpt = matches[activeMatch]?.excerpt;
   const snippet = excerpt ? `${excerpt.pre}${excerpt.match}${excerpt.post}` : "";
   const backdrop = DOCUMENT_THEMES.find(theme => theme.id === applied.theme)?.background ?? "#fff";
+  // As a tab, the shell draws the footer over this reader, as over a PDF, from
+  // the location sent here; this footer shows only while it has something of
+  // its own (search, a message, the palette).
+  // The book's own title, for its tab's name (the shell's and this footer).
+  const title = useMemo(() => bookTitle(book?.metadata?.title), [book]);
+  // Sent each time it is shown: the shell may not have known this reader before.
+  useEffect(() => {
+    if (tab && title && shownCount > 0) forwardTab({ kind: "title", title });
+  }, [tab, title, shownCount, forwardTab]);
+  // Its cover for the Ctrl+Tab tile, read once after it was first shown, when idle.
+  const coverSent = useRef(false);
+  useEffect(() => {
+    if (!tab || !book || shownCount === 0 || coverSent.current) return;
+    const target = thumbSize(currentChromeSize() / DEFAULT_CHROME_SIZE, window.devicePixelRatio || 1).height;
+    const timer = window.setTimeout(() => {
+      coverSent.current = true;
+      void readCover(() => book.getCover?.() ?? Promise.resolve(null), target)
+        .then(cover => forwardTab(cover ? { kind: "cover", ...cover } : { kind: "no_cover" }));
+    }, COVER_IDLE_MS);
+    return () => window.clearTimeout(timer);
+  }, [tab, book, shownCount, forwardTab]);
+  const ownFooter = overlay !== null || !!message || !!highlights.feedback || !!paletteHint || matches.length > 0;
+  const percent = progress === null ? null : Math.round(progress * 100);
+  useEffect(() => {
+    if (!tab) return;
+    const event = { kind: "location" as const, text: tabLocationText(location), progress: percent, own_footer: ownFooter };
+    const json = JSON.stringify(event);
+    if (json === locationSent.current) return;
+    locationSent.current = json;
+    forwardTab(event);
+  }, [tab, location, percent, ownFooter, shownCount, forwardTab]);
   useLayoutEffect(() => {
     if (!mounted) return;
     mounted.root.dataset.nightMode = effectiveNightMode ? "true" : "false";
@@ -938,11 +1031,11 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   }, [mounted, effectiveNightMode, backdrop, book]);
   if (!mounted) return <main className="clio-app foliate-reader" aria-label="EPUB reader"><p role="status">{message}</p></main>;
   return createPortal(<>
-    <footer className="status-bar epub-status" aria-label="EPUB reading status" aria-live="off"
+    <footer className="status-bar epub-status" aria-label="EPUB reading status" aria-live="off" data-shell-footer={tab && !ownFooter ? "true" : undefined}
       onPointerEnter={tab ? () => forwardTab({ kind: "footer_hover", inside: true }) : undefined}
       onPointerLeave={tab ? () => forwardTab({ kind: "footer_hover", inside: false }) : undefined}>
       {/* As a tab, the book's short title on the left like a PDF tab; its full title whispers after a switch. */}
-      {tab && overlay !== "search" && <span className="status-title epub-status__title" title={fullTitle(tab.name)}>{whisper ? fullTitle(tab.name) : shortTitle(tab.name)}</span>}
+      {tab && overlay !== "search" && <span className="status-title epub-status__title" title={tabFullTitle({ name: tab.name, title })}>{whisper ? tabFullTitle({ name: tab.name, title }) : tabShortTitle({ name: tab.name, title })}</span>}
       {highlights.feedback && <span className="status-feedback" role="status">{highlights.feedback}</span>}
       {overlay === "search" ? <form className="foliate-search" role="search" onSubmit={event => { event.preventDefault(); void runSearch(); }}>
         <label htmlFor="epub-search" className="visually-hidden">Search document</label>

@@ -396,7 +396,8 @@ export type TabKeyCommand =
  * it as its own (docs/DESIGN.md, Document tabs). Mirrors `TabEvent` in
  * `src-tauri/src/epub_session.rs`: the tab keys, `switcher` (b, @, Tabs),
  * `cancel` (Escape during Ctrl+Tab), the Ctrl release, Alt held and released,
- * the pointer over the footer, and the busy and read state for the awake rules.
+ * the pointer over the footer, the busy and read state for the awake rules,
+ * `ready` for the swap that shows it, and `location` for the shell's footer.
  */
 export type ForwardedTabEvent =
   | TabKeyCommand
@@ -407,7 +408,17 @@ export type ForwardedTabEvent =
   | { kind: "alt_up" }
   | { kind: "footer_hover"; inside: boolean }
   | { kind: "busy"; busy: boolean }
-  | { kind: "read" };
+  | { kind: "read" }
+  // Ctrl+W: the shell closes the tab at once and retires this reader out of sight.
+  | { kind: "close" }
+  // Ready to be swapped in, for the showing told with this token (Rust takes it).
+  | { kind: "ready"; shown: number }
+  // Where the book is, for the shell's footer over it (Rust checks the text and percent).
+  | { kind: "location"; text: string; progress: number | null; own_footer: boolean }
+  // The book's title, and its cover (base64 RGBA) or none, for the shell's tab name and tile.
+  | { kind: "title"; title: string }
+  | { kind: "cover"; width: number; height: number; pixels: string }
+  | { kind: "no_cover" };
 
 /**
  * Workspace tab keys: Ctrl+T, Ctrl+Shift+T, Ctrl+Tab, Ctrl+Shift+Tab,
@@ -434,6 +445,55 @@ export function resolveTabKey(
 
 /** Key events already routed by one reader; see onKeyDown. */
 const routedKeyEvents = new WeakSet<Event>();
+
+/**
+ * Which keys a page saw go down since it last got the keyboard. WebKit's
+ * `event.repeat` cannot be trusted once the keyboard has moved between
+ * webviews: a key pressed in one and released in another stays down in the
+ * first, so its next press there arrives as a repeat (a lost Alt hold over an
+ * EPUB tab, every second time). A press is a repeat only if this record saw the
+ * key go down and WebKit says so too. Keyup forgets the key; blur and focus
+ * forget them all.
+ */
+export function createKeyRepeatTracker() {
+  const down = new Set<string>();
+  return {
+    /** Records a keydown of `code` and returns whether it is a repeat. */
+    press(code: string, repeat: boolean): boolean {
+      const repeated = repeat && down.has(code);
+      down.add(code);
+      return repeated;
+    },
+    release(code: string) { down.delete(code); },
+    reset() { down.clear(); },
+  };
+}
+
+const keyCode = (event: KeyboardEvent) => event.code || event.key;
+// Each keydown's answer, computed once by the first listener of its window (trackKeyRepeats).
+const keyRepeats = new WeakMap<Event, boolean>();
+const trackedViews = new WeakSet<Window>();
+
+/**
+ * Installs the record for `view` once, ahead of any router listener there
+ * (capture listeners run in the order they were added), so every check of one
+ * keydown gets the same answer.
+ */
+export function trackKeyRepeats(view: Window | null | undefined): void {
+  if (!view || trackedViews.has(view)) return;
+  trackedViews.add(view);
+  const tracker = createKeyRepeatTracker();
+  view.addEventListener("keydown", event => { keyRepeats.set(event, tracker.press(keyCode(event), event.repeat)); }, true);
+  view.addEventListener("keyup", event => tracker.release(keyCode(event)), true);
+  view.addEventListener("blur", () => tracker.reset(), true);
+  view.addEventListener("focus", () => tracker.reset(), true);
+}
+if (typeof window !== "undefined") trackKeyRepeats(window);
+
+/** Whether this keydown is a held key repeating; use it for every repeat check, never `event.repeat`. */
+export function isKeyRepeat(event: KeyboardEvent): boolean {
+  return keyRepeats.get(event) ?? event.repeat;
+}
 
 type RepeatNavigationAction =
   | { kind: "command"; command: ReaderCommandId }
@@ -496,6 +556,7 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
   const registerKeyboardTarget = useCallback((target: Document) => {
     const eventTarget = target.defaultView;
     if (!eventTarget) return () => {};
+    trackKeyRepeats(eventTarget);
     const onKeyDown = (event: KeyboardEvent) => keyDownHandlerRef.current(event);
     const onKeyUp = (event: KeyboardEvent) => keyUpHandlerRef.current(event);
     eventTarget.addEventListener("keydown", onKeyDown, true);
@@ -571,7 +632,7 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
           cancelNavigation();
           if (tabKey.kind === "relative") forwardedSwitchRef.current = true;
           // Held Tab keeps stepping the switcher; other tab keys act once per press.
-          if (!event.repeat || tabKey.kind === "relative") forwardTab(tabKey);
+          if (!isKeyRepeat(event) || tabKey.kind === "relative") forwardTab(tabKey);
           return;
         }
         if (forwardedSwitchRef.current && event.key === "Escape") {
@@ -581,7 +642,7 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
           return;
         }
         // Alt alone shows the tab list at once, as over a PDF.
-        if (event.key === "Alt" && !event.ctrlKey && !event.metaKey && !event.repeat) forwardTab({ kind: "alt_down" });
+        if (event.key === "Alt" && !event.ctrlKey && !event.metaKey && !isKeyRepeat(event)) forwardTab({ kind: "alt_down" });
       }
       const { readerKind, overlay, searchReady, matchCount, jumpInput, pageCount } = current.state;
       const { closeOverlay, moveMatch, runSearch, goToPage, runCommand, scrollContinuous, setOverlay } = current.actions;
@@ -595,7 +656,7 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
       const chromeStep = resolveChromeSizeKey(event);
       if (chromeStep !== null) {
         event.preventDefault();
-        if (!event.repeat) changeChromeSize(chromeStep);
+        if (!isKeyRepeat(event)) changeChromeSize(chromeStep);
         return;
       }
       // The palette owns every other key while it is open (ReaderCommandPalette).
@@ -645,7 +706,7 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
       const historyCommand = resolveHistoryKey(event);
       if (historyCommand) {
         event.preventDefault();
-        if (!event.repeat) runCommand(historyCommand);
+        if (!isKeyRepeat(event)) runCommand(historyCommand);
         return;
       }
       const sharedKey = event.key.toLowerCase();
@@ -662,7 +723,7 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
       const direct = resolveDirectReaderKey(event, readerKind);
       if (direct) {
         event.preventDefault();
-        if (!event.repeat) runCommand(direct);
+        if (!isKeyRepeat(event)) runCommand(direct);
         return;
       }
       if (readerKind === "epub") {
@@ -691,7 +752,7 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
           if (!direction) return;
           event.preventDefault();
           const amount = event.key === "PageDown" || event.key === "PageUp" ? "page" : "line";
-          scrollContinuous?.(direction, amount, event.repeat);
+          scrollContinuous?.(direction, amount, isKeyRepeat(event));
           return;
         }
         const navigationCommand =
@@ -705,7 +766,7 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
         const code = event.code || event.key;
         const repeatAction: RepeatNavigationAction = { kind: "command", command: navigationCommand };
         const heldAction = heldNavigationKeysRef.current.get(code);
-        if (event.repeat && !heldAction) return;
+        if (isKeyRepeat(event) && !heldAction) return;
         if (heldAction) {
           queueNavigationRepeat(code, heldAction);
         } else {
@@ -746,7 +807,7 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
           const code = event.code || event.key;
           const repeatAction: RepeatNavigationAction = { kind: "command", command };
           const heldAction = heldNavigationKeysRef.current.get(code);
-          if (event.repeat && !heldAction) return;
+          if (isKeyRepeat(event) && !heldAction) return;
           if (heldAction) {
             queueNavigationRepeat(code, heldAction);
           } else {
@@ -766,7 +827,7 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
           ? { kind: "pdf-action", action: controlAction }
           : { kind: "pdf-key", key: event.key, shiftKey: event.shiftKey };
         const heldAction = heldNavigationKeysRef.current.get(code);
-        if (event.repeat && !heldAction) return;
+        if (isKeyRepeat(event) && !heldAction) return;
         if (heldAction) {
           queueNavigationRepeat(code, heldAction);
         } else {
@@ -785,7 +846,7 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
         const code = event.code || event.key;
         const repeatAction: RepeatNavigationAction = { kind: "command", command };
         const heldAction = heldNavigationKeysRef.current.get(code);
-        if (event.repeat && !heldAction) return;
+        if (isKeyRepeat(event) && !heldAction) return;
         if (heldAction) {
           queueNavigationRepeat(code, heldAction);
         } else {

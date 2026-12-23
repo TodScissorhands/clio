@@ -122,8 +122,12 @@ mod tests {
             "allow-load-epub-reading-position", "allow-save-epub-reading-position",
             "allow-create-epub-session", "allow-commit-epub-session", "allow-retire-epub-session",
             "allow-begin-epub-acquisition",
+            // The file picker opened or its open ended: one empty reader starts, or goes.
+            "allow-spare-epub-reader",
             // The shell chooses what the main window shows: itself or a hosted reader.
             "allow-show-main-view",
+            // A picture of an EPUB tab's page, shown while it wakes (as a PDF tab's).
+            "allow-capture-epub-tab",
             "core:default", "core:window:allow-set-title",
             // The idle screen colours the shell window and webview behind its art.
             "core:window:allow-set-background-color", "core:webview:allow-set-webview-background-color",

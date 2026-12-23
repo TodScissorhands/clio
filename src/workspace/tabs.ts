@@ -16,8 +16,8 @@
  *
  * EPUB tabs (`kind: "epub"`) live in the same order and follow the same
  * rules, with two more: at most MAX_AWAKE_EPUBS of them are awake (the active
- * tab and the most recently read other EPUB), and an EPUB tab other than the
- * active one is awake only while its reader is live (`live`). A reader is a
+ * tab if it is one, then the most recently read live EPUBs), and an EPUB tab
+ * other than the active one is awake only while its reader is live (`live`). A reader is a
  * webview that can only be prepared while it is shown, so an EPUB never wakes
  * in the background; an awake place it cannot use goes to a PDF tab instead.
  *
@@ -35,12 +35,15 @@ export type WorkspaceTab = {
   kind: TabKind;
   /** Canonical path; null for a pathless (browser/test) document. */
   path: string | null;
+  /** The file name; the tab is shown by its `title` when it has one (tabTitles.ts). */
   name: string;
+  /** The book's own title (an EPUB's metadata, from its reader), kept through sleep, close and reopen. */
+  title?: string | null;
   /** The snapshot handed over when this tab's reader was last retired. */
   snapshot: ReaderSnapshot | null;
 };
 
-export type ClosedTab = { id: TabId; kind: TabKind; path: string | null; name: string; snapshot: ReaderSnapshot | null };
+export type ClosedTab = { id: TabId; kind: TabKind; path: string | null; name: string; title?: string | null; snapshot: ReaderSnapshot | null };
 
 export type TabsState = {
   /**
@@ -76,7 +79,7 @@ export type TabsState = {
 };
 
 /** `kind` defaults to "pdf". */
-export type OpenTabRequest = { path: string | null; name: string; snapshot?: ReaderSnapshot | null; kind?: TabKind };
+export type OpenTabRequest = { path: string | null; name: string; title?: string | null; snapshot?: ReaderSnapshot | null; kind?: TabKind };
 
 export const DEFAULT_AWAKE_LIMIT = 4;
 export const MAX_AWAKE_LIMIT = 8;
@@ -102,16 +105,23 @@ export const tabForPath = (state: TabsState, path: string | null): WorkspaceTab 
 
 /**
  * The awake set: the active tab, its next and previous tab in tab order
- * (wrapping, as Ctrl+Tab does), then read tabs, most recently read first, then
- * unread tabs in tab order, up to `awakeLimit`; a busy tab stays awake past
- * it. An EPUB tab takes a place only if it is the active tab, or the most
- * recently read other EPUB with a live reader (MAX_AWAKE_EPUBS), or busy and
- * live. Returns `state.awake` itself when nothing changed.
+ * (wrapping, as Ctrl+Tab does), then the EPUB places, then read tabs, most
+ * recently read first, then unread tabs in tab order, up to `awakeLimit`; a
+ * busy tab stays awake past it. The MAX_AWAKE_EPUBS EPUB places go to the
+ * active tab if it is an EPUB, then the most recently read live EPUBs, then
+ * any other live EPUB in tab order, so with a PDF active both go to background
+ * EPUBs. They are taken right after the active tab and its neighbours. Any
+ * other EPUB takes a place only while it is busy and live. Returns
+ * `state.awake` itself when nothing changed.
  */
 function awakeSet(state: TabsState): readonly TabId[] {
   const epubs = new Set(state.tabs.filter(tab => tab.kind === "epub").map(tab => tab.id));
-  const otherEpub = state.recent.find(id => id !== state.activeId && epubs.has(id) && state.live.includes(id));
-  const eligible = (id: TabId) => !epubs.has(id) || id === state.activeId || id === otherEpub ||
+  const places: TabId[] = [];
+  const place = (id: TabId) => { if (places.length < MAX_AWAKE_EPUBS && epubs.has(id) && !places.includes(id)) places.push(id); };
+  if (state.activeId !== null) place(state.activeId);
+  for (const id of state.recent) if (state.live.includes(id)) place(id);
+  for (const tab of state.tabs) if (state.live.includes(tab.id)) place(tab.id);
+  const eligible = (id: TabId) => !epubs.has(id) || places.includes(id) ||
     (state.busy.includes(id) && state.live.includes(id));
   const open = new Set(state.tabs.filter(tab => eligible(tab.id)).map(tab => tab.id));
   const order: TabId[] = [];
@@ -123,6 +133,7 @@ function awakeSet(state: TabsState): readonly TabId[] {
     add(state.tabs[(index + 1) % length].id);
     add(state.tabs[(index - 1 + length) % length].id);
   }
+  for (const id of places) add(id);
   for (const id of state.recent) add(id);
   for (const tab of state.tabs) add(tab.id);
   const awake = order.filter((id, position) => position < state.awakeLimit || state.busy.includes(id));
@@ -161,11 +172,14 @@ export function setTabBusy(state: TabsState, id: TabId, busy: boolean): TabsStat
 /**
  * Marks an EPUB tab's reader live (its webview exists) or gone. A tab whose
  * reader went away (it slept, closed itself or failed) cannot stay awake in
- * the background.
+ * the background. Once live, the snapshot it woke from is spent: until the reader
+ * leaves a new one, the place to reopen at is the saved position (in Rust).
  */
 export function setTabLive(state: TabsState, id: TabId, live: boolean): TabsState {
   if (!state.tabs.some(tab => tab.id === id && tab.kind === "epub") || state.live.includes(id) === live) return state;
-  return settle({ ...state, live: live ? [...state.live, id] : state.live.filter(other => other !== id) });
+  if (!live) return settle({ ...state, live: state.live.filter(other => other !== id) });
+  const tabs = state.tabs.map(tab => tab.id === id && tab.snapshot ? { ...tab, snapshot: null } : tab);
+  return settle({ ...state, tabs, live: [...state.live, id] });
 }
 
 /** The kind of tab `id`, if it is open. */
@@ -173,7 +187,7 @@ export const tabKind = (state: TabsState, id: TabId | null): TabKind | null =>
   state.tabs.find(tab => tab.id === id)?.kind ?? null;
 
 const newTab = (id: TabId, request: OpenTabRequest): WorkspaceTab =>
-  ({ id, kind: request.kind ?? "pdf", path: request.path, name: request.name, snapshot: request.snapshot ?? null });
+  ({ id, kind: request.kind ?? "pdf", path: request.path, name: request.name, title: request.title ?? null, snapshot: request.snapshot ?? null });
 
 /**
  * Opens a document in a new tab and makes it active. A path that is already
@@ -257,7 +271,7 @@ export function moveTab(state: TabsState, id: TabId, delta: 1 | -1): TabsState {
 
 /** Adds `tab` to the closed list, one entry per path; `openPath` is now open, so it leaves the list. */
 function rememberClosed(closed: readonly ClosedTab[], tab: WorkspaceTab, openPath: string | null = null): readonly ClosedTab[] {
-  const entry: ClosedTab = { id: tab.id, kind: tab.kind, path: tab.path, name: tab.name, snapshot: tab.snapshot };
+  const entry: ClosedTab = { id: tab.id, kind: tab.kind, path: tab.path, name: tab.name, title: tab.title ?? null, snapshot: tab.snapshot };
   const rest = closed.filter(other => other.path === null || (other.path !== tab.path && other.path !== openPath));
   return [entry, ...rest].slice(0, MAX_CLOSED_TABS);
 }
@@ -287,9 +301,17 @@ export function reopenClosedTab(state: TabsState): TabsState {
   const [entry, ...closed] = state.closed;
   if (!entry) return state;
   const base = { ...state, closed };
-  const reopened = openTab(base, { path: entry.path, name: entry.name, snapshot: entry.snapshot, kind: entry.kind });
+  const reopened = openTab(base, { path: entry.path, name: entry.name, title: entry.title ?? null, snapshot: entry.snapshot, kind: entry.kind });
   // At MAX_TABS nothing opens and the entry stays reopenable.
   return reopened === base ? state : reopened;
+}
+
+/** Tab `id`'s book title (an EPUB reader's metadata); null or empty: none. Unchanged when it is the same. */
+export function setTabTitle(state: TabsState, id: TabId, title: string | null): TabsState {
+  const tab = state.tabs.find(other => other.id === id);
+  const next = title || null;
+  if (!tab || (tab.title ?? null) === next) return state;
+  return { ...state, tabs: state.tabs.map(other => other.id === id ? { ...other, title: next } : other) };
 }
 
 /**

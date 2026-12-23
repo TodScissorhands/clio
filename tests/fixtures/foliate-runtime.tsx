@@ -410,6 +410,18 @@ async function run() {
     check(doc.querySelector("#cfi")?.textContent?.includes("book A section 1"), "Mixed-case MIME lost readable publication content");
   } finally { mixed.dispose(); }
   cases.push("mixed-case MIME with parameters retains publication restrictions");
+  // Nothing of a first section is on screen: a frame before it is paginated lays all of it out for nothing.
+  const unseen = await prepareFoliateSession(new File([await (await fetch("/__fixtures/mixed-mime.epub")).arrayBuffer()], "unseen.epub"), undefined, undefined, { start: false });
+  try {
+    let paginatedAtFrame: Promise<boolean> | null = null;
+    unseen.view.renderer.addEventListener("load", event => {
+      const { doc } = (event as CustomEvent<{ doc: Document }>).detail;
+      paginatedAtFrame ??= frame().then(() => doc.defaultView!.getComputedStyle(doc.documentElement).columnWidth !== "auto");
+    });
+    await unseen.view.init({ showTextStart: true });
+    check(await paginatedAtFrame, "A frame was drawn before the first section was paginated");
+  } finally { unseen.dispose(); }
+  cases.push("first section paginated before any frame");
   let rejectedSpine = false;
   try {
     const invalid = await prepareFoliateSession(new File([await (await fetch("/__fixtures/bad-spine-mime.epub")).arrayBuffer()], "invalid-spine.epub"));

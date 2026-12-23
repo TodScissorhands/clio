@@ -20,7 +20,7 @@ import { currentIdleSettings, subscribeIdleSettings } from "../settings/globalSe
 import type { TabId, WorkspaceTab } from "./tabs";
 import type { TabSwitcher } from "./useWorkspaceTabs";
 import type { TabThumb } from "./tabPicture";
-import { fullTitle, shortTitle, WHISPER_MS } from "./tabTitles";
+import { tabFullTitle, tabShortTitle, WHISPER_MS } from "./tabTitles";
 import { planTabList } from "./tabList";
 import type { TabListPlan } from "./tabList";
 import "./TabChrome.css";
@@ -58,25 +58,6 @@ export function useMetalRamp(): Record<string, string> {
   return { "--tab-s1": stops[0], "--tab-s2": stops[1], "--tab-s3": stops[2], "--tab-s4": stops[3] };
 }
 
-/** True while Alt alone is held (released, or the window loses focus, ends it). */
-function useAltHeld(): boolean {
-  const [held, setHeld] = useState(false);
-  useEffect(() => {
-    const down = (event: KeyboardEvent) => { if (event.key === "Alt" && !event.ctrlKey && !event.metaKey) setHeld(true); };
-    const up = (event: KeyboardEvent) => { if (event.key === "Alt") setHeld(false); };
-    const blur = () => setHeld(false);
-    window.addEventListener("keydown", down, true);
-    window.addEventListener("keyup", up, true);
-    window.addEventListener("blur", blur);
-    return () => {
-      window.removeEventListener("keydown", down, true);
-      window.removeEventListener("keyup", up, true);
-      window.removeEventListener("blur", blur);
-    };
-  }, []);
-  return held;
-}
-
 type FooterProps = {
   /**
    * The shown reader's empty footer title element, whose box the tab footer
@@ -88,8 +69,8 @@ type FooterProps = {
   awake: readonly TabId[];
   switcher: TabSwitcher | null;
   /**
-   * The list is asked for from outside this window's own keys and pointer: a
-   * reader hosted in an EPUB tab forwarded Alt held or the pointer over its
+   * The list is asked for from outside this element: Alt is held (useEpubTabs
+   * keeps that across switches), or the pointer is over an EPUB reader's
    * footer (the shell then shows itself in the reader's place).
    */
   listed?: boolean;
@@ -102,7 +83,8 @@ type Box = { left: number; top: number; width: number; height: number };
  * width, and the footer's top and height (the title element is empty, so the
  * footer's centring gives it no height of its own). While there is none, it
  * keeps the last box (a waking tab's footer comes back in the same place),
- * unless the shown footer has an input open: then it reports hidden.
+ * unless the shown footer has an input open (an EPUB tab's tab switcher too),
+ * or an EPUB tab's reader shows its own footer: then it reports hidden.
  */
 function useTitleBox(target: HTMLElement | null): { box: Box | null; hidden: boolean } {
   const [box, setBox] = useState<Box | null>(null);
@@ -110,7 +92,8 @@ function useTitleBox(target: HTMLElement | null): { box: Box | null; hidden: boo
   useLayoutEffect(() => {
     if (!target) {
       const footer = document.querySelector<HTMLElement>('.workspace-slot[data-shown="true"] .status-bar');
-      setHidden(!!footer?.dataset.overlay);
+      // Over an EPUB tab, the reader's own footer shows (EpubTabStandIn).
+      setHidden(!!footer?.dataset.overlay || !!document.querySelector('.epub-stand-in[data-own-footer="true"], .epub-stand-in[data-overlay="true"]'));
       return;
     }
     setHidden(false);
@@ -139,7 +122,6 @@ function useTitleBox(target: HTMLElement | null): { box: Box | null; hidden: boo
  * them; a switch changes only text and the lit class.
  */
 export function TabFooter({ target, tabs, activeId, awake, switcher, listed: asked = false }: FooterProps) {
-  const alt = useAltHeld();
   const [hover, setHover] = useState(false);
   const [whisper, setWhisper] = useState<TabId | null>(null);
   // The planned list, with the tab ids it was planned for.
@@ -167,10 +149,10 @@ export function TabFooter({ target, tabs, activeId, awake, switcher, listed: ask
   // The switcher's list shows only with its previews, so a quick tap never
   // shows it. It is the same tab-order list as the Alt list.
   const switching = !!switcher?.visible;
-  const listed = switching || alt || hover || asked;
-  const mode = switching ? "switcher" : alt || hover || asked ? "list" : whisper === activeId ? "whisper" : "rest";
+  const listed = switching || hover || asked;
+  const mode = switching ? "switcher" : hover || asked ? "list" : whisper === activeId ? "whisper" : "rest";
   const selected = switching ? switcher.order[switcher.index] : activeId;
-  const tabOrder = tabs.map(tab => `${tab.id}:${tab.name}`).join("|");
+  const tabOrder = tabs.map(tab => `${tab.id}:${tab.name}:${tab.title ?? ""}`).join("|");
   const width = box?.width ?? 0;
 
   // Whether the list showed before this render: a switch made from the list
@@ -199,13 +181,13 @@ export function TabFooter({ target, tabs, activeId, awake, switcher, listed: ask
     const measure = textMeasure(`${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`);
     if (!measure) return;
     // One pixel spare for rounding between the canvas and the laid-out text.
-    setPlanned({ ids, plan: planTabList({ names: tabs.map(tab => tab.name), lit: ids.indexOf(selected), active: ids.indexOf(activeId),
+    setPlanned({ ids, plan: planTabList({ names: tabs, lit: ids.indexOf(selected), active: ids.indexOf(activeId),
       previous: previousId === null ? -1 : ids.indexOf(previousId) }, measure, Math.floor(width) - 1) });
   }, [width, tabOrder, activeId, previousId, selected]);
 
   const tone = (id: TabId, lit: boolean) => lit ? "tab-name is-lit" : awake.includes(id) ? "tab-name" : "tab-name is-asleep";
-  const name = (id: TabId) => tabs.find(tab => tab.id === id)?.name ?? "";
-  const title = mode === "whisper" ? fullTitle(name(activeId)) : shortTitle(name(activeId));
+  const named = (id: TabId) => tabs.find(tab => tab.id === id) ?? { name: "" };
+  const title = mode === "whisper" ? tabFullTitle(named(activeId)) : tabShortTitle(named(activeId));
   const style = box ? { left: box.left, top: box.top, width: box.width, height: box.height } : undefined;
 
   return (
