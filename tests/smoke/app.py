@@ -106,21 +106,27 @@ def open_with(shortcut, path):
             time.sleep(0.05)
     dialog = until(asked, f"{shortcut} opens the file picker")
     xdo("windowfocus", "--sync", dialog)
-    time.sleep(0.3)
+    time.sleep(0.5)
 
-    # Typed anew each time: a picker still being laid out drops keys, which cuts
-    # the path short. The path completion popup can also take a Return for itself.
+    # Ctrl+L brings the path field; keys typed before it is there are dropped,
+    # which cuts the path short. Typed again only if the picker stays open long
+    # after Return: typed while it closes, the path would go to the app itself.
     def accepted():
-        key("ctrl+l", "ctrl+a")
+        key("ctrl+l")
+        time.sleep(1)
+        key("ctrl+a")
         xdo("type", "--delay", "8", str(path))
+        time.sleep(0.4)
+        # The path completion popup can take a Return for itself.
         for _ in range(2):
-            time.sleep(0.4)
             if picker():
                 key("Return")
-                time.sleep(0.4)
-            if not picker():
-                return True
-    until(accepted, "the file picker closes")
+            end = time.monotonic() + 4
+            while time.monotonic() < end:
+                if not picker():
+                    return True
+                time.sleep(0.05)
+    until(accepted, "the file picker closes", 40)
     focus()
 
 

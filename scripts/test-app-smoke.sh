@@ -48,8 +48,10 @@ cat > "$work/bus.conf" <<BUS
 BUS
 # The server picks a free display itself. Runs started together with `xvfb-run -a`
 # can end up sharing one, and then type into each other's windows.
+# -noreset: else it restarts whenever its last client leaves (each xdotool call
+# before the app has connected), and the app can fail to start.
 mkfifo -- "$work/display"
-Xvfb -displayfd 3 -screen 0 1280x800x24 -nolisten tcp 3> "$work/display" 2> "$work/xvfb.log" &
+Xvfb -displayfd 3 -screen 0 1280x800x24 -nolisten tcp -noreset 3> "$work/display" 2> "$work/xvfb.log" &
 server=$!
 read -r -t 20 display < "$work/display" || { echo "Xvfb did not start:" >&2; cat -- "$work/xvfb.log" >&2; exit 1; }
 
