@@ -167,8 +167,8 @@ export function useEpubTabs(options: Options) {
   const [readersVersion, setReadersVersion] = useState(0);
   const changed = () => setReadersVersion(version => version + 1);
 
-  // The shell's tab chrome asked for from a reader: Alt held, the pointer over its footer.
-  const [altAsked, setAltAsked] = useState(false);
+  // The footer's tab list: Alt is held (in the shell or a reader), or (below) the pointer is over a reader's footer.
+  const [altHeld, setAltHeld] = useState(false);
   // Each EPUB tab's last location, kept while it sleeps, so its footer is right at once.
   const [locations, setLocations] = useState<ReadonlyMap<TabId, EpubLocation>>(() => new Map());
   const [hoverAsked, setHoverAsked] = useState(false);
@@ -178,7 +178,7 @@ export function useEpubTabs(options: Options) {
   const active = workspace.tabs.activeId;
   const activeIsEpub = active !== null && tabKind(workspace.tabs, active) === "epub";
   /** The shell must be shown in the active EPUB's place: some tab chrome or an error is up. */
-  const chromeUp = !!workspace.switcher?.visible || altAsked || hoverAsked || switcherQuery !== null || options.error;
+  const chromeUp = !!workspace.switcher?.visible || altHeld || hoverAsked || switcherQuery !== null || options.error;
   const chromeUpRef = useRef(chromeUp);
   chromeUpRef.current = chromeUp;
 
@@ -708,6 +708,8 @@ export function useEpubTabs(options: Options) {
    * keyboard: a second Ctrl+Tab is not lost).
    */
   const tabEvent = useCallback((nativeId: string, event: ForwardedTabEvent) => {
+    // A release is a release, whichever reader had the keyboard (it may have left the awake set since).
+    if (event.kind === "alt_up") { setAltHeld(false); return; }
     const id = tabFor(nativeId);
     const { workspace } = optionsRef.current;
     if (id === null) return;
@@ -745,8 +747,7 @@ export function useEpubTabs(options: Options) {
       case "cancel": workspace.endSwitcher(true); return;
       case "ctrl_up": workspace.endSwitcher(false); return;
       case "switcher": workspace.endSwitcher(true); setSwitcherQuery("@"); return;
-      case "alt_down": setAltAsked(true); return;
-      case "alt_up": setAltAsked(false); return;
+      case "alt_down": setAltHeld(true); return;
       // The shell coming over the reader takes the pointer from it, which then
       // sees it leave: only the stand-in's own footer ends the hover.
       case "footer_hover": if (event.inside) setHoverAsked(true); return;
@@ -763,36 +764,53 @@ export function useEpubTabs(options: Options) {
   // first move after the shell is shown, and any move to the same place, only
   // records where the pointer is (`pointerMoved`).
   useEffect(() => {
-    if (!altAsked && !hoverAsked && !workspace.switcher) return;
-    const key = (event: KeyboardEvent) => {
-      if (!event.altKey || (event.type === "keyup" && event.key === "Alt")) setAltAsked(false);
-    };
+    if (!altHeld && !hoverAsked && !workspace.switcher) return;
     const move = (event: PointerEvent) => {
       const moved = pointerMoved(pointerAt.current, event);
       pointerAt.current = { x: event.screenX, y: event.screenY };
       if (!moved) return;
-      if (!event.altKey) setAltAsked(false);
+      if (!event.altKey) setAltHeld(false);
       if (!event.ctrlKey && optionsRef.current.workspace.switcher) optionsRef.current.workspace.endSwitcher(false);
     };
     const leave = () => setHoverAsked(false);
-    const blur = () => { setAltAsked(false); setHoverAsked(false); };
-    window.addEventListener("keydown", key, true);
-    window.addEventListener("keyup", key, true);
+    const blur = () => { setAltHeld(false); setHoverAsked(false); };
     window.addEventListener("pointermove", move, true);
     document.documentElement.addEventListener("pointerleave", leave);
     window.addEventListener("blur", blur);
     return () => {
-      window.removeEventListener("keydown", key, true);
-      window.removeEventListener("keyup", key, true);
       window.removeEventListener("pointermove", move, true);
       document.documentElement.removeEventListener("pointerleave", leave);
       window.removeEventListener("blur", blur);
     };
-  }, [altAsked, hoverAsked, !!workspace.switcher]);
-  // Leaving an EPUB tab ends what its reader asked for.
+  }, [altHeld, hoverAsked, !!workspace.switcher]);
+  // Alt alone, pressed or released in the shell itself (a reader forwards its
+  // own). One state for both, kept across switches between PDFs, readers and
+  // wake pictures: while it is held the shell keeps the keyboard (chromeUp),
+  // so the release comes here whatever is on screen by then.
+  useEffect(() => {
+    const key = (event: KeyboardEvent) => {
+      if (event.key !== "Alt") { if (!event.altKey) setAltHeld(false); }
+      else if (event.type === "keyup") setAltHeld(false);
+      else if (!event.ctrlKey && !event.metaKey) setAltHeld(true);
+    };
+    window.addEventListener("keydown", key, true);
+    window.addEventListener("keyup", key, true);
+    return () => {
+      window.removeEventListener("keydown", key, true);
+      window.removeEventListener("keyup", key, true);
+    };
+  }, []);
+  // The window lost focus: no release will come. The shell's own blur says so
+  // only while it has the keyboard, not a reader; the window's event always does.
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    const unlisten = listen("tauri://blur", () => { setAltHeld(false); setHoverAsked(false); });
+    return () => { void unlisten.then(stop => stop()); };
+  }, []);
+  // Leaving an EPUB tab ends what its reader asked for; a held Alt goes on.
   useEffect(() => {
     if (activeIsEpub) return;
-    setAltAsked(false); setHoverAsked(false); setSwitcherQuery(null);
+    setHoverAsked(false); setSwitcherQuery(null);
   }, [activeIsEpub]);
 
   const endHover = useCallback(() => setHoverAsked(false), []);
@@ -827,8 +845,10 @@ export function useEpubTabs(options: Options) {
     onScreen,
     /** The EPUB tab whose reader is on screen, or arriving there with its footer (also one closed since, until the next is). */
     screenTab: screenSession === null ? null : sessionTabs.current.get(arriving ?? screenSession) ?? null,
-    /** The footer's tab list is asked for by the shown reader (Alt, footer hover). */
-    listAsked: altAsked || hoverAsked,
+    /** Alt alone is held, whatever is on screen: the footer shows the tab list. */
+    altHeld,
+    /** The pointer is over the shown reader's footer: the same list. */
+    hoverAsked,
     endHover,
     switcherQuery,
     setSwitcherQuery,

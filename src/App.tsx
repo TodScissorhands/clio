@@ -594,7 +594,7 @@ function App() {
       {!epubInWindow && footer.activeId !== null && <TabFooter
         target={(standInTab ? standInTitle : epubPictureShown ? epubPictureTitle : screenPicture ? pictureTitle : titleSlot) ?? null}
         tabs={footer.tabs} activeId={footer.activeId} awake={footer.awake} switcher={workspace.switcher}
-        listed={!!standInTab && epubTabs.listAsked} />}
+        listed={epubTabs.altHeld || (!!standInTab && epubTabs.hoverAsked)} />}
       {!epubInWindow && <TabSwitcherTiles switcher={workspace.switcher} awake={workspace.tabs.awake} thumb={workspace.thumb} />}
       <IdleScreen bookOpen={epubInWindow || !!epubPictures.length || !(shellPage && workspace.screenTab === null)} ready={settingsReady} paintSignal={firstPaint}
         transparent={!epubInWindow && epubTabs.onScreen === "epub"}

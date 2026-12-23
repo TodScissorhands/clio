@@ -1042,6 +1042,80 @@ const cases: Record<string, () => Promise<unknown>> = {
     check(rejected.length === 0, `reader called the uncommitted session: ${rejected.join(",")}`);
     return { listed, marks: marks.length };
   },
+  // Alt held: the tab list stays up through every switch until Alt is released, and never after.
+  async "H9 a held Alt keeps the tab list through switches between a PDF, awake and sleeping EPUBs"() {
+    readerBackend = null;
+    root?.unmount(); root = null; listeners.clear();
+    await mountApp();
+    await initGlobalSettings();
+    setEpubPlacement("main");
+    capturePixels = true;
+    const mode = () => document.querySelector<HTMLElement>(".tab-footer")?.dataset.mode ?? "none";
+    const alt = (type: "keydown" | "keyup") => window.dispatchEvent(new KeyboardEvent(type, { key: "Alt", code: "AltLeft", altKey: type === "keydown", bubbles: true, cancelable: true }));
+    const altNumber = (digit: number) => window.dispatchEvent(new KeyboardEvent("keydown", { key: String(digit), code: `Digit${digit}`, altKey: true, bubbles: true, cancelable: true }));
+    /** Every mode the footer showed while `run` ran. */
+    const modes = async (run: () => Promise<unknown>) => {
+      const seen = new Set([mode()]);
+      const observer = new MutationObserver(() => seen.add(mode()));
+      observer.observe(document.getElementById("root")!, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-mode"] });
+      await run(); observer.disconnect();
+      return [...seen].join();
+    };
+    const active = (name: string) => until(() => document.title === `${name} — Clio`, `${name} was not made active`);
+    const names = ["alt-a.epub", "alt-b.epub", "alt-c.epub"];
+    const awake = () => names.filter(name => readers.get(sessionFor(name)!)?.live);
+    const shown = (name: string) => until(() => screen.kind !== "shell" && screen.session === sessionFor(name), `${name} was not shown`);
+    try {
+      await openPdf("alt.pdf");
+      for (const name of names) { await openEpub(name, "new"); await until(() => readerOnScreen(sessionFor(name)!), `${name} was not shown`); await read(sessionFor(name)!); }
+      await until(() => awake().length === 2, "no EPUB tab went to sleep");
+      // Pressed in the reader, which forwards it; the shell then has the keyboard.
+      emit("epub-tab-event", { sessionId: sessionFor("alt-c.epub")!, event: { kind: "alt_down" } });
+      await until(() => mode() === "list" && screen.kind === "chrome", "Alt did not show the list");
+      const seen = await modes(async () => {
+        for (const digit of [3, 2, 4, 1, 3, 2, 1, 4]) {
+          const name = digit === 1 ? "alt.pdf" : names[digit - 2]!;
+          altNumber(digit); await active(name);
+          if (digit === 1) await until(() => screen.kind === "shell", "the PDF was not shown"); else await shown(name);
+          await sleep(250);
+        }
+      });
+      check(seen === "list", `the footer showed ${seen} while Alt was held`);
+      alt("keyup");
+      await until(() => mode() !== "list" && screen.kind === "reader", "releasing Alt left the list up");
+      // Pressed over a PDF: the list goes on over an EPUB, whose reader does not take the keyboard yet.
+      emit("epub-tab-event", { sessionId: sessionFor("alt-c.epub")!, event: { kind: "number", digit: 1 } });
+      await until(() => screen.kind === "shell", "the PDF was not shown");
+      alt("keydown");
+      await until(() => mode() === "list", "Alt over a PDF did not show the list");
+      check(await modes(async () => { altNumber(4); await active("alt-c.epub"); await shown("alt-c.epub"); await sleep(250); }) === "list", "the list went between a PDF and an EPUB");
+      check(screen.kind === "chrome", "the reader took the keyboard while Alt was held");
+      alt("keyup");
+      await until(() => mode() !== "list" && screen.kind === "reader", "releasing Alt over the EPUB left the list up");
+      // Released in the middle of a switch to a sleeping tab: seen by the shell, or forwarded by the reader before.
+      for (const release of ["shell", "reader"]) {
+        const from = (screen as { session: string }).session;
+        emit("epub-tab-event", { sessionId: from, event: { kind: "alt_down" } });
+        await until(() => mode() === "list" && screen.kind === "chrome", "Alt did not show the list again");
+        const asleep = names.find(name => !awake().includes(name))!;
+        holdCreate = Promise.withResolvers();
+        altNumber(names.indexOf(asleep) + 2); await active(asleep);
+        if (release === "shell") alt("keyup"); else emit("epub-tab-event", { sessionId: from, event: { kind: "alt_up" } });
+        await until(() => mode() !== "list", `released in the ${release} mid-switch, the list stayed`);
+        holdCreate.resolve(); holdCreate = null;
+        await until(() => readerOnScreen(sessionFor(asleep)!), `${asleep} did not wake`);
+        check(mode() !== "list", "the list came back after the switch");
+      }
+      // The window loses focus: no release will come. The shell sees it only while it has the keyboard; the window's event always tells.
+      for (const lose of [() => window.dispatchEvent(new Event("blur")), () => emit("tauri://blur", null)]) {
+        emit("epub-tab-event", { sessionId: (screen as { session: string }).session, event: { kind: "alt_down" } });
+        await until(() => mode() === "list" && screen.kind === "chrome", "Alt did not show the list a last time");
+        lose();
+        await until(() => mode() !== "list" && screen.kind === "reader", "the list stayed after the window lost focus");
+      }
+      return { seen };
+    } finally { capturePixels = false; holdCreate?.resolve(); holdCreate = null; setEpubPlacement("window"); }
+  },
   // While the picker is open an empty reader waits; it goes unless a book took it (Rust: spare_reader.rs).
   async "S1 a spare reader starts with the picker and ends with its open"() {
     readerBackend = null;

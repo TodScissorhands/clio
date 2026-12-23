@@ -58,25 +58,6 @@ export function useMetalRamp(): Record<string, string> {
   return { "--tab-s1": stops[0], "--tab-s2": stops[1], "--tab-s3": stops[2], "--tab-s4": stops[3] };
 }
 
-/** True while Alt alone is held (released, or the window loses focus, ends it). */
-function useAltHeld(): boolean {
-  const [held, setHeld] = useState(false);
-  useEffect(() => {
-    const down = (event: KeyboardEvent) => { if (event.key === "Alt" && !event.ctrlKey && !event.metaKey) setHeld(true); };
-    const up = (event: KeyboardEvent) => { if (event.key === "Alt") setHeld(false); };
-    const blur = () => setHeld(false);
-    window.addEventListener("keydown", down, true);
-    window.addEventListener("keyup", up, true);
-    window.addEventListener("blur", blur);
-    return () => {
-      window.removeEventListener("keydown", down, true);
-      window.removeEventListener("keyup", up, true);
-      window.removeEventListener("blur", blur);
-    };
-  }, []);
-  return held;
-}
-
 type FooterProps = {
   /**
    * The shown reader's empty footer title element, whose box the tab footer
@@ -88,8 +69,8 @@ type FooterProps = {
   awake: readonly TabId[];
   switcher: TabSwitcher | null;
   /**
-   * The list is asked for from outside this window's own keys and pointer: a
-   * reader hosted in an EPUB tab forwarded Alt held or the pointer over its
+   * The list is asked for from outside this element: Alt is held (useEpubTabs
+   * keeps that across switches), or the pointer is over an EPUB reader's
    * footer (the shell then shows itself in the reader's place).
    */
   listed?: boolean;
@@ -141,7 +122,6 @@ function useTitleBox(target: HTMLElement | null): { box: Box | null; hidden: boo
  * them; a switch changes only text and the lit class.
  */
 export function TabFooter({ target, tabs, activeId, awake, switcher, listed: asked = false }: FooterProps) {
-  const alt = useAltHeld();
   const [hover, setHover] = useState(false);
   const [whisper, setWhisper] = useState<TabId | null>(null);
   // The planned list, with the tab ids it was planned for.
@@ -169,8 +149,8 @@ export function TabFooter({ target, tabs, activeId, awake, switcher, listed: ask
   // The switcher's list shows only with its previews, so a quick tap never
   // shows it. It is the same tab-order list as the Alt list.
   const switching = !!switcher?.visible;
-  const listed = switching || alt || hover || asked;
-  const mode = switching ? "switcher" : alt || hover || asked ? "list" : whisper === activeId ? "whisper" : "rest";
+  const listed = switching || hover || asked;
+  const mode = switching ? "switcher" : hover || asked ? "list" : whisper === activeId ? "whisper" : "rest";
   const selected = switching ? switcher.order[switcher.index] : activeId;
   const tabOrder = tabs.map(tab => `${tab.id}:${tab.name}:${tab.title ?? ""}`).join("|");
   const width = box?.width ?? 0;
