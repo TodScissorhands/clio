@@ -427,6 +427,9 @@ pub enum TabEvent {
     FooterHover { inside: bool },
     Busy { busy: bool },
     Read,
+    /// Ctrl+W: the shell closes this reader's tab at once and shows the next
+    /// one, then retires the reader out of sight (it saves its place first).
+    Close,
     /// Two frames drawn after it was told "shown:<token>": the swap may go
     /// (main_view.rs). Rust takes it; the shell never sees it.
     Ready { shown: u64 },

@@ -439,6 +439,9 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       case "next_item": moveMatch(1); break;
       case "previous_item": moveMatch(-1); break;
       case "close_document":
+        // As a tab, the shell shows the next tab at once, then retires this
+        // reader out of sight ("retire": it saves its place, then closes).
+        if (tab) { forwardTab({ kind: "close" }); break; }
         highlightSessionRef.current?.retire();
         if (sessionId) void writeQueue.current.finally(() => invoke("close_epub_session", { sessionId }));
         else onClose?.();

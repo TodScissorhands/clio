@@ -409,6 +409,8 @@ export type ForwardedTabEvent =
   | { kind: "footer_hover"; inside: boolean }
   | { kind: "busy"; busy: boolean }
   | { kind: "read" }
+  // Ctrl+W: the shell closes the tab at once and retires this reader out of sight.
+  | { kind: "close" }
   // Ready to be swapped in, for the showing told with this token (Rust takes it).
   | { kind: "ready"; shown: number }
   // Where the book is, for the shell's footer over it (Rust checks the text and percent).

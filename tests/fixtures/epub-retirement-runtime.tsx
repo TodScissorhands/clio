@@ -868,7 +868,7 @@ const cases: Record<string, () => Promise<unknown>> = {
     } finally { capturePixels = false; holdCreate?.resolve(); holdCreate = null; setEpubPlacement("window"); }
   },
   // The page and its footer change together, once, and neither is ever blank.
-  async "H8 the footer stays with the page on screen"() {
+  async "H8 the footer stays with the page on screen, and Ctrl+W shows the next tab at once"() {
     readerBackend = null;
     root?.unmount(); root = null; listeners.clear();
     await mountApp();
@@ -920,6 +920,16 @@ const cases: Record<string, () => Promise<unknown>> = {
       holdCreate.resolve(); holdCreate = null;
       await until(() => sessionFor("eight-b.epub") !== b && readerOnScreen(sessionFor("eight-b.epub")!), "the second tab did not wake");
       await until(() => !document.querySelector(".epub-wake-picture") && seenTitle()?.startsWith("eight-b"), "the picture stayed over the woken book");
+      // Ctrl+W: the tab goes at once; its reader is retired (drained, then ended) afterwards.
+      const again = sessionFor("eight-b.epub")!, closing = readers.get(again)!;
+      closing.save = Promise.withResolvers();
+      emit("epub-tab-event", { sessionId: again, event: { kind: "close" } });
+      await until(() => document.title !== "eight-b.epub — Clio", "Ctrl+W did not close the tab");
+      await until(() => named("retire_epub_session", again).some(call => call.args.drain), "the closed reader was not asked to save its place");
+      await sleep(200);
+      check(closing.live && !closing.saved && forcedRetirements(again).length === 0, "the closed reader ended before its place was saved");
+      closing.save.resolve();
+      await until(() => closing.saved && !closing.live && forcedRetirements(again).length === 1, "the closed reader did not end after saving");
       return { arrivals: arrivals.length };
     } finally { capturePixels = false; holdCreate?.resolve(); holdCreate = null; setEpubPlacement("window"); }
   },

@@ -639,6 +639,11 @@ export function useEpubTabs(options: Options) {
       const next = queuedKeyFor(event);
       if (!next) return;
       event.preventDefault();
+      // Ctrl+W closes the tab whose picture shows, now, as its reader would once awake.
+      if (next.ctrlKey && !next.shiftKey && !next.altKey && !next.metaKey && next.key.toLowerCase() === "w") {
+        if (!event.repeat) optionsRef.current.workspace.closeTabId(wakePicture.id);
+        return;
+      }
       if (queued.keys.length < MAX_QUEUED_KEYS) queued.keys.push(next);
     };
     window.addEventListener("keydown", key);
@@ -706,6 +711,8 @@ export function useEpubTabs(options: Options) {
     const id = tabFor(nativeId);
     const { workspace } = optionsRef.current;
     if (id === null) return;
+    // Ctrl+W: the next tab shows now; the reader leaves the tabs, so it retires (saving its place) out of sight.
+    if (event.kind === "close") { workspace.closeTabId(id); return; }
     if (event.kind === "busy") { workspace.setBusy(id, event.busy); return; }
     // The book's title and tile: kept for its tab whether or not it is shown.
     if (event.kind === "title") {

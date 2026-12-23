@@ -16,7 +16,7 @@ const until=async(f:()=>unknown,m:string)=>{for(let i=0;i<200;i++){if(f())return
 const fire=async(type:"keydown"|"keyup",init:KeyboardEventInit)=>{(document.activeElement??document.body).dispatchEvent(new KeyboardEvent(type,{bubbles:true,cancelable:true,...init}));await sleep(40)};
 const press=async(init:KeyboardEventInit)=>{await fire("keydown",init);await fire("keyup",init)};
 const NAME="A Rather Long Book Title For The Footer.epub";
-let hosted=true;
+let hosted=true;let closed=0;
 const forwarded:any[]=[];const opened:string[]=[];
 let lifecycle:((message:string)=>void)|null=null;
 const callbacks=new Map<number,(value:unknown)=>void>();let nextCallback=1;
@@ -24,6 +24,7 @@ w.__TAURI_INTERNALS__={transformCallback:(callback:(value:unknown)=>void)=>{cons
  if(cmd==="ready_epub_session"){const id=args.lifecycle?.id;let index=0;lifecycle=message=>callbacks.get(id)?.({message,index:index++});queueMicrotask(()=>lifecycle!("committed"));return}
  if(cmd==="load_epub_session_position")return {position:null,snapshot:null,preferences:null,chrome:null,hosted,name:NAME};
  if(cmd==="forward_epub_tab_event"){check(args.sessionId==="5","forwarded for another session");forwarded.push(args.event);return}
+ if(cmd==="close_epub_session"){closed++;return}
  if(cmd==="request_epub_open"){opened.push(args.sessionId);return}
  if(cmd==="epub_bookmarks"||cmd==="epub_highlights")return {records:[],changed:false,warning:null};
  return null;
@@ -110,7 +111,11 @@ async function mount(){
  await until(()=>kinds().includes("switcher")&&!document.querySelector('.command-palette'),`@ did not reach the shell: ${JSON.stringify(forwarded)}`);
  check(!document.body.textContent?.includes("No tabs in this window"),"the hosted reader said it has no tabs");
  area().focus();
- // Ctrl+O and Ctrl+W are the reader's own (request_epub_open, close): never forwarded.
+ // Ctrl+W asks the shell to close the tab; the reader closes nothing itself (the shell retires it).
+ forwarded.length=0;
+ await press({key:"w",code:"KeyW",ctrlKey:true});
+ check(JSON.stringify(kinds().filter(kind=>kind!=="read"))==='["close"]'&&closed===0,`Ctrl+W: ${JSON.stringify(forwarded)}, closed ${closed}`);
+ // Ctrl+O is the reader's own (request_epub_open): never forwarded.
  forwarded.length=0;
  await press({key:"o",code:"KeyO",ctrlKey:true});
  await until(()=>opened.length===1,"Ctrl+O did not ask the shell to open");
