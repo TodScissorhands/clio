@@ -33,7 +33,7 @@ const observation = {
   });
   const palette = overlay === "commands" ? buildPalette() : null;`);
       replace("  const captureScrollAnchor = useCallback(() => {", "  const captureScrollAnchor = useCallback(() => {\n    window.__pdfPurity.captures.push({ calculating: window.__pdfPurity.calculating, geometry: window.__pdfPurity.measure(pageNumberRef.current) });");
-      replace("    viewer.scrollTop += top - anchor.top;", "    viewer.scrollTop += top - anchor.top;\n    window.__pdfPurity.applies.push({ anchor, geometry: window.__pdfPurity.measure(anchor.page) });");
+      replace("    if (anchor.scrollTop === undefined || Math.abs(shift) > 0.5) viewer.scrollTop += shift;", "    if (anchor.scrollTop === undefined || Math.abs(shift) > 0.5) viewer.scrollTop += shift;\n    window.__pdfPurity.applies.push({ anchor, geometry: window.__pdfPurity.measure(anchor.page) });");
       replace("    const observer = new ResizeObserver(updateSize);", "    const observer = new ResizeObserver(() => { updateSize(); window.__pdfPurity.resizeQueued?.(); });");
     }
     if (id.endsWith("/src/pdf/PdfViewerSurface.tsx")) {
