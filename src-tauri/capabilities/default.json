@@ -24,6 +24,7 @@
     "allow-retire-epub-session",
     "allow-begin-epub-acquisition",
     "allow-spare-epub-reader",
+    "allow-pick-book-file",
     "allow-show-main-view",
     "allow-capture-epub-tab",
     "core:default",

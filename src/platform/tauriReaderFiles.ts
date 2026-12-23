@@ -11,11 +11,25 @@ export function isTauriRuntime(): boolean {
   return isTauri();
 }
 
-export async function pickNativeReaderFile(): Promise<ReaderFileSource | null> {
-  const selected = await openNativeDialog({
+type PickedFile = { status: "picked"; path: string } | { status: "cancelled" } | { status: "unavailable" };
+
+/** The desktop's own picker (file_picker.rs), or the dialog plugin's when there is none. */
+async function pickPath(): Promise<string | null> {
+  const picked = await invoke<PickedFile>("pick_book_file");
+  if (picked.status === "picked") return picked.path;
+  if (picked.status === "cancelled") return null;
+  return openNativeDialog({
     multiple: false,
     filters: [{ name: "Documents", extensions: ["pdf", "epub"] }],
   });
+}
+
+/** One picker at a time: an open asked for while it is up waits for the same choice. */
+let pendingPath: Promise<string | null> | null = null;
+
+export async function pickNativeReaderFile(): Promise<ReaderFileSource | null> {
+  pendingPath ??= pickPath().finally(() => { pendingPath = null; });
+  const selected = await pendingPath;
   if (typeof selected !== "string") return null;
 
   const extension = selected.split(".").pop()?.toLowerCase();
