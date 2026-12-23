@@ -76,9 +76,16 @@ let holdShellReady: Held<void> | null = null;
 /** When each shell ready arrived, with the slot on screen then (painted canvas or picture). */
 const shellReadies: { request: number; painted: boolean }[] = [];
 const sameScreen = (a: Screen, b: Screen) => a.kind === b.kind && (a.kind === "shell" || a.session === (b as { session: string }).session);
+/**
+ * Apps mounted so far. An answer that comes later is for the app that asked:
+ * one asked for as an app unmounts must not tell the next app (which numbers
+ * its requests from 1 again) that a reader is on screen.
+ */
+let mounts = 0;
 function swapTo(next: Screen, request: number | null, later = false) {
   screen = next; waiting = null;
-  if (later) setTimeout(() => emit("main-view-swapped", { request, screen: next }));
+  const asked = mounts;
+  if (later) setTimeout(() => { if (asked === mounts) emit("main-view-swapped", { request, screen: next }); });
   else emit("main-view-swapped", { request, screen: next });
 }
 function shownPainted() {
@@ -104,8 +111,9 @@ function mainView(args: Record<string, unknown>) {
   const shellMustDraw = next.kind === "shell" ? screen.kind !== "shell" : next.kind === "chrome" && screen.kind === "reader";
   waiting = { request, next };
   if (shellMustDraw) return;
+  const asked = mounts;
   void (holdReady?.promise ?? Promise.resolve()).then(() => sleep(20)).then(() => {
-    if (waiting?.request !== request) return;
+    if (asked !== mounts || waiting?.request !== request) return;
     if (screen.kind === "shell" || next.kind === "shell" || screen.session === next.session) { swapTo(next, request); return; }
     arriving = { request, session: next.session };
     emit("main-view-arriving", arriving);
@@ -204,6 +212,7 @@ runtime.__TAURI_INTERNALS__ = {
 let root: Root | null = null;
 async function mountApp() {
   root?.unmount();
+  mounts++;
   screen = { kind: "shell" }; waiting = null; holdReady = null; holdShellReady = null; shellReadies.length = 0;
   delete (window as Partial<Window>).__retirementApp;
   root = createRoot(document.getElementById("root")!);
