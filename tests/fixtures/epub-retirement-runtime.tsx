@@ -31,6 +31,10 @@ let nextCallback = 1;
 let nativeGeneration = 0;
 let nextSession = 1;
 let dialog: Held<string | null> | null = null;
+/** The desktop's picker (pick_book_file): none by default, so the dialog plugin's opens; `usePortal` holds each request in `portal`. */
+type PickedFile = { status: "picked"; path: string } | { status: "cancelled" } | { status: "unavailable" };
+let usePortal = false;
+let portal: Held<PickedFile> | null = null;
 let holdTile: Held<void> | null = null;
 let readerBackend: ((command: string, args: Record<string, unknown>) => Promise<unknown>) | null = null;
 let heldSettings: Held<unknown> | null = null;
@@ -68,6 +72,8 @@ function destroyReader(reader: FakeReader) {
 type Screen = { kind: "shell" } | { kind: "reader" | "chrome"; session: string };
 let screen: Screen = { kind: "shell" };
 let waiting: { request: number; next: Screen } | null = null;
+/** How many apps were mounted. */
+let mounts = 0;
 let holdReady: Held<void> | null = null;
 /** Each arrival the shell answered: the reader still on screen, and the footer's title drawn for the next. */
 const arrivals: { onScreen: string | null; session: string; title: string | null }[] = [];
@@ -78,7 +84,9 @@ const shellReadies: { request: number; painted: boolean }[] = [];
 const sameScreen = (a: Screen, b: Screen) => a.kind === b.kind && (a.kind === "shell" || a.session === (b as { session: string }).session);
 function swapTo(next: Screen, request: number | null, later = false) {
   screen = next; waiting = null;
-  if (later) setTimeout(() => emit("main-view-swapped", { request, screen: next }));
+  // An answer to an app unmounted since must not reach the next one mounted.
+  const mount = mounts;
+  if (later) setTimeout(() => { if (mount === mounts) emit("main-view-swapped", { request, screen: next }); });
   else emit("main-view-swapped", { request, screen: next });
 }
 function shownPainted() {
@@ -159,6 +167,9 @@ runtime.__TAURI_INTERNALS__ = {
         // Rust cancels every uncommitted session and closes its window.
         for (const reader of [...readers.values()]) if (!reader.committed) destroyReader(reader);
         return ++nativeGeneration;
+      case "pick_book_file":
+        if (!usePortal) return { status: "unavailable" };
+        portal = Promise.withResolvers(); return portal.promise;
       case "plugin:dialog|open": dialog = Promise.withResolvers(); return dialog.promise;
       case "canonicalize_epub_path": return args.path;
       case "canonicalize_pdf_path": return args.path;
@@ -204,6 +215,7 @@ runtime.__TAURI_INTERNALS__ = {
 let root: Root | null = null;
 async function mountApp() {
   root?.unmount();
+  mounts++;
   screen = { kind: "shell" }; waiting = null; holdReady = null; holdShellReady = null; shellReadies.length = 0;
   delete (window as Partial<Window>).__retirementApp;
   root = createRoot(document.getElementById("root")!);
@@ -341,6 +353,26 @@ async function sleptOnce(prefix: string) {
   return { old, creates, awake, show };
 }
 
+/** The app with a desktop picker that answers through `portal`. */
+async function portalApp() {
+  readerBackend = null;
+  root?.unmount(); root = null; listeners.clear();
+  await mountApp();
+  await initGlobalSettings();
+  pdfBytes ??= new Uint8Array(await (await fetch("/status.pdf")).arrayBuffer());
+  usePortal = true; portal = null;
+}
+/** Ctrl+letter; waits for the desktop's picker unless `asks` is false. */
+async function press(letter: "o" | "t", asks = true) {
+  if (asks) portal = null;
+  for (const type of ["keydown", "keyup"]) {
+    (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent(type, { key: letter, code: `Key${letter.toUpperCase()}`, ctrlKey: true, bubbles: true, cancelable: true }));
+  }
+  if (asks) await until(() => portal, `Ctrl+${letter} did not ask for the desktop's picker`);
+}
+const count = (command: string, from: number) => calls.slice(from).filter(call => call.command === command).length;
+const tabCount = () => document.querySelectorAll(".workspace-slot").length;
+
 const cases: Record<string, () => Promise<unknown>> = {
   // First launch after an upgrade: the reader reads stored preferences when it
   // opens, so an EPUB opened while the shell still imports and loads settings
@@ -371,7 +403,7 @@ const cases: Record<string, () => Promise<unknown>> = {
     await until(() => dialog, "picker did not open");
     destroyReader(readers.get(one)!);
     await sleep(50);
-    dialog!.resolve("/books/two.epub");
+    dialog!.resolve("/books/two.epub"); dialog = null;
     await until(() => document.title === "two.epub — Clio", `pending open was cancelled by the close: "${document.title}", ${calls.filter(call => call.command === "create_epub_session").length} session(s) created`, 3000);
     return { closed: one, opened: sessionFor("two.epub") };
   },
@@ -1266,6 +1298,101 @@ const cases: Record<string, () => Promise<unknown>> = {
       await picked("an EPUB", "/books/spare.epub");
       return { ended: true };
     } finally { setEpubPlacement("window"); dialog = null; }
+  },
+  // The desktop's own picker (file_picker.rs) answers: the dialog plugin's never opens.
+  async "P1 the desktop's picker opens, cancels and refuses like the dialog"() {
+    await portalApp();
+    try {
+      const from = calls.length;
+      await press("o");
+      portal!.resolve({ status: "picked", path: "/books/portal one.pdf" });
+      await until(() => pageTitle() === "portal one.pdf — Clio" && document.querySelector('.workspace-slot[data-shown="true"] .textLayer'), "the picked PDF did not open");
+      await sleep(100);
+      const reader = document.querySelector<HTMLElement>('.workspace-slot[data-shown="true"] .document-viewport')!;
+      reader.focus();
+      const focused = document.activeElement;
+      check(focused && focused !== document.body, "the reader has no keyboard to give back");
+      // A cancel keeps the document and gives the keyboard back; the next Ctrl+O asks again.
+      for (let turn = 0; turn < 2; turn++) {
+        await press("o");
+        (document.activeElement as HTMLElement).blur();
+        portal!.resolve({ status: "cancelled" });
+        await until(() => document.activeElement === focused, "a cancel did not give the keyboard back");
+        check(pageTitle() === "portal one.pdf — Clio", "a cancel changed the document");
+      }
+      await press("o");
+      portal!.resolve({ status: "picked", path: "/books/notes.txt" });
+      await until(() => document.body.textContent?.includes("Choose a PDF or EPUB file."), "a wrong choice was not refused");
+      check(pageTitle() === "portal one.pdf — Clio", "a wrong choice changed the document");
+      check(count("pick_book_file", from) === 4, `${count("pick_book_file", from)} pickers for 4 requests`);
+      check(count("plugin:dialog|open", from) === 0, "the dialog plugin's picker opened as well");
+      return { pickers: 4 };
+    } finally { usePortal = false; portal = null; }
+  },
+  async "P2 requests while the picker is open share it, and the newest one's mode wins"() {
+    await portalApp();
+    try {
+      await openPdf("shared.pdf");
+      const evidence: Record<string, number> = {};
+      for (const [first, second, added] of [["o", "t", 1], ["t", "o", 0]] as const) {
+        const tabs = tabCount(), from = calls.length;
+        await press(first);
+        const asked = portal;
+        press(second, false);
+        await sleep(150);
+        check(portal === asked && count("pick_book_file", from) === 1, `Ctrl+${second} asked for a second picker`);
+        const name = `shared-${first}${second}.pdf`;
+        portal!.resolve({ status: "picked", path: `/books/${name}` });
+        await until(() => pageTitle() === `${name} — Clio`, `${name} did not open`);
+        await sleep(300);
+        check(tabCount() === tabs + added, `Ctrl+${first} then Ctrl+${second}: ${tabs} tabs became ${tabCount()}`);
+        check(count("pick_book_file", from) === 1 && count("plugin:dialog|open", from) === 0, "more than one picker opened");
+        evidence[name] = tabCount();
+      }
+      return evidence;
+    } finally { usePortal = false; portal = null; }
+  },
+  // Every route ends the spare reader exactly once, and never while a newer open still needs it.
+  async "P3 one spare reader per picker, whichever picker opens"() {
+    await portalApp();
+    setEpubPlacement("main");
+    const spares = (from: number) => calls.slice(from).filter(call => call.command === "spare_epub_reader").map(call => call.args.wanted).join();
+    try {
+      const evidence: Record<string, string> = {};
+      const settle = async (what: string, from: number, wanted: string) => {
+        await until(() => spares(from) === wanted, () => `${what}: ${spares(from)}`);
+        await sleep(200);
+        check(spares(from) === wanted, `${what}: ${spares(from)}`);
+        evidence[what] = wanted;
+      };
+      let from = calls.length;
+      await press("o");
+      await settle("while the picker is open", from, "true");
+      portal!.resolve({ status: "cancelled" });
+      await settle("cancelled", from, "true,false");
+      // The portal fails and the dialog opens instead: the same spare waits on.
+      from = calls.length; dialog = null;
+      await press("o");
+      portal!.resolve({ status: "unavailable" });
+      await until(() => dialog, "the dialog did not open as the fallback");
+      await settle("the fallback is open", from, "true");
+      dialog!.resolve(null);
+      await settle("the fallback is cancelled", from, "true,false");
+      // Two requests, one picker, an EPUB: the older request must not end the spare the newer one opens in.
+      from = calls.length;
+      await press("o");
+      press("o", false);
+      await until(() => spares(from) === "true,true", () => `two requests: ${spares(from)}`);
+      holdCreate = Promise.withResolvers();
+      portal!.resolve({ status: "picked", path: "/books/shared-spare.epub" });
+      await until(() => count("create_epub_session", from) === 1, "the EPUB was not opened");
+      await settle("while the newer request opens", from, "true,true");
+      holdCreate.resolve(); holdCreate = null;
+      await until(() => pageTitle() === "shared-spare.epub — Clio", "the EPUB did not open");
+      await settle("both requests over", from, "true,true,false");
+      check(count("create_epub_session", from) === 1, "the EPUB opened twice");
+      return evidence;
+    } finally { holdCreate?.resolve(); holdCreate = null; usePortal = false; portal = null; dialog = null; setEpubPlacement("window"); }
   },
 };
 

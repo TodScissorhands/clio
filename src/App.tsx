@@ -90,6 +90,8 @@ function App() {
   const activeEpubRef = useRef(activeEpub);
   // Where the next picked document goes: Ctrl+O replaces the active tab, Ctrl+T opens a new one.
   const openModeRef = useRef<OpenMode>("replace");
+  /** Counts opens from the picker: the newest owns the reader started ahead. */
+  const spareOpenRef = useRef(0);
   const discardCandidatesRef = useRef<() => void>(() => {});
   const openDocumentRef = useRef<(restoreReaderFocus?: () => void, mode?: OpenMode) => void>(() => {});
   const workspaceRef = useRef<ReturnType<typeof useWorkspaceTabs> | null>(null);
@@ -367,9 +369,11 @@ function App() {
     const spare = initGlobalSettings()
       .then(() => currentWorkspaceSettings().epubPlacement === "main" ? invoke("spare_epub_reader", { wanted: true }) : undefined)
       .catch((cause: unknown) => console.warn("No reader was started ahead", cause));
+    // Opens that share one picker share that reader: only the newest ends it.
+    const opening = ++spareOpenRef.current;
     let spareEnded = false;
     const endSpare = () => {
-      if (spareEnded) return;
+      if (spareEnded || opening !== spareOpenRef.current) return;
       spareEnded = true;
       void spare.then(() => invoke("spare_epub_reader", { wanted: false }))
         .catch((cause: unknown) => console.warn("The reader started ahead was not closed", cause));
