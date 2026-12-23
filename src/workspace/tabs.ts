@@ -172,11 +172,14 @@ export function setTabBusy(state: TabsState, id: TabId, busy: boolean): TabsStat
 /**
  * Marks an EPUB tab's reader live (its webview exists) or gone. A tab whose
  * reader went away (it slept, closed itself or failed) cannot stay awake in
- * the background.
+ * the background. Once live, the snapshot it woke from is spent: until the reader
+ * leaves a new one, the place to reopen at is the saved position (in Rust).
  */
 export function setTabLive(state: TabsState, id: TabId, live: boolean): TabsState {
   if (!state.tabs.some(tab => tab.id === id && tab.kind === "epub") || state.live.includes(id) === live) return state;
-  return settle({ ...state, live: live ? [...state.live, id] : state.live.filter(other => other !== id) });
+  if (!live) return settle({ ...state, live: state.live.filter(other => other !== id) });
+  const tabs = state.tabs.map(tab => tab.id === id && tab.snapshot ? { ...tab, snapshot: null } : tab);
+  return settle({ ...state, tabs, live: [...state.live, id] });
 }
 
 /** The kind of tab `id`, if it is open. */

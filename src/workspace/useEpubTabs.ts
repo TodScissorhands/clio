@@ -388,10 +388,16 @@ export function useEpubTabs(options: Options) {
     }
   };
 
+  // How many readers were started for each tab. A snapshot that arrives from a
+  // retired reader is kept only if none was started since: a newer one began at
+  // the saved position, and the old reader's place is behind it.
+  const builds = useRef(new Map<TabId, number>());
+
   /** Builds a committed reader for tab `id` at its snapshot, or throws; `open()` false at a step retires it. */
   const buildReader = async (id: TabId, open: () => boolean): Promise<HostedReader | null> => {
     const tab = optionsRef.current.workspace.tabs.tabs.find(other => other.id === id);
     if (!tab) return null;
+    builds.current.set(id, (builds.current.get(id) ?? 0) + 1);
     const lifecycle = createReaderSession();
     lifecycle.transition("open");
     let nativeId: string | null = null;
@@ -423,11 +429,12 @@ export function useEpubTabs(options: Options) {
     if (!entry || (!force && entry.id === optionsRef.current.workspace.tabs.activeId)) return;
     prewoken.current = null;
     entry.cancelled = true;
+    const build = builds.current.get(entry.id);
     void entry.promise.then(reader => {
       if (!reader) return;
       void optionsRef.current.retire(reader).then(value => {
         const snapshot = parseReaderSnapshot(value);
-        if (snapshot && optionsRef.current.workspace.tabs.tabs.some(tab => tab.id === entry.id)) optionsRef.current.workspace.keepSnapshot(entry.id, snapshot);
+        if (snapshot && builds.current.get(entry.id) === build && optionsRef.current.workspace.tabs.tabs.some(tab => tab.id === entry.id)) optionsRef.current.workspace.keepSnapshot(entry.id, snapshot);
       });
     });
   };
@@ -528,9 +535,10 @@ export function useEpubTabs(options: Options) {
     // retired it is done: taking it then would hold up the woken tab's own picture.
     const picture = optionsRef.current.workspace.tabs.tabs.some(tab => tab.id === id)
       ? afterWakes().then(() => takePicture(id, reader.nativeId)) : Promise.resolve();
+    const build = builds.current.get(id);
     void picture.then(() => optionsRef.current.retire(reader)).then(value => {
       const snapshot = parseReaderSnapshot(value);
-      if (snapshot) optionsRef.current.workspace.keepSnapshot(id, snapshot);
+      if (snapshot && builds.current.get(id) === build) optionsRef.current.workspace.keepSnapshot(id, snapshot);
     });
   };
 

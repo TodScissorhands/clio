@@ -305,6 +305,42 @@ async function mountReader(id: string, opening: { position: unknown; snapshot: u
   return { send };
 }
 
+/**
+ * Three EPUB tabs `<prefix>-a` to `-c`; A slept once, leaving snapshot `old`,
+ * woke from it, and is shown and read further. B is asleep.
+ */
+async function sleptOnce(prefix: string) {
+  check(capturedEpub, "needs the captured snapshot");
+  readerBackend = null;
+  root?.unmount(); root = null; listeners.clear();
+  await mountApp();
+  await initGlobalSettings();
+  setEpubPlacement("main");
+  const names = ["a", "b", "c"].map(letter => `${prefix}-${letter}.epub`);
+  const old: ReaderSnapshot = { ...capturedEpub, search: { query: "First sleep", active: 0 } };
+  const creates = (name: string) => calls.filter(call => call.command === "create_epub_session" && call.args.canonicalPath === `/books/${name}`);
+  const awake = (tab: number) => !!readers.get(sessionFor(names[tab - 1]!)!)?.live;
+  /** Ctrl+number, until the tab's reader is on screen and counts as read. */
+  const show = async (tab: number) => {
+    await tabKey(String(tab));
+    await until(() => document.title === `${names[tab - 1]} — Clio` && readerOnScreen(sessionFor(names[tab - 1]!)!), `tab ${tab} was not shown`);
+    await read(sessionFor(names[tab - 1]!)!);
+  };
+  drainSnapshot = old;
+  for (const [index, name] of names.entries()) {
+    await openEpub(name, index ? "new" : "replace");
+    await until(() => readerOnScreen(sessionFor(name)!), `${name} was not shown`);
+    await read(sessionFor(name)!);
+  }
+  const first = sessionFor(names[0]!)!;
+  await until(() => forcedRetirements(first).length === 1, "A did not go to sleep");
+  await sleep(50);
+  await show(1);
+  check(JSON.stringify(creates(names[0]!).at(-1)!.args.snapshot) === JSON.stringify(old), "A did not wake at the snapshot it left");
+  await until(() => !awake(2), "B did not go to sleep");
+  return { old, creates, awake, show };
+}
+
 const cases: Record<string, () => Promise<unknown>> = {
   // First launch after an upgrade: the reader reads stored preferences when it
   // opens, so an EPUB opened while the shell still imports and loads settings
@@ -1132,6 +1168,62 @@ const cases: Record<string, () => Promise<unknown>> = {
       }
       return { seen };
     } finally { capturePixels = false; holdCreate?.resolve(); holdCreate = null; setEpubPlacement("window"); }
+  },
+  // A reader drains only after its picture, about a second after its tab was left. A tab shown
+  // again before that must open at the saved position (no snapshot), never at its previous sleep's.
+  async "H10 a tab shown again before its reader drained does not wake at an older snapshot"() {
+    const { old, creates, awake, show } = await sleptOnce("late");
+    try {
+      // Read further, then left for B, then for C, which puts it to sleep again while C wakes.
+      await show(2);
+      await until(() => !awake(3), "C did not go to sleep");
+      drainSnapshot = { ...old, search: { query: "Second sleep", active: 0 } };
+      const left = sessionFor("late-a.epub")!;
+      check(awake(1), "A was asleep before C was shown");
+      const held = holdCreate = Promise.withResolvers<void>();
+      const count = creates("late-a.epub").length;
+      await tabKey("3");
+      await until(() => document.title === "late-c.epub — Clio", "C was not made active");
+      await sleep(300);
+      check(readers.get(left)?.live, "A's reader had already drained");
+      await tabKey("1");
+      await until(() => creates("late-a.epub").length === count + 1, "A did not start to wake");
+      const early = creates("late-a.epub").at(-1)!.args.snapshot;
+      check(early === null, `A woke at an older snapshot: ${JSON.stringify(early)}`);
+      await sleep(600);
+      held.resolve(); holdCreate = null;
+      // The old reader's snapshot comes only now, with the newer reader live: it is not A's place any more.
+      await until(() => !readers.get(left)?.live && forcedRetirements(left).length === 1, "A's old reader did not retire");
+      const newer = sessionFor("late-a.epub")!;
+      await until(() => newer !== left && readerOnScreen(newer), "A was not shown again");
+      await read(newer);
+      await sleep(100);
+      drainSnapshot = null;
+      await show(2); await show(3);
+      await until(() => !readers.get(newer)?.live && forcedRetirements(newer).length === 1, "A did not go to sleep a third time");
+      await show(1);
+      const last = creates("late-a.epub").at(-1)!.args.snapshot;
+      check(last === null, `the old reader's late snapshot was kept: ${JSON.stringify(last)}`);
+      return { creates: creates("late-a.epub").length };
+    } finally { holdCreate?.resolve(); holdCreate = null; drainSnapshot = null; setEpubPlacement("window"); }
+  },
+  async "H11 a tab closed and reopened before its reader drained does not open at an older snapshot"() {
+    const { creates } = await sleptOnce("shut");
+    try {
+      const left = sessionFor("shut-a.epub")!, closing = readers.get(left)!;
+      const count = creates("shut-a.epub").length;
+      closing.save = Promise.withResolvers();
+      emit("epub-tab-event", { sessionId: left, event: { kind: "close" } });
+      await until(() => pageTitle() !== "shut-a.epub — Clio", "Ctrl+W did not close A");
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "T", code: "KeyT", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+      await until(() => creates("shut-a.epub").length === count + 1, "Ctrl+Shift+T did not reopen A");
+      check(closing.live && !closing.saved, "A's reader had already drained");
+      const early = creates("shut-a.epub").at(-1)!.args.snapshot;
+      check(early === null, `A reopened at an older snapshot: ${JSON.stringify(early)}`);
+      closing.save.resolve();
+      await until(() => !closing.live, "the closed reader did not end");
+      return { reopened: sessionFor("shut-a.epub")! };
+    } finally { drainSnapshot = null; setEpubPlacement("window"); }
   },
   // While the picker is open an empty reader waits; it goes unless a book took it (Rust: spare_reader.rs).
   async "S1 a spare reader starts with the picker and ends with its open"() {
