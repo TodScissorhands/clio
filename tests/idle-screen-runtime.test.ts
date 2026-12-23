@@ -23,8 +23,10 @@ const plugin = {
       replace("screen: mountIdleScreen(host, { style, theme })", "screen: window.__idleMount(mountIdleScreen, host, { style, theme })");
       // No Tauri here: record the window/webview colour the app would set.
       replace("if (!isTauriRuntime() || key === nativeBackdrop) return;", "if (key === nativeBackdrop) return;");
-      replace("void getCurrentWebviewWindow().setBackgroundColor(color)", "void window.__idleNative(color)");
+      replace("void (layered() ? getCurrentWindow() : getCurrentWebviewWindow()).setBackgroundColor(color)", "void window.__idleNative(color)");
     }
+    // The shell's webview is a layer over the EPUB readers: only the window may be coloured from here.
+    if (id.includes("/src/") && /set_webview_background_color/.test(source)) throw new Error(`The page colours its own webview: ${id}`);
     if (id.endsWith("/src/platform/readingPosition.ts")) {
       replace("export async function loadReadingPosition(path: string): Promise<ReadingPosition | null> {",
         "export async function loadReadingPosition(path: string): Promise<ReadingPosition | null> {\n  return window.__idleLoad(path);");

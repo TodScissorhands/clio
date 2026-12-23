@@ -10,6 +10,12 @@
 //! "ready" for an older one does nothing; after `SWAP_CAP_MS` the swap
 //! happens anyway.
 //!
+//! "Ready" is two animation frames in the page, which WebKit runs ahead of the
+//! screen: its frame is still being painted, composited and handed to GTK, and
+//! nothing says when it arrives. So the reader that was on screen stays
+//! directly under the next page for `LINGER_MS` after a swap: until the next
+//! page is really painted, the old one shows, never the empty window.
+//!
 //! On Linux the main window's webviews share Tauri's GtkBox, where they can
 //! never overlap, so [`install`] layers them once, before the window shows
 //! anything: `window > overlay > [box (empty), readers…, shell on top]`. A
@@ -28,6 +34,11 @@ use tauri::{AppHandle, Emitter, Manager, Runtime};
 /// The longest a swap waits for the next document to be ready
 /// (`COVER_PAINT_CAP_MS` in src/workspace/useWorkspaceTabs.ts).
 pub(crate) const SWAP_CAP_MS: u64 = 3000;
+
+/// How long the reader that was on screen stays under the next page after a
+/// swap. Covered as soon as that page is painted (measured: 1 to 3 frames after
+/// the swap on an integrated GPU), so a generous time costs nothing seen.
+pub(crate) const LINGER_MS: u64 = 250;
 
 /// What the main window shows.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
@@ -78,6 +89,8 @@ pub(crate) enum Focus { Shell, Reader(String) }
 pub(crate) struct Layout {
     /// The reader on screen (live, or closed and kept as the last picture).
     pub(crate) top: Option<String>,
+    /// The reader that was on screen before, directly under it for a moment (`LINGER_MS`).
+    pub(crate) leaving: Option<String>,
     /// Readers shown underneath everything: the next one, and ones being built.
     pub(crate) under: Vec<String>,
     pub(crate) shell: ShellLayer,
@@ -92,8 +105,10 @@ pub(crate) struct Swapped {
     /// The shell request it completes, if any (none after a crash or the fallback).
     pub(crate) request: Option<u64>,
     pub(crate) screen: Screen,
-    /// A closed reader that was kept on screen until now: it goes.
+    /// A closed reader still kept under an earlier swap: it goes now.
     pub(crate) close: Option<String>,
+    /// The reader that was on screen stays under this one until `lingered` with this number.
+    pub(crate) linger: Option<u64>,
     /// A reader to whisper its title, now that it is on screen.
     pub(crate) whisper: Option<String>,
 }
@@ -117,6 +132,10 @@ pub(crate) enum Closing {
     Kept,
 }
 
+/// The reader a swap took off the screen, kept under what replaced it (`LINGER_MS`).
+#[derive(Debug)]
+struct Leaving { id: String, closed: bool, number: u64 }
+
 /// The swap's state. `layered` is false where webviews cannot overlap
 /// (other platforms): there every request swaps at once.
 #[derive(Debug)]
@@ -125,9 +144,11 @@ pub(crate) struct Swap {
     pending: Option<Pending>,
     /// The reader on screen after it closed (Ctrl+O, Ctrl+W, retiring).
     kept: Option<String>,
+    leaving: Option<Leaving>,
     /// Readers being built: shown underneath, so they have their real size.
     building: Vec<String>,
     tokens: u64,
+    lingers: u64,
     closing: bool,
     layered: bool,
     footer: u32,
@@ -135,7 +156,7 @@ pub(crate) struct Swap {
 
 impl Swap {
     pub(crate) fn new(layered: bool) -> Self {
-        Swap { current: Screen::Shell, pending: None, kept: None, building: Vec::new(), tokens: 0, closing: false, layered, footer: 0 }
+        Swap { current: Screen::Shell, pending: None, kept: None, leaving: None, building: Vec::new(), tokens: 0, lingers: 0, closing: false, layered, footer: 0 }
     }
 
     /// The largest footer height accepted, in CSS pixels.
@@ -210,6 +231,11 @@ impl Swap {
         Step { swapped: Some(self.finish_with(None, Screen::Shell, false)), ..Step::default() }
     }
 
+    /// `LINGER_MS` after swap `number`: the reader under it goes. Returns it if it closed.
+    pub(crate) fn lingered(&mut self, number: u64) -> Option<String> {
+        self.leaving.take_if(|leaving| leaving.number == number).filter(|leaving| leaving.closed).map(|leaving| leaving.id)
+    }
+
     fn settle(&mut self) -> Step {
         let ready = self.pending.as_ref().is_some_and(|pending| !self.layered || (pending.reader_ready && pending.shell_ready));
         Step { swapped: ready.then(|| self.finish()), ..Step::default() }
@@ -221,10 +247,21 @@ impl Swap {
     }
 
     fn finish_with(&mut self, request: Option<u64>, next: Screen, whisper: bool) -> Swapped {
-        let close = self.kept.take_if(|kept| next.reader() != Some(kept.as_str()));
+        let mut close = self.kept.take_if(|kept| next.reader() != Some(kept.as_str()));
         let whisper = if whisper { next.reader().map(str::to_owned) } else { None };
+        let mut linger = None;
+        if self.layered && self.current.reader() != next.reader() {
+            // Only the last page stays under the next one; one from an earlier swap goes.
+            let earlier = self.leaving.take().filter(|leaving| leaving.closed).map(|leaving| leaving.id);
+            if let Some(id) = self.current.reader() {
+                self.lingers += 1;
+                linger = Some(self.lingers);
+                self.leaving = Some(Leaving { id: id.to_owned(), closed: close.is_some(), number: self.lingers });
+            }
+            close = earlier;
+        }
         self.current = next.clone();
-        Swapped { request, screen: next, close, whisper }
+        Swapped { request, screen: next, close, linger, whisper }
     }
 
     /// A reader is being built (an open or a wake): it is shown underneath.
@@ -232,8 +269,9 @@ impl Swap {
         if !self.building.iter().any(|building| building == id) { self.building.push(id.to_owned()); }
     }
 
-    /// Reader `id` closes. One on screen is kept until the swap, unless the
-    /// window or app is closing; any other goes at once.
+    /// Reader `id` closes. One on screen is kept until the swap, and one still
+    /// under the page that replaced it until that is painted, unless the window
+    /// or app is closing; any other goes at once.
     pub(crate) fn close(&mut self, id: &str) -> Closing {
         self.building.retain(|building| building != id);
         if self.pending.as_ref().and_then(|pending| pending.next.reader()) == Some(id) { self.pending = None; }
@@ -242,6 +280,10 @@ impl Swap {
             return Closing::Kept;
         }
         if self.kept.as_deref() == Some(id) { return Closing::Kept; }
+        if !self.closing && let Some(leaving) = self.leaving.as_mut().filter(|leaving| leaving.id == id) {
+            leaving.closed = true;
+            return Closing::Kept;
+        }
         Closing::Now
     }
 
@@ -251,7 +293,10 @@ impl Swap {
         if self.pending.as_ref().and_then(|pending| pending.next.reader()) == Some(id) { self.pending = None; }
         if self.current.reader() != Some(id) { return Step::default(); }
         self.pending = None;
-        Step { swapped: Some(self.finish_with(None, Screen::Shell, false)), ..Step::default() }
+        let mut swapped = self.finish_with(None, Screen::Shell, false);
+        // It has nothing left to show: it goes at once.
+        if let Some(number) = swapped.linger.take() { swapped.close = self.lingered(number).or(swapped.close); }
+        Step { swapped: Some(swapped), ..Step::default() }
     }
 
     /// The window or app is closing: readers go at once from now on.
@@ -262,10 +307,11 @@ impl Swap {
 
     pub(crate) fn layout(&self) -> Layout {
         let top = self.current.reader().map(str::to_owned);
+        let leaving = self.leaving.as_ref().map(|leaving| leaving.id.clone()).filter(|id| top.as_ref() != Some(id));
         let mut under: Vec<String> = Vec::new();
         let waiting = self.pending.as_ref().and_then(|pending| pending.next.reader());
         for id in waiting.into_iter().chain(self.building.iter().map(String::as_str)) {
-            if top.as_deref() != Some(id) && !under.iter().any(|other| other == id) { under.push(id.to_owned()); }
+            if top.as_deref() != Some(id) && leaving.as_deref() != Some(id) && !under.iter().any(|other| other == id) { under.push(id.to_owned()); }
         }
         // Over a reader alone the shell stays shown with its footer (it draws a
         // next page of its own only once that page is ready, so it may wait there).
@@ -277,7 +323,7 @@ impl Swap {
             (Screen::Reader { .. }, Some(id)) => Focus::Reader(id.clone()),
             _ => Focus::Shell,
         };
-        Layout { top, under, shell, focus, footer: self.footer }
+        Layout { top, leaving, under, shell, focus, footer: self.footer }
     }
 }
 
@@ -327,6 +373,15 @@ pub(crate) fn run<R: Runtime>(app: &AppHandle<R>, step: Step) {
         if let Some(layout) = with_swap(&handle, |swap| swap.layout()) { apply(&handle, &layout); }
         let Some(swapped) = swapped else { return };
         if let Some(id) = &swapped.close { super::epub_session::end_kept_reader(&handle, id); }
+        if let Some(number) = swapped.linger {
+            let handle = handle.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(LINGER_MS));
+                let closed = with_swap(&handle, |swap| swap.lingered(number)).flatten();
+                run(&handle, Step::default());
+                if let Some(id) = closed { super::epub_session::end_kept_reader(&handle, &id); }
+            });
+        }
         if let Some(id) = &swapped.whisper { super::epub_session::tell_whisper(&handle, id); }
         let _ = handle.emit_to(tauri::EventTarget::webview(super::caller::SHELL), "main-view-swapped",
             SwappedEvent { request: swapped.request, screen: swapped.screen });
@@ -468,7 +523,14 @@ mod layers {
     /// window's focus (GTK unsets a focus widget that leaves its window), and
     /// no swap runs at startup to restore it: the shell takes the keyboard
     /// back here, or no key reaches it until something is clicked.
+    ///
+    /// The shell's own background is transparent from here on, and nothing
+    /// changes it: its page (CSS) decides in the frame that draws it whether a
+    /// reader shows through. Changed from the page by IPC it arrived a frame or
+    /// more late, or two changes in the wrong order, and an opaque empty shell
+    /// covered the book (IdleScreen.tsx).
     pub(super) fn install(window: gtk::Window, vbox: gtk::Box, shell: webkit2gtk::WebView) {
+        shell.set_background_color(&gtk::gdk::RGBA::new(0.0, 0.0, 0.0, 0.0));
         let overlay = gtk::Overlay::new();
         window.remove(&vbox);
         vbox.remove(&shell);
@@ -563,8 +625,13 @@ mod layers {
                 reader.show();
             }
             let count = layers.readers.len() as i32 + 1;
-            if let Some(reader) = layout.top.as_ref().and_then(|id| layers.readers.get(id)) {
-                if index(overlay, reader) != count - 2 { overlay.reorder_overlay(reader, count - 2); }
+            // The one that was on screen, then above it the one that is, just under the shell.
+            let raised: Vec<_> = [&layout.leaving, &layout.top].into_iter().flatten().filter_map(|id| layers.readers.get(id)).collect();
+            let lowest = count - 1 - raised.len() as i32;
+            let ordered = raised.iter().zip(lowest..).all(|(reader, place)| index(overlay, reader) == place);
+            for reader in raised {
+                // GTK puts a child moved up before the one at that index, so the shell's index puts it just under the shell.
+                if !ordered { overlay.reorder_overlay(reader, count - 1); }
                 reader.show();
             }
             if index(overlay, &layers.shell) != count - 1 { overlay.reorder_overlay(&layers.shell, -1); }
@@ -575,7 +642,7 @@ mod layers {
                 super::ShellLayer::Footer => { layers.shell.set_opacity(1.0); layers.shell.show(); }
             }
             for (id, reader) in &layers.readers {
-                if layout.top.as_ref() != Some(id) && !layout.under.contains(id) { reader.hide(); }
+                if layout.top.as_ref() != Some(id) && layout.leaving.as_ref() != Some(id) && !layout.under.contains(id) { reader.hide(); }
             }
             let focus = match &layout.focus {
                 super::Focus::Shell => Some(&layers.shell),
@@ -608,6 +675,15 @@ mod layers_tests {
         (window, vbox, shell)
     }
 
+    /// The overlay's children, lowest first (its main child, Tauri's box, left out).
+    fn order(shell: &webkit2gtk::WebView) -> Vec<gtk::Widget> {
+        let overlay = shell.parent().and_then(|parent| parent.downcast::<gtk::Overlay>().ok()).unwrap();
+        let mut children = overlay.children();
+        children.retain(|child| !child.is::<gtk::Box>());
+        children.sort_by_key(|child| overlay.child_property::<i32>(child, "index"));
+        children
+    }
+
     /// One test: GTK runs on the one thread that initialised it.
     #[test]
     #[ignore = "needs a display: xvfb-run -a cargo test -- --ignored layers_"]
@@ -617,8 +693,11 @@ mod layers_tests {
         super::layers::install(window.clone(), vbox.clone(), shell.clone());
         assert!(shell.parent().is_some_and(|parent| parent.is::<gtk::Overlay>()), "the shell is a layer of the overlay");
         assert_eq!(window.focused_widget(), Some(shell.clone().upcast()), "keys still reach the shell at startup");
+        // An opaque shell webview hides the reader under it whatever the page does (blank page over a right footer).
+        assert_eq!(webkit2gtk::WebViewExt::background_color(&shell).alpha(), 0.0, "the shell's webview itself is transparent");
         // A new reader moved from Tauri's box to its layer.
         let app = tauri::test::mock_app();
+        let mut readers: Vec<gtk::Widget> = Vec::new();
         for (id, focus_reader) in [("7", false), ("8", true)] {
             let reader = webkit2gtk::WebView::new();
             vbox.pack_start(&reader, true, true, 0);
@@ -628,7 +707,20 @@ mod layers_tests {
             super::layers::adopt(id.into(), reader.clone(), app.handle().clone());
             assert!(reader.parent().is_some_and(|parent| parent.is::<gtk::Overlay>()), "reader {id} is a layer");
             assert_eq!(window.focused_widget(), Some(owner), "reader {id}: the keyboard stays where it was");
+            readers.push(reader.upcast());
         }
+        // After a swap the page before stays shown, under the one on screen, under the shell, whichever way it went.
+        let layout = |top: Option<&str>, leaving: &str| super::Layout { top: top.map(str::to_owned), leaving: Some(leaving.into()), under: vec![],
+            shell: super::ShellLayer::Footer, focus: super::Focus::Shell, footer: 24 };
+        let shell_layer: gtk::Widget = shell.clone().upcast();
+        for (top, leaving) in [(0, 1), (1, 0), (0, 1)] {
+            super::layers::apply(&layout(Some(["7", "8"][top]), ["7", "8"][leaving]));
+            assert_eq!(order(&shell), vec![readers[leaving].clone(), readers[top].clone(), shell_layer.clone()], "the page on screen is above the one before");
+            assert!(readers.iter().all(|reader| reader.is_visible()), "both are shown");
+        }
+        super::layers::apply(&layout(None, "7"));
+        assert_eq!(order(&shell), vec![readers[1].clone(), readers[0].clone(), shell_layer], "under the shell alone too");
+        assert!(readers[0].is_visible() && !readers[1].is_visible());
     }
 }
 
@@ -646,12 +738,12 @@ mod tests {
         assert_eq!(step.tell, Some(("7".into(), 1)), "told it is shown, with a token");
         assert_eq!(step.cap, Some(1), "the time limit starts");
         assert!(step.swapped.is_none(), "the PDF stays on screen");
-        assert_eq!(swap.layout(), Layout { top: None, under: vec!["7".into()], shell: ShellLayer::Shown, focus: Focus::Shell, footer: 0 }, "the reader lies underneath; the shell keeps the keyboard");
+        assert_eq!(swap.layout(), Layout { top: None, leaving: None, under: vec!["7".into()], shell: ShellLayer::Shown, focus: Focus::Shell, footer: 0 }, "the reader lies underneath; the shell keeps the keyboard");
         assert_eq!(swap.reader_ready("7", 2), Step::default(), "a ready for another showing does nothing");
         assert_eq!(swap.reader_ready("8", 1), Step::default(), "nor one from another reader");
         let swapped = swap.reader_ready("7", 1).swapped.unwrap();
-        assert_eq!(swapped, Swapped { request: Some(1), screen: r("7"), close: None, whisper: Some("7".into()) });
-        assert_eq!(swap.layout(), Layout { top: Some("7".into()), under: vec![], shell: ShellLayer::Footer, focus: Focus::Reader("7".into()), footer: 0 });
+        assert_eq!(swapped, Swapped { request: Some(1), screen: r("7"), close: None, linger: None, whisper: Some("7".into()) });
+        assert_eq!(swap.layout(), Layout { top: Some("7".into()), leaving: None, under: vec![], shell: ShellLayer::Footer, focus: Focus::Reader("7".into()), footer: 0 });
     }
 
     #[test]
@@ -674,8 +766,8 @@ mod tests {
         swap.reader_ready("7", 1);
         swap.request(2, r("8"), false);
         let step = swap.request(3, r("7"), false);
-        assert_eq!(step.swapped.unwrap(), Swapped { request: Some(3), screen: r("7"), close: None, whisper: None });
-        assert_eq!(swap.layout(), Layout { top: Some("7".into()), under: vec![], shell: ShellLayer::Footer, focus: Focus::Reader("7".into()), footer: 0 });
+        assert_eq!(step.swapped.unwrap(), Swapped { request: Some(3), screen: r("7"), close: None, linger: None, whisper: None });
+        assert_eq!(swap.layout(), Layout { top: Some("7".into()), leaving: None, under: vec![], shell: ShellLayer::Footer, focus: Focus::Reader("7".into()), footer: 0 });
         assert_eq!(swap.reader_ready("8", 2), Step::default());
     }
 
@@ -696,10 +788,14 @@ mod tests {
         // until the shell has drawn the PDF's page.
         let step = swap.request(2, Screen::Shell, false);
         assert_eq!((step.tell, step.swapped, step.cap), (None, None, Some(2)));
-        assert_eq!(swap.layout(), Layout { top: Some("7".into()), under: vec![], shell: ShellLayer::Footer, focus: Focus::Reader("7".into()), footer: 0 });
+        assert_eq!(swap.layout(), Layout { top: Some("7".into()), leaving: None, under: vec![], shell: ShellLayer::Footer, focus: Focus::Reader("7".into()), footer: 0 });
         assert_eq!(swap.shell_ready(1), Step::default(), "a ready for an older request");
-        assert_eq!(swap.shell_ready(2).swapped.unwrap().screen, Screen::Shell);
-        assert_eq!(swap.layout(), Layout { top: None, under: vec![], shell: ShellLayer::Shown, focus: Focus::Shell, footer: 0 });
+        let swapped = swap.shell_ready(2).swapped.unwrap();
+        assert_eq!((swapped.screen, swapped.linger), (Screen::Shell, Some(1)));
+        // The shell said it drew, but its frame may not be on screen yet: the reader stays under it, not a blank window.
+        assert_eq!(swap.layout(), Layout { top: None, leaving: Some("7".into()), under: vec![], shell: ShellLayer::Shown, focus: Focus::Shell, footer: 0 });
+        assert_eq!(swap.lingered(1), None, "it did not close: it is only hidden");
+        assert_eq!(swap.layout(), Layout { top: None, leaving: None, under: vec![], shell: ShellLayer::Shown, focus: Focus::Shell, footer: 0 });
     }
 
     #[test]
@@ -712,11 +808,11 @@ mod tests {
         assert_eq!(swap.layout().shell, ShellLayer::Footer);
         let swapped = swap.shell_ready(2).swapped.unwrap();
         assert_eq!(swapped.screen, c("7"));
-        assert_eq!(swap.layout(), Layout { top: Some("7".into()), under: vec![], shell: ShellLayer::Shown, focus: Focus::Shell, footer: 0 });
+        assert_eq!(swap.layout(), Layout { top: Some("7".into()), leaving: None, under: vec![], shell: ShellLayer::Shown, focus: Focus::Shell, footer: 0 });
         // Alt+2 with Alt held: the next reader swaps in underneath the chrome.
         let step = swap.request(3, c("8"), false);
         assert_eq!(step.tell, Some(("8".into(), 2)));
-        assert_eq!(swap.layout(), Layout { top: Some("7".into()), under: vec!["8".into()], shell: ShellLayer::Shown, focus: Focus::Shell, footer: 0 });
+        assert_eq!(swap.layout(), Layout { top: Some("7".into()), leaving: None, under: vec!["8".into()], shell: ShellLayer::Shown, focus: Focus::Shell, footer: 0 });
         assert_eq!(swap.reader_ready("8", 2).swapped.unwrap().screen, c("8"));
         // Alt released: the reader under it takes the keyboard at once.
         assert_eq!(swap.request(4, r("8"), false).swapped.unwrap().screen, r("8"));
@@ -744,7 +840,10 @@ mod tests {
         assert_eq!(swap.close("7"), Closing::Kept, "a second close keeps it too");
         swap.request(2, r("8"), false);
         let swapped = swap.reader_ready("8", 2).swapped.unwrap();
-        assert_eq!(swapped.close, Some("7".into()), "it goes once the next is on screen");
+        assert_eq!((swapped.close, swapped.linger), (None, Some(1)), "it stays under the next one until that is painted");
+        assert_eq!(swap.layout().leaving, Some("7".into()));
+        assert_eq!(swap.lingered(2), None, "another swap's time does nothing");
+        assert_eq!(swap.lingered(1), Some("7".into()), "then it goes");
         assert_eq!(swap.close("7"), Closing::Now);
         // Closed while waiting to be shown: it goes at once and the wait ends.
         swap.request(3, r("9"), false);
@@ -762,12 +861,14 @@ mod tests {
         swap.close("7");
         swap.request(2, Screen::Shell, false);
         assert_eq!(swap.layout().shell, ShellLayer::Footer);
-        assert_eq!(swap.shell_ready(2).swapped.unwrap().close, Some("7".into()));
+        assert_eq!(swap.shell_ready(2).swapped.unwrap().linger, Some(1));
+        assert_eq!(swap.lingered(1), Some("7".into()));
         // Nothing asked in its place: the shell after the time limit.
         swap.request(3, r("8"), false);
         swap.reader_ready("8", 2);
         swap.close("8");
-        assert_eq!(swap.kept_cap("8").swapped.unwrap(), Swapped { request: None, screen: Screen::Shell, close: Some("8".into()), whisper: None });
+        assert_eq!(swap.kept_cap("8").swapped.unwrap(), Swapped { request: None, screen: Screen::Shell, close: None, linger: Some(2), whisper: None });
+        assert_eq!(swap.lingered(2), Some("8".into()));
     }
 
     #[test]
@@ -789,12 +890,36 @@ mod tests {
     }
 
     #[test]
+    fn the_page_before_stays_under_the_next_until_it_is_painted() {
+        let mut swap = Swap::new(true);
+        swap.request(1, r("7"), false);
+        swap.reader_ready("7", 1);
+        swap.request(2, r("8"), false);
+        assert_eq!(swap.reader_ready("8", 2).swapped.unwrap().linger, Some(1));
+        assert_eq!((swap.layout().top, swap.layout().leaving), (Some("8".into()), Some("7".into())));
+        // Closed while it is under the next one (Ctrl+W, out of sight): it goes with it.
+        assert_eq!(swap.close("7"), Closing::Kept);
+        // Another swap before its time: it goes at once, and only the last page stays.
+        swap.request(3, r("9"), false);
+        let swapped = swap.reader_ready("9", 3).swapped.unwrap();
+        assert_eq!((swapped.close, swapped.linger), (Some("7".into()), Some(2)));
+        assert_eq!(swap.layout().leaving, Some("8".into()));
+        // Back to it at once: it is the page on screen again, not one that leaves.
+        swap.request(4, r("8"), false);
+        assert_eq!(swap.layout().under, Vec::<String>::new(), "it is shown already");
+        assert_eq!(swap.reader_ready("8", 4).swapped.unwrap().linger, Some(3));
+        assert_eq!((swap.layout().top, swap.layout().leaving), (Some("8".into()), Some("9".into())));
+        assert_eq!(swap.lingered(2), None);
+        assert_eq!(swap.layout().leaving, Some("9".into()));
+    }
+
+    #[test]
     fn a_failed_build_leaves_the_current_document() {
         let mut swap = Swap::new(true);
         swap.building("7");
         assert_eq!(swap.layout().under, vec!["7".to_string()], "built underneath, at its real size");
         assert_eq!(swap.close("7"), Closing::Now);
-        assert_eq!(swap.layout(), Layout { top: None, under: vec![], shell: ShellLayer::Shown, focus: Focus::Shell, footer: 0 });
+        assert_eq!(swap.layout(), Layout { top: None, leaving: None, under: vec![], shell: ShellLayer::Shown, focus: Focus::Shell, footer: 0 });
         assert_eq!(swap.screen(), &Screen::Shell);
     }
 
@@ -806,7 +931,7 @@ mod tests {
         swap.request(2, r("8"), false);
         assert_eq!(swap.crashed("8"), Step::default(), "a waiting reader's crash ends the wait only");
         assert_eq!(swap.screen(), &r("7"));
-        assert_eq!(swap.crashed("7").swapped.unwrap(), Swapped { request: None, screen: Screen::Shell, close: None, whisper: None });
+        assert_eq!(swap.crashed("7").swapped.unwrap(), Swapped { request: None, screen: Screen::Shell, close: None, linger: None, whisper: None });
         assert_eq!(swap.close("7"), Closing::Now, "it then goes at once");
         // A kept reader that crashes goes with the swap.
         swap.request(3, r("9"), false);

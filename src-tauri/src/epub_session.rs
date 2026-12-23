@@ -1689,7 +1689,9 @@ mod hosted_reader_tests {
         let step = view.0.lock().unwrap().request(2, Screen::Shell, false);
         assert!(step.swapped.is_none(), "the shell must draw first");
         let swapped = view.0.lock().unwrap().shell_ready(2).swapped.expect("swapped");
-        assert_eq!(swapped.close.as_deref(), Some("7"), "the swap closes the kept reader");
+        assert!(handle.get_webview("epub-7").is_some(), "it stays under the next page until that is painted");
+        let number = swapped.linger.expect("it lingers");
+        assert_eq!(view.0.lock().unwrap().lingered(number).as_deref(), Some("7"), "then it is closed");
     }
 
     #[test]
