@@ -1,105 +1,103 @@
 # Clio
 
-Clio is a keyboard-first desktop reader for PDF and EPUB, built with Tauri, React, PDF.js and Foliate.
+Clio is a desktop reader for PDF and EPUB. It is local-first: no account, no cloud, no sync. It is driven from the keyboard, and the window shows the page, a thin status bar and nothing else until you ask for it.
 
-Clio is under active development. PDF and EPUB reading, search, themes, EPUB reading preferences, reading-position persistence, PDF and EPUB bookmarks and persistent highlights are implemented. Native input and accessibility acceptance are still in progress. See the [roadmap](docs/ROADMAP.md) for planned work and current priorities.
+**State: before v0.1.** Clio is developed and tested on Linux (WebKitGTK) only. There is no release or package yet, so you build it from source.
 
-## Features
+<!-- Screenshot: a PDF or EPUB page with the palette open would go here. -->
 
-- PDF rendering with PDF.js and EPUB rendering with Foliate.
-- Search across PDF text and EPUB publications. Image-only PDF pages without extractable text are not searchable.
-- The floating **Clio Index** opens with `:` or the reader's Commands control. It has a compact contextual command list, command-line aliases, catalog filtering and focused choosers. Drag its header to reposition it; it returns to top-center when reopened.
-- PDF page layout, fit and appearance controls; EPUB paged/continuous layout, document themes and typography preferences.
-- Per-document reading positions, and PDF and EPUB bookmarks saved independently per canonical document path.
-- Persistent highlights: select text and run `:highlight` from the Clio Index; highlights are anchored per document and repainted when it reopens.
-- In-book EPUB links (table of contents, footnotes, cross-references) navigate inside the reader. External links are inert by design.
-- Native EPUB documents run in a separate session-restricted WebView. Publication scripting is disabled and native operations are authorized to the live reader session.
+## What works today
 
-## Keyboard shortcuts
+- **PDF:** single pages, spreads and continuous scrolling, fit and zoom, recolouring, text search, contents, and links.
+- **EPUB:** paged and continuous layouts, themes and typography settings, whole-book search, contents, and links inside the book.
+- **Tabs:** PDFs and EPUBs share one window and one tab order. There is no tab bar; hold `Alt` to see the list.
+- **Your place in each book:** Clio remembers the reading position, bookmarks and highlights of every file by its path. Moving or renaming a file makes it a new document to Clio.
+- **A command palette:** press `:` and type to find a command, setting, chapter, bookmark or tab.
+- **An idle screen:** generative line art while no book is open. You can change its style and colours, or turn it off.
 
-| Shortcut | Action |
+EPUB files are treated as untrusted: scripts in a book never run, and each book is kept apart from the application and from other books.
+
+## Main keys
+
+| Key | Action |
 |---|---|
-| `Ctrl/Cmd+O` | Open a document (`o` also opens in EPUB) |
-| `Ctrl/Cmd+W` | Close the current document |
-| `Ctrl/Cmd+F` or `/` | Search the document |
-| `:` | Open the Clio Index |
-| `m` | Add a bookmark at the current reading position |
-| `n` / `Shift+N` | Next/previous search match in PDF; next/previous chapter in EPUB |
-| `Ctrl+PageDown` / `Ctrl+PageUp` | Next/previous PDF page group |
-| `j` / `k` | Move or scroll in the reader; in the Index, move through commands |
+| `Ctrl+O` / `Ctrl+T` | Open a file in this tab / in a new tab |
+| `Ctrl+W` / `Ctrl+Shift+T` | Close the tab / reopen the last closed tab |
+| `Ctrl+Tab`, `Alt+1` to `Alt+9` | Next tab, or go to a tab by number (`Alt+9` is the last) |
+| `:` | Open the command palette |
+| `j` / `k`, `PageDown` / `PageUp` | Move through the document |
+| `/` | Search; then `n` / `N` for the next / previous match |
+| `t` | Contents |
+| `]` / `[` | Next / previous chapter |
+| `g` | Go to a page (PDF) or percent (EPUB) |
+| `Backspace` | Back to where you were before a jump |
+| `m` / `M` | Add a bookmark / list bookmarks |
+| `+` / `-` | Zoom (PDF) or text size (EPUB) |
+| `c` / `r` / `i` | Continuous layout / document theme / light or dark interface |
 
-See [reader controls](docs/reader-controls.md) for Index modes, focus transitions, all reader shortcuts, PDF wheel/zoom behavior and EPUB bookmark management. Shortcuts apply when the reader receives input and no editor owns it.
+To highlight, select text, press `:`, type `highlight` and press `Enter`. The complete list is in [Reader controls](docs/reader-controls.md).
 
-## Getting started
+## Known limits
 
-Install Bun (CI uses 1.3.14), a stable Rust toolchain with Cargo, and the system development libraries needed by Tauri 2. On Linux, native development and WebKitGTK checks require GTK, WebKitGTK 4.1, Python GObject/WebKitGTK introspection bindings, and a graphical display. This repository's native integration checks target Linux; cross-platform behavior is not yet qualified. Ubuntu 24.04 CI installs these build and test prerequisites:
+- Scanned PDFs have no searchable text; there is no OCR.
+- Highlights cannot be removed, coloured or annotated yet.
+- Web links inside EPUBs do not open.
+- Tabs are not restored after a restart.
+- Screen readers and input methods (IME) have not been tested. Windows and macOS have not been tested.
+
+[CURRENT-STATE.md](CURRENT-STATE.md) has the full, current list.
+
+## Build and run from source
+
+On Arch Linux, install the system libraries [Tauri needs](https://v2.tauri.app/start/prerequisites/):
 
 ```sh
-sudo apt-get install libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
-  libgtk-3-dev librsvg2-dev libssl-dev pkg-config patchelf \
-  python3-gi python3-gi-cairo gir1.2-webkit2-4.1 xvfb xauth
+sudo pacman -Syu --needed base-devel git curl unzip openssl webkit2gtk-4.1 \
+  appmenu-gtk-module libappindicator-gtk3 librsvg xdotool
 ```
+
+You also need a stable [Rust toolchain](https://rustup.rs) and [Bun](https://bun.sh) (CI uses 1.3.14). Then:
 
 ```sh
 git clone https://github.com/TodScissorhands/clio.git
 cd clio
 bun install --frozen-lockfile
-```
-
-Run the complete desktop application, including the native Tauri window and readers:
-
-```sh
 bun run tauri dev
 ```
 
-Tauri starts Vite on port 1420 through its configured development hook; do not start a second Vite process first. Use `Ctrl+O` or the Commands control to open a local PDF or EPUB. `bun run dev` starts only the browser frontend, without native file/session commands or durable canonical-path positions.
+`tauri dev` starts the development server itself. The first run compiles the Rust side and takes a while.
 
-## Architecture
-
-Tauri owns native windows, file acquisition and restricted EPUB session capabilities. React coordinates reader state and command routing. PDF.js renders PDFs in the application shell; Foliate renders EPUB in a separate native window with a restricted WebView. The readers retain their own renderer lifecycles. Reading positions use canonical paths and tagged EPUB CFIs; bookmarks use a separate versioned store. Moving or renaming a document gives it a new persistence identity. EPUB publication documents are sanitized with a script-blocking CSP and sandboxed separately from the privileged shell. The application shell has its own Content Security Policy in `src-tauri/tauri.conf.json`. Foliate is pinned and patched through Bun; epub.js is development-only for historical CFI compatibility tests.
-
-## Known limitations
-
-- Image-only PDF content has no searchable text; OCR is not implemented.
-- EPUB content-focused keyboard delivery reaches the reader in native X11 and headless-sway tests; native Wayland on other compositors (including niri), physical input and IME remain unverified. See the [EPUB input notes](docs/epub-keyboard-focus.md).
-- External links in EPUB publications do not open; in-book links do.
-- Physical-keyboard, IME and screen-reader acceptance is not complete, and the project has not completed cross-platform release validation.
-- Notes, highlight management and highlight colours are not implemented.
-
-## Development and verification
-
-Useful checks:
+For an optimised build without packaging:
 
 ```sh
-bunx tsc --noEmit
-bun run build
-GDK_SCALE=1 GDK_DPI_SCALE=1 xvfb-run -a bash scripts/test-webkit-required.sh
-cargo test --manifest-path src-tauri/Cargo.toml
-git diff --check
+bun run tauri build --no-bundle
+./src-tauri/target/release/tauri-app
 ```
 
-The full Bun suite includes native WebKitGTK integration and requires its Python bindings and an X11 display. Run it through `scripts/test-webkit-required.sh`, which makes missing native prerequisites fail instead of letting runtime checks skip, under `xvfb-run -a` so it never uses your desktop display; CI runs the same command. Some Foliate CFI compatibility tests additionally need historical EPUB fixtures; see [Foliate integration acceptance](docs/foliate-integration-acceptance.md).
+On Ubuntu 24.04, the packages CI installs are listed in [verify.yml](.github/workflows/verify.yml).
 
-## Documentation
+## Development
 
-Start with [PROJECT.md](PROJECT.md) (what Clio is, stack, workstreams) and [CURRENT-STATE.md](CURRENT-STATE.md) (what works today, known gaps, roadmap phases).
+[PROJECT.md](PROJECT.md) explains what Clio is and how it is put together, [CURRENT-STATE.md](CURRENT-STATE.md) what works and what is next, and [AGENTS.md](AGENTS.md) the engineering rules and required checks. For a quick check:
 
-Current reference:
+```sh
+bun run typecheck
+bun run build
+cargo test --manifest-path src-tauri/Cargo.toml
+```
 
-- [Reader controls and Clio Index](docs/reader-controls.md)
-- [Interface specification](docs/DESIGN.md)
-- [Roadmap](docs/ROADMAP.md)
-- [Reading-position and bookmark storage](docs/reading-position-storage.md)
-- [Highlight anchoring](docs/highlight-anchoring.md), [native anchor acceptance](docs/highlight-native-acceptance.md) and [highlight rendering](docs/highlight-rendering.md)
-- [Foliate integration acceptance and evidence](docs/foliate-integration-acceptance.md)
-- [PDF reading-position lifecycle](docs/pdf-reading-position-lifecycle.md), [pristine-canvas lifecycle](docs/pdf-pristine-lifecycle.md), [progressive opening](docs/pdf-progressive-opening.md) and [cooperative recoloring](docs/pdf-cooperative-recoloring.md)
-- [EPUB keyboard and focus notes](docs/epub-keyboard-focus.md)
-- [EPUB wheel-input notes](docs/epub-wheel-input.md)
+The interface tests need WebKitGTK and a virtual display. Do not run a bare `bun test`; follow [AGENTS.md](AGENTS.md#implementation-and-verification) and the [local test prerequisites](docs/foliate-integration-acceptance.md#local-verification-prerequisites).
 
-Historical records (superseded, kept for provenance):
+More documentation:
 
-- [Foliate CI correction](docs/foliate-ci-correction.md)
-- [EPUB reading status (epub.js era)](docs/epub-reading-status.md)
-- [EPUB trusted-surface prototype (epub.js era)](docs/epub-trusted-surface-prototype.md)
+- Interface and planning: [design](docs/DESIGN.md), [roadmap](docs/ROADMAP.md)
+- Storage and highlights: [positions and bookmarks](docs/reading-position-storage.md), [highlight anchoring](docs/highlight-anchoring.md), [anchor acceptance](docs/highlight-native-acceptance.md), [highlight rendering](docs/highlight-rendering.md)
+- PDF: [position lifecycle](docs/pdf-reading-position-lifecycle.md), [pristine canvases](docs/pdf-pristine-lifecycle.md), [progressive opening](docs/pdf-progressive-opening.md), [recolouring](docs/pdf-cooperative-recoloring.md)
+- EPUB: [Foliate integration](docs/foliate-integration-acceptance.md), [keyboard and focus](docs/epub-keyboard-focus.md), [wheel input](docs/epub-wheel-input.md)
+- Historical records: [Foliate CI correction](docs/foliate-ci-correction.md), [EPUB reading status](docs/epub-reading-status.md), [trusted-surface prototype](docs/epub-trusted-surface-prototype.md)
 
-For required native checks and historical EPUB fixture provisioning, see [local verification prerequisites](docs/foliate-integration-acceptance.md#local-verification-prerequisites). Dependency attribution is retained in [Foliate notices](public/licenses/foliate-js.txt).
+## Licence
+
+Clio is free software under the GNU Affero General Public License, version 3 only (`AGPL-3.0-only`). See [LICENSE](LICENSE).
+
+It builds on other people's work, which keeps its own licence. The main parts are [Tauri](https://tauri.app) and [React](https://react.dev), [PDF.js](https://mozilla.github.io/pdf.js/) (Apache-2.0), and [Foliate-js](https://github.com/readest/foliate-js) with the libraries it includes ([notices](public/licenses/foliate-js.txt)). The idle screen adapts [webgl-wind](https://github.com/mapbox/webgl-wind) (ISC), [webgl-noise](https://github.com/ashima/webgl-noise) (MIT) and a hash function by David Hoskins (MIT); their notices are in `src/ambient/idle/`.
