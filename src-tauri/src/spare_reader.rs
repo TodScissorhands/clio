@@ -29,6 +29,10 @@ pub struct SpareReader {
     waiting: Waiting,
 }
 
+/// The address a spare is built with, always refused: asking for it starts the
+/// web process and commits nothing.
+pub(crate) fn nowhere() -> Url { Url::parse(&format!("{}://spare/", super::epub_origin::SCHEME)).expect("valid URL") }
+
 type Waiting = Arc<Mutex<HashSet<String>>>;
 
 /// The one page a reader may load, once known. A spare's is set when it is

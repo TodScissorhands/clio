@@ -524,6 +524,10 @@ impl ReaderGuards {
         let destination = self.destination.clone();
         move |url| {
             let Some(navigated) = destination.page() else { return false };
+            // On a busy computer WebKit asks about a spare's refused first load only
+            // after it was sent to its book. That one is ours: still refused, but it
+            // must not use up the book's one transition, or the book never opens.
+            if *url == spare_reader::nowhere() { return false; }
             // The trusted bootstrap is a one-time transition, never a publication
             // destination: any other top-level navigation attempt uses it up.
             let first = !matches!(url.scheme(), "about" | "blob") && initial.swap(false, Ordering::SeqCst);
@@ -648,9 +652,7 @@ pub async fn spare_epub_reader(app: AppHandle, webview: Webview, wanted: bool) -
     let host = app.clone();
     spare_reader::start(&app, || NEXT_SESSION.fetch_add(1, Ordering::Relaxed).to_string(), |id, destination| async move {
         let guards = ReaderGuards::new(destination);
-        // Refused by its own guard: the load starts the web process and commits nothing.
-        let nowhere = tauri::Url::parse(&format!("{}://spare/", super::epub_origin::SCHEME)).expect("valid URL");
-        let built = super::main_view::host(&host, &id, tauri::webview::WebviewBuilder::new(format!("epub-{id}"), WebviewUrl::CustomProtocol(nowhere))
+        let built = super::main_view::host(&host, &id, tauri::webview::WebviewBuilder::new(format!("epub-{id}"), WebviewUrl::CustomProtocol(spare_reader::nowhere()))
             .focused(false)
             .on_navigation(guards.navigation())
             .on_new_window(deny_new_window)
@@ -1727,6 +1729,22 @@ mod hosted_reader_tests {
         // The open is over: the reader a book took stays.
         tauri::async_runtime::block_on(spare_reader::end(app.handle(), |id| panic!("closed the book's reader {id}")));
         assert!(app.handle().get_webview("epub-7").is_some());
+    }
+
+    #[test]
+    fn a_spare_readers_refused_first_load_asked_about_late_does_not_cost_the_book_its_page() {
+        let app = app();
+        let (_shell, reader) = host(&app);
+        let guards = spare(&app);
+        let navigate = guards.navigation();
+        let taken = tauri::async_runtime::block_on(spare_reader::take(app.handle())).expect("the spare");
+        let page: tauri::Url = READER_URL.parse().unwrap();
+        assert!(taken.destination.set(page.clone()));
+        // A book picked at once on a busy computer: WebKit asks about both loads only now.
+        assert!(!navigate(&spare_reader::nowhere()), "still refused");
+        assert!(invoke(&reader, READER_URL, "forward_epub_tab_event").is_err(), "and gives no permission");
+        assert!(navigate(&page), "its book's page");
+        assert!(!navigate(&page), "once only");
     }
 
     #[test]
