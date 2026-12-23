@@ -105,11 +105,11 @@ export const READER_COMMANDS: ReaderCommand[] = [
   { id: "history_forward", shortcut: "Shift+Backspace", label: "Forward to next location" },
   { id: "zoom_in", shortcut: "+", label: "Zoom in" },
   { id: "zoom_out", shortcut: "-", label: "Zoom out" },
-  { id: "fit_to_page_width", shortcut: "=", label: "Fit to page width" },
+  { id: "fit_to_page_width", shortcut: "=", label: "Fit width" },
   { id: "single_page_view", shortcut: "", label: "Single page view" },
   { id: "two_page_spread", shortcut: "", label: "Two page spread" },
-  { id: "fit_to_page", shortcut: "w", label: "Fit to page" },
-  { id: "fit_to_spread", shortcut: "F", label: "Fit to spread" },
+  { id: "fit_to_page", shortcut: "w", label: "Fit page" },
+  { id: "fit_to_spread", shortcut: "F", label: "Fit spread" },
   { id: "toggle_continuous_scrolling", shortcut: "c", label: "Toggle continuous scrolling" },
   { id: "toggle_night_mode", shortcut: "i", label: "Toggle application appearance" },
   { id: "document_appearance", shortcut: "", label: "Document theme…" },
@@ -232,6 +232,19 @@ export type PdfNavigationAction =
   | { kind: "page-edge"; edge: "top" | "bottom" }
   | { kind: "document-edge"; edge: "top" | "bottom" };
 
+/** Space is Page Down and Shift+Space is Page Up, in both readers and every layout; other keys are themselves. */
+export function readingKey(event: Pick<KeyboardEvent, "key" | "shiftKey">): string {
+  return event.key === " " ? (event.shiftKey ? "PageUp" : "PageDown") : event.key;
+}
+
+/** What a key does in a paged EPUB: the pages have nothing to pan, so every direction turns. */
+export function resolvePagedEpubKey(event: Pick<KeyboardEvent, "key" | "shiftKey">): "next_page" | "previous_page" | null {
+  const key = readingKey(event), letter = key.toLowerCase();
+  if (key === "PageDown" || key === "ArrowRight" || key === "ArrowDown" || letter === "j" || (letter === "l" && !event.shiftKey)) return "next_page";
+  if (key === "PageUp" || key === "ArrowLeft" || key === "ArrowUp" || letter === "k" || (letter === "h" && !event.shiftKey)) return "previous_page";
+  return null;
+}
+
 export function resolvePdfNavigationAction(
   key: string,
   shiftKey: boolean,
@@ -278,7 +291,8 @@ export function resolveContinuousPdfNavigationAction(
 ): ContinuousPdfNavigationAction | null {
   if (shiftKey && key.toLowerCase() === "j") return { kind: "navigate", direction: 1 };
   if (shiftKey && key.toLowerCase() === "k") return { kind: "navigate", direction: -1 };
-  if (key.startsWith("Arrow") || key === "PageUp" || key === "PageDown") return { kind: "native" };
+  // The browser scrolls the focused page for these itself; Space is its Page Down.
+  if (key.startsWith("Arrow") || key === "PageUp" || key === "PageDown" || key === " ") return { kind: "native" };
   const direction: PdfPanDirection | null =
     key.toLowerCase() === "h" ? "left" :
     key.toLowerCase() === "l" ? "right" :
@@ -286,6 +300,15 @@ export function resolveContinuousPdfNavigationAction(
     key.toLowerCase() === "j" ? "down" :
     null;
   return direction ? { kind: "scroll", direction } : null;
+}
+
+/** Ctrl/Cmd+O and Ctrl/Cmd+W, in every reader and with the palette open. */
+export function resolveDocumentKey(
+  event: Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey">,
+): "open_document" | "close_document" | null {
+  if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return null;
+  const key = event.key.toLowerCase();
+  return key === "o" ? "open_document" : key === "w" ? "close_document" : null;
 }
 
 /**
@@ -659,8 +682,17 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
         if (!isKeyRepeat(event)) changeChromeSize(chromeStep);
         return;
       }
-      // The palette owns every other key while it is open (ReaderCommandPalette).
+      // The palette owns every other key while it is open (ReaderCommandPalette),
+      // but Ctrl+O and Ctrl+W still open and close: the palette goes first.
       if (overlay === "commands") {
+        const command = resolveDocumentKey(event);
+        if (command) {
+          event.preventDefault();
+          if (isKeyRepeat(event)) return;
+          closeOverlay();
+          runCommand(command);
+          return;
+        }
         current.actions.paletteKey?.(event);
         return;
       }
@@ -710,9 +742,10 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
         return;
       }
       const sharedKey = event.key.toLowerCase();
-      if (modifier && !event.altKey && !event.shiftKey && (sharedKey === "o" || sharedKey === "w")) {
+      const documentCommand = resolveDocumentKey(event);
+      if (documentCommand) {
         event.preventDefault();
-        runCommand(sharedKey === "o" ? "open_document" : "close_document");
+        runCommand(documentCommand);
         return;
       }
       if (unmodified && !event.shiftKey && sharedKey === "i") {
@@ -739,28 +772,23 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
         }
         if (typing || !unmodified) return;
 
-        const key = event.key.toLowerCase();
+        const pressed = readingKey(event), key = pressed.toLowerCase();
         if (key === "m" && !event.shiftKey) { event.preventDefault(); runCommand("mark_location"); return; }
         const layoutMode = current.state.epubLayoutMode ?? "paged";
         if (layoutMode === "continuous") {
           const direction =
-            event.key === "PageDown" || event.key === "ArrowDown" || key === "j"
+            pressed === "PageDown" || pressed === "ArrowDown" || key === "j"
               ? 1
-              : event.key === "PageUp" || event.key === "ArrowUp" || key === "k"
+              : pressed === "PageUp" || pressed === "ArrowUp" || key === "k"
                 ? -1
                 : 0;
           if (!direction) return;
           event.preventDefault();
-          const amount = event.key === "PageDown" || event.key === "PageUp" ? "page" : "line";
+          const amount = pressed === "PageDown" || pressed === "PageUp" ? "page" : "line";
           scrollContinuous?.(direction, amount, isKeyRepeat(event));
           return;
         }
-        const navigationCommand =
-          event.key === "PageDown" || event.key === "ArrowRight" || key === "j"
-            ? "next_page"
-            : event.key === "PageUp" || event.key === "ArrowLeft" || key === "k"
-              ? "previous_page"
-              : null;
+        const navigationCommand = resolvePagedEpubKey(event);
         if (!navigationCommand) return;
         event.preventDefault();
         const code = event.code || event.key;
@@ -819,13 +847,13 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
       }
 
       const zoomState = current.actions.getPdfZoomOverflow?.() ?? (current.actions.isPdfZoomedIn?.() ?? false);
-      const pdfNavigationAction = controlAction ?? resolvePdfNavigationAction(event.key, event.shiftKey, zoomState);
+      const pdfNavigationAction = controlAction ?? resolvePdfNavigationAction(readingKey(event), event.shiftKey, zoomState);
       if ((unmodified || controlNavigation) && pdfNavigationAction) {
         event.preventDefault();
         const code = event.code || event.key;
         const repeatAction: RepeatNavigationAction = controlAction
           ? { kind: "pdf-action", action: controlAction }
-          : { kind: "pdf-key", key: event.key, shiftKey: event.shiftKey };
+          : { kind: "pdf-key", key: readingKey(event), shiftKey: event.shiftKey };
         const heldAction = heldNavigationKeysRef.current.get(code);
         if (isKeyRepeat(event) && !heldAction) return;
         if (heldAction) {

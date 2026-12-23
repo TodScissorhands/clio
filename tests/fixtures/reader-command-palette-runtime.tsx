@@ -90,6 +90,7 @@ function TestReader() {
     },
     getPdfZoomOverflow: () => ({ horizontal: true, vertical: true }),
     panPdf: (direction) => { routed.push(`pan:${direction}`); return true; },
+    scrollContinuous: (direction, amount) => { routed.push(`${amount}:${direction}`); },
     scrollPdfContinuous: (direction) => { routed.push(`scroll:${direction}`); },
     navigatePageWithBoundary: (direction) => { routed.push(direction > 0 ? "next_page" : "previous_page"); },
     setOverlay: next => { if (next === "commands") { setScreen("root"); setQuery(""); setPreview(currentPaletteSettings().tabPreview); } setOverlay(next); },
@@ -307,7 +308,7 @@ async function checkModifierRouting() {
       for (const caps of [false, true]) {
         for (const shiftKey of [false, true]) {
           const letter = (l: string): KeyboardEventInit => ({ key: caps !== shiftKey ? l.toUpperCase() : l, code: `Key${l.toUpperCase()}`, shiftKey });
-          const panLeft = kind === "pdf" ? [continuous ? "scroll:left" : "pan:left"] : [];
+          const panLeft = kind === "pdf" ? [continuous ? "scroll:left" : "pan:left"] : continuous ? [] : ["previous_page"];
           await expectRoute(letter("h"), shiftKey ? ["highlight_selection"] : panLeft);
           await expectRoute(letter("m"), [shiftKey ? "show_bookmarks" : "mark_location"]);
           await expectRoute(letter("g"), [shiftKey ? "goto_end" : kind === "pdf" ? "goto_page_with_page_number" : "goto_percent"]);
@@ -322,6 +323,30 @@ async function checkModifierRouting() {
         }
       }
       await expectRoute({ key: "o", code: "KeyO", ctrlKey: true }, ["open_document"]);
+      // Space is Page Down and Shift+Space Page Up everywhere (a continuous PDF
+      // scrolls by the browser's own), but not with a button or a text field focused.
+      const pages = kind === "epub" && continuous ? ["page:1", "page:-1"] : kind === "pdf" && continuous ? [undefined, undefined] : ["next_page", "previous_page"];
+      for (const [i, shiftKey] of [false, true].entries()) {
+        await expectRoute({ key: " ", code: "Space", shiftKey }, pages[i] ? [pages[i]!] : []);
+        await expectRoute({ key: shiftKey ? "PageUp" : "PageDown", code: shiftKey ? "PageUp" : "PageDown" }, pages[i] ? [pages[i]!] : []);
+        for (const id of ["background-button", "ordinary-input", "ordinary-textarea"]) {
+          document.getElementById(id)!.focus();
+          await expectRoute({ key: " ", code: "Space", shiftKey }, []);
+        }
+        reading();
+      }
+      // A paged EPUB has nothing to pan: every direction turns the page.
+      if (kind === "epub" && !continuous) {
+        for (const key of ["ArrowDown", "ArrowRight", "j", "l"]) await expectRoute({ key, code: key }, ["next_page"]);
+        for (const key of ["ArrowUp", "ArrowLeft", "k", "h"]) await expectRoute({ key, code: key }, ["previous_page"]);
+      }
+      // Ctrl+O and Ctrl+W close the palette first, then run.
+      for (const [letter, command] of [["o", "open_document"], ["w", "close_document"]]) {
+        updateOverlay("commands"); await settle();
+        await expectRoute({ key: letter!, code: `Key${letter!.toUpperCase()}`, ctrlKey: true }, [command!]);
+        check(!document.querySelector(".command-palette"), `Ctrl+${letter} left the palette open`);
+        await settle(); reading();
+      }
       await expectRoute({ key: "]", code: "BracketRight" }, ["next_chapter"]);
       await expectRoute({ key: "[", code: "BracketLeft" }, ["previous_chapter"]);
       await expectRoute({ key: "Home", code: "Home" }, ["goto_beginning"]);
@@ -398,8 +423,19 @@ async function run() {
 
   // Root: the fourteen commands in a 2 × 7 sheet, flush bottom-left on the footer.
   await openPalette();
-  check(JSON.stringify(labels()) === JSON.stringify(["Open", "Search", "Page", "Contents", "Tabs", "Marks", "Add mark", "Highlights", "Theme", "Size", "View", "Close tab", "Reopen tab", "Light/dark"]), `root: ${labels()}`);
+  check(JSON.stringify(labels()) === JSON.stringify(["Open", "Search", "Page", "Contents", "Tabs", "Marks", "Add mark", "Highlights", "Theme", "Size", "View", "Close tab", "Reopen", "Light/dark"]), `root: ${labels()}`);
   check(shape() === "2x7", `root shape ${shape()}`);
+  // No name is cut at any chrome size (two columns fit this window at every one).
+  const uncut = async (where: string, cols: string) => {
+    for (const size of [11, 12, 13, 14, 16]) {
+      check(currentChromeSize() === size && sheet().dataset.cols === cols, `${where}: chrome ${currentChromeSize()}, ${shape()}`);
+      const cut = rows().map(row => row.querySelector<HTMLElement>(".command-label")!).filter(label => label.scrollWidth > label.clientWidth);
+      check(!cut.length, `${where} at ${size} px: ${cut.map(label => label.textContent)} cut`);
+      if (size < 16) await chrome("up");
+    }
+    await chrome("reset");
+  };
+  await uncut("root", "2");
   checkPlacement("root"); checkNoScrollbars("root"); checkNoAnimation("open"); checkFont();
   const rootBox = box(sheet());
   check(near(rootBox.width, 374 + 1) && near(rootBox.height, 7 * 22 + 1), `root sheet is ${rootBox.width}x${rootBox.height}`);
@@ -629,12 +665,13 @@ async function run() {
   await chrome("reset");
   updateNoContents(false); await settle();
 
-  // The idle palette: one column of Open, Reopen tab and Idle screen.
+  // The idle palette: one column of Open, Reopen and Idle screen.
   updateIdle(true); await settle();
   await openPalette();
-  check(shape() === "1x3" && JSON.stringify(labels()) === JSON.stringify(["Open", "Reopen tab", "Idle screen"]), `idle: ${shape()} ${labels()}`);
-  check(rows()[1]!.getAttribute("aria-disabled") === "true", "Reopen tab is not disabled with nothing closed");
+  check(shape() === "1x3" && JSON.stringify(labels()) === JSON.stringify(["Open", "Reopen", "Idle screen"]), `idle: ${shape()} ${labels()}`);
+  check(rows()[1]!.getAttribute("aria-disabled") === "true", "Reopen is not disabled with nothing closed");
   checkPlacement("idle");
+  await uncut("idle", "1");
   // Idle screen: 2 × 3, the current style marked; Streaks runs in place and is saved.
   const themeBefore = currentIdleSettings().theme;
   await key("ArrowDown"); await key("ArrowDown"); await key("Enter");

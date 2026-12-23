@@ -210,11 +210,13 @@ export function ReaderCommandPalette({
     const layer = layerRef.current;
     if (!layer) return;
     // Inert sibling branches, not ancestors: the palette can live inside either reader.
-    const background: { element: HTMLElement; inert: boolean }[] = [];
+    // One that is inert already (a tab's hidden slot) is not this palette's: picking
+    // that tab makes it live before the palette goes, and it must stay live.
+    const background: HTMLElement[] = [];
     for (let branch: HTMLElement = layer; branch.parentElement; branch = branch.parentElement) {
       for (const sibling of branch.parentElement.children) {
-        if (sibling instanceof HTMLElement && sibling !== branch) {
-          background.push({ element: sibling, inert: sibling.inert });
+        if (sibling instanceof HTMLElement && sibling !== branch && !sibling.inert) {
+          background.push(sibling);
           sibling.inert = true;
         }
       }
@@ -226,7 +228,7 @@ export function ReaderCommandPalette({
     document.addEventListener("focusin", keepFocus, true);
     return () => {
       document.removeEventListener("focusin", keepFocus, true);
-      for (const { element, inert } of background) element.inert = inert;
+      for (const element of background) element.inert = false;
     };
   }, []);
 

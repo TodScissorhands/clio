@@ -594,7 +594,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       const command = covered[entry.id] && root.find(c => c.id === covered[entry.id]);
       const found = command ? commandNames(command) : undefined;
       return {
-        // An EPUB window has no tabs: Tabs and Reopen tab stay disabled.
+        // An EPUB window has no tabs: Tabs and Reopen stay disabled.
         row: { key: `root:${entry.id}`, label: entry.label, right: entry.id === "reopen_tab" ? undefined : entry.key || undefined,
           disabled: entry.id === "tabs" || entry.id === "reopen_tab",
           description: command ? stateOf(command)?.text : undefined },

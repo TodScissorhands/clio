@@ -243,6 +243,8 @@
   --palette-s2: var(--tab-s2, #8E9CAB);
   --palette-s3: var(--tab-s3, #4D5A68);
   --palette-s4: var(--tab-s4, #18202A);
+  /* Keys and other quiet text: stop 3 raised to 3:1 on the sheet (themes.ts, quietTone). */
+  --palette-quiet: var(--tab-quiet, #53606e);
   --palette-row: calc(22px * var(--clio-chrome-scale));
   --palette-column: calc(177px * var(--clio-chrome-scale));
   --palette-gap: calc(8px * var(--clio-chrome-scale));
@@ -343,7 +345,7 @@
 }
 
 .command-row[aria-disabled="true"] {
-  color: var(--palette-s3);
+  color: var(--palette-quiet);
   cursor: default;
 }
 
@@ -362,7 +364,11 @@
   flex: none;
   margin-left: auto;
   padding-left: var(--palette-inset);
-  color: var(--palette-s3);
+  color: var(--palette-quiet);
+}
+
+.command-row[data-focused="true"] .command-shortcut {
+  color: var(--palette-s2);
 }
 
 /*

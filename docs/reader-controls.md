@@ -4,9 +4,9 @@ Shortcuts apply when the reader receives keyboard input and no editor owns it. C
 
 ## Clio Index (the palette)
 
-Press `:` (or click the footer's `:`) to open the palette (`b`, `t` and `M` open it straight at the tab switcher, Contents and Marks): a small sheet bottom-left above the footer, with its input in the footer, focused. Type straight away to filter; Enter runs the focused entry ([design](DESIGN.md#commands-and-focus)). With no book open it offers only Open and Reopen tab.
+Press `:` (or click the footer's `:`) to open the palette (`b`, `t` and `M` open it straight at the tab switcher, Contents and Marks): a small sheet bottom-left above the footer, with its input in the footer, focused. Type straight away to filter; Enter runs the focused entry ([design](DESIGN.md#commands-and-focus)). With no book open it offers only Open, Reopen and Idle screen.
 
-The root has 14 commands, the key to use next time dim on the right: Open (Ctrl+O), Search (/), Page (g), Contents (t), Tabs (b), Marks (M), Add mark (m), Highlights, Theme (r), Size (+ -), View (c), Close tab (Ctrl+W), Reopen tab (Ctrl+Shift+T), Light/dark (i). In an EPUB tab, Tabs, `b` and `@` open the window's tab switcher; an EPUB in its own window (EPUB window set to Own window) has no tabs, so there Tabs is disabled and `b` and `@` show "No tabs in this window". Everything else is found by typing: `back`, `forward`, `highlight`, `fit width`, `typography`, `sepia`, `chrome size` and so on. `:marks`, `:contents`, `:toc`, `:back`, `:forward` and `:highlight` still work: type the name after `:`.
+The root has 14 commands, the key to use next time dim on the right: Open (Ctrl+O), Search (/), Page (g), Contents (t), Tabs (b), Marks (M), Add mark (m), Highlights, Theme (r), Size (+ -), View (c), Close tab (Ctrl+W), Reopen (Ctrl+Shift+T), Light/dark (i). In an EPUB tab, Tabs, `b` and `@` open the window's tab switcher; an EPUB in its own window (EPUB window set to Own window) has no tabs, so there Tabs is disabled and `b` and `@` show "No tabs in this window". Everything else is found by typing: `back`, `forward`, `highlight`, `fit width`, `typography`, `sepia`, `chrome size` and so on. `:marks`, `:contents`, `:toc`, `:back`, `:forward` and `:highlight` still work: type the name after `:`.
 
 | Input | Shows |
 | --- | --- |
@@ -22,7 +22,8 @@ The root has 14 commands, the key to use next time dim on the right: Open (Ctrl+
 | Up / Down | Move; in a grid from the bottom of a column to the top of the next. While filtering the best match is next to the input: Up goes to the next match, Down back |
 | Left / Right | Jump a grid's column; past the last column in view the view slides one column, stopping at the ends. Nothing in a one-column list (Contents, Marks, Highlights, tabs), which slides by row |
 | Enter, click | Run the focused entry |
-| Escape | Close; inside a sub-list with an empty filter, back first |
+| Escape | Close; inside a sub-list with an empty filter, back to the list it was opened from first (a list opened by its key, `t` or `M`, closes) |
+| Ctrl+O / Ctrl+W | Close the palette, then open a document / close the tab |
 | Backspace (empty filter) | Back from a sub-list |
 | Delete / Ctrl+Z (Marks list) | Remove the focused bookmark / undo the last removal |
 | Ctrl+Alt+= / Ctrl+Alt+- / Ctrl+Alt+0 | Chrome size up / down / back to 11 px (also outside the palette) |
@@ -51,6 +52,7 @@ Theme, Size, View, typography and colour choices apply at once and keep their li
 | Ctrl/Cmd+F or `/` | Open search |
 | Enter / Shift+Enter in search | Submit query, then next/previous match with wrapping |
 | Escape in an editor | Close editor; PDF search results remain available |
+| Escape with an error showing | Dismiss it (the palette or an editor closes first) |
 | `i` | Toggle Light/Dark application chrome independently of document theme |
 | `:` | Open the palette |
 | Ctrl+Alt+= / Ctrl+Alt+- | Chrome size (footer and palette) up / down: 11, 12, 13, 14, 16 px; numpad + / - too |
@@ -67,6 +69,21 @@ Theme, Size, View, typography and colour choices apply at once and keep their li
 | `G` (Shift+G) | Go to the end |
 | `g`, then `g` | In the empty page (PDF) or percent (EPUB) editor, `g` goes to the beginning |
 | Backspace / Shift+Backspace | Back to where you were before a jump / forward again ([back/forward](#contents-links-and-backforward)); in a text field or the palette Backspace keeps its own meaning |
+
+## Moving through a book
+
+The same table for both formats. A fitted PDF page is one that fits the window whole; "pan" moves inside a page larger than the window. None of these act while typing or with a button focused.
+
+| Keys | PDF, page fitted | PDF, page larger than the window | Paged EPUB | Continuous PDF | Continuous EPUB |
+| --- | --- | --- | --- | --- | --- |
+| Space, PageDown | Next page | Pan a screen, then next page | Next page | Scroll a screen | Scroll a screen |
+| Shift+Space, PageUp | Previous page | Pan a screen, then previous page | Previous page | Scroll back a screen | Scroll back a screen |
+| Right, `l` | Next page | Pan right if it is wider than the window, otherwise next page | Next page | Scroll right | Nothing |
+| Left, `h` | Previous page | Pan left if it is wider than the window, otherwise previous page | Previous page | Scroll left | Nothing |
+| Down, `j` | Nothing (nothing to pan) | Pan down, stopping at the page's end | Next page | Scroll a line | Scroll a line |
+| Up, `k` | Nothing (nothing to pan) | Pan up, stopping at the page's start | Previous page | Scroll back a line | Scroll back a line |
+
+"Page" is the logical group: a spread turns as one.
 
 ## Contents, links and back/forward
 
@@ -98,14 +115,14 @@ PDFs open as tabs in the main window; there is no tab bar ([design](DESIGN.md#do
 | Alt (held) | Show the tab list in the footer, each tab as `n:name` by position, `*` on the active tab and `-` on the previous one; past nine tabs the far ones fold into ranges such as `‹1-31` (hovering the footer does the same) |
 | Ctrl+Shift+T | Reopen the last closed tab at its place (up to 10, until the app quits) |
 
-Ctrl+PageUp/PageDown stay page turns. Tab titles come from the file names. Tabs are not restored after a restart. The palette's Close tab and Reopen tab do the same as Ctrl+W and Ctrl+Shift+T.
+Ctrl+PageUp/PageDown stay page turns. Tab titles come from the file names. Tabs are not restored after a restart. The palette's Close tab and Reopen do the same as Ctrl+W and Ctrl+Shift+T.
 
 ## PDF
 
 | Keys | Action |
 | --- | --- |
 | Ctrl+PageDown / Ctrl+PageUp or Shift+J / Shift+K | Next/previous logical page group at any zoom |
-| PageDown / PageUp | In paged view, viewport paging then group navigation at boundary; native scrolling in continuous view |
+| Space / Shift+Space, PageDown / PageUp | In paged view, viewport paging then group navigation at boundary; native scrolling in continuous view |
 | `j` / `k`, Down / Up | Vertical pan; native arrows scroll in continuous view |
 | `h` / `l`, Left / Right | In paged view, horizontal pan when overflowing, otherwise previous/next group; scrolling in continuous view |
 | Home / End | Document beginning/end |
@@ -121,9 +138,9 @@ Groups are single pages or spreads paired 1–2, 3–4, etc.; narrow windows fal
 
 | Keys | Action |
 | --- | --- |
-| `j` / `k`, Right / Left, PageDown / PageUp | Paged: next/previous page |
+| Space / Shift+Space, PageDown / PageUp, Right / Left, Down / Up, `l` / `h`, `j` / `k` | Paged: next/previous page |
 | `j` / `k`, Down / Up | Continuous: scroll a line |
-| PageDown / PageUp | Continuous: scroll a screen |
+| Space / Shift+Space, PageDown / PageUp | Continuous: scroll a screen |
 | `m` | Save a bookmark at the current location |
 | `+` / `-`, Ctrl+= / Ctrl+- | Text size larger/smaller (Ctrl++ and the numpad too; Ctrl+Alt+= / Ctrl+Alt+- are chrome size) |
 | Home / End, `G` | Beginning / end of the book |

@@ -10,6 +10,7 @@
 - Leave the complete suite to CI, which runs `xvfb-run -a bash scripts/test-webkit-required.sh`. AGENTS.md lists the complete gate for PR acceptance.
 - Stop every process you start; leave no Xvfb, compositor or app instance behind. Do not touch processes or displays owned by other sessions.
 - Throwaway probes and evidence go in the session scratchpad, never in the repository.
+- Before handing over any change a reader can see, run the reader walk for PDF and EPUB, open both sheets, and compare them. Report every flag and every difference between the two, fixed or not. Add a step for each new key or screen. A gap the owner finds by hand becomes a new step.
 
 ## Typography
 

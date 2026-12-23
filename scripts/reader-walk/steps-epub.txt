@@ -1,0 +1,40 @@
+# EPUB walk. Start: an EPUB with contents is shown, not at its first page.
+# The same questions as the PDF walk: any difference between the two is a gap.
+# The footer says "Commands" until the palette has opened once: open it before any same= picture.
+palette seen | key colon ; key Escape | quiet
+percent 40 | key g ; type 40 ; key Return
+contents | key t
+Esc closes contents | key Escape | same=percent_40
+palette | key colon
+Esc closes the palette | key Escape | same=percent_40
+Space turns the page | key space
+Shift+Space turns back | key shift+space | same=percent_40
+Down turns the page | key Down
+Up turns back | key Up | same=percent_40
+Right turns the page | key Right
+Left turns back | key Left | same=percent_40
+l turns the page | key l
+h turns back | key h | same=percent_40
+percent editor right after Esc | key t ; key --delay 0 Escape g ; wait 0.3 ; type 45 ; key Return
+back to 40 percent | key BackSpace | same=percent_40
+search starts here | key slash ; type whale ; key Return | slow=1000
+close search | key Escape | quiet
+Backspace returns | key BackSpace
+pick an earlier tab with b | key b ; key Return | slow=1200
+page after picking | wait 1.2 | quiet
+palette after picking | key colon
+Esc closes it | key Escape | same=page_after_picking
+Ctrl+Tab previews | hold ctrl ; key Tab | slow=1200
+release opens the tab | release ctrl | slow=1200
+Ctrl+O from the palette, a broken file | key colon ; key ctrl+o ; sh $WALK_BROKEN ; sh $WALK_ACCEPT | slow=1500
+Esc dismisses the error | key Escape | same=release_opens_the_tab
+continuous | key c | quiet
+PageDown | key Next | slow=600
+PageUp | key Prior | same=continuous slow=600
+Space scrolls the same | key space | same=PageDown slow=600
+Shift+Space scrolls back | key shift+space | same=PageUp slow=600
+back to pages | key c | quiet
+page before the switcher | wait 0.5 | quiet
+Ctrl+O from the tab switcher, a broken file | key b ; wait 0.4 ; key ctrl+o ; sh $WALK_BROKEN ; sh $WALK_ACCEPT | slow=1500
+Esc dismisses that error | key Escape | same=page_before_the_switcher
+Ctrl+W from the palette | key colon ; key ctrl+w | slow=1200
