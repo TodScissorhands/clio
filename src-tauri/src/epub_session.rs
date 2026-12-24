@@ -678,7 +678,7 @@ pub async fn spare_epub_reader(app: AppHandle, webview: Webview, wanted: bool) -
     }).await
 }
 
-fn authorized_sessions<'a>(sessions: &'a Sessions, caller: &str, id: &str) -> Result<std::sync::MutexGuard<'a, HashMap<String, Session>>, String> {
+pub(crate) fn authorized_sessions<'a>(sessions: &'a Sessions, caller: &str, id: &str) -> Result<std::sync::MutexGuard<'a, HashMap<String, Session>>, String> {
     if !super::caller::Caller::from_label(caller).is_reader_of(id) { return Err("Wrong reader window".into()); }
     let state = sessions.0.lock().map_err(|e| e.to_string())?;
     if !state.contains_key(id) { return Err("Closed EPUB session".into()); }
@@ -1764,7 +1764,7 @@ mod hosted_reader_tests {
         let navigate = guards.navigation();
         let commands: Vec<String> = serde_json::from_str::<serde_json::Value>(include_str!("../capabilities/epub-reader.json")).unwrap()["permissions"]
             .as_array().unwrap().iter().map(|name| name.as_str().unwrap().strip_prefix("allow-").unwrap().replace('-', "_")).collect();
-        assert_eq!(commands.len(), 12);
+        assert_eq!(commands.len(), 13);
         let refused = |when: &str| for cmd in &commands {
             for url in [READER_URL, SHELL_URL, "about:blank"] { assert!(invoke(&reader, url, cmd).is_err(), "{when}: a spare called {cmd} from {url}"); }
         };

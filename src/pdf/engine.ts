@@ -34,7 +34,15 @@ function pdfWorker(): InstanceType<typeof pdfjs.PDFWorker> {
 }
 
 export function createPdfLoadingTask(data: Uint8Array): PdfLoadingTask {
-  return pdfjs.getDocument({ data, worker: pdfWorker() });
+  return pdfjs.getDocument({
+    data, worker: pdfWorker(),
+    // PDF.js's own data files, copied into the build by scripts/pdfjs-files.ts.
+    cMapUrl: "/pdfjs/cmaps/", cMapPacked: true,
+    standardFontDataUrl: "/pdfjs/standard_fonts/",
+    wasmUrl: "/pdfjs/wasm/",
+    // The page fetches them for the worker: PDF.js's own choice for tauri://, made the same over http.
+    useWorkerFetch: false,
+  });
 }
 
 export class PdfPageGeometry {

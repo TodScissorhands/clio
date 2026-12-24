@@ -11,6 +11,7 @@ fn main() {
             "activate_pdf_bookmarks", "retire_pdf_bookmarks", "pdf_bookmarks",
             "load_settings", "save_settings", "migrate_local_settings", "save_epub_session_preferences",
             "save_epub_session_chrome", "load_epub_session_chrome",
+            "look_up_word", "look_up_epub_word",
         ]),
     )).expect("build native command permissions");
 }

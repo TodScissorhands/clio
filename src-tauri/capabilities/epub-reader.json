@@ -15,6 +15,7 @@
     "allow-save-epub-session-preferences",
     "allow-save-epub-session-chrome",
     "allow-load-epub-session-chrome",
-    "allow-close-epub-session"
+    "allow-close-epub-session",
+    "allow-look-up-epub-word"
   ]
 }
