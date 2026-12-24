@@ -24,6 +24,7 @@ function observationPlugin() {
     enforce: "pre" as const,
     transform(source: string, id: string) {
       if (id.endsWith("/src/epub/FoliateReader.tsx")) {
+        source = replace(source, "        setLocation(statusLabel(current.cfi));", "        setLocation(statusLabel(current.cfi));\n        window.__readerStatusChapter?.(statusLabel(current.cfi));");
         const anchor = "      viewRef.current = view;";
         return replace(source, anchor, `${anchor}\n      window.__readerStatusView?.(view);`);
       }

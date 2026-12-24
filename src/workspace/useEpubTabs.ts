@@ -49,7 +49,7 @@ import { PICTURE_RELEASE_MARGIN_MS } from "./useWorkspaceTabs";
 import { tabFullTitle } from "./tabTitles";
 import type { TabPicture, TabThumb } from "./tabPicture";
 import { coverThumb, decodeTabPicture, dropDecodedPicture, encodeTabPicture, pageThumb, pictureFits, pictureFromPixels, releaseTabPicture, thumbSize } from "./tabPicture";
-import { currentChromeSize, DEFAULT_CHROME_SIZE } from "../settings/globalSettings";
+import { currentChromeSize, DEFAULT_CHROME_SIZE, markCommandsSeen } from "../settings/globalSettings";
 
 /** A hosted reader: its native session and its lifecycle in the shell. */
 export type HostedReader = { session: null; nativeId: string; lifecycle: ReaderSession };
@@ -72,7 +72,14 @@ type Workspace = {
 };
 
 /** Where an EPUB tab's book is, for the shell's footer over it (`TabEvent::Location`). */
-export type EpubLocation = { text: string; progress: number | null; ownFooter: boolean };
+export type EpubLocation = {
+  /** The percent read; null until it is known. */
+  progress: number | null;
+  /** The reader shows its own footer (search, a message, the palette). */
+  ownFooter: boolean;
+  /** That footer has an open input, or the palette. */
+  input: boolean;
+};
 
 /** What the main window shows (`Screen` in main_view.rs). */
 export type MainScreen = { kind: "shell" } | { kind: "reader"; session: string } | { kind: "chrome"; session: string };
@@ -373,8 +380,14 @@ export function useEpubTabs(options: Options) {
   }, []);
   const openReaderCommands = useCallback(() => {
     const screen = swappedRef.current;
-    if (!isTauriRuntime() || screen.kind !== "reader") return;
+    if (!isTauriRuntime() || screen.kind === "shell") return;
     const key: QueuedKey = { key: ":", code: "Semicolon", shiftKey: true, ctrlKey: false, altKey: false, metaKey: false };
+    if (screen.kind === "chrome") {
+      // The shell is over the reader (an error, just dismissed): the key waits until the reader has the keyboard.
+      const id = tabFor(screen.session);
+      if (id !== null) queuedKeys.current = { id, keys: [key] };
+      return;
+    }
     void invoke("show_main_view", { target: screen.session, request: 0, keys: [key] })
       .catch((cause: unknown) => console.warn("The reader's commands did not open", cause));
   }, []);
@@ -713,7 +726,8 @@ export function useEpubTabs(options: Options) {
   /**
    * What a hosted reader forwarded (epub-tab-event). Only the active tab's
    * reader is heard, or the reader on screen (during a swap it still has the
-   * keyboard: a second Ctrl+Tab is not lost).
+   * keyboard: a second Ctrl+Tab is not lost). A closed tab's reader is heard
+   * for tab keys alone.
    */
   const tabEvent = useCallback((nativeId: string, event: ForwardedTabEvent) => {
     // A release is a release, whichever reader had the keyboard (it may have left the awake set since).
@@ -721,9 +735,9 @@ export function useEpubTabs(options: Options) {
     const id = tabFor(nativeId);
     const { workspace } = optionsRef.current;
     if (id === null) {
-      // Its tab was just closed (Ctrl+W), but until the swap it has the
-      // keyboard: a tab key pressed now is for the tab that took its place.
-      if (nativeId !== screenSessionRef.current) return;
+      // Its tab was just closed (Ctrl+W), but until the swap it had the
+      // keyboard: a tab key pressed then is for the tab that took its place,
+      // also when its message arrives just after the swap.
       if (event.kind === "close") { if (workspace.tabs.activeId !== null) workspace.closeTabId(workspace.tabs.activeId); }
       else if (event.kind === "relative" || event.kind === "number" || event.kind === "move" || event.kind === "new_tab" || event.kind === "reopen_closed_tab") workspace.forwardedTabKey(event);
       else if (event.kind === "ctrl_up" || event.kind === "cancel") workspace.endSwitcher(event.kind === "cancel");
@@ -745,14 +759,15 @@ export function useEpubTabs(options: Options) {
       return;
     }
     if (event.kind === "no_cover") { captureTile(id); return; }
+    if (event.kind === "commands_seen") { markCommandsSeen(); return; }
     if (event.kind === "location") {
-      const { text, own_footer: ownFooter } = event;
+      const { own_footer: ownFooter, input } = event;
       setLocations(locations => {
         const last = locations.get(id);
-        // A woken reader names its chapter before it has worked out the percent: the last one stands until then.
-        const progress = event.progress ?? (last?.text === text ? last.progress : null);
-        if (last && last.text === text && last.progress === progress && last.ownFooter === ownFooter) return locations;
-        return new Map(locations).set(id, { text, progress, ownFooter });
+        // A woken reader has not worked out the percent yet: the last one stands until then.
+        const progress = event.progress ?? last?.progress ?? null;
+        if (last && last.progress === progress && last.ownFooter === ownFooter && last.input === input) return locations;
+        return new Map(locations).set(id, { progress, ownFooter, input });
       });
       return;
     }

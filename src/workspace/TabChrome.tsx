@@ -13,9 +13,8 @@
  *
  * Colours come from the active metal ramp (useMetalRamp, set on the app root).
  */
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { METAL_RAMPS, quietTone } from "../ambient/core/themes";
-import type { MetalId } from "../ambient/core/themes";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { rampVariables } from "../ambient/core/themes";
 import { currentIdleSettings, subscribeIdleSettings } from "../settings/globalSettings";
 import type { TabId, WorkspaceTab } from "./tabs";
 import type { TabSwitcher } from "./useWorkspaceTabs";
@@ -52,10 +51,9 @@ function textMeasure(font: string): ((text: string) => number) | null {
 
 /** The active metal ramp's stops (light to dark) as CSS variables; "mono" uses Graphite. */
 export function useMetalRamp(): Record<string, string> {
-  const ramp = (theme: string) => METAL_RAMPS[(theme in METAL_RAMPS ? theme : "graphite") as MetalId].stops;
-  const [stops, setStops] = useState(() => ramp(currentIdleSettings().theme));
-  useEffect(() => subscribeIdleSettings(settings => setStops(ramp(settings.theme))), []);
-  return { "--tab-s1": stops[0], "--tab-s2": stops[1], "--tab-s3": stops[2], "--tab-s4": stops[3], "--tab-quiet": quietTone(stops) };
+  const [theme, setTheme] = useState(() => currentIdleSettings().theme);
+  useEffect(() => subscribeIdleSettings(settings => setTheme(settings.theme)), []);
+  return useMemo(() => rampVariables(theme), [theme]);
 }
 
 type FooterProps = {
@@ -74,6 +72,8 @@ type FooterProps = {
    * footer (the shell then shows itself in the reader's place).
    */
   listed?: boolean;
+  /** "Opening …", while a slow document has not appeared yet: in the title's place, without the list. */
+  opening?: string | null;
 };
 
 type Box = { left: number; top: number; width: number; height: number };
@@ -121,7 +121,7 @@ function useTitleBox(target: HTMLElement | null): { box: Box | null; hidden: boo
  * whisper) and the tab list. Only a mode change (rest and list) crossfades
  * them; a switch changes only text and the lit class.
  */
-export function TabFooter({ target, tabs, activeId, awake, switcher, listed: asked = false }: FooterProps) {
+export function TabFooter({ target, tabs, activeId, awake, switcher, listed: asked = false, opening = null }: FooterProps) {
   const [hover, setHover] = useState(false);
   const [whisper, setWhisper] = useState<TabId | null>(null);
   // The planned list, with the tab ids it was planned for.
@@ -187,7 +187,7 @@ export function TabFooter({ target, tabs, activeId, awake, switcher, listed: ask
 
   const tone = (id: TabId, lit: boolean) => lit ? "tab-name is-lit" : awake.includes(id) ? "tab-name" : "tab-name is-asleep";
   const named = (id: TabId) => tabs.find(tab => tab.id === id) ?? { name: "" };
-  const title = mode === "whisper" ? tabFullTitle(named(activeId)) : tabShortTitle(named(activeId));
+  const title = opening ?? (mode === "whisper" ? tabFullTitle(named(activeId)) : tabShortTitle(named(activeId)));
   const style = box ? { left: box.left, top: box.top, width: box.width, height: box.height } : undefined;
 
   return (

@@ -14,8 +14,12 @@ import type { View, Book, SearchMatch, SearchIterator, TOCItem } from "foliate-j
 import { applyFoliatePreferences, foliatePreferenceRetention, prepareFoliateSession, restoreFoliateTypography } from "./foliateSession";
 import type { FoliateSession } from "./foliateSession";
 import { createFoliateStatusLabeler } from "./foliateStatus";
-import { clampSearchActive, parseReaderSnapshot } from "../reader/snapshot";
+import { clampSearchActive, parseReaderSnapshot, parseReaderView } from "../reader/snapshot";
 import type { ReaderSnapshot } from "../reader/snapshot";
+import { SearchFrom, searchStatus, stepMatch } from "../reader/searchFrom";
+import { percentPlace, ReaderFooter } from "../reader/ReaderFooter";
+import { rampVariables } from "../ambient/core/themes";
+import { collapse, compare } from "foliate-js/epubcfi.js";
 import { Overlayer } from "foliate-js/overlayer.js";
 import { DEFAULT_EPUB_PREFERENCES, loadEpubPreferences, normalizeEpubPreferences, saveEpubPreferences } from "./preferences";
 import type { EpubPreferences } from "./preferences";
@@ -34,27 +38,21 @@ import { helpEntries, isFiltering, nextTimeHint, numberHint, paletteRoot, parseP
 import type { RootEntry, RootId } from "../reader/paletteModel";
 import { commandNames, firstKey, rankPalette } from "../reader/paletteEntries";
 import type { PaletteEntry } from "../reader/paletteEntries";
-import { adoptChromeSettings, applyChromeSize, CHROME_SIZES, currentChromeSize, DEFAULT_CHROME_SIZE, persistChromeSize, setChromeSessionSaver, subscribeChromeSize, type Appearance, type ChromeSize } from "../settings/globalSettings";
+import { adoptChromeSettings, applyChromeSize, CHROME_SIZES, currentChromeSize, currentHints, currentIdleSettings, DEFAULT_CHROME_SIZE, normalizeHints, normalizeIdleSettings, persistChromeSize, setChromeSessionSaver, subscribeChromeSize, type Appearance, type ChromeSize } from "../settings/globalSettings";
 import { useNightMode } from "../settings/useNightMode";
 import { useNavigationHistory } from "../reader/navigationHistory";
 import { closeWithin, createReaderSession, guard, onAbort } from "../reader/session";
 import type { ReaderSession } from "../reader/session";
 import "../reader/Reader.css";
-import "../reader/ReaderStatus.css";
 import "../App.css";
 import "./FoliateReader.css";
 
 /** After it was first shown, the reader waits this long (its page settled) before it reads its cover. */
 const COVER_IDLE_MS = 400;
-type EpubPaletteScreen = "root" | "contents" | "marks" | "highlights" | "theme" | "size" | "view" | "page" | "preferences" | "preference-field";
+type EpubPaletteScreen = "root" | "contents" | "marks" | "highlights" | "theme" | "size" | "view" | "preferences" | "preference-field";
 type Props = { sessionId?: string; canonicalPath?: string | null; prepared?: FoliateSession; onClose?: () => void; onOpenDocument?: () => void; nightMode?: boolean; onToggleNightMode?: () => void };
 /** The longest a reader about to be shown waits for its percent, which the shell's footer shows with it. */
 const PROGRESS_WAIT_MS = 200;
-/** The chapter for the shell's footer: one line, no control characters, at most 300 characters (Rust's limits). */
-export function tabLocationText(location: string): string {
-  return Array.from(location.replace(/[\p{Cc}\s]+/gu, " ").trim()).slice(0, 300).join("");
-}
-
 /**
  * Plays keys the shell queued while this tab's picture showed (useEpubTabs),
  * in order, as a press and release each, to the focused element: the reader's
@@ -75,6 +73,7 @@ export function replayQueuedKeys(json: string, target: EventTarget | null = docu
 export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onOpenDocument, nightMode, onToggleNightMode }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
+  const jumpInputRef = useRef<HTMLInputElement>(null);
   const viewRef = useRef<View | null>(null);
   const highlightSessionRef = useRef<ReaderHighlightSession | null>(null);
   const [highlightOwner,setHighlightOwner]=useState<ReaderHighlightSession|null>(null);
@@ -85,7 +84,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   },[highlightOwner,highlights.records]);
 
   const keyboardMovement = useRef<View | null>(null);
-  /** Page presses made while a keyboard movement runs, forward less back. */
+  /** Page presses made while a keyboard movement runs, forward less back; a jump drops them. */
   const queuedPages = useRef(0);
   const [book, setBook] = useState<Book | null>(null);
   const [mounted, setMounted] = useState<FoliateSession | null>(null);
@@ -105,6 +104,12 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   // `r`: Original shown in place of the saved theme, for this window only (the saved theme is kept).
   const [originalShown, setOriginalShown] = useState(false);
   const [overlay, setOverlay] = useState<ReaderOverlay>(null);
+  // The Go to editor (`g`): a percent.
+  const [jumpInput, setJumpInput] = useState("");
+  const [jumpError, setJumpError] = useState("");
+  // The footer as the shell draws it: the title's colour, and whether the palette was ever opened.
+  const [idleTheme, setIdleTheme] = useState(() => currentIdleSettings().theme);
+  const [commandsSeen, setCommandsSeen] = useState(() => currentHints().commandsSeen);
   // Hosted in the main window among the shell's tabs (from the opening): tab
   // keys, b and @ go to the shell, and the footer names the book like a tab.
   const [tab, setTab] = useState<{ name: string } | null>(null);
@@ -205,9 +210,18 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   const { records: bookmarkRecords, setSelected: setSelectedMarks,
     feedback: bookmarkFeedback, setFeedback: setBookmarkFeedback, action: bookmarkAction } = bookmarks;
   const [searchQuery, setSearchQuery] = useState("");
-  const [matches, setMatches] = useState<SearchMatch[]>([]);
-  const [activeMatch, setActiveMatch] = useState(-1);
   const [searching, setSearching] = useState(false);
+  // What the search found so far, the match shown (-1: none) and whether its number is its true one (searchFrom.ts).
+  const [found, setFound] = useState<{ matches: SearchMatch[]; active: number; numbered: boolean }>({ matches: [], active: -1, numbered: false });
+  const foundRef = useRef(found);
+  const showFound = (matches: SearchMatch[], active: number, numbered: boolean) => {
+    foundRef.current = { matches, active, numbered };
+    setFound(foundRef.current);
+  };
+  const { matches, active: activeMatch, numbered } = found;
+  const searchRunning = useRef(false);
+  // A step past the matches found so far, taken once the next one is known.
+  const pendingStep = useRef(0);
   const sessionRef = useRef<ReaderSession | null>(null);
   // Resolves once the shell commits this reader's native session (R3); rejects
   // when the reader session ends first.
@@ -217,8 +231,12 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   const writeQueue = useRef(Promise.resolve());
   const registerRef = useRef<(doc: Document) => () => void>(() => () => {});
   const activeCfi = useRef<string | null>(null);
-  // The query of the last search run (results belong to it), for snapshots.
+  // The query of the last search run (results belong to it).
+  const [searchedQuery, setSearchedQuery] = useState("");
   const searchedRef = useRef("");
+  const setSearched = (query: string) => { searchedRef.current = query; setSearchedQuery(query); };
+  // The flow this book opened with or last saved: only a change is saved.
+  const savedFlow = useRef<"paged" | "continuous" | null>(null);
   const restoreHostFocus = useRef(false);
   const scrollStart = useRef<string | null>(null);
   const queuePosition = (view: View) => {
@@ -286,6 +304,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   const navigate = async (target: string | number, record: boolean | string = false) => {
     const view = viewRef.current;
     if (!view) return;
+    queuedPages.current = 0;
     const before = view.lastLocation?.cfi;
     const resolved = await view.goTo(target);
     if (resolved && viewRef.current === view && view.lastLocation?.cfi !== before) {
@@ -304,14 +323,20 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     if (target) void navigate(target);
   };
   const moveMatch = (direction: number) => {
+    const { matches, active, numbered } = foundRef.current;
     if (!matches.length) return;
-    const index = (activeMatch + direction + matches.length) % matches.length;
-    setActiveMatch(index);
-    void navigate(matches[index].cfi);
+    // Its number is not known yet, or the next match is not: the step waits for it.
+    const next = numbered ? stepMatch(active, direction, matches.length, !searchRunning.current) : null;
+    pendingStep.current = next === null ? direction : 0;
+    if (next === null) return;
+    showFound(matches, next, true);
+    void navigate(matches[next]!.cfi);
   };
   /**
-   * Runs the search box's query; a restored search (`restore`) reruns a
-   * snapshot's query and selects its clamped active match without navigating.
+   * Runs the search box's query from where reading is: goes to the first match
+   * at or after it (wrapping) as soon as that is known, then counts on. A
+   * restored search (`restore`) reruns a snapshot's query and selects its
+   * clamped active match without navigating: the restored position wins.
    */
   const runSearchRef = useRef<(restore?: { query: string; active: number }) => Promise<void>>(async () => {});
   // Snapshot inputs read outside render (the retire message).
@@ -333,6 +358,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     const session = sessionRef.current;
     if (!view || !session) return;
     const query = restore?.query ?? searchQuery;
+    if (searchRunning.current && !restore && query === searchedRef.current) return;
     // One history entry per search: where reading was when it ran.
     const origin = restore ? undefined : view.lastLocation?.cfi;
     // The latest search (or query edit) wins; a superseded search unwinds at
@@ -344,26 +370,44 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       view.clearSearch();
       if (activeCfi.current) await guard(signal, view.deleteAnnotation({ value: activeCfi.current }));
       activeCfi.current = null;
-      setMatches([]); setActiveMatch(-1);
-      searchedRef.current = query.trim() ? query : "";
-      if (!query.trim()) { setSearching(false); return; }
-      setSearching(true);
-      const iterator = view.search({ query });
+      showFound([], -1, false);
+      pendingStep.current = 0;
+      setSearched(query.trim() ? query : "");
+      searchRunning.current = !!query.trim();
+      setSearching(searchRunning.current);
+      if (!searchRunning.current) return;
+      const sections = view.book.sections.map((_, index) => index);
+      const here = origin === undefined ? null : { index: view.resolveCFI(origin).index, start: collapse(origin) };
+      const plan = new SearchFrom<SearchMatch>(sections, here?.index ?? 0, match => !!here && compare(collapse(match.cfi), here.start) < 0);
+      const iterator = view.search({ query, order: plan.order() });
       searchIterator.current = iterator;
       onAbort(signal, () => iterator.return("done"));
-      const found: SearchMatch[] = [];
+      let went = false, counting = false;
       for await (const result of iterator) {
         if (signal.aborted || view !== viewRef.current) return;
-        if (typeof result === "object") {
-          if ("subitems" in result) found.push(...result.subitems);
-          else if ("cfi" in result) found.push(result);
-          setMatches([...found]);
+        if (typeof result !== "object" || !("subitems" in result)) continue;
+        plan.add(result.index, result.subitems);
+        if (restore) { showFound(plan.matches(), -1, false); continue; }
+        if (!plan.target) continue;
+        const known = plan.view();
+        if (!went) {
+          went = true;
+          showFound(known.matches, known.active, known.numbered);
+          await navigate(plan.target.cfi, origin ?? false);
+          if (signal.aborted || view !== viewRef.current) return;
+        } else if (known.numbered) {
+          // Counting on: a step may have left the target since it was numbered.
+          showFound(known.matches, counting ? foundRef.current.active : known.active, true);
         }
+        counting = known.numbered;
+        if (counting && pendingStep.current) moveMatch(pendingStep.current);
       }
-      if (restore) { if (found.length) setActiveMatch(clampSearchActive(restore.active, found.length)); }
-      else if (found.length) { setActiveMatch(0); await navigate(found[0].cfi, origin ?? false); }
+      if (signal.aborted) return;
+      searchRunning.current = false;
+      if (restore) { const all = plan.matches(); showFound(all, all.length ? clampSearchActive(restore.active, all.length) : -1, true); }
+      else if (pendingStep.current) moveMatch(pendingStep.current);
     } catch (error) { if (!signal.aborted) setMessage(String(error)); }
-    finally { if (!signal.aborted) setSearching(false); }
+    finally { if (!signal.aborted) { searchRunning.current = false; setSearching(false); } }
   };
   runSearchRef.current = runSearch;
   snapshotStateRef.current = { mode, activeMatch, matchCount: matches.length };
@@ -395,6 +439,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   const goToPercent = async (percent: number) => {
     const view = viewRef.current;
     if (!view) return;
+    queuedPages.current = 0;
     const before = view.lastLocation?.cfi;
     await view.goToFraction(Math.max(0, Math.min(100, percent)) / 100);
     if (viewRef.current !== view || view.lastLocation?.cfi === before) return;
@@ -429,7 +474,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       case "go_to_chapter": case "go_to_contents": void openMenu("contents"); break;
       // As a tab, the shell's switcher; an EPUB window has no tabs: the switcher says so.
       case "show_tabs": if (tab) forwardTab({ kind: "switcher" }); else void openMenu("root", "@"); break;
-      case "goto_percent": void openMenu("page"); break;
+      case "goto_percent": setJumpInput(""); setJumpError(""); setOverlay("jump"); break;
       case "goto_beginning": void goToPercent(0); break;
       case "goto_end": void goToPercent(100); break;
       case "toggle_continuous_scrolling": setMode(current => current === "paged" ? "continuous" : "paged"); break;
@@ -582,9 +627,9 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       const runs: Record<RootId, () => void> = {
         open: () => runAndClose("open_document", hint),
         search: () => runAndClose("search", hint),
-        page: () => void openMenu("page"),
+        page: () => runAndClose("goto_percent", hint),
         contents: () => void openMenu("contents"),
-        tabs: () => {},
+        tabs: () => runAndClose("show_tabs"),
         marks: () => void openMenu("marks"),
         add_mark: () => { closeOverlay(); void bookmarkAction("add"); showHint(hint); },
         highlights: () => void openMenu("highlights"),
@@ -607,9 +652,9 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       const command = covered[entry.id] && root.find(c => c.id === covered[entry.id]);
       const found = command ? commandNames(command) : undefined;
       return {
-        // An EPUB window has no tabs: Tabs and Reopen stay disabled.
+        // An EPUB window has no tabs: Tabs stays disabled there, Reopen in both.
         row: { key: `root:${entry.id}`, label: entry.label, right: entry.id === "reopen_tab" ? undefined : entry.key || undefined,
-          disabled: entry.id === "tabs" || entry.id === "reopen_tab",
+          disabled: entry.id === "tabs" ? !tab : entry.id === "reopen_tab",
           description: command ? stateOf(command)?.text : undefined },
         run: rootRun(entry), aliases: [...entry.aliases, ...(found?.aliases ?? [])], matchOnly: found?.matchOnly,
       };
@@ -638,19 +683,15 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       if (parsed.kind === "contents") { entries = rankPalette(parsed.text, contentsEntries); if (!parsed.text.trim()) initialFocus = Math.max(0, currentToc); }
       else if (parsed.kind === "marks") { entries = rankPalette(parsed.text, markEntries); emptyMessage = markEntries.length ? "No match" : "No bookmarks"; }
       else if (parsed.kind === "tabs") { entries = []; emptyMessage = "No tabs in this window"; }
-      else if (parsed.kind === "help") entries = rankPalette(parsed.text, helpEntries("epub").map((entry): PaletteEntry => ({
+      else if (parsed.kind === "help") entries = rankPalette(parsed.text, helpEntries("epub", !!tab).map((entry): PaletteEntry => ({
         row: { key: `help:${entry.id}`, label: entry.label, right: entry.right },
         // A prefix row types its prefix; Percent clears the input and says what to type.
         run: () => { setQuery(entry.prefix ?? ""); if (entry.prefix === null) setPaletteHint(numberHint("epub")); },
       })));
       else if (parsed.kind === "number") entries = [percentEntry(parsed.value)];
       else entries = parsed.text.trim() ? rankPalette(parsed.text, [...rootEntries, ...catalogEntries]) : rootEntries;
-    } else if (menu === "page") {
-      const percent = /^\s*\d+\s*%?\s*$/.test(query) ? Number.parseInt(query, 10) : null;
-      entries = percent === null ? [] : [percentEntry(percent)];
-      emptyMessage = "Type a percent";
     } else {
-      const lists: Record<Exclude<EpubPaletteScreen, "root" | "page">, PaletteEntry[]> = {
+      const lists: Record<Exclude<EpubPaletteScreen, "root">, PaletteEntry[]> = {
         contents: contentsEntries, marks: markEntries, highlights: highlightEntries, theme: themeEntries, size: sizeEntries,
         view: viewEntries, preferences: preferenceEntries, "preference-field": fieldEntries,
       };
@@ -661,10 +702,10 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     }
     const names: Record<EpubPaletteScreen, string> = {
       root: "Reader commands", contents: "Choose a chapter", marks: "Bookmarks", highlights: "Highlights", theme: "Document themes",
-      size: "Size", view: "View", page: "Page", preferences: "Reading preferences", "preference-field": "Reading preferences",
+      size: "Size", view: "View", preferences: "Reading preferences", "preference-field": "Reading preferences",
     };
     const crumbs: Record<EpubPaletteScreen, string> = {
-      root: "", contents: "contents", marks: "marks", highlights: "highlights", theme: "theme", size: "size", view: "view", page: "page",
+      root: "", contents: "contents", marks: "marks", highlights: "highlights", theme: "theme", size: "size", view: "view",
       preferences: "typography", "preference-field": "typography",
     };
     const listName = menu === "root" && parsed.kind === "contents" ? "Choose a chapter" : menu === "root" && parsed.kind === "marks" ? "Bookmarks"
@@ -682,8 +723,8 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     if (overlay !== "commands") { marksListed.current = false; return; }
     if (menu === "root" && query.trimStart().startsWith("'") && !marksListed.current) { marksListed.current = true; void bookmarkAction("list"); }
   }, [overlay, menu, query]);
-  const register = useReaderKeyboard({ readerKind: "epub", documentIdentity: book, overlay, searchReady: !searching, matchCount: matches.length, jumpInput: "", pageCount: 0, epubLayoutMode: mode }, {
-    closeOverlay, moveMatch, runSearch: () => void runSearch(), goToPage: () => {},
+  const register = useReaderKeyboard({ readerKind: "epub", documentIdentity: book, overlay, searchReady: searchedQuery === searchQuery, matchCount: matches.length, jumpInput, pageCount: 100, epubLayoutMode: mode }, {
+    closeOverlay, moveMatch, runSearch: () => void runSearch(), goToPage: percent => void goToPercent(percent), reportInvalidPage: setJumpError,
     runCommand, scrollContinuous: (direction, amount, repeat) => { void scrollContinuous(direction, amount, repeat); },
     setOverlay: next => { if (next === "commands") { void openMenu("root");return; } highlights.invalidateInvocation(); setOverlay(next); },
     forwardTab: tab ? forwardTab : undefined,
@@ -709,6 +750,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   registerRef.current = register;
   useLayoutEffect(() => {
     if (overlay === "search") searchInput.current?.focus({ preventScroll: true });
+    else if (overlay === "jump") jumpInputRef.current?.focus({ preventScroll: true });
     else if (overlay === null && restoreHostFocus.current) {
       restoreHostFocus.current = false;
       host.current?.focus({ preventScroll: true });
@@ -765,7 +807,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     // The saved position, any snapshot the shell handed over (untrusted) and the
     // global EPUB preferences, requested first so preparation lays out with them.
     const opening = sessionId
-      ? invoke<{ position?: unknown; snapshot?: unknown; preferences?: unknown; chrome?: unknown } | null>("load_epub_session_position", { sessionId })
+      ? invoke<{ position?: unknown; view?: unknown; snapshot?: unknown; idle?: unknown; hints?: unknown; preferences?: unknown; chrome?: unknown } | null>("load_epub_session_position", { sessionId })
       : null;
     opening?.catch(() => {});
     const open = async () => {
@@ -776,7 +818,9 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
         const result = await guard(alive, opening.then(value => value, () => null));
         if (result?.preferences != null) stored = normalizeEpubPreferences(result.preferences);
         if (result?.chrome != null) adoptChromeSettings(result.chrome);
-        restorePlace = result?.position != null || result?.snapshot != null;
+        restorePlace = result?.position != null || result?.snapshot != null || result?.view != null;
+        if (result?.idle != null) setIdleTheme(normalizeIdleSettings(result.idle).theme);
+        if (result?.hints != null) setCommandsSeen(normalizeHints(result.hints).commandsSeen);
         const opened = result as { hosted?: unknown; name?: unknown } | null;
         if (opened?.hosted === true && typeof opened.name === "string") setTab({ name: opened.name });
       }
@@ -855,11 +899,13 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       view.renderer.addEventListener("relocate", updateLocation, { signal: alive });
       let saved: unknown = null;
       let snapshot: ReaderSnapshot | null = null;
+      let storedView: unknown = null;
       let positionWarning = "";
       try {
         if (opening) {
           const result = await opening;
           saved = result?.position ?? null;
+          storedView = result?.view;
           const parsed = result?.snapshot == null ? null : parseReaderSnapshot(result.snapshot);
           snapshot = parsed?.format === "epub" ? parsed : null;
         } else saved = canonicalPath ? await loadEpubReadingPosition(canonicalPath) : null;
@@ -870,7 +916,9 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       // A snapshot replaces the saved position; its flow applies before restore
       // so the position resolves in the layout it was captured in.
       if (snapshot?.position.kind === "epub") saved = { cfi: snapshot.position.cfi, cfiModel: snapshot.position.cfiModel };
-      const restoredFlow = snapshot?.view.kind === "epub" ? snapshot.view.flow : null;
+      // The tab's snapshot wins, then how the book was last shown, then the default.
+      const shownAs = snapshot?.view ?? parseReaderView("epub", storedView);
+      const restoredFlow = shownAs?.kind === "epub" ? shownAs.flow : null;
       if (restoredFlow) {
         const flow = restoredFlow === "continuous" ? "scrolled" : "paginated";
         if (view.renderer.getAttribute("flow") !== flow) view.renderer.setAttribute("flow", flow);
@@ -908,6 +956,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
         session.transition("commit");
         // Same render as setBook, so the layout effect applies the restored flow.
         if (restoredFlow) setMode(restoredFlow);
+        savedFlow.current = restoredFlow ?? "paged";
         setBook(owned.book);
         updateLocation();
         // Rerun a restored search without navigating: the restored position wins.
@@ -980,16 +1029,17 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     };
   }, [sessionId, canonicalPath, prepared]);
 
+  const shownMatch = matches[activeMatch]?.cfi ?? null;
   useEffect(() => {
     const view = viewRef.current;
-    const cfi = matches[activeMatch]?.cfi ?? null;
+    const cfi = shownMatch;
     if (!view) return;
     const previous = activeCfi.current;
     activeCfi.current = cfi;
     if (previous) void view.deleteAnnotation({ value: previous });
     if (cfi) void view.addAnnotation({ value: cfi });
     return () => { if (cfi) void view.deleteAnnotation({ value: cfi }); };
-  }, [activeMatch, matches]);
+  }, [shownMatch]);
 
   useEffect(() => {
     const view = viewRef.current;
@@ -1001,6 +1051,20 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     }
     applyFoliatePreferences(view, originalShown ? { ...preferences, theme: "original" } : preferences, mode);
   }, [preferences, mode, book, sessionId, originalShown]);
+  // Paged or Continuous is kept for this book, once changed: queued with the
+  // position saves, so retirement waits for it too.
+  useEffect(() => {
+    if (!sessionId || !book || savedFlow.current === null || savedFlow.current === mode) return;
+    savedFlow.current = mode;
+    writeQueue.current = writeQueue.current.catch(() => {})
+      .then(() => invoke<void>("save_epub_session_view", { sessionId, view: { kind: "epub", flow: mode } }))
+      .catch((error: unknown) => console.warn("How this book is shown was not saved", error));
+  }, [mode, book, sessionId]);
+  useEffect(() => {
+    if (overlay !== "commands" || commandsSeen) return;
+    setCommandsSeen(true);
+    if (tab) forwardTab({ kind: "commands_seen" });
+  }, [overlay, commandsSeen, tab, forwardTab]);
 
   const excerpt = matches[activeMatch]?.excerpt;
   const snippet = excerpt ? `${excerpt.pre}${excerpt.match}${excerpt.post}` : "";
@@ -1010,6 +1074,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   // its own (search, a message, the palette).
   // The book's own title, for its tab's name (the shell's and this footer).
   const title = useMemo(() => bookTitle(book?.metadata?.title), [book]);
+  const shownTitle = tab ? { name: tab.name, title } : title ? { name: title, title } : null;
   // Sent each time it is shown: the shell may not have known this reader before.
   useEffect(() => {
     if (tab && title && shownCount > 0) forwardTab({ kind: "title", title });
@@ -1026,16 +1091,17 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     }, COVER_IDLE_MS);
     return () => window.clearTimeout(timer);
   }, [tab, book, shownCount, forwardTab]);
-  const ownFooter = overlay !== null || !!message || !!highlights.feedback || !!paletteHint || matches.length > 0;
+  const searchStatusText = searchStatus({ searched: !!searchedQuery, searching, numbered, active: activeMatch, total: matches.length });
+  const ownFooter = overlay !== null || !!message || !!highlights.feedback || !!paletteHint || !!searchStatusText;
   const percent = progress === null ? null : Math.round(progress * 100);
   useEffect(() => {
     if (!tab) return;
-    const event = { kind: "location" as const, text: tabLocationText(location), progress: percent, own_footer: ownFooter };
+    const event = { kind: "location" as const, progress: percent, own_footer: ownFooter, input: overlay !== null };
     const json = JSON.stringify(event);
     if (json === locationSent.current) return;
     locationSent.current = json;
     forwardTab(event);
-  }, [tab, location, percent, ownFooter, shownCount, forwardTab]);
+  }, [tab, percent, ownFooter, overlay, shownCount, forwardTab]);
   useLayoutEffect(() => {
     if (!mounted) return;
     mounted.root.dataset.nightMode = effectiveNightMode ? "true" : "false";
@@ -1044,33 +1110,25 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   }, [mounted, effectiveNightMode, backdrop, book]);
   if (!mounted) return <main className="clio-app foliate-reader" aria-label="EPUB reader"><p role="status">{message}</p></main>;
   return createPortal(<>
-    <footer className="status-bar epub-status" aria-label="EPUB reading status" aria-live="off" data-shell-footer={tab && !ownFooter ? "true" : undefined}
+    {/* As a tab with nothing of its own here, the shell's same footer lies over this one, which is
+        always drawn: whichever of the two webviews draws first, the footer is never empty. */}
+    <ReaderFooter className="epub-status" label="EPUB reading status" live="off" style={rampVariables(idleTheme) as React.CSSProperties}
+      overlay={overlay} commandsHint={!commandsSeen} onCommands={() => void openMenu("root")}
       onPointerEnter={tab ? () => forwardTab({ kind: "footer_hover", inside: true }) : undefined}
-      onPointerLeave={tab ? () => forwardTab({ kind: "footer_hover", inside: false }) : undefined}>
-      {/* As a tab, the book's short title on the left like a PDF tab; its full title whispers after a switch. */}
-      {tab && overlay !== "search" && <span className="status-title epub-status__title" title={tabFullTitle({ name: tab.name, title })}>{whisper ? tabFullTitle({ name: tab.name, title }) : tabShortTitle({ name: tab.name, title })}</span>}
-      {highlights.feedback && <span className="status-feedback" role="status">{highlights.feedback}</span>}
-      {overlay === "search" ? <form className="foliate-search" role="search" onSubmit={event => { event.preventDefault(); void runSearch(); }}>
-        <label htmlFor="epub-search" className="visually-hidden">Search document</label>
-        <input ref={searchInput} id="epub-search" className="status-input" aria-label="Search query" value={searchQuery} placeholder="Search document" onChange={event => {
-          setSearchQuery(event.target.value);
-          const edit = sessionRef.current?.operation("search");
-          setMatches([]); setActiveMatch(-1); setSearching(false);
-          void searchIterator.current?.return("done").then(() => { if (edit && !edit.aborted) viewRef.current?.clearSearch(); });
-        }} />
-        <button className="status-commands" type="submit">Find</button>
-        <button className="status-commands" type="button" aria-label="Previous search match" onClick={() => moveMatch(-1)}>Previous</button>
-        <button className="status-commands" type="button" aria-label="Next search match" onClick={() => moveMatch(1)}>Next</button>
-        <button className="status-commands" type="button" onClick={closeOverlay}>Close search</button>
-      </form> : <span className="status-document">
-        <span className="visually-hidden">{progress !== null ? `${Math.round(progress * 100)}% of book. ` : ""}{location || "EPUB"}</span>
-        {progress !== null && <span className="epub-status__progress" aria-hidden="true">{Math.round(progress * 100)}% · </span>}
-        <span className="epub-status__chapter" aria-hidden="true" title={location}>{location || "EPUB"}</span></span>}
-      {(overlay === "search" || matches.length > 0) && <span className="search-status" role="status" aria-live="polite" title={snippet}>{activeMatch + 1}/{matches.length}{searching ? " — searching" : ""}</span>}
-      {message && <span className="status-feedback" role="status">{message}</span>}
-      {paletteHint && overlay === null && <span className="status-feedback" role="status">{paletteHint}</span>}
-      {overlay === null && <button className="status-commands" aria-label="Open reader commands (:)" onPointerDown={event=>{event.preventDefault();void openMenu("root")}} onClick={event=>{if(!event.detail)void openMenu("root")}}>Commands :</button>}
-    </footer>
+      onPointerLeave={tab ? () => forwardTab({ kind: "footer_hover", inside: false }) : undefined}
+      title={<span className="status-title epub-status__title" title={shownTitle ? tabFullTitle(shownTitle) : undefined}>
+        {shownTitle && (whisper ? tabFullTitle(shownTitle) : tabShortTitle(shownTitle))}</span>}
+      place={<span className="status-page">{percentPlace(percent)}</span>}
+      search={{ inputRef: searchInput, value: searchQuery, onChange: value => {
+        setSearchQuery(value);
+        const edit = sessionRef.current?.operation("search");
+        showFound([], -1, false); setSearched(""); searchRunning.current = false; setSearching(false);
+        void searchIterator.current?.return("done").then(() => { if (edit && !edit.aborted) viewRef.current?.clearSearch(); });
+      } }}
+      searchStatus={searchStatusText}
+      jump={{ inputRef: jumpInputRef, value: jumpInput, onChange: value => { setJumpInput(value); setJumpError(""); },
+        label: "Percent of the book", range: "0–100 %", error: jumpError }}
+      messages={[highlights.feedback, message, overlay === null && paletteHint]} />
     {overlay === "search" && snippet && <div className="visually-hidden" role="status">{snippet}</div>}
     {palette && <ReaderCommandPalette
       rows={palette.entries.map(entry => entry.row)} listKey={palette.listKey} initialFocus={palette.initialFocus}
@@ -1081,13 +1139,9 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       ariaLabel={palette.listName} inputLabel={`Filter ${palette.listName.toLowerCase()}`} emptyMessage={palette.emptyMessage}
       feedback={bookmarkFeedback || paletteHint || undefined}
       onListKey={(event, row) => {
-        // g in the empty percent editor (g g) goes to the beginning.
-        if (menu === "page" && !query && event.key.toLowerCase() === "g" && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey) {
-          closeOverlay(); void goToPercent(0); return true;
-        }
         return markList && bookmarkListKey(event.nativeEvent, row?.key, bookmarkAction);
       }}
       keys={markList ? MARK_LIST_KEYS : menu === "root" && !query ? ROOT_KEYS : undefined}
-      placeholder={menu === "root" ? rootPlaceholder("epub") : undefined} />}
+      placeholder={menu === "root" ? rootPlaceholder("epub", !!tab) : undefined} />}
   </>, mounted.chrome);
 }

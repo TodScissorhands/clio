@@ -22,8 +22,14 @@ import { useNavigationHistory } from "./navigationHistory";
 import { normalizeSearchQuery, usePdfSearch } from "../pdf/search";
 import type { SearchMatch } from "../pdf/search";
 import { getSearchRevealScroll } from "../pdf/searchReveal";
+import { drawTabPicture, releaseTabPicture } from "../workspace/tabPicture";
+import type { TabPicture } from "../workspace/tabPicture";
+import { ReaderFooter } from "./ReaderFooter";
 import { loadReadingPosition } from "../platform/readingPosition";
 import type { ReadingPosition } from "../platform/readingPosition";
+import { loadReadingView, saveReadingView } from "../platform/readingView";
+import { createViewSaver } from "./viewSaver";
+import { searchStatus } from "./searchFrom";
 import {
   computeSvgColorMatrix,
   isValidHexColor,
@@ -73,12 +79,11 @@ import type { PaletteEntry } from "./paletteEntries";
 import { getPdfCommandStates } from "./commandState";
 import { deferPdfOpen } from "./deferPdfOpen";
 import { useReadingPosition } from "./useReadingPosition";
-import { closeWithin, createReaderSession } from "./session";
+import { CLOSE_TIMEOUT_MS, closeWithin, createReaderSession } from "./session";
 import type { ReaderSession, SessionEvent } from "./session";
-import { clampPdfPosition, parseReaderSnapshot } from "./snapshot";
+import { clampPdfPosition, parseReaderSnapshot, parseReaderView } from "./snapshot";
 import type { ReaderSnapshot } from "./snapshot";
 import "./Reader.css";
-import "./ReaderStatus.css";
 
 
 type ZoomPoint = { x: number; y: number };
@@ -92,6 +97,11 @@ type SearchTarget = { pdf: PdfDocument; match: SearchMatch };
 type PdfPaletteScreen = "root" | "theme" | "size" | "view" | "advanced" | "contents" | "marks" | "highlights" | "idle" | "idle_colors" | "epub_window";
 /** The crumb before the input where it differs from the screen's id (`idle screen ›`, `colors ›`). */
 const PALETTE_CRUMBS: Partial<Record<PdfPaletteScreen, string>> = { idle: "idle screen", idle_colors: "colors", epub_window: "epub window" };
+
+/** The page before a jump is never held over the view longer than this. */
+const JUMP_COVER_CAP_MS = 1000;
+/** How long the jump's page, once drawn, waits for the view to move to its place on it. */
+const JUMP_SETTLE_MS = 300;
 
 function getPageElementBounds(elements: (HTMLElement | null)[]): RectBounds | null {
   if (!elements.length || elements.some((element) => element === null)) return null;
@@ -120,6 +130,8 @@ function PdfReaderView({
   onFirstPagePainted,
   onOpenFailed,
   onTitleSlot,
+  tabbed = false,
+  opening = null,
   keepDocumentCache = false,
   canReopenTab = false,
   onReopenTab,
@@ -157,6 +169,10 @@ function PdfReaderView({
    * empty: it only reserves the space.
    */
   onTitleSlot?: (element: HTMLElement | null) => void;
+  /** This reader is a tab's, even while it has no document yet (a waking tab): never the idle reader. */
+  tabbed?: boolean;
+  /** "Opening …", for the idle reader's footer: a slow first open (a tab's footer has it in its title). */
+  opening?: string | null;
   /**
    * The most recently used background tab: it keeps PDF.js's cached page data
    * (no pdfDocument.cleanup()), since it is the likeliest tab to be shown next.
@@ -187,11 +203,8 @@ function PdfReaderView({
   overlayRef.current = overlay;
   const [jumpInput, setJumpInput] = useState("");
   const [jumpError, setJumpError] = useState("");
-  const jumpFeedbackId = useId();
-  const jumpRangeId = useId();
   // Several readers can be mounted (live tabs): each needs its own filter.
   const recolorFilterId = `clio-recolor-matrix-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
-  const commandButtonPointerDownRef = useRef(false);
   const [commandQuery, setCommandQuery] = useState("");
   // The palette's list: the root, or a sub-list opened from it (parents kept for Back).
   const [paletteScreen, setPaletteScreen] = useState<PdfPaletteScreen>("root");
@@ -280,6 +293,50 @@ function PdfReaderView({
        (candidate !== null && committedRef.current?.session === candidate.session));
   }, []);
   // Latest navigation wins, and it ends with the document it navigates.
+  // A jump to a page not drawn yet: a picture of the page on screen lies over
+  // the view until that page shows, so it changes once and is never blank.
+  const jumpCoverRef = useRef<{ picture: TabPicture; pages: readonly number[]; cap: number; frame: number } | null>(null);
+  const uncoverJump = useCallback(() => {
+    const cover = jumpCoverRef.current;
+    if (!cover) return;
+    jumpCoverRef.current = null;
+    window.clearTimeout(cover.cap);
+    cancelAnimationFrame(cover.frame);
+    cover.picture.canvas?.remove();
+    releaseTabPicture(cover.picture);
+  }, []);
+  useEffect(() => uncoverJump, [document, active, uncoverJump]);
+  /** Jump page `page` shows now: the cover goes once the view has also moved to its place on that page. */
+  const jumpArrived = useCallback((page: number) => {
+    const cover = jumpCoverRef.current;
+    if (!cover?.pages.includes(page) || cover.frame) return;
+    const end = performance.now() + JUMP_SETTLE_MS;
+    const settle = () => {
+      if (jumpCoverRef.current !== cover) return;
+      if ((pendingSearchRevealRef.current || pendingBookmarkRef.current) && performance.now() < end) cover.frame = requestAnimationFrame(settle);
+      else uncoverJump();
+    };
+    cover.frame = requestAnimationFrame(settle);
+  }, [uncoverJump]);
+  const coverJump = useCallback((page: number) => {
+    const container = viewerRef.current, layout = container?.closest<HTMLElement>(".reader-layout"), viewer = pdfViewerRef.current;
+    if (!container || !layout?.parentElement || !viewer || !active) return;
+    const pages = (getPageGroupIndices(viewer.pagesCount, viewer.spreadMode ? "spread" : "single").find(group => group.includes(page - 1)) ?? [page - 1])
+      .map(index => index + 1);
+    const view = viewer.getPageView(page - 1) as { renderingState?: number; canvas?: HTMLCanvasElement | null } | undefined;
+    if (view?.renderingState === 3 && view.canvas?.width && view.canvas.style.visibility !== "hidden") { uncoverJump(); return; }
+    // A second jump before the first arrived: the page still in view stays.
+    const shown = jumpCoverRef.current;
+    if (shown) { cancelAnimationFrame(shown.frame); shown.frame = 0; shown.pages = pages; return; }
+    const picture = drawTabPicture(layout.parentElement, container);
+    if (!picture?.canvas) return;
+    const bounds = container.getBoundingClientRect();
+    picture.canvas.className = "tab-picture jump-cover";
+    picture.canvas.setAttribute("aria-hidden", "true");
+    Object.assign(picture.canvas.style, { left: `${bounds.left}px`, top: `${bounds.top}px`, width: `${picture.width}px`, height: `${picture.height}px` });
+    layout.append(picture.canvas);
+    jumpCoverRef.current = { picture, pages, frame: 0, cap: window.setTimeout(uncoverJump, JUMP_COVER_CAP_MS) };
+  }, [active, uncoverJump]);
   const beginNavigation = useCallback(() => committedRef.current?.session.operation("navigation") ?? AbortSignal.abort(), []);
   const ensurePageGeometryRef = useRef<(page: number, mode?: ViewMode, fit?: FitMode, width?: number) => Promise<boolean>>(async () => false);
   const closingRef = useRef(false);
@@ -312,6 +369,7 @@ function PdfReaderView({
       const pdf = documentRef.current;
       if (!pdf) return;
       pendingSearchRevealRef.current = { pdf, match, context: true, ready: true };
+      coverJump(match.page);
       if (pageNumberRef.current !== match.page) {
         pageNumberRef.current = match.page;
         setPageNumber(match.page);
@@ -322,7 +380,7 @@ function PdfReaderView({
       }
       scheduleSearchRevealRef.current();
     })();
-  }, [navigationHistory.record]);
+  }, [navigationHistory.record, coverJump]);
   const reportSearchError = useCallback((message: string) => setError(message), []);
   const currentSession = useCallback(() => committedRef.current, []);
   const search = usePdfSearch(document, selectSearchMatch, reportSearchError, currentSession);
@@ -333,6 +391,7 @@ function PdfReaderView({
     activeMatchRef,
     searching,
     searchedQuery,
+    numbered,
   } = search;
   const matchesByPageRef = useRef(new Map<number, { index: number; match: SearchMatch }[]>());
   const matchesByPage = useMemo(() => {
@@ -523,7 +582,18 @@ function PdfReaderView({
     layoutVersion: positionLayout,
     onError: reportPositionError,
   });
-  useEffect(() => onRegisterPositionFlush(flushPositionSave), [onRegisterPositionFlush, flushPositionSave]);
+  // How this book is shown, saved by its path when the reader changes it
+  // (reading-views.json), apart from the position and never holding one up.
+  const [viewSaver] = useState(() => createViewSaver(saveReadingView));
+  useEffect(() => {
+    const committed = committedRef.current;
+    if (!document || committed?.pdf !== document || !committed.source.path) return;
+    viewSaver.changed(committed.source.path, { kind: "pdf", zoom: zoomState, viewMode, continuous: continuousScrolling });
+  }, [document, zoomState, viewMode, continuousScrolling, viewSaver]);
+  useEffect(() => onRegisterPositionFlush(async () => {
+    await Promise.all([flushPositionSave(),
+      Promise.race([viewSaver.flush(), new Promise<void>(resolve => window.setTimeout(resolve, CLOSE_TIMEOUT_MS))])]);
+  }), [onRegisterPositionFlush, flushPositionSave, viewSaver]);
   // Snapshot inputs read outside render (close, replacement).
   const snapshotStateRef = useRef({ zoomState, viewMode, continuousScrolling, searchedQuery, activeMatch });
   snapshotStateRef.current = { zoomState, viewMode, continuousScrolling, searchedQuery, activeMatch };
@@ -599,6 +669,9 @@ function PdfReaderView({
   }, []);
 
   const captureScrollAnchor = useCallback(() => {
+    // A new layout or window size: the page keys' target is a place in the old one.
+    pageScrollTargetRef.current = null;
+    uncoverJump();
     retainVisibleSearchMatch();
     if (zoomAnchorFrameRef.current !== null) cancelAnimationFrame(zoomAnchorFrameRef.current);
     zoomAnchorFrameRef.current = null;
@@ -859,7 +932,9 @@ function PdfReaderView({
         ? { position: snapshot.position, view: snapshot.view, search: snapshot.search } : null;
       let restoredPosition: ReadingPosition | null = restoring
         ? clampPdfPosition(restoring.position, pdf.numPages) : null;
+      let savedView = null;
       if (source.path && !restoring) {
+        const loadingView = loadReadingView(source.path);
         try {
           restoredPosition = await loadReadingPosition(source.path);
         } catch (cause) {
@@ -867,7 +942,10 @@ function PdfReaderView({
             setError(`Could not restore reading position: ${pdfErrorMessage(cause)}`);
           }
         }
+        savedView = parseReaderView("pdf", await loadingView);
       }
+      // A tab's snapshot, then the book's saved view, then the default.
+      const view = restoring?.view ?? savedView ?? { kind: "pdf" as const, zoom: { mode: "fit-page" as const }, viewMode: "single" as const, continuous: false };
       if (!isCurrent()) {
         geometry.cancel();
         await releaseTask(task);
@@ -879,7 +957,8 @@ function PdfReaderView({
       const restoredOffset = restoredPosition && Number.isFinite(restoredPosition.offset)
         ? Math.max(0, Math.min(1, restoredPosition.offset))
         : 0;
-      const hasInitialGeometry = await geometry.ensure([restoredPage], isCurrent);
+      const hasInitialGeometry = await geometry.ensure(getPageGroupIndices(pdf.numPages, view.viewMode)
+        .find(group => group.includes(restoredPage - 1))?.map(index => index + 1) ?? [restoredPage], isCurrent);
       if (!hasInitialGeometry || !isCurrent()) {
         geometry.cancel();
         await releaseTask(task);
@@ -916,9 +995,10 @@ function PdfReaderView({
       setDocument(pdf);
       onDocumentChange(source.name, source);
       setPageSizes([...geometry.sizes]);
-      setZoomState(restoring ? restoring.view.zoom : { mode: "fit-page" });
-      setContinuousScrolling(restoring ? restoring.view.continuous : false);
-      if (restoring) setViewMode(restoring.view.viewMode);
+      setZoomState(view.zoom);
+      setContinuousScrolling(view.continuous);
+      setViewMode(view.viewMode);
+      if (source.path) viewSaver.opened(source.path, view);
       search.clear();
       // Rerun without navigating (the restored position wins), after the
       // first page has rendered so the search does not delay it.
@@ -970,6 +1050,15 @@ function PdfReaderView({
     });
   }, [focusReader, initialSource, onInitialSourceConsumed, openPdfSource]);
 
+  // What is left to end of a closed document once its page is off the screen (or this reader is gone).
+  const emptyClosedRef = useRef<(() => void) | null>(null);
+  const emptyClosed = useCallback(() => {
+    const empty = emptyClosedRef.current;
+    emptyClosedRef.current = null;
+    empty?.();
+  }, []);
+  useLayoutEffect(emptyClosed, [document, emptyClosed]);
+  useLayoutEffect(() => emptyClosed, [emptyClosed]);
   const closeDocument = useCallback(async () => {
     // R2: closing while a replacement loads cancels only that load; the
     // committed document stays open.
@@ -1008,8 +1097,13 @@ function PdfReaderView({
       const activeTask = loadingTaskRef.current;
       loadingTaskRef.current = null;
       committedTaskRef.current = null;
-      pdfViewerRef.current?.setDocument(null);
-      void releaseTask(activeTask);
+      // The next page takes this one's place in one step: the viewer is emptied
+      // in the commit that puts the next tab on screen, never a frame before.
+      emptyClosedRef.current = () => {
+        pdfViewerRef.current?.setDocument(null);
+        void releaseTask(activeTask);
+      };
+      if (!documentRef.current) emptyClosed();
       setDocument(null);
       onDocumentChange(null);
       setDocumentPath(null);
@@ -1042,7 +1136,7 @@ function PdfReaderView({
     }
   }, [loading, cancelPendingOpen, onDocumentChange, queueRestoration, releaseTask, search.cancelSearch, search.clear, flushPositionSave, retireBookmarkSession, captureSnapshot, emitSnapshot]);
 
-  const goToPage = useCallback((page: number) => {
+  const goToPage = useCallback((page: number, jump = false) => {
     cancelSearchReveal();
     if (!totalPages || !Number.isInteger(page)) return;
     const nextPage = Math.max(1, Math.min(totalPages, page));
@@ -1051,6 +1145,7 @@ function PdfReaderView({
     const pdf = documentRef.current;
     void (async () => {
       if (!await ensurePageGeometry(nextPage) || navigation.aborted || pdf !== documentRef.current) return;
+      if (jump) coverJump(nextPage);
       if (pageNumberRef.current !== nextPage) {
         pageNumberRef.current = nextPage;
         setPageNumber(nextPage);
@@ -1058,7 +1153,7 @@ function PdfReaderView({
       const viewer = pdfViewerRef.current;
       if (viewer && viewer.currentPageNumber !== nextPage) viewer.currentPageNumber = nextPage;
     })();
-  }, [totalPages, cancelSearchReveal, ensurePageGeometry]);
+  }, [totalPages, cancelSearchReveal, ensurePageGeometry, coverJump]);
 
   /** Goes to a page and vertical offset, keeping zoom and layout, as bookmarks do. */
   const goToLocation = useCallback((position: PdfDestinationTarget, fromMarks = false) => {
@@ -1068,12 +1163,13 @@ function PdfReaderView({
     cancelSearchReveal(); scrollAnchorRef.current = null; zoomAnchorRef.current = null;
     void (async () => {
       if (!await ensurePageGeometry(position.page) || navigation.aborted || pdf !== documentRef.current) return;
+      coverJump(position.page);
       pageNumberRef.current = position.page; setPageNumber(position.page);
       if (pdfViewerRef.current) pdfViewerRef.current.currentPageNumber = position.page;
       pendingBookmarkRef.current = { pdf, navigation, position, fromMarks };
       requestAnimationFrame(applyBookmark);
     })();
-  }, [cancelSearchReveal, ensurePageGeometry, applyBookmark]);
+  }, [cancelSearchReveal, ensurePageGeometry, applyBookmark, coverJump]);
   /** A jump: remembers where reading was, then goes. */
   const jumpToLocation = useCallback((position: PdfDestinationTarget, fromMarks = false) => {
     recordJump();
@@ -1082,8 +1178,18 @@ function PdfReaderView({
   /** Go to page and Home/End jump only when they change the page. */
   const jumpToPage = useCallback((page: number) => {
     if (page !== pageNumberRef.current) recordJump();
-    goToPage(page);
+    goToPage(page, true);
   }, [recordJump, goToPage]);
+  /** Home and g g: the top of page 1, also from further down that page. */
+  const jumpToBeginning = useCallback(() => {
+    const viewer = viewerRef.current;
+    if (pageNumberRef.current !== 1 || !viewer) { jumpToPage(1); return; }
+    if (viewer.scrollTop < 0.5) return;
+    recordJump();
+    beginNavigation();
+    cancelSearchReveal();
+    viewer.scrollTo({ top: 0, behavior: "instant" });
+  }, [jumpToPage, recordJump, beginNavigation, cancelSearchReveal]);
   const moveThroughHistory = useCallback((direction: "back" | "forward") => {
     const here = captureLocation();
     if (!here) return;
@@ -1125,6 +1231,9 @@ function PdfReaderView({
   }, [getPdfReadingViewport]);
   scheduleSearchRevealRef.current = scheduleSearchReveal;
   const captureZoomAnchor = useCallback((pointer?: ZoomPoint) => {
+    // The page keys' target belongs to the old size of the pages.
+    pageScrollTargetRef.current = null;
+    uncoverJump();
     retainVisibleSearchMatch();
     if (zoomAnchorFrameRef.current !== null) cancelAnimationFrame(zoomAnchorFrameRef.current);
     zoomAnchorFrameRef.current = null;
@@ -1414,7 +1523,8 @@ function PdfReaderView({
   // First paint is a page visible with current pixels (onPageShown), not its
   // render: with saved colours in a pixel mode the canvas stays hidden until
   // its recolour commits, and a waking tab's picture must cover it until then.
-  const handlePageShown = useCallback(() => {
+  const handlePageShown = useCallback((page: number) => {
+    jumpArrived(page);
     const painted = documentRef.current;
     if (!painted || firstPaintedDocumentRef.current === painted) return;
     firstPaintedDocumentRef.current = painted;
@@ -1422,7 +1532,7 @@ function PdfReaderView({
     const restore = pendingSearchRestoreRef.current;
     pendingSearchRestoreRef.current = null;
     if (restore?.pdf === painted) search.restore(painted, restore.query, restore.active);
-  }, [search.restore]);
+  }, [search.restore, jumpArrived]);
 
   const handlePageRendered = useCallback((renderedPage: number) => {
     if (renderedPage === pageNumberRef.current && pendingPageEdgeRef.current) {
@@ -1525,6 +1635,7 @@ function PdfReaderView({
       case "goto_page_with_page_number":
         if (!totalPages) return;
         setJumpInput("");
+        setJumpError("");
         setOverlay("jump");
         break;
       case "next_page":
@@ -1534,7 +1645,7 @@ function PdfReaderView({
         goToPage(getAdjacentPageNumber(pageNumberRef.current, -1, totalPages, effectiveViewMode));
         break;
       case "goto_beginning":
-        jumpToPage(1);
+        jumpToBeginning();
         break;
       case "goto_end":
         jumpToPage(totalPages);
@@ -1595,7 +1706,7 @@ function PdfReaderView({
         requestAnimationFrame(() => colorInputRef.current?.focus());
         break;
     }
-  }, [search.moveMatch, totalPages, goToPage, jumpToPage, moveThroughHistory, effectiveViewMode, handleZoomChange, ensurePageGeometry, restoreFitWidth, changeViewMode, captureScrollAnchor, onToggleNightMode, onOpenDocument, closeDocument, document, recolorSettings]);
+  }, [search.moveMatch, totalPages, goToPage, jumpToPage, jumpToBeginning, moveThroughHistory, effectiveViewMode, handleZoomChange, ensurePageGeometry, restoreFitWidth, changeViewMode, captureScrollAnchor, onToggleNightMode, onOpenDocument, closeDocument, document, recolorSettings]);
 
   const closeOverlay = useCallback(() => {
     highlights.discard();
@@ -1654,7 +1765,7 @@ function PdfReaderView({
       runSearch: () => {
         const pdf = documentRef.current, location = captureLocation();
         searchOriginRef.current = pdf && location ? { pdf, location } : null;
-        void search.runSearch();
+        void search.runSearch(location);
       },
       goToPage: jumpToPage,
       reportInvalidPage: setJumpError,
@@ -1685,9 +1796,7 @@ function PdfReaderView({
 
   const dismissError = () => setError("");
   useEscapeDismiss(active && !!error, dismissError);
-  const searchStatusText = searching ? "Searching…" : matches.length
-    ? `${activeMatch + 1} / ${matches.length} matches`
-    : searchedQuery ? "No matches" : "";
+  const searchStatusText = searchStatus({ searched: !!searchedQuery, searching, numbered, active: activeMatch, total: matches.length });
   // Links in the page: internal ones are jumps, external ones go to the system browser.
   const pdfLinks: PdfLinkHandlers = {
     destination: dest => {
@@ -1992,14 +2101,13 @@ function PdfReaderView({
           className="document-viewport"
           ref={viewerRef}
           onScroll={() => { notePageScroll(); handleViewportScroll(); }}
-          onWheelCapture={cancelSearchReveal}
-          onPointerDownCapture={cancelSearchReveal}
-          onTouchStartCapture={cancelSearchReveal}
+          onWheelCapture={() => { cancelSearchReveal(); uncoverJump(); }}
+          onPointerDownCapture={() => { cancelSearchReveal(); uncoverJump(); }}
+          onTouchStartCapture={() => { cancelSearchReveal(); uncoverJump(); }}
           tabIndex={-1}
           aria-label="PDF reading area"
           style={recolorSettings.recolor ? { background: recolorSettings.recolorLightcolor } : undefined}
         >
-          {loading && <div className="loading-indicator" aria-label="Opening document" />}
           <div className={`pdfViewer ${continuousScrolling ? "continuous-presentation" : "paged-presentation"}`} ref={pdfViewerElementRef} />
           <PdfViewerSurface
             containerRef={viewerRef}
@@ -2023,51 +2131,23 @@ function PdfReaderView({
             background={!active}
             releaseDocument={!active && !busy && !loading && !keepDocumentCache}
           />
-          <footer className="status-bar" data-overlay={overlay ?? undefined} data-commands-hint={commandsHint ? "true" : undefined} aria-live="polite">
-            {overlay === null && document && <span className="status-title" ref={onTitleSlot} />}
-            <span className="status-document">
-              <span className="status-page">{document ? `Page ${pageNumber} / ${totalPages}` : "Ctrl+O Open PDF or EPUB"}</span>
+          <ReaderFooter overlay={overlay} commandsHint={commandsHint} live="polite" onCommands={() => openCommandIndex()}
+            title={(document || tabbed) && <span className="status-title" ref={onTitleSlot} />}
+            place={<>
+              <span className="status-page">{document ? `Page ${pageNumber} / ${totalPages}` : tabbed ? "" : opening ?? "Ctrl+O Open PDF or EPUB"}</span>
               {recolorSettings.recolor && <span className="status-preset" title={themeLabel}>
                 · {themeLabel}
               </span>}
-            </span>
-            {overlay === "search" && <>
-              <span className="status-prefix">/</span>
-              <input
-                ref={searchInputRef}
-                className="status-input"
-                aria-label="Search document"
-                placeholder="Search"
-                value={searchQuery}
-                disabled={!document}
-                onChange={(event) => {
-                  activeMatchElementRef.current = null;
-                  cancelSearchReveal();
-                  search.setQuery(event.currentTarget.value);
-                }}
-              />
             </>}
-            {searchStatusText && (overlay === null || overlay === "search") && <span className="search-status" role="status" title={searchStatusText}>{searchStatusText}</span>}
-            {overlay === "jump" && <>
-              <span className="status-prefix">Go to</span>
-              <input
-                ref={jumpInputRef}
-                className="status-input"
-                aria-label="Page number"
-                aria-invalid={jumpError ? true : undefined}
-                aria-describedby={jumpError ? jumpFeedbackId : jumpRangeId}
-                inputMode="numeric"
-                placeholder={totalPages ? `1–${totalPages}` : "No document"}
-                value={jumpInput}
-                disabled={!document}
-                onChange={(event) => {
-                  setJumpInput(event.currentTarget.value);
-                  setJumpError("");
-                }}
-              />
-              <span id={jumpRangeId} className="status-range" hidden={!!jumpError}>{totalPages ? `1–${totalPages}` : "—"}</span>
-              <span id={jumpFeedbackId} className={jumpError ? "status-feedback" : "visually-hidden"} role="alert" title={jumpError}>{jumpError}</span>
-            </>}
+            search={{ inputRef: searchInputRef, value: searchQuery, disabled: !document, onChange: value => {
+              activeMatchElementRef.current = null;
+              cancelSearchReveal();
+              search.setQuery(value);
+            } }}
+            searchStatus={searchStatusText}
+            jump={{ inputRef: jumpInputRef, value: jumpInput, disabled: !document, label: "Page number", range: totalPages ? `1–${totalPages}` : "—", error: jumpError,
+              onChange: value => { setJumpInput(value); setJumpError(""); } }}
+            messages={[highlights.feedback, overlay === null && bookmarkNotice, overlay === null && paletteHint]}>
             {overlay === "recolor-color" && <>
               <span className="status-prefix">{customColorTarget === "light" ? "Background (hex)" : "Foreground (hex)"}</span>
               <input
@@ -2099,19 +2179,7 @@ function PdfReaderView({
                 }}
               />
             </>}
-            {highlights.feedback && <span className="status-feedback" role="status">{highlights.feedback}</span>}
-            {bookmarkNotice && overlay === null && <span className="status-feedback" role="status">{bookmarkNotice}</span>}
-            {paletteHint && overlay === null && <span className="status-feedback" role="status">{paletteHint}</span>}
-            {loading && <span className="status-loading">Opening PDF…</span>}
-            {overlay === null && <button className="status-commands" aria-label="Open reader commands (:)" onPointerDown={event=>{event.preventDefault();commandButtonPointerDownRef.current=true;openCommandIndex()}} onPointerUp={()=>{commandButtonPointerDownRef.current=false}} onMouseDown={event=>{
-              event.preventDefault();
-              if(commandButtonPointerDownRef.current){commandButtonPointerDownRef.current=false;return;}
-              openCommandIndex();
-            }} onClick={event => {
-              if(event.detail) return;
-              openCommandIndex();return;
-            }}><span className="status-commands-word">Commands </span>:</button>}
-          </footer>
+          </ReaderFooter>
           {palette && <ReaderCommandPalette
             rows={palette.entries.map(entry => entry.row)}
             listKey={palette.listKey}

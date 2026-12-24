@@ -4,7 +4,8 @@ import { pdfErrorMessage } from "./engine";
 import type { PdfDocument } from "./engine";
 import type { ReaderSession } from "../reader/session";
 import { clampSearchActive } from "../reader/snapshot";
-import { buildPageSearchIndex, getWrappedMatchIndex, isPdfSearchTextItem, normalizeSearchQuery, searchPageIndexes } from "./searchIndex";
+import { SearchFrom, stepMatch } from "../reader/searchFrom";
+import { buildPageSearchIndex, isAbove, isPdfSearchTextItem, normalizeSearchQuery, searchPageIndexes } from "./searchIndex";
 import type { PdfPageSearchIndex, SearchMatch } from "./searchIndex";
 export { normalizeSearchQuery } from "./searchIndex";
 export type { MatchSegment, PdfPageSearchIndex, PdfSearchTextItem, SearchMatch } from "./searchIndex";
@@ -20,9 +21,13 @@ function getPageSearchIndex(pdf: PdfDocument, pageNumber: number): Promise<PdfPa
   let index = pages.get(pageNumber);
   if (!index) {
     index = (async () => {
-      const content = await (await pdf.getPage(pageNumber)).getTextContent({ disableNormalization: true });
+      const page = await pdf.getPage(pageNumber);
+      const content = await page.getTextContent({ disableNormalization: true });
       const items = content.items.filter(isPdfSearchTextItem);
-      return buildPageSearchIndex(pageNumber, items);
+      const viewport = page.getViewport({ scale: 1 });
+      const bottoms = Float32Array.from(items.filter(item => item.str.length),
+        item => (viewport.convertToViewportPoint(item.transform[4]!, item.transform[5]!)[1] as number) / viewport.height);
+      return { ...buildPageSearchIndex(pageNumber, items), bottoms };
     })();
     pages.set(pageNumber, index);
     void index.catch(() => {
@@ -47,23 +52,39 @@ export function usePdfSearch(
   const [matches, setMatches] = useState<SearchMatch[]>([]);
   const [activeMatch, setActiveMatch] = useState(0);
   const [searching, setSearching] = useState(false);
+  // The active match's number is its true one (searchFrom.ts); before that the footer says Searching….
+  const [numbered, setNumbered] = useState(false);
+  const numberedRef = useRef(false);
+  const matchesRef = useRef<SearchMatch[]>([]);
+  // A step past the matches found so far, taken once the next one is known.
+  const pendingStepRef = useRef(0);
   const searchingRef = useRef(false);
   const activeMatchRef = useRef(0);
+  const moveMatchRef = useRef<(direction: number) => void>(() => {});
   // A snapshot's search, waiting for the render in which its document is `pdf`.
   const pendingRestoreRef = useRef<{ pdf: PdfDocument; query: string; active: number } | null>(null);
   const currentSessionRef = useRef(currentSession);
   currentSessionRef.current = currentSession;
   // Closing or replacing the document closes its session, which ends its search.
-  const cancelOperation = useCallback(() => currentSessionRef.current()?.session.cancelOperation("search"), []);
+  const cancelOperation = useCallback(() => {
+    pendingStepRef.current = 0;
+    currentSessionRef.current()?.session.cancelOperation("search");
+  }, []);
+  const show = useCallback((found: SearchMatch[], active: number, known: boolean) => {
+    matchesRef.current = found;
+    activeMatchRef.current = active;
+    numberedRef.current = known;
+    setMatches(found);
+    setActiveMatch(active);
+    setNumbered(known);
+  }, []);
   const setQuery = useCallback((value: string) => {
     pendingRestoreRef.current = null;
     cancelOperation();
     setSearchedQuery("");
     searchingRef.current = false;
     setSearching(false);
-    setMatches([]);
-    activeMatchRef.current = 0;
-    setActiveMatch(0);
+    show([], 0, false);
     setQueryState(value);
   }, []);
 
@@ -81,25 +102,24 @@ export function usePdfSearch(
     setSearchedQuery("");
     searchingRef.current = false;
     setSearching(false);
-    setMatches([]);
-    activeMatchRef.current = 0;
-    setActiveMatch(0);
+    show([], 0, false);
   }, []);
 
   /**
-   * Runs one search on `pdf`. A restored search (`restoreActive` set) selects
-   * the clamped active match without navigating: the restored position wins.
+   * Runs one search on `pdf` from `here`: goes to the first match at or after
+   * it (wrapping), as soon as that is known. A restored search (`restoreActive`
+   * set) selects the clamped active match without navigating: the restored
+   * position wins.
    */
-  const execute = useCallback(async (pdf: PdfDocument | null, query: string, restoreActive: number | null) => {
+  const execute = useCallback(async (pdf: PdfDocument | null, query: string, restoreActive: number | null, here: { page: number; offset: number } | null = null) => {
     if (searchingRef.current) return;
     const searchQuery = normalizeSearchQuery(query);
     // The rendered pdf can lag a commit by one render: search only when the
     // committed session owns the document this search would read.
     const committed = currentSessionRef.current();
     const signal = committed && committed.pdf === pdf ? committed.session.operation("search") : AbortSignal.abort();
-    setMatches([]);
-    activeMatchRef.current = 0;
-    setActiveMatch(0);
+    pendingStepRef.current = 0;
+    show([], 0, false);
     setSearchedQuery(searchQuery);
     if (!pdf || !searchQuery || signal.aborted) {
       searchingRef.current = false;
@@ -108,34 +128,44 @@ export function usePdfSearch(
     }
     searchingRef.current = true;
     setSearching(true);
-    let selectedFirstMatch = false;
+    const start = restoreActive === null && here ? here : { page: 1, offset: 0 };
+    let bottoms: Float32Array | undefined;
+    const plan = new SearchFrom<SearchMatch>(Array.from({ length: pdf.numPages }, (_, index) => index + 1), start.page,
+      match => isAbove(match, start.offset, bottoms));
+    let went = false, counting = false;
     try {
-      const found = await searchPageIndexes(
-        pdf.numPages,
-        (page) => getPageSearchIndex(pdf, page),
+      await searchPageIndexes(
+        plan,
+        async page => {
+          const index = await getPageSearchIndex(pdf, page);
+          if (page === start.page) bottoms = index.bottoms;
+          return index;
+        },
         searchQuery,
         () => signal.aborted,
-        (batch) => {
-          if (signal.aborted) return;
-          setMatches((current) => current.concat(batch));
-          if (restoreActive === null && !selectedFirstMatch && batch.length) {
-            selectedFirstMatch = true;
-            activeMatchRef.current = 0;
-            setActiveMatch(0);
-            onSelectMatch(batch[0]!);
+        () => {
+          const target = plan.target;
+          if (restoreActive !== null) { show(plan.matches(), 0, false); return; }
+          if (!target) return;
+          const view = plan.view();
+          if (!went) {
+            went = true;
+            show(view.matches, view.active, view.numbered);
+            onSelectMatch(target);
+          } else if (view.numbered) {
+            // Counting on: a step may have left the target since it was numbered.
+            show(view.matches, counting ? activeMatchRef.current : view.active, true);
           }
+          counting = view.numbered;
+          if (counting && pendingStepRef.current) moveMatchRef.current(pendingStepRef.current);
         },
       );
       if (signal.aborted) return;
+      searchingRef.current = false;
       if (restoreActive !== null) {
-        const active = clampSearchActive(restoreActive, found.length);
-        activeMatchRef.current = active;
-        setActiveMatch(active);
-      } else if (!selectedFirstMatch && found.length) {
-        activeMatchRef.current = 0;
-        setActiveMatch(0);
-        onSelectMatch(found[0]!);
-      }
+        const found = plan.matches();
+        show(found, clampSearchActive(restoreActive, found.length), true);
+      } else if (pendingStepRef.current) moveMatchRef.current(pendingStepRef.current);
     } catch (cause) {
       if (!signal.aborted) onError(`Search failed: ${pdfErrorMessage(cause)}`);
     } finally {
@@ -144,8 +174,9 @@ export function usePdfSearch(
         setSearching(false);
       }
     }
-  }, [onSelectMatch, onError]);
-  const runSearch = useCallback(() => execute(pdf, query, null), [execute, pdf, query]);
+  }, [onSelectMatch, onError, show]);
+  /** Searches from `here`, where reading is. */
+  const runSearch = useCallback((here: { page: number; offset: number } | null) => execute(pdf, query, null, here), [execute, pdf, query]);
 
   /** Reruns a snapshot's search once `document` is the rendered pdf. */
   const pdfRef = useRef(pdf);
@@ -169,13 +200,17 @@ export function usePdfSearch(
   }, [pdf, execute]);
 
   const moveMatch = useCallback((direction: number) => {
-    if (searchingRef.current || !matches.length) return;
-    const next = getWrappedMatchIndex(activeMatchRef.current, direction, matches.length);
+    const found = matchesRef.current;
+    if (!found.length) return;
+    // Its number is not known yet, or the next match is not: the step waits for it.
+    const next = numberedRef.current ? stepMatch(activeMatchRef.current, direction, found.length, !searchingRef.current) : null;
+    pendingStepRef.current = next === null ? direction : 0;
+    if (next === null) return;
     activeMatchRef.current = next;
     setActiveMatch(next);
-    onSelectMatch(matches[next]);
-  }, [matches, onSelectMatch]);
-
+    onSelectMatch(found[next]!);
+  }, [onSelectMatch]);
+  moveMatchRef.current = moveMatch;
 
   return {
     query,
@@ -185,6 +220,7 @@ export function usePdfSearch(
     activeMatch,
     activeMatchRef,
     searching,
+    numbered,
     runSearch,
     restore,
     moveMatch,

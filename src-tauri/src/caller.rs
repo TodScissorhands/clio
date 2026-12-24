@@ -119,6 +119,8 @@ mod tests {
             "allow-load-settings", "allow-save-settings", "allow-migrate-local-settings",
             "allow-canonicalize-epub-path", "allow-read-epub-file",
             "allow-load-reading-position", "allow-save-reading-position",
+            // How a PDF was last shown, apart from its position.
+            "allow-load-reading-view", "allow-save-reading-view",
             "allow-load-epub-reading-position", "allow-save-epub-reading-position",
             "allow-create-epub-session", "allow-commit-epub-session", "allow-retire-epub-session",
             "allow-begin-epub-acquisition",
@@ -140,7 +142,9 @@ mod tests {
             "allow-ready-epub-session", "allow-request-epub-open",
             // A reader hosted in main forwards tab keys to the shell (EPUB tabs).
             "allow-forward-epub-tab-event",
-            "allow-load-epub-session-position", "allow-save-epub-session-position", "allow-save-epub-session-preferences",
+            "allow-load-epub-session-position", "allow-save-epub-session-position",
+            // Its own book's view (Paged or Continuous), nothing else.
+            "allow-save-epub-session-view", "allow-save-epub-session-preferences",
             "allow-save-epub-session-chrome", "allow-load-epub-session-chrome", "allow-close-epub-session",
         ]);
         // No permission is granted to both, and no reader command reaches the shell.

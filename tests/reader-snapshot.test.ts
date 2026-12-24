@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { MAX_SNAPSHOT_BYTES, MAX_SNAPSHOT_PAGE, clampIndexState, clampPdfPosition, clampSearchActive, parseReaderSnapshot, serializeReaderSnapshot } from "../src/reader/snapshot";
+import { MAX_SNAPSHOT_BYTES, MAX_SNAPSHOT_PAGE, clampIndexState, clampPdfPosition, clampSearchActive, parseReaderSnapshot, parseReaderView, serializeReaderSnapshot } from "../src/reader/snapshot";
 import type { ReaderSnapshot } from "../src/reader/snapshot";
 
 const pdf = (): ReaderSnapshot => ({
@@ -126,4 +126,17 @@ test("restore-side clamps: Index screens and rows", () => {
     .toEqual([{ ...index.history[0]!, index: 19 }]);
   expect(clampIndexState({ ...index, screen: "removed-screen" }, reader))
     .toEqual({ screen: "commands", query: "", selected: 0, mode: "filter", history: [] });
+});
+
+test("a book's saved view is read by itself: old, damaged or unknown ones are the default", () => {
+  expect(parseReaderView("pdf", { kind: "pdf", zoom: { mode: "fit-width" }, viewMode: "single", continuous: true }))
+    .toEqual({ kind: "pdf", zoom: { mode: "fit-width" }, viewMode: "single", continuous: true });
+  expect(parseReaderView("epub", { kind: "epub", flow: "continuous" })).toEqual({ kind: "epub", flow: "continuous" });
+  for (const input of [undefined, null, "", 1, [], {}, { kind: "pdf" }, { kind: "pdf", zoom: { mode: "fit-moon" }, viewMode: "single", continuous: false },
+    { kind: "pdf", zoom: { mode: "fit-page" }, viewMode: "triple", continuous: false }, { kind: "pdf", zoom: { mode: "manual", basis: "fit-page", factor: "2" }, viewMode: "single", continuous: false },
+    { kind: "pdf", zoom: { mode: "manual", basis: "fit-page", factor: -4 }, viewMode: "single", continuous: true },
+    { kind: "epub", flow: "continuous" }]) expect(parseReaderView("pdf", input)).toBeNull();
+  for (const input of [undefined, null, { kind: "epub" }, { kind: "epub", flow: "sideways" }, { kind: "pdf", zoom: { mode: "fit-page" }, viewMode: "single", continuous: false }]) {
+    expect(parseReaderView("epub", input)).toBeNull();
+  }
 });

@@ -199,6 +199,7 @@ type ReaderKeyboardActions = {
   closeOverlay: () => void;
   moveMatch: (direction: number) => void;
   runSearch: () => void;
+  /** The Go to editor's number: a PDF page, or a percent of an EPUB. */
   goToPage: (page: number) => void;
   reportInvalidPage?: (message: string) => void;
   runCommand: (command: ReaderCommandId) => void;
@@ -441,8 +442,11 @@ export type ForwardedTabEvent =
   | { kind: "close" }
   // Ready to be swapped in, for the showing told with this token (Rust takes it).
   | { kind: "ready"; shown: number }
-  // Where the book is, for the shell's footer over it (Rust checks the text and percent).
-  | { kind: "location"; text: string; progress: number | null; own_footer: boolean }
+  // Where the book is, for the shell's footer over it (Rust checks the percent); `own_footer`: the
+  // reader shows its own instead, `input`: with an open input or the palette.
+  | { kind: "location"; progress: number | null; own_footer: boolean; input: boolean }
+  // The palette opened: the footers stop showing the word Commands.
+  | { kind: "commands_seen" }
   // The book's title, and its cover (base64 RGBA) or none, for the shell's tab name and tile.
   | { kind: "title"; title: string }
   | { kind: "cover"; width: number; height: number; pixels: string }
@@ -715,7 +719,7 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
         return;
       }
       if (overlay === "jump") {
-        // g in the empty page editor (g g) goes to the beginning.
+        // g in the empty editor (g g) goes to the beginning.
         if (unmodified && !event.shiftKey && event.key.toLowerCase() === "g" && jumpInput === "") {
           event.preventDefault();
           closeOverlay();
@@ -724,14 +728,14 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
         }
         if (event.key === "Enter") {
           event.preventDefault();
-          const page = Number(jumpInput);
-          if (/^\d+$/.test(jumpInput) && page >= 1 && page <= pageCount) {
+          const page = Number.parseInt(jumpInput, 10);
+          const percent = readerKind === "epub";
+          if ((percent ? /^\s*\d+\s*%?\s*$/ : /^\d+$/).test(jumpInput) && page >= (percent ? 0 : 1) && page <= (percent ? 100 : pageCount)) {
             goToPage(page);
             closeOverlay();
           } else {
-            current.actions.reportInvalidPage?.(pageCount
-              ? `Enter a page, 1–${pageCount}.`
-              : "No PDF is open.");
+            current.actions.reportInvalidPage?.(percent ? "Enter a percent, 0–100."
+              : pageCount ? `Enter a page, 1–${pageCount}.` : "No PDF is open.");
           }
         }
         return;

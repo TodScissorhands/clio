@@ -557,11 +557,12 @@ async function pdfLifecycle() {
   const previousPage = document.querySelector(".pdfViewer .page")!;
   const previousRecolor = localStorage.getItem(storageKey);
   await openFile("feedback.pdf");
-  await until(() => !previousPage.isConnected && !document.querySelector(".loading-indicator") &&
+  await until(() => !previousPage.isConnected &&
     document.querySelector(".pdfViewer .textLayer")?.textContent?.includes("Feedback PDF"), "successful actual PDF replacement did not finish");
   await openPalette();
-  await state("single_page_view", true, /displayed/i, /narrow/i);
-  await state("two_page_spread", false, /requested/i, /single\s+page/i);
+  // A PDF with no saved view opens as a first PDF does: single page, whatever the one before it showed.
+  await state("single_page_view", true, /current/i);
+  await state("two_page_spread", false, /not\s+current/i);
   await assertFit("fit_to_page");
   await state("toggle_continuous_scrolling", false, /\boff\b/i);
   check(document.querySelector(".pdfViewer.paged-presentation"), "PDF replacement did not reset actual continuous presentation");
@@ -570,7 +571,7 @@ async function pdfLifecycle() {
   await until(() => !document.querySelector(".pdfViewer .page") && document.querySelector(".status-page")?.textContent?.includes("Ctrl+O"),
     "close command did not clear the actual PDF");
   await openFile("feedback.pdf");
-  await until(() => !document.querySelector(".loading-indicator") && document.querySelector(".pdfViewer .textLayer")?.textContent?.includes("Feedback PDF"),
+  await until(() =>  document.querySelector(".pdfViewer .textLayer")?.textContent?.includes("Feedback PDF"),
     "closed PDF did not reopen");
   await openPalette();
   await state("single_page_view", true, /current/i);
@@ -617,7 +618,7 @@ async function freshPdf(settings?: PdfRecolorSettings) {
   check(localStorage.getItem(storageKey) === persisted, "fresh App loading rewrote the saved settings blob");
   document.querySelector<HTMLElement>(".document-viewport")!.focus();
   await openFile("feedback.pdf");
-  await until(() => !document.querySelector(".loading-indicator") &&
+  await until(() =>
     document.querySelector(".pdfViewer .textLayer")?.textContent?.includes("Feedback PDF") &&
     document.querySelector<HTMLCanvasElement>(".pdfViewer .page canvas")?.width,
     "fresh App did not render the real PDF");
@@ -833,7 +834,7 @@ async function run() {
   document.querySelector<HTMLElement>(".document-viewport")!.focus();
   await resize(1000, 700);
   await openFile("feedback.pdf");
-  await until(() => !document.querySelector(".loading-indicator") && document.querySelector(".pdfViewer .textLayer")?.textContent?.includes("Feedback PDF"), "actual 120-page PDF did not render");
+  await until(() =>  document.querySelector(".pdfViewer .textLayer")?.textContent?.includes("Feedback PDF"), "actual 120-page PDF did not render");
   check(document.querySelector(".status-page")?.textContent?.includes("/ 120"), "fixture did not load the generated 120-page PDF");
   await execute("document_appearance");
   await noStockCurrent();

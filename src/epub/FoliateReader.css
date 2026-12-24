@@ -14,16 +14,5 @@
   background: #aeb7c2;
   border-radius: 3px;
 }
-.foliate-search { display: flex; align-items: center; gap: 8px; flex: 1 1 auto; min-width: 0; }
-.epub-status__chapter { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.epub-status__progress { flex: 0 0 auto; white-space: pre; }
-@media (max-width: 600px) {
-  .foliate-search { gap: 4px; }
-  .foliate-search button[aria-label] { width: 24px; overflow: hidden; font-size: 0; }
-  .foliate-search button[aria-label="Previous search match"]::after { content: "‹"; font-size: var(--clio-chrome-size); }
-  .foliate-search button[aria-label="Next search match"]::after { content: "›"; font-size: var(--clio-chrome-size); }
-}
-/* As a tab: the book's short title on the left, like a PDF tab's footer; a switch changes only its text. */
-.epub-status__title { display: block; text-overflow: ellipsis; }
-/* As a tab with nothing of its own in the footer, the shell's footer lies over this one (EpubTabStandIn). */
-.epub-status[data-shell-footer="true"] { visibility: hidden; }
+/* The title in this reader's own footer: the shell's tab title colour (TabChrome.css). */
+.epub-status__title { display: block; color: var(--tab-s1, currentColor); text-overflow: ellipsis; }

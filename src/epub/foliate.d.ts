@@ -11,7 +11,7 @@ declare module "foliate-js/view.js" {
     destroy(): void;
   };
   export type SearchMatch = { cfi: string; excerpt: { pre: string; match: string; post: string } };
-  export type SearchIterator = AsyncGenerator<SearchMatch | { subitems: SearchMatch[] } | { progress: number } | "done">;
+  export type SearchIterator = AsyncGenerator<SearchMatch | { index: number; subitems: SearchMatch[] } | { progress: number } | "done">;
   export class View extends HTMLElement {
     book: Book;
     isFixedLayout: boolean;
@@ -35,7 +35,8 @@ declare module "foliate-js/view.js" {
     getCFIProgress(cfi: string): Promise<{ fraction: number } | null>;
     next(distance?: number): Promise<void>;
     prev(distance?: number): Promise<void>;
-    search(options: { query: string }): SearchIterator;
+    /** Clio's patch: with `order`, the sections to search, read lazily; each gives its result, even when empty. */
+    search(options: { query: string; order?: Iterable<number> }): SearchIterator;
     clearSearch(): void;
     addAnnotation(annotation: { value: string }): Promise<unknown>;
     deleteAnnotation(annotation: { value: string }): Promise<unknown>;
@@ -54,5 +55,7 @@ declare module "foliate-js/overlayer.js" {
 }
 
 declare module "foliate-js/epubcfi.js" {
-  export function compare(a: string, b: string): number;
+  export type ParsedCFI = object;
+  export function compare(a: string | ParsedCFI, b: string | ParsedCFI): number;
+  export function collapse(cfi: string | ParsedCFI, toEnd?: boolean): ParsedCFI;
 }

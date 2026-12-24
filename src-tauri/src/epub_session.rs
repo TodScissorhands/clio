@@ -435,10 +435,12 @@ pub enum TabEvent {
     /// (main_view.rs). Rust takes it; the shell never sees it.
     Ready { shown: u64 },
     /// Where the book is, for the shell's footer over it (the one footer, as a
-    /// PDF tab's): the chapter as text, the percent read, and whether the
-    /// reader shows its own footer instead (search, a message, the palette).
-    /// The shell renders it only as text.
-    Location { text: String, progress: Option<u8>, own_footer: bool },
+    /// PDF tab's): the percent read, whether the reader shows its own footer
+    /// instead (search, a message, the palette), and whether that has an open
+    /// input or the palette.
+    Location { progress: Option<u8>, own_footer: bool, input: bool },
+    /// The command palette opened here: the footers stop showing the word Commands.
+    CommandsSeen,
     /// The book's own title (its metadata), for the tab's name: text of at
     /// most 300 characters, no control characters. Sent each time it is shown.
     Title { title: String },
@@ -461,23 +463,29 @@ fn base64_of(text: &str, bytes: usize) -> bool {
         && text.bytes().take(text.len() - padding).all(|byte| byte.is_ascii_alphanumeric() || byte == b'+' || byte == b'/')
 }
 
-/// The longest location text a reader may send, in characters.
-const MAX_LOCATION_CHARS: usize = 300;
+/// The longest book title a reader may send, in characters.
+const MAX_TITLE_CHARS: usize = 300;
 
 impl TabEvent {
     fn valid(&self) -> bool {
         match self {
             TabEvent::Relative { direction } | TabEvent::Move { direction } => *direction == 1 || *direction == -1,
             TabEvent::Number { digit } => (1..=9).contains(digit),
-            TabEvent::Location { text, progress, .. } =>
-                text.chars().count() <= MAX_LOCATION_CHARS && !text.chars().any(char::is_control) && progress.is_none_or(|progress| progress <= 100),
+            TabEvent::Location { progress, .. } => progress.is_none_or(|progress| progress <= 100),
             TabEvent::Title { title } =>
-                (1..=MAX_LOCATION_CHARS).contains(&title.chars().count()) && !title.chars().any(char::is_control),
+                (1..=MAX_TITLE_CHARS).contains(&title.chars().count()) && !title.chars().any(char::is_control),
             TabEvent::Cover { width, height, pixels } =>
                 (1..=MAX_COVER_WIDTH).contains(width) && (1..=MAX_COVER_HEIGHT).contains(height)
                     && base64_of(pixels, *width as usize * *height as usize * 4),
             _ => true,
         }
+    }
+
+    /// The tab keys, which a reader still passes on after its session closed,
+    /// for as long as it is on screen (it has the keyboard until the swap).
+    fn is_tab_key(&self) -> bool {
+        matches!(self, TabEvent::Relative { .. } | TabEvent::Number { .. } | TabEvent::Move { .. } | TabEvent::NewTab | TabEvent::ReopenClosedTab
+            | TabEvent::Cancel | TabEvent::CtrlUp | TabEvent::AltUp | TabEvent::Close)
     }
 }
 
@@ -488,10 +496,16 @@ struct ForwardedTabEvent { session_id: String, event: TabEvent }
 
 /// Checks a forwarded event: the caller is the live reader of its own
 /// session, hosted in the main window (a reader in its own window has no
-/// tabs), and the event is in range.
-fn forwarded(sessions: &Sessions, placement: Option<Placement>, caller: &str, id: &str, event: TabEvent) -> Result<ForwardedTabEvent, String> {
-    drop(authorized_sessions(sessions, caller, id)?);
-    if placement != Some(Placement::Main) { return Err("No tabs in this window".into()); }
+/// tabs), and the event is in range. After Ctrl+W the session closes while its
+/// reader is still on screen with the keyboard, until the next page is swapped
+/// in: from that reader (`hosted`: its webview is still in the main window)
+/// only the tab keys pass, so a key pressed right after Ctrl+W is not lost,
+/// also when its message arrives just after the swap.
+fn forwarded(sessions: &Sessions, placement: Option<Placement>, hosted: bool, caller: &str, id: &str, event: TabEvent) -> Result<ForwardedTabEvent, String> {
+    match authorized_sessions(sessions, caller, id) {
+        Ok(_) => if placement != Some(Placement::Main) { return Err("No tabs in this window".into()); },
+        Err(refused) => if !super::caller::Caller::from_label(caller).is_reader_of(id) || !hosted || !event.is_tab_key() { return Err(refused); },
+    }
     if !event.valid() { return Err("Invalid tab event".into()); }
     Ok(ForwardedTabEvent { session_id: id.to_owned(), event })
 }
@@ -501,7 +515,9 @@ fn forwarded(sessions: &Sessions, placement: Option<Placement>, caller: &str, id
 /// as its own (`epub-tab-event`).
 #[tauri::command]
 pub fn forward_epub_tab_event(app: AppHandle, webview: Webview, sessions: State<'_, Sessions>, session_id: String, event: TabEvent) -> Result<(), String> {
-    let forward = forwarded(&sessions, placement_of(&app, &session_id), super::caller::webview_label(&webview), &session_id, event)?;
+    // Both kinds of reader window have the reader's label; only a hosted one is inside the main window.
+    let hosted = webview.window().label() == super::caller::SHELL;
+    let forward = forwarded(&sessions, placement_of(&app, &session_id), hosted, super::caller::webview_label(&webview), &session_id, event)?;
     if let TabEvent::Ready { shown } = &forward.event {
         let shown = *shown;
         super::main_view::reader_ready(&app, &session_id, shown);
@@ -669,6 +685,11 @@ fn authorized_sessions<'a>(sessions: &'a Sessions, caller: &str, id: &str) -> Re
     Ok(state)
 }
 
+/// A newer committed reader has the same book open.
+fn superseded(state: &HashMap<String, Session>, session: &Session) -> bool {
+    state.values().any(|other| other.committed && other.path == session.path && other.generation > session.generation)
+}
+
 fn save_session_position(sessions: &Sessions, caller: &str, id: &str, cfi: String, destination: &std::path::Path, lock: &Mutex<()>) -> Result<(), String> {
     if !super::is_valid_epub_cfi(&cfi) { return Err("Invalid EPUB reading position".into()); }
     // Keep authorization live through the transaction. A retired session must
@@ -677,11 +698,27 @@ fn save_session_position(sessions: &Sessions, caller: &str, id: &str, cfi: Strin
     let session = state.get(id).ok_or("Closed EPUB session")?;
     // A draining older reader must not overwrite the position a newer
     // committed reader of the same publication owns.
-    if state.values().any(|other| other.committed && other.path == session.path && other.generation > session.generation) {
-        return Err("Superseded EPUB session".into());
-    }
+    if superseded(&state, session) { return Err("Superseded EPUB session".into()); }
     super::with_position_lock(lock, || super::write_position(destination, session.path.clone(),
         super::StoredPosition::Epub(super::EpubReadingPosition { cfi, cfi_model: Some(super::EpubCfiModel::FoliateHtmlV1) })))
+}
+
+/// Saves how this session's book is shown (`reading_views.rs`): its own book
+/// only, an EPUB view only, and never over a newer reader of the same book.
+fn save_session_view(sessions: &Sessions, caller: &str, id: &str, view: super::reading_views::ReadingView, destination: &std::path::Path, lock: &Mutex<()>) -> Result<(), String> {
+    if !view.is_epub() { return Err("Invalid EPUB view".into()); }
+    let state = authorized_sessions(sessions, caller, id)?;
+    let session = state.get(id).ok_or("Closed EPUB session")?;
+    if superseded(&state, session) { return Err("Superseded EPUB session".into()); }
+    super::with_position_lock(lock, || super::reading_views::write(destination, session.path.clone(), &view))
+}
+
+#[tauri::command]
+pub async fn save_epub_session_view(app: AppHandle, webview: Webview, sessions: State<'_, Sessions>, lock: State<'_, super::reading_views::ViewsLock>, session_id: String, view: super::reading_views::ReadingView) -> Result<(), String> {
+    let state = Arc::clone(&sessions.0);
+    let lock = lock.inner().clone();
+    let caller = super::caller::webview_label(&webview).to_owned();
+    super::blocking_io(move || save_session_view(&Sessions(state), &caller, &session_id, view, &super::reading_views::views_file(&app)?, &lock.0)).await
 }
 
 #[tauri::command]
@@ -880,11 +917,17 @@ pub fn request_epub_open(app: AppHandle, webview: Webview, sessions: State<'_, S
 /// The reader's opening state: its saved position and any snapshot the shell
 /// handed over with the session.
 #[derive(serde::Serialize)]
-pub struct EpubSessionOpening { position: Option<super::EpubReadingPosition>, snapshot: Option<serde_json::Value>, preferences: serde_json::Value, chrome: serde_json::Value,
+pub struct EpubSessionOpening { position: Option<super::EpubReadingPosition>,
+    /// How the book was last shown (Paged or Continuous), if it was changed here before.
+    view: Option<super::reading_views::ReadingView>,
+    snapshot: Option<serde_json::Value>, preferences: serde_json::Value, chrome: serde_json::Value,
     /// Hosted in the main window, among the shell's tabs (it forwards tab keys).
     hosted: bool,
     /// Its own file name, for its footer title as a tab.
-    name: String }
+    name: String,
+    /// For its own footer, to look like the shell's: the idle settings (the
+    /// title takes its colour from their theme) and the interface hints.
+    idle: serde_json::Value, hints: serde_json::Value }
 
 /// The global EPUB preferences for a reader's opening. They never block it: an
 /// unavailable store opens with defaults (the store reports why to the shell).
@@ -900,9 +943,10 @@ fn opening_section(path: &std::path::Path, lock: &Mutex<()>, section: &str) -> s
 }
 
 #[tauri::command]
-pub async fn load_epub_session_position(app: AppHandle, webview: Webview, sessions: State<'_, Sessions>, lock: State<'_, Arc<Mutex<()>>>, settings_lock: State<'_, super::settings::SettingsLock>, session_id: String) -> Result<EpubSessionOpening, String> {
+pub async fn load_epub_session_position(app: AppHandle, webview: Webview, sessions: State<'_, Sessions>, lock: State<'_, Arc<Mutex<()>>>, views_lock: State<'_, super::reading_views::ViewsLock>, settings_lock: State<'_, super::settings::SettingsLock>, session_id: String) -> Result<EpubSessionOpening, String> {
     let state = Arc::clone(&sessions.0);
     let lock = Arc::clone(lock.inner());
+    let views_lock = views_lock.inner().clone();
     let settings_lock = settings_lock.inner().clone();
     let caller = super::caller::webview_label(&webview).to_owned();
     super::blocking_io(move || {
@@ -915,13 +959,16 @@ pub async fn load_epub_session_position(app: AppHandle, webview: Webview, sessio
             let mut positions = super::read_positions(&super::positions_file(&app)?)?;
             Ok(positions.remove(&session.path).and_then(super::StoredPosition::into_epub))
         })?;
+        let view = super::reading_views::load(&super::reading_views::views_file(&app)?, &session.path, &views_lock.0).filter(|view| view.is_epub());
         drop(state);
         let store = super::settings::settings_file(&app)?;
         let preferences = opening_preferences(&store, &settings_lock.0);
         // The chrome size, so the reader window's footer and palette match the shell's.
         let chrome = opening_section(&store, &settings_lock.0, "chrome");
         let hosted = placement_of(&app, &session_id) == Some(Placement::Main);
-        Ok(EpubSessionOpening { position, snapshot, preferences, chrome, hosted, name })
+        let idle = opening_section(&store, &settings_lock.0, "idle");
+        let hints = opening_section(&store, &settings_lock.0, "hints");
+        Ok(EpubSessionOpening { position, view, snapshot, preferences, chrome, hosted, name, idle, hints })
     }).await
 }
 
@@ -1140,21 +1187,37 @@ mod tests {
     fn a_reader_forwards_only_its_own_tab_events_and_only_from_main() {
         let sessions = Sessions::default();
         sessions.0.lock().unwrap().insert("7".into(), Session::served_from("b0123456789abcdef0123456789abcdef", b""));
-        let ok = forwarded(&sessions, Some(Placement::Main), "epub-7", "7", TabEvent::Relative { direction: -1 }).unwrap();
+        let ok = forwarded(&sessions, Some(Placement::Main), false, "epub-7", "7", TabEvent::Relative { direction: -1 }).unwrap();
         assert_eq!(serde_json::to_value(&ok).unwrap(), serde_json::json!({"sessionId":"7","event":{"kind":"relative","direction":-1}}));
         for caller in ["main", "epub-8", "epub-", "workspace"] {
-            assert!(forwarded(&sessions, Some(Placement::Main), caller, "7", TabEvent::NewTab).is_err(), "{caller}");
+            assert!(forwarded(&sessions, Some(Placement::Main), false, caller, "7", TabEvent::NewTab).is_err(), "{caller}");
         }
-        assert_eq!(forwarded(&sessions, Some(Placement::Window), "epub-7", "7", TabEvent::NewTab).unwrap_err(), "No tabs in this window");
-        assert!(forwarded(&sessions, None, "epub-7", "7", TabEvent::NewTab).is_err());
-        assert!(forwarded(&sessions, Some(Placement::Main), "epub-8", "8", TabEvent::NewTab).is_err(), "closed session");
-        let location = |text: &str, progress| TabEvent::Location { text: text.into(), progress, own_footer: false };
-        assert!(forwarded(&sessions, Some(Placement::Main), "epub-7", "7", location(&"é".repeat(300), Some(100))).is_ok());
+        assert_eq!(forwarded(&sessions, Some(Placement::Window), false, "epub-7", "7", TabEvent::NewTab).unwrap_err(), "No tabs in this window");
+        assert!(forwarded(&sessions, None, false, "epub-7", "7", TabEvent::NewTab).is_err());
+        assert!(forwarded(&sessions, Some(Placement::Main), false, "epub-8", "8", TabEvent::NewTab).is_err(), "closed session");
+        let location = |progress| TabEvent::Location { progress, own_footer: false, input: false };
+        assert!(forwarded(&sessions, Some(Placement::Main), false, "epub-7", "7", location(Some(100))).is_ok());
         for bad in [TabEvent::Relative { direction: 2 }, TabEvent::Move { direction: 0 }, TabEvent::Number { digit: 0 }, TabEvent::Number { digit: 10 },
-            location(&"é".repeat(301), None), location("Book\nI", None), location("Book\u{1b}[I", None), location("Book I", Some(101))] {
-            assert!(forwarded(&sessions, Some(Placement::Main), "epub-7", "7", bad.clone()).is_err(), "{bad:?}");
+            location(Some(101))] {
+            assert!(forwarded(&sessions, Some(Placement::Main), false, "epub-7", "7", bad.clone()).is_err(), "{bad:?}");
         }
-        assert!(forwarded(&sessions, Some(Placement::Main), "epub-7", "7", TabEvent::Number { digit: 9 }).is_ok());
+        assert!(forwarded(&sessions, Some(Placement::Main), false, "epub-7", "7", TabEvent::Number { digit: 9 }).is_ok());
+    }
+
+    #[test]
+    fn a_closed_reader_in_the_main_window_passes_on_only_tab_keys() {
+        let sessions = Sessions::default();
+        let send = |hosted, caller: &str, event| forwarded(&sessions, None, hosted, caller, "7", event);
+        for key in [TabEvent::ReopenClosedTab, TabEvent::NewTab, TabEvent::Relative { direction: 1 }, TabEvent::Number { digit: 2 }, TabEvent::CtrlUp, TabEvent::Close] {
+            assert!(send(true, "epub-7", key.clone()).is_ok(), "{key:?} right after Ctrl+W");
+            assert!(send(false, "epub-7", key.clone()).is_err(), "{key:?} in its own window");
+            assert!(send(true, "epub-8", key).is_err(), "another reader");
+        }
+        assert!(send(true, "epub-7", TabEvent::Number { digit: 0 }).is_err());
+        for other in [TabEvent::Busy { busy: true }, TabEvent::Switcher, TabEvent::Read, TabEvent::NoCover, TabEvent::Title { title: "x".into() },
+            TabEvent::Ready { shown: 1 }, TabEvent::Location { progress: None, own_footer: false, input: false }] {
+            assert!(send(true, "epub-7", other.clone()).is_err(), "{other:?}");
+        }
     }
 
     #[test]
@@ -1163,10 +1226,11 @@ mod tests {
         assert_eq!(parse(serde_json::json!({"kind":"number","digit":3})).unwrap(), TabEvent::Number { digit: 3 });
         assert_eq!(parse(serde_json::json!({"kind":"footer_hover","inside":true})).unwrap(), TabEvent::FooterHover { inside: true });
         assert_eq!(parse(serde_json::json!({"kind":"reopen_closed_tab"})).unwrap(), TabEvent::ReopenClosedTab);
-        assert_eq!(parse(serde_json::json!({"kind":"location","text":"Book I","progress":12,"own_footer":false})).unwrap(),
-            TabEvent::Location { text: "Book I".into(), progress: Some(12), own_footer: false });
-        assert!(parse(serde_json::json!({"kind":"location","text":"Book I","progress":300,"own_footer":false})).is_err(), "a percent is a u8");
-        assert!(parse(serde_json::json!({"kind":"location","text":"x","progress":null,"own_footer":false,"html":"<b>"})).is_err());
+        assert_eq!(parse(serde_json::json!({"kind":"location","progress":12,"own_footer":true,"input":false})).unwrap(),
+            TabEvent::Location { progress: Some(12), own_footer: true, input: false });
+        assert_eq!(parse(serde_json::json!({"kind":"commands_seen"})).unwrap(), TabEvent::CommandsSeen);
+        assert!(parse(serde_json::json!({"kind":"location","progress":300,"own_footer":false,"input":false})).is_err(), "a percent is a u8");
+        assert!(parse(serde_json::json!({"kind":"location","progress":null,"own_footer":false,"input":false,"html":"<b>"})).is_err());
         for junk in [serde_json::json!({"kind":"open","path":"/etc/passwd"}), serde_json::json!({"kind":"number","digit":3,"path":"/x"}),
             serde_json::json!({"kind":"number","digit":-1}), serde_json::json!({"kind":"relative"}), serde_json::json!("new_tab"), serde_json::json!({})] {
             assert!(parse(junk.clone()).is_err(), "{junk}");
@@ -1305,6 +1369,18 @@ mod tests {
         assert!(!destination.exists());
         save_session_position(&sessions, "epub-new", "new", "epubcfi(/6/4!/4/2/1:20)".into(), &destination, &lock).unwrap();
         assert!(std::fs::read_to_string(&destination).unwrap().contains("epubcfi(/6/4!/4/2/1:20)"));
+        std::fs::remove_file(&destination).unwrap();
+        // The book's view follows the same rules, and is only ever an EPUB view.
+        let view = |value: serde_json::Value| serde_json::from_value::<crate::reading_views::ReadingView>(value).unwrap();
+        let continuous = || view(serde_json::json!({"kind":"epub","flow":"continuous"}));
+        let pdf = view(serde_json::json!({"kind":"pdf","zoom":{"mode":"fit-page"},"viewMode":"single","continuous":true}));
+        assert_eq!(save_session_view(&sessions, "epub-old", "old", continuous(), &destination, &lock), Err("Superseded EPUB session".to_string()));
+        assert!(save_session_view(&sessions, "epub-new", "new", pdf, &destination, &lock).is_err());
+        assert!(save_session_view(&sessions, "epub-old", "new", continuous(), &destination, &lock).is_err(), "another reader's session");
+        assert!(save_session_view(&sessions, "main", "new", continuous(), &destination, &lock).is_err(), "the shell");
+        assert!(!destination.exists());
+        save_session_view(&sessions, "epub-new", "new", continuous(), &destination, &lock).unwrap();
+        assert_eq!(crate::reading_views::load(&destination, "/selected/book.epub", &lock), Some(continuous()));
         std::fs::remove_file(destination).unwrap();
     }
 
@@ -1688,7 +1764,7 @@ mod hosted_reader_tests {
         let navigate = guards.navigation();
         let commands: Vec<String> = serde_json::from_str::<serde_json::Value>(include_str!("../capabilities/epub-reader.json")).unwrap()["permissions"]
             .as_array().unwrap().iter().map(|name| name.as_str().unwrap().strip_prefix("allow-").unwrap().replace('-', "_")).collect();
-        assert_eq!(commands.len(), 11);
+        assert_eq!(commands.len(), 12);
         let refused = |when: &str| for cmd in &commands {
             for url in [READER_URL, SHELL_URL, "about:blank"] { assert!(invoke(&reader, url, cmd).is_err(), "{when}: a spare called {cmd} from {url}"); }
         };

@@ -72,8 +72,10 @@ export type ReaderSlot = {
   sleeping: boolean;
   /** The reader has painted the first page of its current document. */
   painted: boolean;
-  /** A woken tab's last view, shown until `painted`. */
+  /** A woken tab's last view, or the page that was on screen before (`outgoing`), shown until `painted`. */
   picture: TabPicture | null;
+  /** `picture` is of the page before, not of this tab: this tab has not appeared yet. */
+  outgoing?: boolean;
 };
 
 export type SlotCallbacks = {
@@ -199,6 +201,8 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
   const [, setThumbsVersion] = useState(0);
   /** The previously active tab (flag "-" in the palette's tab switcher). */
   const previousId = useRef<TabId | null>(null);
+  /** The page on screen as a tab with no slot was picked: its wake shows it until the tab has painted (coverWaking). */
+  const wakeCover = useRef<TabPicture | null>(null);
   // Promotes the shown tab in the recent order (tabs.ts promoteRecent) once
   // it was shown for RECENT_DWELL_MS; interaction promotes it at once.
   const dwellTimer = useRef<number | undefined>(undefined);
@@ -259,6 +263,8 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
     }
     for (const slot of next.slots) {
       if (!slot.picture || slot.painted) continue;
+      // The page before stays for as long as the next one takes to open; the cap runs once it has.
+      if (slot.outgoing && !slot.committed) continue;
       const before = previous.slots.find(other => other.key === slot.key);
       if (before?.picture === slot.picture && !before.painted && coverTimers.current.has(slot.key)) continue;
       window.clearTimeout(coverTimers.current.get(slot.key));
@@ -308,13 +314,38 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
     }
     for (const id of prewakeFailed.current) if (!open.has(id)) prewakeFailed.current.delete(id);
     dropPictures(tabs);
+    slots = coverWaking(tabs, base, slots);
     const leaving = base.tabs.activeId;
     if (leaving !== null && leaving !== tabs.activeId) { captureThumb(leaving); previousId.current = leaving; }
     if (tabs.activeId !== base.tabs.activeId) scheduleDwell(tabs.activeId);
     commit({ tabs, slots, nextKey, screenTab: base.screenTab });
     for (const key of startSleeping) void sleep(key);
     ensureActiveReader();
+    // Not taken by a wake: the tab already had a reader.
+    if (wakeCover.current) releaseTabPicture(wakeCover.current);
+    wakeCover.current = null;
     schedulePrewake();
+  };
+
+  /**
+   * The PDF tab now shown has nothing to show yet (asleep with no picture that
+   * fits, or still waking): the page on screen stays, as a cover over its slot,
+   * until it has painted. Drawn here, while that page is still in the document;
+   * for a tab with no slot yet, `wake` takes it.
+   */
+  const coverWaking = (tabs: TabsState, base: Model, slots: ReaderSlot[]): ReaderSlot[] => {
+    const id = tabs.activeId;
+    if (id === null || id === base.tabs.activeId || tabKind(tabs, id) === "epub" || !optionsRef.current.shellPageShown()) return slots;
+    const next = slots.find(slot => slot.role === "tab" && slot.tabId === id);
+    const stored = pictures.current.get(id);
+    if (next?.painted || next?.picture || (!next?.committed && stored && pictureFits(stored, optionsRef.current.currentAppearance()))) return slots;
+    const shown = base.slots.find(slot => slot.key === shownSlotKey(base));
+    const elements = shown?.committed && shown.painted ? optionsRef.current.slotElements(shown.key) : null;
+    const picture = elements && drawTabPicture(elements.slot, elements.viewport);
+    if (!picture) return slots;
+    if (next) return slots.map(slot => slot === next ? { ...slot, picture, outgoing: true } : slot);
+    wakeCover.current = picture;
+    return slots;
   };
 
   /**
@@ -482,10 +513,14 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
       pictures.current.delete(id);
       releaseTabPicture(stored);
     }
+    const cover = background || picture ? null : wakeCover.current;
+    if (cover) wakeCover.current = null;
     if (slot) {
-      commit({ ...current, slots: withSlot(current.slots, slot.key, { wakeGeneration: generation, request: null, picture: slot.picture ?? picture }) });
+      if (cover && slot.picture) releaseTabPicture(cover);
+      commit({ ...current, slots: withSlot(current.slots, slot.key, { wakeGeneration: generation, request: null, picture: slot.picture ?? picture ?? cover,
+        outgoing: slot.picture ? slot.outgoing : !!cover }) });
     } else {
-      slot = { key: current.nextKey, role: "tab", tabId: id, request: null, committed: false, wakeGeneration: generation, sleeping: false, painted: false, picture };
+      slot = { key: current.nextKey, role: "tab", tabId: id, request: null, committed: false, wakeGeneration: generation, sleeping: false, painted: false, picture: picture ?? cover, outgoing: !!cover };
       commit({ ...current, slots: [...current.slots, slot], nextKey: current.nextKey + 1 });
     }
     const key = slot.key;
@@ -621,7 +656,7 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
     // draws its own slot, Ctrl+T the previous tab's (every slot has the same
     // box). Nothing painted to draw (the idle screen, a cover still up): the
     // slot keeps the cover it has, if any. Never a tab's wake picture or thumbnail.
-    let picture = slot.picture;
+    let picture = slot.picture, covered = !!slot.outgoing;
     if (intent?.mode !== "wake") {
       const shown = current.slots.find(other => other.key === shownSlotKey(current));
       const elements = shown?.committed && shown.painted ? optionsRef.current.slotElements(shown.key) : null;
@@ -630,10 +665,11 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
         // A replaced tab's wake picture still covering this slot belongs to the old document.
         if (slot.picture && slot.tabId !== null && pictures.current.get(slot.tabId) === slot.picture) pictures.current.delete(slot.tabId);
         picture = outgoing;
+        covered = true;
       }
     }
     // A new document has not painted yet (Ctrl+O replaces a painted one).
-    apply(tabs, { ...current, slots: withSlot(current.slots, key, { role: "tab", tabId, committed: true, request: null, painted: false, picture }) });
+    apply(tabs, { ...current, slots: withSlot(current.slots, key, { role: "tab", tabId, committed: true, request: null, painted: false, picture, outgoing: covered && picture !== null }) });
   };
 
   const callbacks = useCallback((key: number): SlotCallbacks => {
@@ -668,8 +704,11 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
       openFailed: () => {
         const current = modelRef.current;
         const slot = current.slots.find(other => other.key === key);
-        // A failed replacement keeps the committed document; a candidate is App's.
-        if (!slot || slot.committed || slot.role !== "tab" || slot.tabId === null) return;
+        if (!slot) return;
+        // A failed replacement keeps the committed document, and the idle reader stays
+        // idle; neither is opening any more. A candidate is App's.
+        if (slot.role !== "candidate" && (slot.committed || slot.role !== "tab" || slot.tabId === null)) commit({ ...current, slots: withSlot(current.slots, key, { request: null }) });
+        if (slot.committed || slot.role !== "tab" || slot.tabId === null) return;
         if (slot.tabId !== current.tabs.activeId) {
           // A background wake: its slot goes; the tab wakes again when activated.
           prewakeFailed.current.add(slot.tabId);

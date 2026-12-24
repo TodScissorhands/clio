@@ -2,6 +2,7 @@ mod caller;
 mod highlights;
 mod epub_session;
 mod bookmarks;
+mod reading_views;
 mod pdf_bookmarks;
 mod settings;
 mod spare_reader;
@@ -221,10 +222,20 @@ fn sync_position_directory(directory: &Path) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(test)]
 fn positions_for_write(
     destination: &Path,
     hook: &mut impl FnMut(PositionWriteStage, &Path) -> Result<(), String>,
 ) -> Result<HashMap<String, StoredPosition>, String> {
+    records_for_write(destination, hook)
+}
+
+/// The per-book records in `destination` (reading positions or views), to add
+/// to and write back; a file that is not one is quarantined first.
+fn records_for_write<T: serde::de::DeserializeOwned>(
+    destination: &Path,
+    hook: &mut impl FnMut(PositionWriteStage, &Path) -> Result<(), String>,
+) -> Result<HashMap<String, T>, String> {
     let bytes = match fs::read(destination) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(HashMap::new()),
@@ -254,7 +265,7 @@ fn positions_for_write(
     // No deletion before both the copy and its directory entry are protected.
     hook(PositionWriteStage::BeforeQuarantineRemove, &quarantine)?;
     fs::remove_file(destination).map_err(|error| error.to_string())?;
-    eprintln!("Quarantined malformed reading positions; original preserved at {}", quarantine.display());
+    eprintln!("Quarantined a malformed reading store; original preserved at {}", quarantine.display());
     Ok(HashMap::new())
 }
 
@@ -294,8 +305,18 @@ fn write_position_with_hook(
     position: StoredPosition,
     hook: &mut impl FnMut(PositionWriteStage, &Path) -> Result<(), String>,
 ) -> Result<(), String> {
-    let mut positions = positions_for_write(destination, hook)?;
-    positions.insert(canonical, position);
+    write_record_with_hook(destination, canonical, position, hook)
+}
+
+/// Sets one book's record in `destination`: temporary file, sync, rename.
+fn write_record_with_hook<T: Serialize + serde::de::DeserializeOwned>(
+    destination: &Path,
+    canonical: String,
+    record: T,
+    hook: &mut impl FnMut(PositionWriteStage, &Path) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut positions = records_for_write(destination, hook)?;
+    positions.insert(canonical, record);
     let directory = destination.parent().ok_or("Invalid app-data path.")?;
     fs::create_dir_all(directory).map_err(|error| error.to_string())?;
     let bytes = serde_json::to_vec(&positions).map_err(|error| error.to_string())?;
@@ -460,6 +481,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(Arc::new(Mutex::new(())))
+        .manage(reading_views::ViewsLock::default())
         .manage(epub_session::Sessions::default())
         .manage(epub_session::RetiredSnapshots::default())
         .manage(epub_session::Readers::default())
@@ -498,6 +520,7 @@ pub fn run() {
             epub_session::create_epub_session,
             epub_session::load_epub_session_position,
             epub_session::save_epub_session_position,
+            epub_session::save_epub_session_view,
             epub_session::save_epub_session_preferences,
             epub_session::save_epub_session_chrome,
             epub_session::load_epub_session_chrome,
@@ -518,6 +541,8 @@ pub fn run() {
             read_epub_file,
             load_reading_position,
             save_reading_position,
+            reading_views::load_reading_view,
+            reading_views::save_reading_view,
             load_epub_reading_position,
             save_epub_reading_position
         ]))
@@ -1212,11 +1237,12 @@ mod tests {
 mod command_authorization {
     use std::collections::BTreeSet;
 
-    const SOURCES: [(&str, &str); 5] = [
+    const SOURCES: [(&str, &str); 6] = [
         ("lib.rs", include_str!("lib.rs")),
         ("settings.rs", include_str!("settings.rs")),
         ("pdf_bookmarks.rs", include_str!("pdf_bookmarks.rs")),
         ("epub_session.rs", include_str!("epub_session.rs")),
+        ("reading_views.rs", include_str!("reading_views.rs")),
         ("file_picker.rs", include_str!("file_picker.rs")),
     ];
     // Built with concat! so this module's own text never matches them.
@@ -1303,7 +1329,7 @@ mod command_authorization {
         let reader = capability_commands(include_str!("../capabilities/epub-reader.json"));
         let defined: BTreeSet<_> = commands().into_iter().map(|(_, name, _, _)| name).collect();
         assert_eq!(defined, handler(), "every defined command is registered, and only those");
-        assert_eq!((shell.len(), reader.len()), (23, 11), "the command lists were read");
+        assert_eq!((shell.len(), reader.len()), (25, 12), "the command lists were read");
         for name in &defined {
             assert!(shell.contains(*name) ^ reader.contains(*name), "{name} must be in exactly one capability");
         }
@@ -1326,7 +1352,7 @@ mod command_authorization {
             }
             checked += 1;
         }
-        assert_eq!(checked, 34);
+        assert_eq!(checked, 37);
     }
 
     #[test]

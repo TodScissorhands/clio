@@ -61,7 +61,10 @@ async function edit(text: string) {
   const input = document.querySelector<HTMLInputElement>('input[aria-label="Search document"]'); check(input, "Search editor missing");
   value(input, text); await settle();
 }
+/** From the top of the document, so match 1 is the first one at or after here. */
 async function search(text: string, count: number) {
+  if (document.querySelector('input[aria-label="Search document"]')) await key("Escape");
+  await key("Home"); await settle();
   await edit(text); await key("Enter");
   await until(() => status() === (count ? `1 / ${count} matches` : "No matches"), `Search ${text}: ${status()}`);
   if (count) await until(() => active(), "Active highlight missing");
@@ -155,8 +158,9 @@ async function appearance() {
   check(samples.some(sample => paper.every((channel, index) => channel - sample[index]! >= 90)),
     "Compositor marker obscures the glyph ink");
 }
+/** Holds the text of the page the search starts on: until it is read there is nothing to go to. */
 async function gateExtraction() {
-  const page = await viewer().pdfDocument!.getPage(3);
+  const page = await viewer().pdfDocument!.getPage(1);
   const original = page.getTextContent;
   const { promise: gate, resolve: release } = Promise.withResolvers<void>();
   page.getTextContent = async (...args) => { await gate; return original.apply(page, args); };

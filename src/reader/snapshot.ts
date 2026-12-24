@@ -107,6 +107,16 @@ function view(format: "pdf" | "epub", value: unknown): ReaderSnapshotView | null
   return flow ? { kind: "epub", flow } : null;
 }
 
+/**
+ * Checks a saved view (reading-views.json) as a snapshot's is checked; null
+ * means the reader's default. A zoom out of range is damage here, not clamped.
+ */
+export function parseReaderView<F extends "pdf" | "epub">(format: F, value: unknown): Extract<ReaderSnapshotView, { kind: F }> | null {
+  const parsed = view(format, value);
+  if (parsed?.kind === "pdf" && parsed.zoom.mode === "manual" && parsed.zoom.factor !== (value as { zoom: { factor: number } }).zoom.factor) return null;
+  return parsed as Extract<ReaderSnapshotView, { kind: F }> | null;
+}
+
 function search(value: unknown): ReaderSnapshot["search"] | null {
   if (!object(value)) return null;
   const query = text(value.query), active = count(value.active);

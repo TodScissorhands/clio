@@ -11,6 +11,7 @@
     "allow-forward-epub-tab-event",
     "allow-load-epub-session-position",
     "allow-save-epub-session-position",
+    "allow-save-epub-session-view",
     "allow-save-epub-session-preferences",
     "allow-save-epub-session-chrome",
     "allow-load-epub-session-chrome",

@@ -59,7 +59,7 @@
 
 /*
  * A waking tab's last view (TabPictureCover): over its pages, under the status
- * bar (2); it replaces the opening spinner and goes at once at the first paint.
+ * bar (2); it goes at once at the first paint.
  */
 .tab-picture {
   position: absolute;
@@ -71,20 +71,16 @@
 /*
  * A waking EPUB tab's picture (useEpubTabs), the shell's page until its
  * reader swaps in: over any page the shell held and its status bar (2), under
- * the spinner (4), errors (5) and palette (10). Its footer's title is the
+ * errors (5) and palette (10). Its footer's title is the
  * shell's (.tab-footer), which comes later in the page at the same level.
  */
 .epub-wake-picture {
   z-index: 2;
 }
 
-.workspace-slot[data-picture="true"] .loading-indicator {
-  display: none;
-}
-
 /*
  * Motion v1 idle screen (shown while no book is open): above the empty
- * reading area, below the status bar (2), spinner (4), errors (5) and
+ * reading area, below the status bar (2), errors (5) and
  * palette (10). It never takes pointer input or focus.
  */
 .idle-screen-host {

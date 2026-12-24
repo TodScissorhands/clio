@@ -189,17 +189,19 @@ async function run() {
   await until(() => document.activeElement?.classList.contains("command-filter"), "closed reader commands entry did not focus the palette");
   await indexClose(); check(readerFocused(), "closed reader commands Escape did not restore focus");
   await openFile("feedback.pdf");
-  await until(() => document.querySelector(".loading-indicator"), "real PDF loading state was not observed");
+  const opening = () => [...document.querySelectorAll<HTMLElement>(".status-page")].find(element => element.textContent?.startsWith("Opening "));
+  await until(opening, "a slow first open is not named in the footer");
+  check(!document.querySelector("[class*='loading'], .spinner"), "something lies over the page while a PDF opens");
   for (const dark of [false, true]) {
     if (document.querySelector<HTMLElement>(".clio-app")!.dataset.nightMode !== String(dark)) await key("i");
     for (const [width, height] of [[420, 600], [1000, 700], [1440, 800]]) {
       await resize(width!, height!);
       statusLayout();
-      check(document.querySelector(".status-loading")!.textContent!.includes("Opening PDF"), "loading feedback is missing");
+      check(/^Opening feedback(\.pdf)?…$/.test(opening()?.textContent ?? ""), `loading feedback: ${opening()?.textContent}`);
     }
   }
   await fetch("/__release-worker");
-  await until(() => !document.querySelector(".loading-indicator") && document.querySelector(".pdfViewer .textLayer"), "PDF did not finish opening");
+  await until(() => !opening() && document.querySelector(".pdfViewer .textLayer"), "PDF did not finish opening");
   const cases: object[] = [];
   const errorRatios: object[] = [];
   const searchThemes: object[] = [];

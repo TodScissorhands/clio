@@ -13,6 +13,7 @@ type AppAccess = { open: (source: ReaderFileSource) => Promise<void>; appearance
 declare global {
   interface Window {
     __readerStatusApp?: (app: AppAccess) => void;
+    __readerStatusChapter?: (label: string) => void;
     __readerStatusView?: (view: View) => void;
     __readerStatusGate?: (kind: "pdf" | "epub", resource: Disposable) => Promise<void>;
     __readerStatusEngine?: (kind: "epub") => void;
@@ -67,8 +68,8 @@ window.__readerStatusApp = (value) => { app = value; };
 window.__readerStatusView = (value) => {
   if (view !== value) {
     openingSnapshots.push({
-      label: document.querySelector(".epub-status__chapter")?.textContent ?? "",
-      detail: document.querySelector(".epub-status__progress")?.textContent ?? "",
+      label: label(),
+      detail: document.querySelector(".epub-status .status-page")?.textContent ?? "",
     });
   }
   view = value; book = value.book; serial += 1;
@@ -86,8 +87,11 @@ window.__readerStatusGate = async (kind, resource) => {
   gate.resumed = true;
 };
 const bar = () => document.querySelector<HTMLElement>(".epub-status");
-const label = () => bar()?.querySelector<HTMLElement>(".epub-status__chapter")?.textContent ?? "";
-const detail = () => bar()?.querySelector<HTMLElement>(".epub-status__progress")?.textContent ?? "";
+/** The chapter the reader tracks for its contents list and bookmarks; the footer has only the percentage. */
+let shownChapter = "";
+window.__readerStatusChapter = value => { shownChapter = value; };
+const label = () => bar() ? shownChapter : "";
+const detail = () => bar()?.querySelector<HTMLElement>(".status-page")?.textContent ?? "";
 const location = (): Snapshot | undefined => view?.lastLocation ? {
   start: { cfi: view.lastLocation.cfi, index: view.resolveCFI(view.lastLocation.cfi).index, href: "",
     displayed: { page: (view.renderer.page ?? NaN) + 1, total: view.renderer.pages ?? NaN } },
@@ -189,7 +193,7 @@ async function readyEpub(paged = true) {
     // One readiness snapshot: a separate percentage wait adds another native
     // event-loop checkpoint between navigation and the next layout command.
     return progress && Number.isFinite(progress.fraction) &&
-      detail().trim() === `${Math.round(progress.fraction * 100)}% ·`;
+      detail().trim() === `${Math.round(progress.fraction * 100)} %`;
   }, "EPUB location and current-CFI percentage did not reach fresh layout");
   for (let frame = 0; frame < readinessSettles; frame++) await settle();
   assertStatus(paged);
@@ -227,7 +231,7 @@ function assertStatus(paged: boolean, noToc = false) {
   const current = location()!; check(current?.start, "real first-visible location missing");
   const expected = noToc ? `Section ${current.start.index + 1}` : expectedLabel(current);
   check(label() === expected, `wrong first-visible label: expected ${expected}, received ${label()}`);
-  check(/\d+%/.test(detail()), "publication percentage missing");
+  check(/^\d+ %$/.test(detail()), "publication percentage missing");
   check(view.renderer.getAttribute("flow") === (paged ? "paginated" : "scrolled"), "requested reading mode did not apply");
 }
 async function display(target: string, paged = true) {
@@ -247,7 +251,10 @@ function cfiVisible(cfi: string) {
   const frame = doc?.defaultView?.frameElement?.getBoundingClientRect();
   const viewport = view.renderer.shadowRoot?.querySelector<HTMLElement>("#container");
   if (!doc || !frame || !viewport) return false;
-  const range = anchor(doc).cloneRange();
+  // A section that is still loading has nothing painted to address.
+  const addressed: Range | null = anchor(doc);
+  if (!addressed) return false;
+  const range = addressed.cloneRange();
   if (range.startContainer.nodeType === Node.ELEMENT_NODE) {
     const target = range.startContainer.childNodes[range.startOffset];
     if (!target) return false;
@@ -307,18 +314,9 @@ function geometry() {
   check(bounds.height === 24 && Math.abs(bounds.bottom - innerHeight) <= 1, "EPUB footer is not the external bottom 24px");
   check(footer.scrollWidth <= footer.clientWidth + 1 && document.documentElement.scrollWidth <= innerWidth, "status causes horizontal overflow");
   check(footer.getAttribute("aria-label") === "EPUB reading status" && footer.getAttribute("aria-live") === "off" && footer.getAttribute("role") !== "status", "status must have a non-live accessible name");
-  const primary = footer.querySelector<HTMLElement>(".epub-status__chapter")!;
-  const secondary = footer.querySelector<HTMLElement>(".epub-status__progress")!;
-  check(primary.title === label() && primary.closest('[aria-hidden="true"]'), "visible label lacks its full title or duplicates accessibility text");
-  check(secondary.closest('[aria-hidden="true"]'), "visible progress must not duplicate accessible description");
-  const hidden = footer.querySelector<HTMLElement>(".visually-hidden")!;
-  check(hidden?.textContent?.includes(label()) && hidden.textContent.includes("% of book"), "accessible chapter and whole-book progress missing");
-  check(getComputedStyle(secondary).display !== "none" && secondary.getBoundingClientRect().width > 0, "narrow footer lost primary progress");
-  for (const element of [primary, secondary]) {
-    if (getComputedStyle(element).display === "none") continue;
-    const rect = element.getBoundingClientRect();
-    check(rect.top >= bounds.top - 1 && rect.bottom <= bounds.bottom + 1 && rect.right <= bounds.right + 1, "status text wraps or escapes footer");
-  }
+  const place = footer.querySelector<HTMLElement>(".status-page")!, rect = place.getBoundingClientRect();
+  check(rect.width > 0, "narrow footer lost its place in the book");
+  check(rect.top >= bounds.top - 1 && rect.bottom <= bounds.bottom + 1 && rect.right <= bounds.right + 1, "status text wraps or escapes footer");
   for (const { doc } of contents()) {
     const frame = doc.defaultView?.frameElement;
     check(frame, "live publication frame missing");
@@ -327,7 +325,7 @@ function geometry() {
       check(painted.bottom <= bounds.top + 1, "visible publication paint overlaps the external footer");
     }
   }
-  const ratio = contrast(getComputedStyle(primary).color, style.backgroundColor);
+  const ratio = contrast(getComputedStyle(place).color, style.backgroundColor);
   check(ratio >= 4.5 && style.fontSize === "11px", `status typography or contrast regressed: ${ratio}`);
   const commands = footer.querySelector<HTMLButtonElement>(".status-commands")!;
   check(commands?.getAttribute("aria-label") === "Open reader commands (:)", "status lacks an accessible commands entry");
@@ -519,7 +517,7 @@ async function chapterReversalProbe() {
   const beforeNotes = (await view.getCFIProgress(notesStart))!.fraction;
   const afterNotes = (await view.getCFIProgress(notesEnd))!.fraction;
   check(beforeNotes === afterNotes, "nonlinear notes advanced publication progress");
-  check(detail().trim() === `${Math.round(beforeNotes * 100)}% ·`, "nonlinear footer did not report its linear boundary");
+  check(detail().trim() === `${Math.round(beforeNotes * 100)} %`, "nonlinear footer did not report its linear boundary");
   for (const paged of [true, false]) {
     if (!paged) { await command("Continuous layout"); await readyEpub(false); }
     // Retain the original 420×676 reader repro alongside the design geometries.

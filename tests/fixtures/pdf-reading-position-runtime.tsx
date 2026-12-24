@@ -231,7 +231,6 @@ async function run() {
   try {
     const replacing = window.__positionApp.open({ kind: "pdf", bytes: pdf.slice(), name: "cancelled.pdf", path: "/canonical/cancelled.pdf" });
     await until(() => loadHeld, "replacement load not pending");
-    check(document.querySelector(".loading-indicator"), "replacement is not loading");
     document.querySelector<HTMLElement>(".document-viewport")!.focus();
     const target = document.activeElement ?? document.body;
     target.dispatchEvent(new KeyboardEvent("keydown", { key: "w", ctrlKey: true, bubbles: true, cancelable: true }));
@@ -242,10 +241,10 @@ async function run() {
   } finally { window.__positionLoad = load; loadGate.resolve(null); }
   check(title() === "B.pdf — Clio" && window.__positionCommits === commits,
     `Ctrl+W while loading did not cancel the load: "${title()}", ${window.__positionCommits - commits} document change(s)`);
-  check(status().includes("Page 3 /") && !document.querySelector(".loading-indicator"), `Ctrl+W while loading lost the current document: ${status()}`);
+  check(status().includes("Page 3 /"), `Ctrl+W while loading lost the current document: ${status()}`);
   // The cancelled load leaves the reader able to open another PDF.
   await open("/canonical/after-cancel.pdf");
-  check(title() === "after-cancel.pdf — Clio" && !document.querySelector(".loading-indicator"), `open after the cancelled load did not commit: "${title()}"`);
+  check(title() === "after-cancel.pdf — Clio", `open after the cancelled load did not commit: "${title()}"`);
   evidence.closeWhileLoading = "load cancelled; B kept at page 3; next PDF committed";
 
   // Continuous movement (steps under 200 ms apart for over 1.5 s) still saves

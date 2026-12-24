@@ -44,18 +44,19 @@ async function mount(){
  await mount();
  // The footer names the book like a tab, by its own title (its metadata), not its file name.
  await until(()=>title()==="Acquisition A","the book's title on the left");
- // Its location goes to the shell, whose footer lies over this one (hidden, keeping its place).
+ // Its location goes to the shell, whose footer lies over this one: drawn all the same, so it is there the moment the shell's goes.
  await until(()=>forwarded.some(event=>event.kind==="location"),"the location was not sent");
  const sent=forwarded.filter(event=>event.kind==="location").at(-1);
- check(sent.text==="Acquisition A chapter 1"&&sent.progress===0&&sent.own_footer===false&&Object.keys(sent).length===4,`location ${JSON.stringify(sent)}`);
+ check(sent.progress===0&&sent.own_footer===false&&sent.input===false&&Object.keys(sent).length===4,`location ${JSON.stringify(sent)}`);
  const ownFooter=()=>document.querySelector<HTMLElement>('.epub-status')!;
- check(ownFooter().dataset.shellFooter==="true"&&getComputedStyle(ownFooter()).visibility==="hidden","the reader's own footer showed under the shell's");
+ const drawn=()=>getComputedStyle(ownFooter()).visibility==="visible"&&ownFooter().textContent==="Acquisition A0 %Commands :";
+ await until(drawn,`the reader's own footer is not the shell's: ${ownFooter().textContent}`);
  // Search: the reader's own footer shows, and the shell is told.
  forwarded.length=0;
  window.dispatchEvent(new KeyboardEvent("keydown",{key:"/",code:"Slash",bubbles:true,cancelable:true}));
- await until(()=>forwarded.some(event=>event.kind==="location"&&event.own_footer===true)&&getComputedStyle(ownFooter()).visibility==="visible","search did not show the reader's own footer");
- document.querySelector<HTMLElement>('#epub-search')!.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",code:"Escape",bubbles:true,cancelable:true}));
- await until(()=>forwarded.at(-1)?.kind==="location"&&forwarded.at(-1).own_footer===false&&ownFooter().dataset.shellFooter==="true","closing search did not give the footer back to the shell");
+ await until(()=>forwarded.some(event=>event.kind==="location"&&event.own_footer===true&&event.input===true)&&document.querySelector(".status-input"),"search did not show the reader's own footer");
+ document.querySelector<HTMLElement>('.status-input')!.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",code:"Escape",bubbles:true,cancelable:true}));
+ await until(()=>forwarded.at(-1)?.kind==="location"&&forwarded.at(-1).own_footer===false&&forwarded.at(-1).input===false&&drawn(),"closing search did not give the footer back to the shell");
  area().focus();await sleep();
  forwarded.length=0;
  // Ctrl+Tab: forwarded, held Tab steps again, Ctrl's release is forwarded once.
@@ -146,7 +147,7 @@ async function mount(){
  // In its own window: nothing is forwarded, b says there are no tabs, no title.
  hosted=false;
  await mount();
- check(title()===null,"an EPUB window footer got a tab title");
+ await until(()=>title()==="Acquisition A","an EPUB window's footer does not name its book");
  await press({key:"Tab",code:"Tab",ctrlKey:true});
  await press({key:"Alt",code:"AltLeft",altKey:true});
  await press({key:"b",code:"KeyB"});
