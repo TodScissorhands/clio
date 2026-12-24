@@ -101,3 +101,5 @@ More documentation:
 Clio is free software under the GNU Affero General Public License, version 3 only (`AGPL-3.0-only`). See [LICENSE](LICENSE).
 
 It builds on other people's work, which keeps its own licence. The main parts are [Tauri](https://tauri.app) and [React](https://react.dev), [PDF.js](https://mozilla.github.io/pdf.js/) (Apache-2.0), and [Foliate-js](https://github.com/readest/foliate-js) with the libraries it includes ([notices](public/licenses/foliate-js.txt)). The idle screen adapts [webgl-wind](https://github.com/mapbox/webgl-wind) (ISC), [webgl-noise](https://github.com/ashima/webgl-noise) (MIT) and a hash function by David Hoskins (MIT); their notices are in `src/ambient/idle/`.
+
+The offline dictionary is repacked from the [Open English WordNet](https://github.com/globalwordnet/english-wordnet) 2026 (CC BY 4.0), based on Princeton WordNet ([notices](public/licenses/open-english-wordnet.txt)).

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-look-up-epub-word"
+description = "Enables the look_up_epub_word command without any pre-configured scope."
+commands.allow = ["look_up_epub_word"]
+
+[[permission]]
+identifier = "deny-look-up-epub-word"
+description = "Denies the look_up_epub_word command without any pre-configured scope."
+commands.deny = ["look_up_epub_word"]

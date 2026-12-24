@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-look-up-word"
+description = "Enables the look_up_word command without any pre-configured scope."
+commands.allow = ["look_up_word"]
+
+[[permission]]
+identifier = "deny-look-up-word"
+description = "Denies the look_up_word command without any pre-configured scope."
+commands.deny = ["look_up_word"]

@@ -130,6 +130,8 @@ mod tests {
             "allow-show-main-view",
             // A picture of an EPUB tab's page, shown while it wakes (as a PDF tab's).
             "allow-capture-epub-tab",
+            // The offline dictionary, for PDFs.
+            "allow-look-up-word",
             "core:default", "core:window:allow-set-title",
             // The idle screen colours the shell window and webview behind its art.
             "core:window:allow-set-background-color", "core:webview:allow-set-webview-background-color",
@@ -142,6 +144,8 @@ mod tests {
             "allow-forward-epub-tab-event",
             "allow-load-epub-session-position", "allow-save-epub-session-position", "allow-save-epub-session-preferences",
             "allow-save-epub-session-chrome", "allow-load-epub-session-chrome", "allow-close-epub-session",
+            // The offline dictionary: a short text in, public dictionary text back.
+            "allow-look-up-epub-word",
         ]);
         // No permission is granted to both, and no reader command reaches the shell.
         let shell_permissions = strings(&shell["permissions"]);
