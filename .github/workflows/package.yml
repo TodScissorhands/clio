@@ -1,0 +1,160 @@
+name: Package
+
+# Builds the Linux packages and leaves them on the run's page (docs/packaging.md).
+# It publishes nothing.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/package.yml
+      - scripts/check-packages.sh
+      - scripts/third-party-notices.ts
+      - src-tauri/Cargo.toml
+      - src-tauri/tauri.conf.json
+      - src-tauri/tauri.package.conf.json
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+# Named, bash also stops when a command inside a pipe fails.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: Build and check the packages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # A pull request's own commit, not GitHub's temporary merge commit:
+          # SOURCE.txt names it as the place of the source.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.14"
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Bun packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            libgtk-3-dev librsvg2-dev libssl-dev pkg-config patchelf \
+            xvfb xauth
+
+      - name: Install locked frontend dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Collect the third-party notices
+        run: bun scripts/third-party-notices.ts
+
+      - name: Build the packages
+        # The Rust cache can bring back packages of an earlier run.
+        run: |
+          rm -rf src-tauri/target/release/bundle
+          bun run tauri build --config src-tauri/tauri.package.conf.json
+          mkdir packages
+          cp src-tauri/target/release/bundle/appimage/*.AppImage src-tauri/target/release/bundle/deb/*.deb packages/
+
+      - name: Check the packages
+        run: bash scripts/check-packages.sh packages/*.AppImage packages/*.deb
+
+      - name: List the Ubuntu packages inside the AppImage
+        run: |
+          work=$(mktemp -d)
+          (cd "$work" && "$GITHUB_WORKSPACE"/packages/*.AppImage --appimage-extract > /dev/null)
+          : > "$work/names"
+          while IFS= read -r library; do
+            owner=$(dpkg -S "*/$library" 2>/dev/null | grep -v '^diversion ' | cut -d: -f1 | tr -d ' ' | tr ',' '\n' | sort -u || true)
+            if [[ -z "$owner" ]]; then echo "No Ubuntu package has $library" >&2; exit 1; fi
+            echo "$owner" >> "$work/names"
+          done < <(find "$work/squashfs-root" \( -name '*.so' -o -name '*.so.*' -o -name 'WebKit*Process' \) -printf '%f\n' | sort -u)
+          {
+            echo "The AppImage carries libraries from these Ubuntu 24.04 packages, unmodified except for"
+            echo "their library search path. The source of each is at"
+            echo "https://launchpad.net/ubuntu/+source/<source package>/<source version>"
+            echo
+            echo "package | version | source package | source version"
+            sort -u "$work/names" | xargs dpkg-query -W -f '${Package} | ${Version} | ${source:Package} | ${source:Version}\n' | sort -u
+          } | tee packages/ubuntu-packages.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: clio-linux-packages
+          path: packages/
+          if-no-files-found: error
+          retention-days: 7
+
+  test:
+    name: Drive the AppImage without WebKitGTK installed
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: clio-linux-packages
+          path: packages
+
+      - name: Install the test's own tools and the graphics driver libraries
+        # libegl1 and libgles2 are the only things here the app itself needs.
+        # They belong to the system's graphics drivers, which the AppImage uses
+        # and does not carry (docs/packaging.md); this runner lacks them.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb xdotool dbus-daemon fonts-dejavu-core libegl1 libgles2
+
+      - name: Require that the system has no WebKitGTK
+        run: |
+          ldconfig -p > libraries.txt
+          if grep -F libwebkit2gtk-4.1.so.0 libraries.txt; then
+            echo "WebKitGTK is installed here, so this job would prove nothing." >&2
+            exit 1
+          fi
+
+      - name: Require every system library the AppImage relies on
+        # Names all that are missing; the app itself stops at the first.
+        run: |
+          chmod +x packages/*.AppImage
+          work=$(mktemp -d)
+          (cd "$work" && "$GITHUB_WORKSPACE"/packages/*.AppImage --appimage-extract > /dev/null)
+          find "$work/squashfs-root/usr" -type f \( -name '*.so' -o -name '*.so.*' -o -name 'WebKit*Process' -o -name clio \) \
+            -exec env LD_LIBRARY_PATH="$work/squashfs-root/usr/lib" ldd {} + > "$work/ldd.txt" 2>&1 || true
+          grep -q 'libwebkit2gtk-4.1.so.0 => ' "$work/ldd.txt"
+          # GTK's libepoxy opens the driver libraries by name, when it first draws.
+          # (It also tries libGLX.so.1, which no system has, and then uses libGL.)
+          ldconfig -p > "$work/system.txt"
+          grep -aohE 'lib(EGL|GL|GLESv2)\.so\.[0-9]+' "$work"/squashfs-root/usr/lib/libepoxy.so.0 | sort -u > "$work/opened.txt"
+          grep -q libGLESv2 "$work/opened.txt"
+          while IFS= read -r library; do
+            grep -qF "$library " "$work/system.txt" || echo "$library => not found" >> "$work/ldd.txt"
+          done < "$work/opened.txt"
+          if grep 'not found' "$work/ldd.txt" | sort -u; then
+            echo "This system lacks the libraries above." >&2
+            exit 1
+          fi
+
+      - name: Drive the AppImage
+        run: |
+          APPIMAGE_EXTRACT_AND_RUN=1 bash scripts/test-app-smoke.sh packages/*.AppImage
