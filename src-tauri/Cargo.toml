@@ -1,8 +1,8 @@
 [package]
 name = "tauri-app"
 version = "0.1.0"
-description = "A Tauri App"
-authors = ["you"]
+description = "Clio, a desktop reader for PDF and EPUB"
+authors = ["TodScissorhands"]
 edition = "2024"
 license = "AGPL-3.0-only"
 

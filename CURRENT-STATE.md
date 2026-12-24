@@ -29,6 +29,7 @@ Stable orientation: [PROJECT.md](PROJECT.md). Planning detail: [docs/ROADMAP.md]
 - The reader walk (`scripts/reader-walk`): `launch.py` starts the release app twice on displays of its own, opens PDFs and EPUBs, presses the reading keys in each, and flags dead keys, flashes, a blank footer, slow steps and wrong endings, with one picture per step. It is run by hand before handing over a visible change, not in CI.
 - Space and Shift+Space page in both formats and layouts, and every direction key turns a paged EPUB or a fitted PDF page ([one table](docs/reader-controls.md#moving-through-a-book)). Escape dismisses an error anywhere, and Ctrl+O and Ctrl+W work with the palette open.
 - Offline English dictionary: the lookup exists (`src-tauri/src/dictionary.rs`, `src/platform/dictionary.ts`), with no interface yet.
+- Linux packages: a GitHub Actions run (`.github/workflows/package.yml`) is set up to build an AppImage and a .deb with their licence notices, check them and drive the AppImage; nothing is published, and the icon is still Tauri's ([packaging](docs/packaging.md)).
 
 ## Known gaps
 
