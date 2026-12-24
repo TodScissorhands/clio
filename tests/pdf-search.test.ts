@@ -2,11 +2,12 @@ import { describe, expect, test } from "bun:test";
 import {
   buildPageSearchIndex,
   findPageMatchesInIndex,
-  getWrappedMatchIndex,
+  isAbove,
   normalizeSearchQuery,
   searchPageIndexes,
 } from "../src/pdf/searchIndex";
 import type { PdfPageSearchIndex, PdfSearchTextItem } from "../src/pdf/searchIndex";
+import { SearchFrom } from "../src/reader/searchFrom";
 import { getSearchRevealScroll } from "../src/pdf/searchReveal";
 
 function item(
@@ -147,52 +148,48 @@ describe("PDF search index", () => {
     ]);
   });
 
-  test("keeps page and occurrence order with out-of-order extraction completion", async () => {
-    const indexes = Array.from({ length: 10 }, (_, index) =>
-      buildPageSearchIndex(index + 1, [item(`token-${index + 1}`)]),
-    );
-    const batches: number[][] = [];
-    const result = await searchPageIndexes(
-      indexes.length,
-      async (page) => {
-        for (let step = (9 - page) % 4; step > 0; step -= 1) await Promise.resolve();
-        return indexes[page - 1]!;
-      },
-      "token",
-      () => false,
-      (matches) => batches.push(matches.map((match) => match.page)),
-    );
-    expect(result.map((match) => match.page)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
-    expect(batches).toEqual([[1, 2, 3, 4, 5, 6, 7, 8], [9, 10]]);
+  /** Searches `pages` from page `here`; the pages read, in the order asked for. */
+  async function searchFrom(pages: PdfPageSearchIndex[], here: number, onProgress: (plan: SearchFrom<(typeof none)[number]>) => boolean | void = () => {}) {
+    const plan = new SearchFrom<(typeof none)[number]>(pages.map(({ page }) => page), here, () => false);
+    const requested: number[] = [];
+    let cancelled = false;
+    await searchPageIndexes(plan, async page => {
+      requested.push(page);
+      // Extraction completes out of order.
+      for (let step = (19 - page) % 4; step > 0; step -= 1) await Promise.resolve();
+      return pages[page - 1]!;
+    }, "token", () => cancelled, () => { if (onProgress(plan)) cancelled = true; });
+    return { plan, requested };
+  }
+  const none = findPageMatchesInIndex(buildPageSearchIndex(1, []), "token");
+  const book = (count: number, has: (page: number) => boolean) =>
+    Array.from({ length: count }, (_, index) => buildPageSearchIndex(index + 1, [item(has(index + 1) ? "token" : "other")]));
+
+  test("reads from here on and knows the match before the rest of the book", async () => {
+    let known: number | undefined, readWhenKnown = 0, read = 0;
+    const { plan, requested } = await searchFrom(book(20, page => page % 5 === 0), 7, progress => {
+      read += 1;
+      if (progress.target && known === undefined) { known = progress.target.page; readWhenKnown = read; }
+    });
+    expect(known).toBe(10);
+    expect(readWhenKnown).toBeLessThan(4);
+    expect(requested.slice(0, 4)).toEqual([7, 8, 9, 10]);
+    expect([...requested].sort((a, b) => a - b)).toEqual(Array.from({ length: 20 }, (_, index) => index + 1));
+    expect(plan.matches().map(match => match.page)).toEqual([5, 10, 15, 20]);
+    expect(plan.view()).toMatchObject({ active: 1, numbered: true });
   });
 
   test("stops before requesting the next batch when cancelled", async () => {
-    const requested: number[] = [];
-    const batches: number[][] = [];
-    let cancelled = false;
-    const emptyIndex = (page: number): PdfPageSearchIndex => buildPageSearchIndex(page, [item("token")]);
-    const result = await searchPageIndexes(
-      20,
-      async (page) => {
-        requested.push(page);
-        return emptyIndex(page);
-      },
-      "token",
-      () => cancelled,
-      (matches) => {
-        batches.push(matches.map((match) => match.page));
-        cancelled = true;
-      },
-    );
-    expect(requested).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
-    expect(batches).toEqual([[1, 2, 3, 4, 5, 6, 7, 8]]);
-    expect(result.map((match) => match.page)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    const { requested } = await searchFrom(book(20, () => true), 1, () => true);
+    expect(requested).toEqual([1]);
   });
 
-  test("wraps next and previous match navigation", () => {
-    expect(getWrappedMatchIndex(2, 1, 3)).toBe(0);
-    expect(getWrappedMatchIndex(0, -1, 3)).toBe(2);
-    expect(getWrappedMatchIndex(0, 1, 0)).toBe(-1);
+  test("a match counts as above by the bottom of its first line", () => {
+    const [match] = findPageMatchesInIndex(buildPageSearchIndex(1, [item("other", { y: 200, hasEOL: true }), item("token", { y: 100 })]), "token");
+    const bottoms = Float32Array.from([0.3, 0.6]);
+    expect(isAbove(match!, 0.5, bottoms)).toBe(false);
+    expect(isAbove(match!, 0.7, bottoms)).toBe(true);
+    expect(isAbove(match!, 0.7, undefined)).toBe(false);
   });
 });
 

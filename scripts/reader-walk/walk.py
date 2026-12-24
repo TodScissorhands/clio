@@ -43,6 +43,25 @@ def moved(a, b):
     """A visible change; a blinking text caret (a few pixels) is not one."""
     return a != b and sum(1 for x, y in zip(a, b) if abs(x - y) > 12) >= 6
 
+def differs(a, b, foot):
+    """Whether two pictures that should be the same place are not, for same=.
+
+    Two things may differ while the place is the same: the scroll bar's thumb
+    (the last columns; a continuous EPUB learns its length as chapters load),
+    and a thin edge, such as the box round a search match, drawn a hair to one
+    side. So the thumb's columns are left out, and when only a few pixels differ
+    each is compared with its neighbours, as one average. The footer is always
+    compared exactly.
+    """
+    strict = [i for i, (x, y) in enumerate(zip(a, b)) if abs(x - y) > 12 and not (i // W < foot and i % W >= W - 2)]
+    if len(strict) < 6: return False
+    if len(strict) > 60 or any(i // W >= foot for i in strict): return True
+    def around(picture, i):
+        row, column = divmod(i, W)
+        part = [picture[r * W + c] for r in range(max(0, row - 1), min(H, row + 2)) for c in range(max(0, column - 1), min(W, column + 2))]
+        return sum(part) / len(part)
+    return sum(1 for i in strict if abs(around(a, i) - around(b, i)) > 30) >= 6
+
 def main():
     if os.environ.get("DISPLAY", ":0") in (":0", ":1") or os.environ.get("WAYLAND_DISPLAY"):
         sys.exit("Refusing: set DISPLAY to a virtual display and unset WAYLAND_DISPLAY.")
@@ -95,7 +114,7 @@ def main():
             if first is not None and "still" in options: notes.append("MOVED")
             if settled and settled > int(options.get("slow", slow)): notes.append("SLOW")
             new = frames[-1][1]
-            if "same" in options and moved(ends[options["same"]], new): notes.append("WRONG")
+            if "same" in options and differs(ends[options["same"]], new, foot): notes.append("WRONG")
             for label, top, bottom in (("BLANK", 0, foot), ("FOOTER", foot, H)):
                 floor = min(spread(old, top, bottom), spread(new, top, bottom)) * .1
                 empty = [i for i in changed if spread(frames[i][1], top, bottom) < floor]
@@ -112,4 +131,4 @@ def main():
     subprocess.run(["montage", *shots, "-tile", "3x", "-geometry", "+6+6", "-background", "#333", os.path.join(out, "sheet.png")], check=True)
     sys.exit(1 if bad else 0)
 
-main()
+if __name__ == "__main__": main()

@@ -1,3 +1,6 @@
+import type { SearchFrom } from "../reader/searchFrom";
+import { BEFORE_LENGTH, startsWord } from "../reader/wordStart";
+
 export type MatchSegment = { itemIndex: number; start: number; end: number };
 export type SearchMatch = { page: number; segments: MatchSegment[] };
 
@@ -19,6 +22,8 @@ export type PdfPageSearchIndex = {
   sourceItemIndices: Int32Array;
   sourceStarts: Uint32Array;
   sourceEnds: Uint32Array;
+  /** Each text item's baseline, as a fraction of the page's height from its top. */
+  bottoms?: Float32Array;
 };
 
 export function isPdfSearchTextItem(item: unknown): item is PdfSearchTextItem {
@@ -187,9 +192,22 @@ export function buildPageSearchIndex(page: number, items: PdfSearchTextItem[]): 
   };
 }
 
+/** Every occurrence of `query` on a page, also inside words. */
 export function findPageMatchesInIndex(index: PdfPageSearchIndex, query: string): SearchMatch[] {
-  if (!query) return [];
-  const matches: SearchMatch[] = [];
+  return [...occurrences(index, query)].map(({ match }) => match);
+}
+
+/** The matches of `query` on a page: at the start of a word, and inside one (wordStart.ts). */
+export function findPageWordMatches(index: PdfPageSearchIndex, query: string): { matches: SearchMatch[]; inside: SearchMatch[] } {
+  const matches: SearchMatch[] = [], inside: SearchMatch[] = [];
+  for (const { from, match } of occurrences(index, query)) {
+    (startsWord(index.text.slice(Math.max(0, from - BEFORE_LENGTH), from), query) ? matches : inside).push(match);
+  }
+  return { matches, inside };
+}
+
+function* occurrences(index: PdfPageSearchIndex, query: string): Generator<{ from: number; match: SearchMatch }, void, undefined> {
+  if (!query) return;
   for (let from = 0; (from = index.text.indexOf(query, from)) !== -1; from += 1) {
     const segments: MatchSegment[] = [];
     let previousGroup = -1;
@@ -209,33 +227,44 @@ export function findPageMatchesInIndex(index: PdfPageSearchIndex, query: string)
         }
       }
     }
-    if (segments.length) matches.push({ page: index.page, segments });
+    if (segments.length) yield { from, match: { page: index.page, segments } };
   }
-  return matches;
 }
+
+/**
+ * Searches the pages in `plan`'s order (searchFrom.ts), the first on its own
+ * and then up to `batchSize` at once, and calls `onProgress` after each batch.
+ */
 export async function searchPageIndexes(
-  pageCount: number,
+  plan: SearchFrom<SearchMatch>,
   getIndex: (page: number) => Promise<PdfPageSearchIndex>,
   query: string,
   isCancelled: () => boolean,
-  onBatch: (matches: SearchMatch[]) => void,
+  onProgress: () => void,
   batchSize = 8,
-): Promise<SearchMatch[]> {
-  const allMatches: SearchMatch[] = [];
-  for (let firstPage = 1; firstPage <= pageCount; firstPage += batchSize) {
-    if (isCancelled()) return allMatches;
-    const lastPage = Math.min(pageCount, firstPage + batchSize - 1);
-    const indexes = await Promise.all(
-      Array.from({ length: lastPage - firstPage + 1 }, (_, index) => getIndex(firstPage + index)),
-    );
-    if (isCancelled()) return allMatches;
-    const batchMatches = indexes.flatMap((index) => findPageMatchesInIndex(index, query));
-    allMatches.push(...batchMatches);
-    if (batchMatches.length) onBatch(batchMatches);
+): Promise<void> {
+  const order = plan.order();
+  for (let size = 1; ; size = Math.min(batchSize, size * 2)) {
+    if (isCancelled()) return;
+    const pages: number[] = [];
+    while (pages.length < size) {
+      const next = order.next();
+      if (next.done) break;
+      pages.push(next.value);
+    }
+    if (!pages.length) return;
+    const indexes = await Promise.all(pages.map(getIndex));
+    if (isCancelled()) return;
+    indexes.forEach((index, at) => {
+      const { matches, inside } = findPageWordMatches(index, query);
+      plan.add(pages[at]!, matches, inside);
+    });
+    onProgress();
   }
-  return allMatches;
 }
 
-export function getWrappedMatchIndex(current: number, direction: number, total: number): number {
-  return total > 0 ? (current + direction + total) % total : -1;
+/** Whether `match` ends above `offset` (a fraction of its page's height from the top). */
+export function isAbove(match: SearchMatch, offset: number, bottoms: Float32Array | undefined): boolean {
+  if (offset <= 0 || !bottoms) return false;
+  return match.segments.every(segment => (bottoms[segment.itemIndex] ?? 1) < offset);
 }

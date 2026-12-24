@@ -130,6 +130,8 @@ async function nativeKeys(...keys: string[]) {
 const evidence: Record<string, unknown> = {};
 // Set when a waking tab's picture (TabPictureCover) enters the page.
 let pictureSeen = false;
+// A tab with no picture that fits is covered by the page left, until it has painted (coverWaking).
+let pageLeftSeen = false;
 /** The last cover shown: its image URL, or "canvas" for a picture not yet encoded; and the stored picture it shows. */
 let coverSource: string | null = null;
 let coverPicture: TabPicture | null = null;
@@ -137,6 +139,7 @@ new MutationObserver(records => {
   for (const record of records) for (const node of record.addedNodes) {
     const cover = node instanceof Element ? (node.matches(".tab-picture") ? node : node.querySelector(".tab-picture")) : null;
     if (!cover) continue;
+    if (cover.closest("[data-cover='page-left']")) { pageLeftSeen = true; continue; }
     pictureSeen = true;
     coverSource = cover instanceof HTMLImageElement ? cover.src : "canvas";
     coverPicture = [...livePicturesForTests()].find(picture => picture.url === coverSource) ?? null;
@@ -291,7 +294,7 @@ async function run() {
   await dwell();
   await settleTabs();
   await toggleColours(true);
-  pictureSeen = false;
+  pictureSeen = false; pageLeftSeen = false;
   const plain = () => [...livePicturesForTests()].filter(picture => picture.appearance === "plain");
   const plainBefore = new Set(plain());
   check(plainBefore.size >= 1, `before D woke, no sleeping tab kept a plain picture: live ${JSON.stringify([...livePicturesForTests()].map(picture => [picture.appearance.slice(0, 20), picture.url ? "url" : picture.canvas ? "canvas" : "none"]))}, ${describe()}, ${slots().map(slot => slot.querySelector(".reader-layout")?.getAttribute("data-appearance")?.slice(0, 12)).join("|")}`);
@@ -299,6 +302,7 @@ async function run() {
   await shown("D.pdf");
   check(reads.includes("/t/D.pdf"), "D did not wake from sleep");
   check(!pictureSeen, "D showed a picture taken before the colours changed");
+  check(pageLeftSeen, "the page left did not stay until D had painted");
   // D's stale picture is released on wake, not kept (a background tab going to sleep may add a new one).
   {
     const kept = [...plainBefore].filter(picture => livePicturesForTests().has(picture)).length;

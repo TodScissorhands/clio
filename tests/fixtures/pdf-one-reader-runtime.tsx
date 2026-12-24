@@ -1,0 +1,212 @@
+import { StrictMode } from "react";
+import { createRoot } from "react-dom/client";
+import App from "../../src/App";
+import type { ReaderFileSource } from "../../src/platform/tauriReaderFiles";
+import "../../src/index.css";
+
+declare global {
+  interface Window {
+    __oneApp: { open: (source: ReaderFileSource, generation?: number, mode?: "replace" | "new") => Promise<void> };
+    __oneRead: (path: string) => Promise<Uint8Array>;
+    __oneViews: Map<string, unknown>;
+    __oneSaves: number;
+  }
+}
+const files = new Map<string, Uint8Array>();
+window.__oneRead = async path => files.get(path.split("/").pop()!)!.slice();
+window.__oneViews = new Map();
+window.__oneSaves = 0;
+
+const bridge = (message: object) => (window as unknown as { webkit: { messageHandlers: { test: { postMessage: (text: string) => void } } } })
+  .webkit.messageHandlers.test.postMessage(JSON.stringify(message));
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+function check(value: unknown, message: string): asserts value { if (!value) throw new Error(message); }
+const slot = () => document.querySelector<HTMLElement>('.workspace-slot[data-shown="true"]')!;
+const viewport = () => slot().querySelector<HTMLElement>(".document-viewport")!;
+const page = () => Number(slot()?.querySelector(".status-page")?.textContent?.match(/Page (\d+) \//)?.[1] ?? 0);
+const status = () => slot()?.querySelector(".search-status")?.textContent ?? "";
+const input = () => slot()?.querySelector<HTMLInputElement>(".status-input");
+const layout = () => {
+  const viewer = slot().querySelector(".pdfViewer")!;
+  return `${viewer.classList.contains("paged-presentation") ? "paged" : "continuous"} ${viewer.querySelector(".spread") ? "spread" : "single"}`;
+};
+const width = () => Math.round(slot().querySelector(`.page[data-page-number="${page()}"]`)!.getBoundingClientRect().width);
+const describe = () => `title=${document.title} page=${page()} status="${status()}" top=${slot() ? viewport()?.scrollTop : "-"} views=${JSON.stringify([...window.__oneViews])}`;
+async function until(predicate: () => unknown, message: string) {
+  const end = performance.now() + 10_000;
+  while (!predicate()) { check(performance.now() < end, `${message}: ${describe()}`); await sleep(25); }
+  await sleep(60);
+}
+async function press(key: string, init: KeyboardEventInit = {}) {
+  const target = document.activeElement ?? document.body;
+  target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init }));
+  target.dispatchEvent(new KeyboardEvent("keyup", { key, bubbles: true, ...init }));
+  await sleep(40);
+}
+async function type(value: string) {
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input(), value);
+  input()!.dispatchEvent(new Event("input", { bubbles: true }));
+  await sleep(40);
+}
+async function open(name: string, file = "navigation.pdf", mode: "replace" | "new" = "replace") {
+  files.set(name, files.get(file)!);
+  await window.__oneApp.open({ kind: "pdf", bytes: files.get(file)!.slice(), name, path: `/books/${name}` }, undefined, mode);
+  await until(() => document.title === `${name} — Clio` && slot()?.querySelector(".textLayer"), `${name} not shown`);
+  viewport().focus();
+}
+async function goTo(number: number) {
+  await press("g"); await type(String(number)); await press("Enter");
+  await until(() => page() === number && !input(), `page ${number} not reached`);
+}
+async function search(query: string) {
+  await press("/"); await type(query); await press("Enter");
+}
+const evidence: Record<string, unknown> = {};
+
+async function run() {
+  for (const name of ["navigation.pdf", "plain.pdf", "words.pdf", "mixed.pdf"]) files.set(name, new Uint8Array(await (await fetch(`/${name}`)).arrayBuffer()));
+
+  // A PDF opened for the first time starts at fit page, single and paged, and opening saves nothing.
+  await open("first.pdf");
+  check(layout() === "paged single" && window.__oneSaves === 0, `first open: ${layout()}, ${window.__oneSaves} saves`);
+  const fitPage = width();
+
+  // The same editor in both formats, with its range.
+  await press("g");
+  check(slot().querySelector(".status-range")?.textContent === "1–6" && slot().querySelector(".status-prefix")?.textContent === "Go to", `go to editor: ${slot().querySelector(".status-bar")?.textContent}`);
+  await press("Escape");
+
+  // From page 4 the first match is page 4's, with its true number; Backspace returns; past the last it wraps.
+  await goTo(4);
+  await search("Navigation PDF page");
+  await until(() => status() === "4 / 6 matches", "search from page 4");
+  check(page() === 4, `search left page 4 for ${page()}`);
+  await press("Enter"); await until(() => status() === "5 / 6 matches" && page() === 5, "next match");
+  await press("Escape"); viewport().focus();
+  await goTo(4);
+  await search("Deep marker");
+  await until(() => status() === "2 / 2 matches" && page() === 6, "the first match at or after page 4 is on page 6");
+  await press("Escape");
+  await press("Backspace"); await until(() => page() === 4, "Backspace returns to where the search began");
+  await goTo(5);
+  await search("page 2");
+  await until(() => status() === "1 / 1 matches" && page() === 2, "search wraps to the start");
+  await press("Escape");
+  // Part way down a page: matches above the first line on screen come last.
+  await press("c"); await goTo(3);
+  const target = slot().querySelector('.page[data-page-number="3"]')!.getBoundingClientRect();
+  viewport().scrollTop += target.height * .3; await sleep(200);
+  await search("Navigation PDF page");
+  await until(() => status() === "4 / 6 matches", "a match above the first line on screen was taken");
+  await press("Escape");
+  evidence.search = "from page 4, wrapped, part way down page 3";
+
+  // Matches begin a word (reader/wordStart.ts); a book with none has those inside words. Number, count and place agree.
+  await open("words.pdf", "words.pdf");
+  await goTo(2);
+  await search("hell");
+  await until(() => status() === "1 / 4 matches" && page() === 2, "hell from page 2");
+  // The look the EPUB test holds the EPUB marks to.
+  const marks = [...slot().querySelectorAll(".pdfjs-search-highlight")];
+  const fills = marks.map(mark => getComputedStyle(mark, "::before"));
+  check(marks.length === 3 && marks.filter(mark => mark.classList.contains("is-active")).length === 1, `${marks.length} marks on page 2`);
+  check(fills.every((fill, at) => fill.mixBlendMode === "multiply" && fill.backgroundColor === (marks[at]!.classList.contains("is-active") ? "rgba(255, 179, 0, 0.4)" : "rgba(255, 193, 7, 0.24)")),
+    `marks: ${fills.map(fill => `${fill.backgroundColor} ${fill.mixBlendMode}`)}`);
+  const line = getComputedStyle(slot().querySelector(".pdfjs-search-highlight.is-active")!, "::after");
+  check(line.height === "1px" && line.backgroundColor === "rgb(0, 0, 0)", `line: ${line.height} ${line.backgroundColor}`);
+  // Escape closes search and takes the marks away; n and Shift+N go on and show them; closing search again takes them away.
+  const count = () => slot().querySelectorAll(".pdfjs-search-highlight").length;
+  await press("Escape"); await until(() => !input() && !count(), "marks stayed after search closed");
+  check(status() === "1 / 4 matches", `closing search lost its results: ${describe()}`);
+  await press("n"); await until(() => status() === "2 / 4 matches" && count() === 3 && slot().querySelector(".is-active"), "n shows the next match");
+  await press("/");
+  check(document.activeElement === input() && input()!.value === "hell" && input()!.selectionStart === 0 && input()!.selectionEnd === 4, "/ did not select the old query");
+  await press("Escape"); await until(() => !count(), "marks stayed after search closed again");
+  await press("N", { shiftKey: true }); await until(() => status() === "1 / 4 matches" && count() === 3 && slot().querySelector(".is-active"), "Shift+N shows the previous match");
+  await press("/");
+  await type("shell"); await press("Enter");
+  await until(() => status() === "2 / 2 matches" && page() === 2, "shell also after a hyphen, not in Seashells");
+  await type("ell"); await press("Enter");
+  await until(() => status() === "3 / 8 matches" && page() === 2, "ell begins no word: the matches inside words, from here");
+  await type("helle"); await press("Enter");
+  await until(() => status() === "1 / 1 matches" && page() === 3, "helle is only inside Michelle");
+  await press("Escape");
+  evidence.words = "hell 4, shell 2, ell 8 inside words";
+  await open("first.pdf");
+
+  // Fast scrolling over pages of different widths, each fitted as it is reached: following the page never throws
+  // the view elsewhere. What was at the top edge stays within a page of it (a rescale moves it by less).
+  await open("mixed.pdf", "mixed.pdf");
+  await press("="); await press("c"); await sleep(400);
+  const pages = [...slot().querySelectorAll<HTMLElement>(".page")];
+  const edge = () => viewport().getBoundingClientRect().top;
+  const above = (element: HTMLElement) => { const rect = element.getBoundingClientRect(); return (edge() - rect.top) / rect.height; };
+  let furthest = 0;
+  for (const direction of [1, -1]) for (let i = 0; i < 25; i++) {
+    viewport().scrollTop += direction * 1.7 * pages[0]!.getBoundingClientRect().height;
+    const element = pages.find(candidate => candidate.getBoundingClientRect().bottom > edge())!, before = above(element);
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    furthest = Math.max(furthest, Math.abs(above(element) - before));
+  }
+  check(pages.length === 60 && furthest < 1, `fast scrolling threw the view ${furthest} pages away`);
+  evidence.fastScrolling = furthest;
+  await press("c"); await open("first.pdf");
+
+  // Home part way down page 1 goes to its top; Backspace returns.
+  await goTo(1);
+  viewport().scrollTop += 200; await sleep(200);
+  const down = viewport().scrollTop;
+  await press("Home");
+  check(viewport().scrollTop === 0, `Home part way down page 1 left the view at ${viewport().scrollTop}`);
+  await press("Backspace"); await until(() => Math.abs(viewport().scrollTop - down) < 2, "Backspace after Home");
+
+  // Page Down, minus, Page Down at once move no further than the same keys one at a time.
+  const quick = async (pause: number) => {
+    await press("Home"); await sleep(400);
+    for (const key of ["PageDown", "-", "PageDown"]) { await press(key); if (pause) await sleep(pause); }
+    await sleep(900);
+    const at = page() + viewport().scrollTop / 1e6;
+    await press("+"); await sleep(300);
+    return Math.floor(at);
+  };
+  const slow = await quick(700), fast = await quick(0);
+  check(fast <= slow, `Page Down, minus, Page Down at once reached page ${fast}, slowly ${slow}`);
+  evidence.zoomWhilePaging = { slow, fast };
+
+  // The view is saved per book, and a book reopens with it.
+  await press("="); await sleep(300);
+  await until(() => (window.__oneViews.get("/books/first.pdf") as { zoom?: { mode: string } } | undefined)?.zoom?.mode === "fit-width", "view not saved");
+  const left = { layout: layout(), width: width() };
+  check(left.layout === "continuous single" && left.width > fitPage, `left as ${JSON.stringify(left)}`);
+  await open("second.pdf");
+  check(layout() === "paged single" && width() === fitPage, `a book never opened started as ${layout()} ${width()}, not as a first one`);
+  check(!window.__oneViews.has("/books/second.pdf"), "opening a book saved a view for it");
+  await open("first.pdf");
+  await until(() => layout() === left.layout && width() === left.width, `reopened as ${layout()} ${width()}, left as ${JSON.stringify(left)}`);
+  // A damaged or unknown view is today's default.
+  for (const [index, bad] of ["nonsense", { kind: "epub", flow: "paged" }, { kind: "pdf", zoom: { mode: "manual", basis: "fit-page", factor: -4 }, viewMode: "single", continuous: true }].entries()) {
+    window.__oneViews.set(`/books/bad-${index}.pdf`, bad);
+    await open(`bad-${index}.pdf`);
+    check(layout() === "paged single" && width() === fitPage, `bad view ${index} opened as ${layout()} ${width()}`);
+  }
+  evidence.view = left;
+
+  // A sleeping tab wakes with its search, on the page it was left at: a restored search does not move it.
+  await open("sleeper.pdf");
+  await goTo(3); await search("Navigation PDF page");
+  await until(() => status() === "3 / 6 matches", "search before sleeping");
+  await press("Escape"); viewport().focus();
+  await goTo(6);
+  await open("beside.pdf", "plain.pdf", "new"); await open("third.pdf", "plain.pdf", "new"); await open("fourth.pdf", "plain.pdf", "new");
+  await press("1", { code: "Digit1", ctrlKey: true });
+  await until(() => document.title === "sleeper.pdf — Clio" && status() === "3 / 6 matches", "the search did not come back");
+  await sleep(500);
+  check(page() === 6 && status() === "3 / 6 matches", `the restored search moved the page: ${describe()}`);
+  evidence.restored = "3 / 6 matches on page 6";
+}
+// Settings another test left under the same port are not this one's.
+localStorage.clear();
+createRoot(document.getElementById("root")!).render(<StrictMode><App /></StrictMode>);
+const mounted = async () => { for (let i = 0; i < 400 && !window.__oneApp; i++) await sleep(25); };
+void mounted().then(run)
+  .then(() => bridge({ passed: true, evidence }), error => bridge({ passed: false, error: String(error), evidence, state: describe() }));

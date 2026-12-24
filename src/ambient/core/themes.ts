@@ -166,3 +166,9 @@ export function themeInks(theme: AmbientTheme, max: number): { colors: string[];
   const rest = Math.max(0, 1 - spots.reduce((a, s) => a + s.weight, 0));
   return { colors: [...ramp, ...spots.map((s) => s.color)], weights: [...ramp.map(() => rest / ramp.length), ...spots.map((s) => s.weight)] };
 }
+
+/** The metal ramp's stops (light to dark) as the footer's CSS variables; "mono" uses Graphite. */
+export function rampVariables(theme: string): Record<string, string> {
+  const { stops } = METAL_RAMPS[(theme in METAL_RAMPS ? theme : "graphite") as MetalId];
+  return { "--tab-s1": stops[0], "--tab-s2": stops[1], "--tab-s3": stops[2], "--tab-s4": stops[3], "--tab-quiet": quietTone(stops) };
+}

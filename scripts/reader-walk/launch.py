@@ -84,13 +84,16 @@ def accept():
 TEXT = "Reading should feel like nothing at all: the page turns, the eye goes on, and the tool stays out of the way."
 
 
-def make_pdf(path, title, pages=80):
+def make_pdf(path, title, pages=80, drawing=0):
+    """`drawing`: strokes on page 1, to make its first paint slow."""
     objects = [None, None, "<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman >>"]
     for page in range(1, pages + 1):
         lines = [f"BT /F1 24 Tf 60 720 Td ({title}, page {page}) Tj ET"]
         for row in range(30):
             words = f"{page}.{row + 1} " + (TEXT if row % 9 != 4 or page % 7 else "The white rabbit looked at its watch, and hurried on.")
             lines.append(f"BT /F1 11 Tf 60 {680 - row * 20} Td ({words}) Tj ET")
+        if page == 1 and drawing:
+            lines.append(f"0.92 G 0.2 w {' '.join(f'{index * 37 % 612} 0 m {index * 91 % 612} 40 l' for index in range(drawing))} S")
         stream = "\n".join(lines)
         objects.append(f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents {3 + page * 2} 0 R >>")
         objects.append(f"<< /Length {len(stream)} >>\nstream\n{stream}\nendstream")
@@ -162,7 +165,7 @@ def session(kind, binary, first, second, out):
         time.sleep(1.5)
         # The steps' own `sh` actions: a book opened through the picker.
         me = f"{sys.executable} -I {Path(__file__).resolve()}"
-        os.environ.update(WALK_PICK=f"{me} --pick {second}", WALK_ACCEPT=f"{me} --accept", WALK_BROKEN=f"{me} --pick {Path(first).parent / 'broken.pdf'}")
+        os.environ.update(WALK_PICK=f"{me} --pick {second}", WALK_ACCEPT=f"{me} --accept", WALK_THIRD=f"{me} --pick {Path(first).parent / ('third' + Path(first).suffix)}", WALK_BROKEN=f"{me} --pick {Path(first).parent / 'broken.pdf'}")
         return subprocess.run([sys.executable, "-I", HERE / "walk.py", HERE / f"steps-{kind}.txt", out]).returncode
     finally:
         os.killpg(app.pid, signal.SIGTERM)
@@ -200,7 +203,7 @@ def start(kind, binary, books, out, work):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("out", type=Path)
-    parser.add_argument("--binary", default=ROOT / "src-tauri/target/release/tauri-app", type=Path)
+    parser.add_argument("--binary", default=ROOT / "src-tauri/target/release/clio", type=Path)
     parser.add_argument("--only", choices=["pdf", "epub"])
     parser.add_argument("--books", nargs=4, type=Path, metavar=("PDF", "PDF2", "EPUB", "EPUB2"))
     args = parser.parse_args()
@@ -214,6 +217,9 @@ def main():
     with tempfile.TemporaryDirectory(prefix="clio-walk-") as folder:
         work = Path(folder)
         names = ["one.pdf", "two.pdf", "one.epub", "two.epub"]
+        # The slow one: its first page takes a while to draw, or its chapters to read.
+        make_pdf(work / "third.pdf", "Third book", drawing=60_000)
+        make_epub(work / "third.epub", "Third book", chapters=120)
         for index, name in enumerate(names):
             if args.books:
                 shutil.copy(args.books[index], work / name)

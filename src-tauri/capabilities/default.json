@@ -17,6 +17,8 @@
     "allow-read-epub-file",
     "allow-load-reading-position",
     "allow-save-reading-position",
+    "allow-load-reading-view",
+    "allow-save-reading-view",
     "allow-load-epub-reading-position",
     "allow-save-epub-reading-position",
     "allow-create-epub-session",

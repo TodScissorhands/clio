@@ -6,7 +6,7 @@ import ePub from "epubjs";
 import App from "../../src/App";
 import { applyFoliatePreferences, prepareFoliateSession } from "../../src/epub/foliateSession";
 import { DEFAULT_EPUB_PREFERENCES } from "../../src/epub/preferences";
-import type { View } from "foliate-js/view.js";
+import type { SearchIterator, View } from "foliate-js/view.js";
 import { FoliateReader } from "../../src/epub/FoliateReader";
 import type { FoliateSession } from "../../src/epub/foliateSession";
 
@@ -44,8 +44,7 @@ async function footerProgress(view: View) {
     const result = cfi ? await view.getCFIProgress(cfi) : null;
     await frame();
     if (result && cfi === view.lastLocation?.cfi &&
-      document.querySelector(".epub-status__progress")?.textContent?.trim() === `${Math.round(result.fraction * 100)}% ·`) {
-      check(document.querySelector(".epub-status__chapter")?.textContent?.trim(), "Progress lost chapter label");
+      document.querySelector(".epub-status .status-page")?.textContent?.trim() === `${Math.round(result.fraction * 100)} %`) {
       return result.fraction;
     }
   }
@@ -98,7 +97,7 @@ async function publicationProgress(view: View, name: string) {
     const fraction = await footerProgress(view);
     check(Math.abs(fraction - baseline) <= .01, `${name}: resize-only progress jump ${baseline} -> ${fraction}`);
     const footer = document.querySelector<HTMLElement>(".epub-status")!;
-    const progress = footer.querySelector<HTMLElement>(".epub-status__progress")!;
+    const progress = footer.querySelector<HTMLElement>(".status-page")!;
     check(footer.getBoundingClientRect().height === 24 && footer.scrollWidth <= footer.clientWidth + 1 &&
       progress.getBoundingClientRect().width > 0, `${name}: responsive footer lost progress or overflowed`);
     viewports.push({ width, height, fraction });
@@ -232,9 +231,11 @@ async function option(label: string) {
   (rows().find(el => labelOf(el) === label) ?? rows().find(el => labelOf(el).includes(label)) ?? rows()[0]!).click();
   await frame();
 }
-// R4: hold the stale search at its active-match cleanup (the await before it
-// resets results and starts Foliate's search), run a newer search to
-// completion, then release the stale one. It must not clear the newer results,
+function enter(input: HTMLInputElement, shiftKey = false) {
+  input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", shiftKey, bubbles: true, cancelable: true }));
+}
+// R4: hold the stale search at its first result, run a newer search to
+// completion, then give the stale one its results after all. It must not clear the newer results,
 // remove their highlights, or leave the search marked as running.
 async function overlappingSearches(view: View, input: HTMLInputElement, active: () => SVGGraphicsElement | null | undefined) {
   const status = () => document.querySelector(".search-status")?.textContent ?? "";
@@ -245,24 +246,29 @@ async function overlappingSearches(view: View, input: HTMLInputElement, active: 
   check(active(), "R4 setup needs an active match");
   const release = Promise.withResolvers<void>();
   let held = false;
-  view.deleteAnnotation = (annotation => {
-    // Foliate's own search highlights are prefixed; the active match is a bare CFI.
-    if (held || String(annotation.value).startsWith("foliate-search:")) return Object.getPrototypeOf(view).deleteAnnotation.call(view, annotation);
+  view.search = (options => {
+    const iterator = Object.getPrototypeOf(view).search.call(view, options) as SearchIterator;
+    if (held) return iterator;
     held = true;
-    return release.promise.then(() => Object.getPrototypeOf(view).deleteAnnotation.call(view, annotation));
-  }) as View["deleteAnnotation"];
+    // Ending it does not end Foliate's: what it found still comes in late.
+    const late = { next: () => release.promise.then(() => iterator.next()), return: async (value: unknown) => ({ done: true, value }),
+      [Symbol.asyncIterator]: () => late };
+    return late as unknown as SearchIterator;
+  }) as View["search"];
   try {
-    button("Find");
-    await until(() => held, "stale search reached its active-match cleanup");
+    // A new query: Enter on the last one would step to its next match.
+    await type("fixture");
+    enter(input);
+    await until(() => held, "stale search started");
     await type("CFI sentence");
-    button("Find");
-    await until(() => status().startsWith("1/3") && !status().includes("searching") && active()?.getBBox().height, "newer search completed");
+    enter(input);
+    await until(() => /^[1-3] \/ 3 matches$/.test(status()) && active()?.getBBox().height, "newer search completed");
   } finally {
-    delete (view as Partial<View>).deleteAnnotation;
+    delete (view as Partial<View>).search;
     release.resolve();
   }
   for (let i = 0; i < 60; i++) await frame();
-  check(status().startsWith("1/3") && !status().includes("searching"), `Superseded search overwrote the newer one: "${status()}"`);
+  check(/^[1-3] \/ 3 matches$/.test(status()), `Superseded search overwrote the newer one: "${status()}"`);
   check(active()?.getBBox().height, "Superseded search removed the newer search highlight");
   await type("Paragraph");
 }
@@ -462,27 +468,27 @@ async function run() {
   cases.push("chapter navigation; CFI restoration after layout and font changes");
   applyFoliatePreferences(second, DEFAULT_EPUB_PREFERENCES, "paged");
   await command("Search document");
-  await until(() => document.querySelector('input[aria-label="Search query"]'), "Search UI");
-  const input = document.querySelector<HTMLInputElement>('input[aria-label="Search query"]')!;
+  await until(() => document.querySelector('input[aria-label="Search document"]'), "Search UI");
+  const input = document.querySelector<HTMLInputElement>('input[aria-label="Search document"]')!;
   check(document.activeElement === input, "Opening search did not focus its query after palette containment was retired");
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Paragraph");
   input.dispatchEvent(new Event("input", { bubbles: true }));
-  await frame(); button("Find");
-  await until(() => document.querySelector('.search-status')?.textContent?.includes("1/24"), "Publication-wide search result count");
-  check(document.querySelector('.search-status')!.getAttribute("title")!.includes("Paragraph"), "Search excerpt missing");
+  await frame(); enter(input);
+  await until(() => document.querySelector('.search-status')?.textContent?.includes("9 / 24 matches"), "Publication-wide search result count");
+  await until(() => [...document.querySelectorAll('.visually-hidden[role="status"]')].some(el => el.textContent?.includes("Paragraph")), "Search excerpt missing");
   const active = () => second.renderer.shadowRoot?.querySelector<SVGGraphicsElement>(".clio-search-active");
   await until(() => active()?.getBBox().height, "Visible active match highlight");
   const firstMatchX = active()!.getBBox().x;
   const firstMatchY = active()!.getBBox().y;
-  button("Next");
-  await until(() => document.querySelector('.search-status')?.textContent?.includes("2/24") && active()
+  enter(input);
+  await until(() => document.querySelector('.search-status')?.textContent?.includes("10 / 24 matches") && active()
     && (active()!.getBBox().x !== firstMatchX || active()!.getBBox().y !== firstMatchY), "Next match passage and active geometry");
-  button("Previous");
-  await until(() => document.querySelector('.search-status')?.textContent?.includes("1/24"), "Previous match");
+  enter(input, true);
+  await until(() => document.querySelector('.search-status')?.textContent?.includes("9 / 24 matches"), "Previous match");
   cases.push("full publication search count, excerpt, next/previous passage");
   await overlappingSearches(second, input, active);
   cases.push("superseded search cannot clear or stall the newer search (R4)");
-  button("Close search");
+  input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true, cancelable: true })); await frame();
   await command("Go to chapter");
   await until(() => Array.from(document.querySelectorAll('[role="option"]')).some(el => el.textContent?.includes("Acquisition B chapter 3")), "TOC entries");
   const target = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find(el => el.textContent?.includes("Acquisition B chapter 3"))!;

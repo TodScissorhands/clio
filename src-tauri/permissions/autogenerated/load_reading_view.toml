@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-load-reading-view"
+description = "Enables the load_reading_view command without any pre-configured scope."
+commands.allow = ["load_reading_view"]
+
+[[permission]]
+identifier = "deny-load-reading-view"
+description = "Denies the load_reading_view command without any pre-configured scope."
+commands.deny = ["load_reading_view"]

@@ -257,10 +257,10 @@ async function foliateLifecycle(a: Uint8Array, b: Uint8Array, invalid: Uint8Arra
       };
     }) as typeof searching.search;
     await menu("Search document");
-    const input = document.querySelector<HTMLInputElement>('input[aria-label="Search query"]')!;
+    const input = document.querySelector<HTMLInputElement>('input[aria-label="Search document"]')!;
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Paragraph");
     input.dispatchEvent(new Event("input", { bubbles: true })); await frame();
-    ([...document.querySelectorAll("button")].find(el => el.textContent === "Find")!).click();
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true }));
     await bounded(searchHold.entered.promise, "real pending search result");
     const resourceHold = gate();
     searching.book.transformTarget.addEventListener("data", event => {
@@ -281,8 +281,8 @@ async function foliateLifecycle(a: Uint8Array, b: Uint8Array, invalid: Uint8Arra
     searchHold.release.resolve(); await checkpoint();
     const progress = await replacement.getCFIProgress(replacement.lastLocation!.cfi);
     check(progress, "replacement has no CFI progress");
-    await until(() => document.querySelector(".epub-status__progress")?.textContent?.trim() ===
-      `${Math.round(progress.fraction * 100)}% ·`, "replacement progress did not settle before retirement snapshot");
+    await until(() => document.querySelector(".epub-status .status-page")?.textContent?.trim() ===
+      `${Math.round(progress.fraction * 100)} %`, "replacement progress did not settle before retirement snapshot");
     const status = document.querySelector(".epub-status")?.textContent;
     searching.dispatchEvent(new CustomEvent("link", { detail: { href: "EPUB/chapter-3.xhtml" } }));
     const retiredKey = new KeyboardEvent("keydown", { key: ":", code: "Semicolon", shiftKey: true, bubbles: true, cancelable: true });
@@ -325,7 +325,7 @@ async function foliateLifecycle(a: Uint8Array, b: Uint8Array, invalid: Uint8Arra
       const before = winner.lastLocation!.cfi;
       load.release.resolve(); await checkpoint();
       check(current() === winner && readable("A", 2) && winner.lastLocation!.cfi === before &&
-        !document.querySelector('[role="alert"],.search-status') && document.querySelector(".epub-status")?.textContent?.includes("Acquisition A chapter 3"),
+        !document.querySelector('[role="alert"],.search-status') && winner.lastLocation?.tocItem?.label.trim() === "Acquisition A chapter 3",
         "late position success/failure changed rapid A-B-A state");
       check(positions.get("/canonical/A.epub")?.cfi === savedA.cfi && positions.get("/canonical/B.epub")?.cfi === savedB.cfi, "replacement overwrote another document position");
     }

@@ -37,13 +37,19 @@ These guarantees cover ordinary operations serialized by this Clio process. They
 
 ## EPUB CFI persistence and restoration
 
-The EPUB footer shows whole-book percentage and the first-visible chapter/section in both layouts. Percentage uses Foliate CFI text progress weighted by linear section sizes; estimated book-wide page totals remain deferred.
+The EPUB footer shows whole-book percentage in both layouts; the first-visible chapter/section is marked in the contents list. Percentage uses Foliate CFI text progress weighted by linear section sizes; estimated book-wide page totals remain deferred.
 
 Native EPUBs save an EPUB CFI in the same app-data `reading-positions.json` file used for PDFs, keyed by canonical file path. Different paths have independent positions; moving or renaming a file gives it a new identity.
 
 New positions carry `cfiModel: "foliate-html-v1"`. Untagged legacy epub.js CFIs restore only when the publication's original and rendered body structures are compatible. Unresolved, malformed and unknown-model records remain intact through opening, reflow and closing; a valid explicit navigation may establish a new tagged position for that same canonical path. No speculative CFI conversion is performed.
 
-Reopening restores the saved passage in paged mode. Typography/layout changes preserve the first-visible reading location rather than merely replaying a prior requested navigation target. Genuine navigation updates are serialized by the reader's save queue; restoration and reflow notifications alone do not migrate or overwrite records. Browser-selected files have no canonical path and do not persist positions. Abrupt application termination can lose unfinished writes.
+Reopening restores the saved passage in the layout the book was left in ([saved view](#saved-view)). Typography/layout changes preserve the first-visible reading location rather than merely replaying a prior requested navigation target. Genuine navigation updates are serialized by the reader's save queue; restoration and reflow notifications alone do not migrate or overwrite records. Browser-selected files have no canonical path and do not persist positions. Abrupt application termination can lose unfinished writes.
+
+## Saved view
+
+How a book is shown is saved apart from where it is read: `reading-views.json`, beside `reading-positions.json` and keyed by the same canonical path (`src-tauri/src/reading_views.rs`). A PDF's record is its zoom mode (or the exact zoom), single page or spread, and continuous; an EPUB's is Paged or Continuous. It is the `view` part of a `ReaderSnapshot`, checked by the same code (`parseReaderView`), and never holds a position. The position file is unchanged, so an older Clio still reads it.
+
+A view is saved when it changes, not when a book opens. On opening, a sleeping or reopened tab's own snapshot comes first, then the saved view, then the default: fit page, single and paged for a PDF, Paged for an EPUB. A missing, damaged or unknown view (also a zoom out of range) is the default. The file is written like the other stores: a synced temporary sibling, then a rename. A PDF's view is read and saved by the shell only (`load_reading_view`, `save_reading_view`); an EPUB's comes with its position (`load_epub_session_position`) and is saved with `save_epub_session_view`, which is checked against the reader's own session, so a reader can write only its own book's.
 
 ## Native filesystem execution
 

@@ -136,6 +136,7 @@ export function PdfViewerSurface({
   matchesByPage,
   activeMatch,
   onPageChange,
+  onLayoutScroll,
   onActiveMatchElement,
   onPageElements,
   onPageRendered,
@@ -157,6 +158,8 @@ export function PdfViewerSurface({
   matchesByPage: Map<number, PageMatch[]>;
   activeMatch: number;
   onPageChange: (page: number) => void;
+  /** How far PDF.js itself moved the view while a committed layout was applied. */
+  onLayoutScroll?: (distance: number) => void;
   onActiveMatchElement: (index: number, element: HTMLDivElement | null) => void;
   onPageElements: (pages: (HTMLDivElement | null)[]) => void;
   onPageRendered?: (pageNumber: number) => void;
@@ -198,6 +201,11 @@ export function PdfViewerSurface({
   const scrollModeRef = useRef<PdfJsViewerModule["ScrollMode"] | null>(null);
   const syncHighlightsRef = useRef<(number: number) => void>(() => {});
   pageChangeRef.current = onPageChange;
+  // Pages PDF.js reported and React has not shown yet, and the page last shown.
+  const reportedPagesRef = useRef<number[]>([]);
+  const syncedPageRef = useRef<number | null>(null);
+  const layoutScrollRef = useRef(onLayoutScroll);
+  layoutScrollRef.current = onLayoutScroll;
   activeMatchRef.current = onActiveMatchElement;
   pageElementsRef.current = onPageElements;
   renderErrorRef.current = onRenderError;
@@ -633,6 +641,7 @@ export function PdfViewerSurface({
       highlightObserver.observe(viewerElement);
       const pageChanged = (event: { pageNumber?: number }) => {
         if (event.pageNumber && event.pageNumber !== pageNumberRef.current) {
+          reportedPagesRef.current.push(event.pageNumber);
           pageChangeRef.current(event.pageNumber);
         }
         refreshRecolor();
@@ -757,6 +766,8 @@ export function PdfViewerSurface({
 
   useLayoutEffect(() => {
     pdfRef.current = pdf;
+    reportedPagesRef.current = [];
+    syncedPageRef.current = null;
     return () => {
       // Invalidate before releasing resources so late events cannot recreate them.
       pdfRef.current = null;
@@ -773,6 +784,7 @@ export function PdfViewerSurface({
   useLayoutEffect(() => {
     const viewer = viewerHandle.current;
     if (!viewer || !pdf || viewer.pdfDocument !== pdf || !viewer.getPageView(0)) return;
+    const scrollTop = viewer.container.scrollTop;
     const targetScale = scale / PixelsPerInch.PDF_TO_CSS_UNITS;
     const ScrollMode = scrollModeRef.current;
     const desiredScroll = continuousScrolling ? ScrollMode?.VERTICAL : ScrollMode?.PAGE;
@@ -794,9 +806,19 @@ export function PdfViewerSurface({
     if (Number.isFinite(targetScale) && targetScale > 0 && !isScaleEffectivelyEqual(viewer.currentScale, targetScale)) {
       viewer.currentScale = targetScale;
     }
+    // Setting the page scrolls to its top. In continuous scrolling only a page that was asked for
+    // does: one PDF.js reported while scrolling, or one shown already, must not move the view.
+    const reported = reportedPagesRef.current;
+    const followed = reported.indexOf(pageNumber);
     if (viewer.currentPageNumber !== pageNumber) {
-      viewer.currentPageNumber = pageNumber;
+      if (!continuousScrolling || (followed < 0 && pageNumber !== syncedPageRef.current)) viewer.currentPageNumber = pageNumber;
+      // The view has moved back since that report, which said nothing new then.
+      else if (followed >= 0 && followed === reported.length - 1) pageChangeRef.current(viewer.currentPageNumber);
     }
+    reported.splice(0, followed + 1);
+    syncedPageRef.current = pageNumber;
+    const moved = viewer.container.scrollTop - scrollTop;
+    if (moved) layoutScrollRef.current?.(moved);
     refreshRecolorRef.current();
     for (const number of matchesRef.current.keys()) syncHighlightsRef.current(number);
   }, [pdf, pageNumber, scale, spread, continuousScrolling, viewerHandle]);

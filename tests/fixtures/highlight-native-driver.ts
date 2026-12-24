@@ -197,7 +197,7 @@ async function main(config:any) {
     await open();const session=w.__h1aPdf.session;
     w.__h1aPdf.setContinuousScrolling(true);w.__h1aPdf.setZoomState({mode:'manual',basis:'fit-page',factor:.55});
     await until(()=>document.querySelector('.page[data-page-number="2"] .textLayer span'),'Second PDF page text missing');
-    w.__h1aPdf.search.setQuery('Anchor');await sleep();await w.__h1aPdf.search.runSearch();
+    w.__h1aPdf.search.setQuery('Anchor');await sleep();await w.__h1aPdf.search.runSearch();w.__h1aPdf.showMarks();
     await until(()=>document.querySelectorAll('.pdfjs-search-highlight').length>0,'PDF search did not paint');
     const spans=[...document.querySelectorAll('.textLayer span:not(.markedContent)')].filter((s:any)=>s.firstChild?.nodeType===3) as HTMLElement[];
     check(spans.length>=3,'PDF search fixture does not expose three text items');
@@ -255,7 +255,7 @@ async function main(config:any) {
   await until(()=>document.querySelector('.textLayer')!==oldLayer&&document.querySelector('.textLayer span'),'Text layer was not recreated');
   check((await session.resolve(record.anchor)).status==='resolved','PDF recreated layer resolution');await assertPainted(session,record);
   await passed('PDF zoom, spread, continuous and actual page-view text-layer recreation');
-  w.__h1aPdf.search.setQuery('Anchor');await sleep();await w.__h1aPdf.search.runSearch();
+  w.__h1aPdf.search.setQuery('Anchor');await sleep();await w.__h1aPdf.search.runSearch();w.__h1aPdf.showMarks();
   await until(()=>document.querySelectorAll('.pdfjs-search-highlight').length>0,'PDF search did not paint');
   const searchSpans=[...document.querySelectorAll('.textLayer span:not(.markedContent)')].filter((s:any)=>s.firstChild?.nodeType===3) as HTMLElement[];
   await physicalDrag(document,searchSpans[0].firstChild as Text,searchSpans[1].firstChild as Text,'status.pdf — Clio');

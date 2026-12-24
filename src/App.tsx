@@ -5,7 +5,7 @@ import { prepareFoliateSession } from "./epub/foliateSession";
 import type { FoliateSession } from "./epub/foliateSession";
 import type { ReaderFileSource } from "./platform/tauriReaderFiles";
 import { isTauriRuntime, pickNativeReaderFile } from "./platform/tauriReaderFiles";
-import { preparePdfDocument } from "./pdf/engine";
+import { openErrorMessage, pdfErrorMessage, preparePdfDocument } from "./pdf/engine";
 import type { PdfLoadingTask, PdfReaderOpenRequest } from "./pdf/engine";
 import { useDocumentTitle } from "./reader/useDocumentTitle";
 import "./App.css";
@@ -23,7 +23,10 @@ import { pictureKey, recolorAppearanceKey } from "./workspace/tabPicture";
 import type { OpenMode } from "./workspace/useWorkspaceTabs";
 import { IdleScreen } from "./workspace/IdleScreen";
 import { TabFooter, TabSwitcherTiles, useMetalRamp } from "./workspace/TabChrome";
-import { EpubFooterLocation, EpubTabStandIn } from "./workspace/EpubTabStandIn";
+import { EpubTabStandIn } from "./workspace/EpubTabStandIn";
+import { percentPlace, ReaderFooter } from "./reader/ReaderFooter";
+import { openingSlot, tabWaits, useSlowOpening } from "./workspace/slowOpening";
+import { fullTitle, tabFullTitle } from "./workspace/tabTitles";
 import { useEpubTabs } from "./workspace/useEpubTabs";
 import type { HostedReader } from "./workspace/useEpubTabs";
 import { isKeyRepeat, resolveDocumentKey } from "./reader/interactions";
@@ -94,6 +97,10 @@ function App() {
   const openModeRef = useRef<OpenMode>("replace");
   /** Counts opens from the picker: the newest owns the reader started ahead. */
   const spareOpenRef = useRef(0);
+  // The file chosen last, until its open is under way in a tab or over: with
+  // the acquisition it belongs to (a newer one ends it).
+  const [chosen, setChosen] = useState<{ name: string; generation: number } | null>(null);
+  const endChosen = useCallback((generation: number) => setChosen(current => current?.generation === generation ? null : current), []);
   const discardCandidatesRef = useRef<() => void>(() => {});
   const openDocumentRef = useRef<(restoreReaderFocus?: () => void, mode?: OpenMode) => void>(() => {});
   const workspaceRef = useRef<ReturnType<typeof useWorkspaceTabs> | null>(null);
@@ -303,7 +310,8 @@ function App() {
     // One tab per path: a document already open, PDF or EPUB, is shown, not opened again.
     if (!activeEpubRef.current?.session && source.path !== null && workspace.showPath(source.path)) return;
     if (source.kind === "epub") {
-      await openEpub(source, generation, mode);
+      try { await openEpub(source, generation, mode); }
+      catch (cause) { throw new Error(openErrorMessage(source.name, cause instanceof Error ? cause.message : String(cause))); }
       return;
     }
     const nativeGeneration = isTauriRuntime() ? (await nativeAcquisitionRef.current) ?? undefined : undefined;
@@ -348,7 +356,7 @@ function App() {
     } catch (cause) {
       if (generation !== openGenerationRef.current) return;
       if (pendingPdfOwnershipRef.current === ownership) cancelPendingPdf();
-      throw cause;
+      throw new Error(openErrorMessage(source.name, pdfErrorMessage(cause)));
     }
   }, [beginOpenRequest, cancelPendingPdf, openEpub, retireEpub, workspace.showPath, workspace.hasTabs, workspace.open, workspace.keepPathless, workspace.activeKind]);
   const restoreFocus = useCallback((generation: number) => {
@@ -382,7 +390,7 @@ function App() {
     };
     void (async () => {
       try {
-        const source = await pickNativeReaderFile();
+        const source = await pickNativeReaderFile(name => setChosen({ name, generation }));
         if (source?.kind !== "epub") endSpare();
         if (source && generation === openGenerationRef.current) await openReaderSource(source, generation, mode);
       } catch (cause) {
@@ -391,6 +399,7 @@ function App() {
         }
       } finally {
         endSpare();
+        endChosen(generation);
         const id = activeEpubRef.current?.nativeId;
         // An EPUB tab's reader takes the keyboard back (the picker had it).
         if (workspaceRef.current?.activeKind() === "epub") epubTabs.resync();
@@ -403,7 +412,7 @@ function App() {
         if (generation === openGenerationRef.current) workspace.retryActive();
       }
     })();
-  }, [beginOpenRequest, openReaderSource, restoreFocus, workspace.retryActive, epubTabs.resync]);
+  }, [beginOpenRequest, openReaderSource, restoreFocus, workspace.retryActive, epubTabs.resync, endChosen]);
   openDocumentRef.current = openDocument;
 
   useEffect(() => {
@@ -439,24 +448,33 @@ function App() {
   // Escape dismisses an error, over a PDF, an EPUB tab (back to its reader) and the idle screen.
   useEscapeDismiss(!!openError, () => setOpenError(""));
 
-  // The tab switcher over an EPUB tab has the keyboard, not the reader: Ctrl+O
-  // and Ctrl+W close it and run here, as with the palette open in a reader.
+  // The tab switcher or an error over an EPUB tab has the keyboard, not the
+  // reader: Ctrl+O and Ctrl+W close it and run here, as with the palette open
+  // in a reader; from an error `:` opens the reader's commands, as over a PDF.
   const overEpubSwitcher = epubTabs.switcherQuery !== null;
+  const errorOverEpub = openError !== "" && epubTabs.onScreen === "epub";
   useEffect(() => {
-    if (!overEpubSwitcher) return;
+    if (!overEpubSwitcher && !errorOverEpub) return;
     const onKeyDown = (event: KeyboardEvent) => {
+      if (!overEpubSwitcher && !event.ctrlKey && !event.altKey && !event.metaKey && (event.key === ":" || (event.code === "Semicolon" && event.shiftKey))) {
+        event.preventDefault();
+        epubTabs.openReaderCommands();
+        setOpenError("");
+        return;
+      }
       const command = resolveDocumentKey(event);
       if (!command) return;
       event.preventDefault();
       if (isKeyRepeat(event)) return;
       const active = workspaceRef.current?.tabs.activeId ?? null;
       epubTabs.setSwitcherQuery(null);
+      setOpenError("");
       if (command === "open_document") openDocument(undefined, "replace");
       else if (active !== null) workspace.closeTabId(active);
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [overEpubSwitcher, epubTabs.setSwitcherQuery, openDocument, workspace.closeTabId]);
+  }, [overEpubSwitcher, errorOverEpub, epubTabs.setSwitcherQuery, epubTabs.openReaderCommands, openDocument, workspace.closeTabId]);
 
   const epubInWindow = Boolean(activeEpub?.session);
   // The palette's tab switcher reads the tabs when it opens; stable, so readers do not re-render.
@@ -499,6 +517,15 @@ function App() {
   const footerSettled = epubInWindow || screenTabId === workspace.tabs.activeId;
   const footer = footerSettled ? current : lastFooter.current;
   useLayoutEffect(() => { if (footerSettled) lastFooter.current = current; });
+  // A document that takes long to appear is named in the footer (slowOpening.ts).
+  const waitingTab = workspace.tabs.tabs.find(tab => tab.id === workspace.tabs.activeId);
+  const opened = openingSlot(workspace.slots, workspace.tabs.activeId, openGeneration);
+  const waiting = epubInWindow ? null
+    : chosen?.generation === openGeneration ? fullTitle(chosen.name)
+      : opened !== null ? fullTitle(opened)
+        : (waitingTab && tabWaits(waitingTab.id, screenTabId, workspace.slots) ? tabFullTitle(waitingTab) : null);
+  const slow = useSlowOpening(waiting, openGeneration);
+  const opening = slow === null ? null : `Opening ${slow}…`;
   const standInTab = !epubInWindow && epubTabs.onScreen === "epub" ? footer.tabs.find(tab => tab.id === screenTabId) : undefined;
 
   return (
@@ -525,6 +552,7 @@ function App() {
             restoreFocus(generation);
             return;
           }
+          setChosen({ name: file.name, generation });
           void file.arrayBuffer()
             .then((buffer) => openReaderSource({
               kind: extension,
@@ -537,7 +565,7 @@ function App() {
                 setOpenError(cause instanceof Error ? cause.message : String(cause));
               }
             })
-            .finally(() => restoreFocus(generation));
+            .finally(() => { endChosen(generation); restoreFocus(generation); });
         }}
       />
       {openError && <div className="error-banner" role="alert">
@@ -552,7 +580,7 @@ function App() {
             closeCommittedDocument();
           }} onOpenDocument={openDocument} nightMode={nightMode} onToggleNightMode={toggleNightMode} />}
       {standInTab && <EpubTabStandIn name={standInTab.name} title={standInTab.title} onTitleSlot={setStandInTitle} onFooterLeave={epubTabs.endHover}
-        location={epubTabs.locationOf(standInTab.id)} onFooterHeight={epubTabs.setFooterHeight} onCommands={epubTabs.openReaderCommands}
+        location={epubTabs.locationOf(standInTab.id)} onFooterHeight={epubTabs.setFooterHeight} onCommands={epubTabs.openReaderCommands} opening={opening !== null}
         switcher={standInSwitcher} query={epubTabs.switcherQuery ?? ""} onQueryChange={epubTabs.setSwitcherQuery}
         onCloseSwitcher={() => epubTabs.setSwitcherQuery(null)} />}
       {/* One reader per awake PDF tab; only the shown one is visible and takes input. */}
@@ -568,7 +596,7 @@ function App() {
         const registerPdfPositionFlush = slotCallbacks.registerFlush;
         return (
           <div key={slot.key} className="workspace-slot" data-slot-key={slot.key} data-shown={onScreen ? "true" : "false"}
-            data-picture={slot.picture && !slot.painted ? "true" : undefined} inert={!shown} aria-hidden={shown ? undefined : true}
+            data-picture={slot.picture && !slot.painted ? "true" : undefined} data-cover={slot.outgoing ? "page-left" : undefined} inert={!shown} aria-hidden={shown ? undefined : true}
             onWheelCapture={shown ? workspace.noteInteraction : undefined}
             onPointerDownCapture={shown ? workspace.noteInteraction : undefined}
             onKeyDownCapture={shown ? (event) => { if (!event.ctrlKey && !event.altKey && !event.metaKey) workspace.noteInteraction(); } : undefined}>
@@ -587,6 +615,8 @@ function App() {
             onFirstPagePainted={slotCallbacks.firstPaint}
             onOpenFailed={slotCallbacks.openFailed}
             onTitleSlot={slotCallbacks.titleSlot}
+            tabbed={slot.role !== "idle"}
+            opening={slot.role === "idle" ? opening : null}
             keepDocumentCache={slot.tabId !== null && slot.tabId === recentBackground}
             canReopenTab={workspace.tabs.closed.length > 0}
             onReopenTab={workspace.reopenClosed}
@@ -598,23 +628,20 @@ function App() {
       })}
       {screenPicture && <div className="workspace-slot" data-shown="true" aria-hidden="true">
         <TabPictureCover key={pictureKey(screenPicture)} picture={screenPicture} painted={false} />
-        <footer className="status-bar"><span className="status-title" ref={setPictureTitle} />
-          <span className="status-document">{screenPicture.status}</span>
-          <span className="status-commands"><span className="status-commands-word">Commands </span>:</span></footer>
+        <ReaderFooter title={<span className="status-title" ref={setPictureTitle} />} place={screenPicture.status} />
       </div>}
       {epubPictures.map(({ id, picture }) => {
         const shown = epubPictureShown?.picture === picture;
         return <div key={pictureKey(picture)} className="workspace-slot epub-wake-picture" data-shown={shown ? "true" : "false"} aria-hidden="true">
           <TabPictureCover picture={picture} painted={false} onDrawn={() => epubTabs.pictureDrawn(picture)} />
-          <footer className="status-bar"><span className="status-title" ref={shown ? setEpubPictureTitle : undefined} />
-            <EpubFooterLocation location={epubTabs.locationOf(id)} />
-            <span className="status-commands"><span className="status-commands-word">Commands </span>:</span></footer>
+          <ReaderFooter title={<span className="status-title" ref={shown ? setEpubPictureTitle : undefined} />}
+            place={<span className="status-page">{percentPlace(epubTabs.locationOf(id)?.progress)}</span>} />
         </div>;
       })}
       {!epubInWindow && footer.activeId !== null && <TabFooter
         target={(standInTab ? standInTitle : epubPictureShown ? epubPictureTitle : screenPicture ? pictureTitle : titleSlot) ?? null}
         tabs={footer.tabs} activeId={footer.activeId} awake={footer.awake} switcher={workspace.switcher}
-        listed={epubTabs.altHeld || (!!standInTab && epubTabs.hoverAsked)} />}
+        opening={opening} listed={epubTabs.altHeld || (!!standInTab && epubTabs.hoverAsked)} />}
       {!epubInWindow && <TabSwitcherTiles switcher={workspace.switcher} awake={workspace.tabs.awake} thumb={workspace.thumb} />}
       <IdleScreen bookOpen={epubInWindow || !!epubPictures.length || !(shellPage && workspace.screenTab === null)} ready={settingsReady} paintSignal={firstPaint}
         transparent={!epubInWindow && epubTabs.onScreen === "epub"}

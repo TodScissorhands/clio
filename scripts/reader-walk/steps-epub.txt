@@ -15,10 +15,15 @@ Right turns the page | key Right
 Left turns back | key Left | same=percent_40
 l turns the page | key l
 h turns back | key h | same=percent_40
+go to | key g
+Esc closes it | key Escape | same=percent_40
+search | key slash
+Esc closes search | key Escape | same=percent_40
 percent editor right after Esc | key t ; key --delay 0 Escape g ; wait 0.3 ; type 45 ; key Return
 back to 40 percent | key BackSpace | same=percent_40
 search starts here | key slash ; type whale ; key Return | slow=1000
 close search | key Escape | quiet
+next match | key n
 Backspace returns | key BackSpace
 pick an earlier tab with b | key b ; key Return | slow=1200
 page after picking | wait 1.2 | quiet
@@ -35,8 +40,23 @@ Space scrolls the same | key space | same=PageDown slow=600
 Shift+Space scrolls back | key shift+space | same=PageUp slow=600
 Three quick PageDowns | key Next Next Next | slow=1500
 Three quick PageUps | key Prior Prior Prior | same=PageUp slow=1500
+top of the book | key Home | quiet
+part way down the first chapter | key Next | slow=600
+Home part way down | key Home | same=top_of_the_book
 back to pages | key c | quiet
 page before the switcher | wait 0.5 | quiet
 Ctrl+O from the tab switcher, a broken file | key b ; wait 0.4 ; key ctrl+o ; sh $WALK_BROKEN ; sh $WALK_ACCEPT | slow=1500
 Esc dismisses that error | key Escape | same=page_before_the_switcher
+the palette over an error | key ctrl+o ; sh $WALK_BROKEN ; sh $WALK_ACCEPT ; wait 1 ; key colon
+clean up | key Escape Escape Escape | quiet
+Ctrl+W during an error | key ctrl+o ; sh $WALK_BROKEN ; sh $WALK_ACCEPT ; wait 1 ; key ctrl+w | slow=1200
+slow open | key ctrl+t ; sh $WALK_THIRD ; sh $WALK_ACCEPT | secs=4 slow=4000
+# An EPUB's place is saved to the character: a line cut at the top edge comes back whole, up to a line further
+# down (a known gap). From a chapter's start the first reopening is a few pixels off, and then it stays exactly.
+continuous at a chapter | key c ; key g ; type 30 ; key Return ; wait 1 ; key bracketright ; wait 1 ; key ctrl+w | quiet
+reopened once | key ctrl+t ; sh $WALK_THIRD ; sh $WALK_ACCEPT | quiet secs=3
+left as | wait 1 | quiet
+Ctrl+W | key ctrl+w | slow=1200
+it reopens the way it was left | key ctrl+t ; sh $WALK_THIRD ; sh $WALK_ACCEPT | same=left_as secs=4 slow=4000
+Ctrl+Shift+T right after Ctrl+W | key --delay 30 ctrl+w ctrl+shift+t | same=left_as secs=4 slow=4000
 Ctrl+W from the palette | key colon ; key ctrl+w | slow=1200

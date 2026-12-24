@@ -97,6 +97,8 @@ describe("prefixes", () => {
     expect([numberHint("pdf"), numberHint("epub")]).toEqual(["Type a page number", "Type a percent"]);
     expect(rootPlaceholder("pdf")).toBe("type to filter · ? for # ' @ and pages");
     expect(rootPlaceholder("epub")).toBe("type to filter · ? for # ' and percent");
+    expect(rootPlaceholder("epub", true)).toBe("type to filter · ? for # ' @ and percent");
+    expect(helpEntries("epub", true).map(entry => entry.id)).toContain("tabs");
     expect(ROOT_KEYS).toBe("? prefixes · ↵ run · esc");
   });
 });

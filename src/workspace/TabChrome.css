@@ -178,7 +178,3 @@
   position: absolute;
   inset: 0 0 var(--clio-footer-height) 0;
 }
-
-/* Where the book is, as a PDF tab's page number: its percent, then the chapter, cut short. */
-.epub-stand-in__chapter { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.epub-stand-in__progress { flex: 0 0 auto; white-space: pre; }

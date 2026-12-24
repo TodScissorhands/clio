@@ -167,11 +167,11 @@ export type HelpEntry = { id: "contents" | "marks" | "tabs" | "page" | "commands
  * prefix row types it; Page (Percent) clears the input and says what to
  * type; Commands clears the input to the root. An EPUB window has no tabs.
  */
-export function helpEntries(kind: ReaderKind): HelpEntry[] {
+export function helpEntries(kind: ReaderKind, tabs = kind === "pdf"): HelpEntry[] {
   return [
     { id: "contents", label: "Contents", right: "#", prefix: "#" },
     { id: "marks", label: "Marks", right: "'", prefix: "'" },
-    ...(kind === "pdf" ? [{ id: "tabs", label: "Tabs", right: "@", prefix: "@" } as const] : []),
+    ...(tabs ? [{ id: "tabs", label: "Tabs", right: "@", prefix: "@" } as const] : []),
     kind === "pdf" ? { id: "page", label: "Page", right: "12", prefix: null } : { id: "page", label: "Percent", right: "45", prefix: null },
     { id: "commands", label: "Commands", right: "a–z", prefix: "" },
   ];
@@ -183,8 +183,8 @@ export function numberHint(kind: ReaderKind): string {
 }
 
 /** The input's placeholder at the root with a book open; sub-lists and the idle palette say "type to filter". */
-export function rootPlaceholder(kind: ReaderKind): string {
-  return kind === "pdf" ? "type to filter · ? for # ' @ and pages" : "type to filter · ? for # ' and percent";
+export function rootPlaceholder(kind: ReaderKind, tabs = kind === "pdf"): string {
+  return `type to filter · ? for # '${tabs ? " @" : ""} and ${kind === "pdf" ? "pages" : "percent"}`;
 }
 
 /** The footer's keys while the input is empty at the root with a book open. */

@@ -27,7 +27,8 @@ async function pickPath(): Promise<string | null> {
 /** One picker at a time: an open asked for while it is up waits for the same choice. */
 let pendingPath: Promise<string | null> | null = null;
 
-export async function pickNativeReaderFile(): Promise<ReaderFileSource | null> {
+/** `onChosen` hears the file's name as soon as it is chosen, before it is read. */
+export async function pickNativeReaderFile(onChosen?: (name: string) => void): Promise<ReaderFileSource | null> {
   pendingPath ??= pickPath().finally(() => { pendingPath = null; });
   const selected = await pendingPath;
   if (typeof selected !== "string") return null;
@@ -37,6 +38,7 @@ export async function pickNativeReaderFile(): Promise<ReaderFileSource | null> {
     throw new Error("Choose a PDF or EPUB file.");
   }
   const kind = extension;
+  onChosen?.(selected.split(/[/\\]/).pop() || selected);
   const path = await invoke<string>(`canonicalize_${kind}_path`, { path: selected });
   const name = path.split(/[/\\]/).pop() || path;
   if (kind === "epub") return { kind, name, path, bytes: null };

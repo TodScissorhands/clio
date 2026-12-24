@@ -14,20 +14,11 @@
  */
 import { useLayoutEffect, useState } from "react";
 import { ReaderCommandPalette } from "../reader/ReaderCommandPalette";
+import { percentPlace, ReaderFooter } from "../reader/ReaderFooter";
 import type { TabSwitcherSource } from "../reader/TabSwitcher";
 import { currentHints } from "../settings/globalSettings";
 import { tabFullTitle } from "./tabTitles";
 import type { EpubLocation } from "./useEpubTabs";
-
-/** Where an EPUB tab's book is, in the shell's footer: over its reader, and under its picture while it wakes. */
-export function EpubFooterLocation({ location }: { location: EpubLocation | null }) {
-  return (
-    <span className="status-document epub-stand-in__location">
-      {location?.progress != null && <span className="epub-stand-in__progress">{location.progress}% · </span>}
-      <span className="epub-stand-in__chapter">{location?.text || "EPUB"}</span>
-    </span>
-  );
-}
 
 type Props = {
   name: string;
@@ -37,10 +28,12 @@ type Props = {
   onTitleSlot: (element: HTMLElement | null) => void;
   /** The pointer left the footer (the list it showed for a hovered EPUB footer ends). */
   onFooterLeave: () => void;
-  /** Where the book is, as its reader last said (none yet: "EPUB"). */
+  /** Where the book is, as its reader last said. */
   location: EpubLocation | null;
   /** How tall the footer is in CSS pixels (0: none, the reader's own shows). */
   onFooterHeight: (height: number) => void;
+  /** A slow open is announced in the title's place: this footer then shows, also over a message or matches in the reader's own. */
+  opening: boolean;
   /** "Commands :" was clicked: the reader's palette opens. */
   onCommands: () => void;
   /** The tab switcher, while it is open from this tab (b, @, the Tabs row). */
@@ -50,7 +43,7 @@ type Props = {
   onCloseSwitcher: () => void;
 };
 
-export function EpubTabStandIn({ name, title, onTitleSlot, onFooterLeave, location, onFooterHeight, onCommands, switcher, query, onQueryChange, onCloseSwitcher }: Props) {
+export function EpubTabStandIn({ name, title, onTitleSlot, onFooterLeave, location, onFooterHeight, opening, onCommands, switcher, query, onQueryChange, onCloseSwitcher }: Props) {
   const [footer, setFooter] = useState<HTMLElement | null>(null);
   useLayoutEffect(() => {
     if (!footer) { onFooterHeight(0); return; }
@@ -60,21 +53,16 @@ export function EpubTabStandIn({ name, title, onTitleSlot, onFooterLeave, locati
     observer.observe(footer);
     return () => observer.disconnect();
   }, [footer, onFooterHeight]);
-  const own = location?.ownFooter ?? false;
+  const own = !!location?.ownFooter && (location.input || !opening);
   return (
     <div className="epub-stand-in" aria-label={`${tabFullTitle({ name, title })} (EPUB)`} data-own-footer={own ? "true" : undefined}
       data-overlay={switcher ? "true" : undefined}>
       <div className="epub-stand-in__area" onPointerMove={onFooterLeave} />
-      {!own && <footer ref={setFooter} className="status-bar epub-stand-in__footer" aria-hidden="true" onPointerLeave={onFooterLeave}
-        data-commands-hint={currentHints().commandsSeen ? undefined : "true"}>
-        {/* With the tab switcher open its input takes the footer, as a PDF's palette does. */}
-        {!switcher && <>
-          <span className="status-title" ref={onTitleSlot} />
-          <EpubFooterLocation location={location} />
-          <button className="status-commands" tabIndex={-1} onPointerDown={event => event.preventDefault()} onClick={onCommands}>
-            <span className="status-commands-word">Commands </span>:</button>
-        </>}
-      </footer>}
+      {/* With the tab switcher open its input takes the footer, as a PDF's palette does. */}
+      {!own && <ReaderFooter footerRef={setFooter} className="epub-stand-in__footer" hidden onPointerLeave={onFooterLeave}
+        overlay={switcher ? "commands" : null} commandsHint={!currentHints().commandsSeen} onCommandsClick={onCommands}
+        title={<span className="status-title" ref={onTitleSlot} />}
+        place={!switcher && <span className="status-page">{percentPlace(location?.progress)}</span>} />}
       {switcher && <ReaderCommandPalette rows={[]} listKey="epub-tab-switcher" query={query}
         // Backspace over the `@` leaves the switcher, back to the book.
         onQueryChange={next => { if (next.startsWith("@")) onQueryChange(next); else onCloseSwitcher(); }}

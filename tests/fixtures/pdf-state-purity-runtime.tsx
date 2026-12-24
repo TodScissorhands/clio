@@ -198,8 +198,19 @@ void (async () => {
   check(writes.length === resizeStart, "geometry changes wrote appearance preferences");
   check(trace.captures.every(capture => capture.calculating === 0), "anchor capture ran inside updater evaluation");
   evidence.resize = { geometries, captures: trace.captures, applies: trace.applies, position: trace.records.get("/purity/A.pdf") };
-  commands("two_page_spread"); await settled();
-  commands("single_page_view"); await settled();
+  // Part way down page 2, to two pages and back: page 2 stays where it was. The second time PDF.js
+  // hears of the scrolling only after React's commit, as happens now and then on a busy machine.
+  for (const [id, late] of [["two_page_spread", false], ["single_page_view", false], ["two_page_spread", true], ["single_page_view", true]] as const) {
+    const before = measure(2)!.pageTop;
+    check(before < -40, `${id} started at the page top`);
+    const hold = (event: Event) => event.stopImmediatePropagation();
+    if (late) window.addEventListener("scroll", hold, true);
+    commands(id); await settled();
+    window.removeEventListener("scroll", hold, true);
+    if (late) { viewer.dispatchEvent(new Event("scroll")); await settled(); }
+    const after = measure(2)!.pageTop;
+    check(Math.abs(after - before) <= 2, `${id}${late ? " (late scroll events)" : ""} moved page 2 from ${before} to ${after}`);
+  }
   commands("zoom_in"); await settled();
   commands("fit_to_page"); await settled();
   check(trace.records.get("/purity/A.pdf")?.offset !== 0, "layout rewrote restored nonzero offset to zero");

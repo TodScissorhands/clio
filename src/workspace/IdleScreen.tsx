@@ -20,7 +20,7 @@
  *   it at once (idleSchedulerOptions in src/ambient/idle).
  *
  * The layer sits above the empty reading area and below the status bar,
- * spinner, error banners and palette; it takes no pointer input or focus.
+ * error banners and palette; it takes no pointer input or focus.
  *
  * Window colour: whatever shows in the frame or two before WebKit paints a
  * newly exposed area (growing the window). While the art is mounted the

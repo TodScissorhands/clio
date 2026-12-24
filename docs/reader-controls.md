@@ -50,8 +50,8 @@ Theme, Size, View, typography and colour choices apply at once and keep their li
 | --- | --- |
 | Ctrl/Cmd+O / Ctrl/Cmd+W | Open/close document |
 | Ctrl/Cmd+F or `/` | Open search |
-| Enter / Shift+Enter in search | Submit query, then next/previous match with wrapping |
-| Escape in an editor | Close editor; PDF search results remain available |
+| Enter / Shift+Enter in search | Submit query: goes to the first match at or after where you are, wrapping to the start; then next/previous match with wrapping |
+| Escape in an editor | Close editor; search takes its marks off the page, and its results remain available (`n` / Shift+N) |
 | Escape with an error showing | Dismiss it (the palette or an editor closes first) |
 | `i` | Toggle Light/Dark application chrome independently of document theme |
 | `:` | Open the palette |
@@ -132,7 +132,7 @@ Ctrl+PageUp/PageDown stay page turns. Tab titles come from the file names. Tabs 
 | `=` / `w` / Shift+F | Fit width/page/spread |
 | `r` | Toggle saved document recoloring |
 
-Groups are single pages or spreads paired 1–2, 3–4, etc.; narrow windows fall back to single pages and navigation clamps at document ends. Shift+PageUp/PageDown retain ordinary page-key behavior. Keyboard zoom preserves the fit basis, limits and viewport-center anchor. Ctrl++ is zoom; chrome size is Ctrl+Alt+= / Ctrl+Alt+-. Use the palette for view grouping (View; `c` toggles continuous scrolling), document themes and advanced PDF colors (Theme).
+In continuous scrolling, changing to two pages and back keeps the place, on the page it was changed from. Groups are single pages or spreads paired 1–2, 3–4, etc.; narrow windows fall back to single pages and navigation clamps at document ends. Shift+PageUp/PageDown retain ordinary page-key behavior. Keyboard zoom preserves the fit basis, limits and viewport-center anchor. Ctrl++ is zoom; chrome size is Ctrl+Alt+= / Ctrl+Alt+-. Use the palette for view grouping (View; `c` toggles continuous scrolling), document themes and advanced PDF colors (Theme).
 
 ## EPUB
 
@@ -144,7 +144,11 @@ Groups are single pages or spreads paired 1–2, 3–4, etc.; narrow windows fal
 | `m` | Save a bookmark at the current location |
 | `+` / `-`, Ctrl+= / Ctrl+- | Text size larger/smaller (Ctrl++ and the numpad too; Ctrl+Alt+= / Ctrl+Alt+- are chrome size) |
 | Home / End, `G` | Beginning / end of the book |
-| `g` | Percent editor: `g 4 5 Enter` goes to 45 %; `g g` to the beginning |
+| `g` | Go to 0–100 %: `g 4 5 Enter` goes to 45 %; `g g` to the beginning |
+
+Search is the same in both formats. It starts at the first line on screen: the page goes to the first match from there as soon as it is found, without waiting for the rest of the book, and past the last one it wraps to the first. The footer says `Searching…` until the match's true number is known, then for example `212 / 640 matches`; the total can still grow. Backspace returns to where the search began. A search finds the starts of words: `hell` finds hell, hello and hell-bent, not shell. Anything that is no letter or digit ends a word, such as a hyphen, an apostrophe, a quote or a dash, so `shell` also finds star-shells. Two searches match anywhere: one in a script written without spaces, such as Chinese or Japanese, and one that starts with a symbol. When no word in the whole book starts with the query, the matches inside words are shown instead, so a PDF with badly spaced text can still be searched; this is known only once the whole book is read. The matches look the same in both formats: a light fill, and on the current one a stronger fill with a thin line under it. Escape takes them off the page, and `n` or Shift+N shows them again at the next or previous match. Opening search again selects the old query, so typing replaces it. A search that comes back with a sleeping tab does not move the page.
+
+A book reopens the way it was left: a PDF's zoom, single page or spread, and continuous; an EPUB's Paged or Continuous ([saved view](reading-position-storage.md#saved-view)). A book never opened before starts at fit page, single and paged (an EPUB paged).
 
 There is no plain `o`: an accidental press would open a file dialog mid-read; Ctrl+O opens. `n` is the next search match, as in a PDF; chapters are `]` and `[`.
 

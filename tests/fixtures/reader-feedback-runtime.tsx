@@ -189,17 +189,19 @@ async function run() {
   await until(() => document.activeElement?.classList.contains("command-filter"), "closed reader commands entry did not focus the palette");
   await indexClose(); check(readerFocused(), "closed reader commands Escape did not restore focus");
   await openFile("feedback.pdf");
-  await until(() => document.querySelector(".loading-indicator"), "real PDF loading state was not observed");
+  const opening = () => [...document.querySelectorAll<HTMLElement>(".status-page")].find(element => element.textContent?.startsWith("Opening "));
+  await until(opening, "a slow first open is not named in the footer");
+  check(!document.querySelector("[class*='loading'], .spinner"), "something lies over the page while a PDF opens");
   for (const dark of [false, true]) {
     if (document.querySelector<HTMLElement>(".clio-app")!.dataset.nightMode !== String(dark)) await key("i");
     for (const [width, height] of [[420, 600], [1000, 700], [1440, 800]]) {
       await resize(width!, height!);
       statusLayout();
-      check(document.querySelector(".status-loading")!.textContent!.includes("Opening PDF"), "loading feedback is missing");
+      check(/^Opening feedback(\.pdf)?…$/.test(opening()?.textContent ?? ""), `loading feedback: ${opening()?.textContent}`);
     }
   }
   await fetch("/__release-worker");
-  await until(() => !document.querySelector(".loading-indicator") && document.querySelector(".pdfViewer .textLayer"), "PDF did not finish opening");
+  await until(() => !opening() && document.querySelector(".pdfViewer .textLayer"), "PDF did not finish opening");
   const cases: object[] = [];
   const errorRatios: object[] = [];
   const searchThemes: object[] = [];
@@ -220,7 +222,9 @@ async function run() {
       const searchLayout = statusLayout(search);
       searchPresentation();
       if (width === 420) {
-        await key("Escape");
+        // Escape takes the marks away; n and back shows them again at the same match.
+        await key("Escape"); await key("n"); await key("N", { shiftKey: true });
+        await until(() => document.querySelector(".pdfjs-search-highlight.is-active"), "n did not show the search marks again");
         for (const theme of DOCUMENT_THEMES) {
           await command(`theme_${theme.id.replace(/-/g, "_")}`);
           searchThemes.push({ theme: theme.id, dark, ...searchPresentation(theme.foreground ?? "#000000") });
@@ -290,6 +294,10 @@ async function run() {
     }
     await openFile("invalid.pdf");
     await until(() => document.querySelector(".error-banner"), "invalid PDF did not report an error");
+    // A broken file is named, in the same words over a PDF and over an EPUB.
+    const bannerText = () => document.querySelector(".error-banner span")!.textContent!;
+    const overPdf = bannerText();
+    check(overPdf === 'Could not open "invalid.pdf": This file does not appear to be a valid PDF.', `broken PDF over a PDF: ${overPdf}`);
     errorPresentation();
     check(document.querySelector(".status-page")!.textContent!.includes("/ 120") && document.querySelector(".pdfViewer .textLayer")!.textContent!.includes("Feedback PDF"),
       "invalid PDF replacement lost the valid document");
@@ -300,6 +308,12 @@ async function run() {
     await until(() => document.querySelector(".error-banner"), "invalid EPUB did not report an error");
     errorPresentation();
     check(epubText().includes("Feedback EPUB chapter 1"), "invalid EPUB replacement lost the retained book");
+    check(bannerText().startsWith('Could not open "invalid.epub": '), `broken EPUB: ${bannerText()}`);
+    await dismissError();
+    await openFile("invalid.pdf");
+    await until(() => document.querySelector(".error-banner"), "invalid PDF over an EPUB did not report an error");
+    check(bannerText() === overPdf, `broken PDF over an EPUB: ${bannerText()}`);
+    check(epubText().includes("Feedback EPUB chapter 1"), "invalid PDF lost the retained book");
     await dismissError();
     await command("next_chapter");
     await until(() => epubText().includes("Feedback EPUB chapter 2"), "EPUB navigation was not operational after error dismissal");

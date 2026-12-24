@@ -1,6 +1,7 @@
 import { DOCUMENT_THEMES } from "../reader/appearance";
+import { getSearchAppearance } from "../reader/searchAppearance";
 import type { ReaderThemeId } from "../reader/appearance";
-import { isValidHexColor, normalizeHexColor, parseHexColor, RECOLOR_PRESETS } from "./recolor";
+import { isValidHexColor, normalizeHexColor, RECOLOR_PRESETS } from "./recolor";
 import type { PdfRecolorSettings } from "./recolor";
 
 export function applyPdfTheme(settings: PdfRecolorSettings, theme: ReaderThemeId): PdfRecolorSettings {
@@ -35,13 +36,6 @@ export function getPdfThemeState(settings: PdfRecolorSettings): {
   };
 }
 
-/** Keep dark/light ink readable beneath the marker; boundary paint stays unblended. */
-export function getPdfSearchAppearance(settings: PdfRecolorSettings): { boundary: string; blend: "multiply" | "soft-light" } {
-  const [r, g, b] = parseHexColor(settings.recolor ? settings.recolorLightcolor : "#FFFFFF");
-  const linear = (channel: number) => channel <= .04045 ? channel / 12.92 : ((channel + .055) / 1.055) ** 2.4;
-  const luminance = linear(r) * .2126 + linear(g) * .7152 + linear(b) * .0722;
-  const darkBoundary = (luminance + .05) / .05 >= 1.05 / (luminance + .05);
-  return darkBoundary
-    ? { boundary: "#000000", blend: "multiply" }
-    : { boundary: "#FFFFFF", blend: "soft-light" };
+export function getPdfSearchAppearance(settings: PdfRecolorSettings) {
+  return getSearchAppearance(settings.recolor ? settings.recolorLightcolor : "#FFFFFF");
 }
