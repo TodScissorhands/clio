@@ -430,7 +430,7 @@ export function paletteRoot(kind: ReaderKind, mac = isMac()): RootEntry[] {
     { id: "size", label: "Size", key: "+ -", aliases: pdf ? ["zoom"] : ["text size"] },
     { id: "view", label: "View", key: "c", aliases: pdf ? ["page layout", "layout"] : ["layout", "paged", "continuous"] },
     { id: "close_tab", label: "Close tab", key: `${ctrl}+W`, aliases: ["close", "close document"] },
-    { id: "reopen_tab", label: "Reopen tab", key: `${ctrl}+Shift+T`, aliases: ["reopen closed tab"] },
+    { id: "reopen_tab", label: "Reopen", key: `${ctrl}+Shift+T`, aliases: ["reopen tab", "reopen closed tab"] },
     { id: "light_dark", label: "Light/dark", key: "i", aliases: ["toggle application appearance", "night mode"] },
   ];
 }

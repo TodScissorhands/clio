@@ -14,7 +14,7 @@
  * Colours come from the active metal ramp (useMetalRamp, set on the app root).
  */
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { METAL_RAMPS } from "../ambient/core/themes";
+import { METAL_RAMPS, quietTone } from "../ambient/core/themes";
 import type { MetalId } from "../ambient/core/themes";
 import { currentIdleSettings, subscribeIdleSettings } from "../settings/globalSettings";
 import type { TabId, WorkspaceTab } from "./tabs";
@@ -55,7 +55,7 @@ export function useMetalRamp(): Record<string, string> {
   const ramp = (theme: string) => METAL_RAMPS[(theme in METAL_RAMPS ? theme : "graphite") as MetalId].stops;
   const [stops, setStops] = useState(() => ramp(currentIdleSettings().theme));
   useEffect(() => subscribeIdleSettings(settings => setStops(ramp(settings.theme))), []);
-  return { "--tab-s1": stops[0], "--tab-s2": stops[1], "--tab-s3": stops[2], "--tab-s4": stops[3] };
+  return { "--tab-s1": stops[0], "--tab-s2": stops[1], "--tab-s3": stops[2], "--tab-s4": stops[3], "--tab-quiet": quietTone(stops) };
 }
 
 type FooterProps = {

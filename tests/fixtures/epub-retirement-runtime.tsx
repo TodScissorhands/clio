@@ -72,8 +72,6 @@ function destroyReader(reader: FakeReader) {
 type Screen = { kind: "shell" } | { kind: "reader" | "chrome"; session: string };
 let screen: Screen = { kind: "shell" };
 let waiting: { request: number; next: Screen } | null = null;
-/** How many apps were mounted. */
-let mounts = 0;
 let holdReady: Held<void> | null = null;
 /** Each arrival the shell answered: the reader still on screen, and the footer's title drawn for the next. */
 const arrivals: { onScreen: string | null; session: string; title: string | null }[] = [];
@@ -82,11 +80,16 @@ let holdShellReady: Held<void> | null = null;
 /** When each shell ready arrived, with the slot on screen then (painted canvas or picture). */
 const shellReadies: { request: number; painted: boolean }[] = [];
 const sameScreen = (a: Screen, b: Screen) => a.kind === b.kind && (a.kind === "shell" || a.session === (b as { session: string }).session);
+/**
+ * Apps mounted so far. An answer that comes later is for the app that asked:
+ * one asked for as an app unmounts must not tell the next app (which numbers
+ * its requests from 1 again) that a reader is on screen.
+ */
+let mounts = 0;
 function swapTo(next: Screen, request: number | null, later = false) {
   screen = next; waiting = null;
-  // An answer to an app unmounted since must not reach the next one mounted.
-  const mount = mounts;
-  if (later) setTimeout(() => { if (mount === mounts) emit("main-view-swapped", { request, screen: next }); });
+  const asked = mounts;
+  if (later) setTimeout(() => { if (asked === mounts) emit("main-view-swapped", { request, screen: next }); });
   else emit("main-view-swapped", { request, screen: next });
 }
 function shownPainted() {
@@ -112,8 +115,9 @@ function mainView(args: Record<string, unknown>) {
   const shellMustDraw = next.kind === "shell" ? screen.kind !== "shell" : next.kind === "chrome" && screen.kind === "reader";
   waiting = { request, next };
   if (shellMustDraw) return;
+  const asked = mounts;
   void (holdReady?.promise ?? Promise.resolve()).then(() => sleep(20)).then(() => {
-    if (waiting?.request !== request) return;
+    if (asked !== mounts || waiting?.request !== request) return;
     if (screen.kind === "shell" || next.kind === "shell" || screen.session === next.session) { swapTo(next, request); return; }
     arriving = { request, session: next.session };
     emit("main-view-arriving", arriving);

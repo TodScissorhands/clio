@@ -9,6 +9,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { useBookmarks, bookmarkListKey } from "./useBookmarks";
 import { capturePdfBookmark, restorePdfBookmark } from "./pdfBookmarks";
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { recolorAppearanceKey } from "../workspace/tabPicture";
 import { preparePdfDocument, pdfErrorMessage } from "../pdf/engine";
 import type { PdfDocument, PdfLoadingTask, PdfPageGeometry, PdfReaderOpenRequest } from "../pdf/engine";
@@ -45,6 +46,7 @@ import {
   getWheelZoomDirection,
   getNextZoomFactor,
   getPagePanDelta,
+  pageScrollTarget,
   hasViewportSizeChanged,
   MIN_SPREAD_PAGE_WIDTH,
   measureAvailableViewport,
@@ -57,6 +59,7 @@ import {
 } from "./interactions";
 import type { PdfPanDirection, PdfZoomOverflow, ReaderCommandId, ReaderOverlay } from "./interactions";
 import type { ReaderCommand } from "./interactions";
+import { useEscapeDismiss } from "./useEscapeDismiss";
 import { MARK_LIST_KEYS, ReaderCommandPalette, useChromeSize, useIdleSettings } from "./ReaderCommandPalette";
 import { idleColorEntries, idleScreenEntries } from "./idlePaletteEntries";
 import type { IdlePaletteEntry } from "./idlePaletteEntries";
@@ -159,7 +162,7 @@ function PdfReaderView({
    * (no pdfDocument.cleanup()), since it is the likeliest tab to be shown next.
    */
   keepDocumentCache?: boolean;
-  /** A closed tab can be reopened (the palette's Reopen tab). */
+  /** A closed tab can be reopened (the palette's Reopen). */
   canReopenTab?: boolean;
   /** Reopens the most recently closed tab (Ctrl+Shift+T). */
   onReopenTab?: () => void;
@@ -179,6 +182,9 @@ function PdfReaderView({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [overlay, setOverlay] = useState<ReaderOverlay>(null);
+  /** The overlay now, for focus calls that land a frame later. */
+  const overlayRef = useRef(overlay);
+  overlayRef.current = overlay;
   const [jumpInput, setJumpInput] = useState("");
   const [jumpError, setJumpError] = useState("");
   const jumpFeedbackId = useId();
@@ -230,7 +236,12 @@ function PdfReaderView({
   const pdfViewerElementRef = useRef<HTMLDivElement>(null);
   const pdfViewerRef = useRef<PdfViewerHandle["current"]>(null);
   const pageElementsRef = useRef<(HTMLDivElement | null)[]>([]);
-  const scrollAnchorRef = useRef<{ page: number; top: number } | null>(null);
+  /**
+   * Where a page's top was in the viewport before a layout change, to put it back after.
+   * `scrollTop` is set for a page change while scrolling: then only a shift of the layout
+   * is made good, not the scrolling since.
+   */
+  const scrollAnchorRef = useRef<{ page: number; top: number; scrollTop?: number } | null>(null);
   const viewerSizeRef = useRef(viewerSize);
   viewerSizeRef.current = viewerSize;
   const zoomAnchorRef = useRef<ZoomAnchor | null>(null);
@@ -375,7 +386,7 @@ function PdfReaderView({
     navigationHistory.clear();
     searchOriginRef.current = null;
   }, [document, navigationHistory.clear]);
-  const pendingBookmarkRef = useRef<{pdf: PdfDocument; navigation: AbortSignal; position: ReadingPosition} | null>(null);
+  const pendingBookmarkRef = useRef<{pdf: PdfDocument; navigation: AbortSignal; position: ReadingPosition; fromMarks: boolean} | null>(null);
   const [bookmarkNotice, setBookmarkNotice] = useState("");
   const [bookmarkSession, setBookmarkSession] = useState<string | null>(null);
   const bookmarkSessionRef = useRef<string | null>(null);
@@ -445,7 +456,10 @@ function PdfReaderView({
     if (pending.pdf !== documentRef.current || pending.navigation.aborted) { pendingBookmarkRef.current = null; return; }
     const page = pageElementsRef.current[pending.position.page - 1];
     if (viewerRef.current && page && restorePdfBookmark(viewerRef.current, page, pending.position.offset)) {
-      pendingBookmarkRef.current = null; setOverlay(null); viewerRef.current.focus();
+      pendingBookmarkRef.current = null;
+      // The Marks list closes once its place shows; an editor or palette opened since a jump stays, with the focus.
+      if (pending.fromMarks && overlayRef.current === "commands") flushSync(() => setOverlay(null));
+      if (overlayRef.current === null) viewerRef.current.focus();
     }
   }, []);
   useLayoutEffect(() => {
@@ -537,11 +551,30 @@ function PdfReaderView({
   const emitSnapshot = useCallback((snapshot: ReaderSnapshot | null, source: PdfReaderOpenRequest["source"] | undefined) => {
     if (snapshot && source) onSnapshotRef.current?.(snapshot, { name: source.name, path: source.path }, source);
   }, []);
+  /** Focuses the page in the next frame, unless an editor or the palette has opened by then (Escape, then `g`). */
   const focusReader = useCallback(() => {
-    requestAnimationFrame(() => viewerRef.current?.focus());
+    requestAnimationFrame(() => { if (overlayRef.current === null) viewerRef.current?.focus(); });
   }, []);
 
+  // Where the page keys are taking a continuous view, while it moves.
+  const pageScrollTargetRef = useRef<number | null>(null);
+  const pageScrollRestRef = useRef<number | undefined>(undefined);
+  const scrollToPageTarget = (viewer: HTMLElement, target: number) => {
+    pageScrollTargetRef.current = target;
+    viewer.scrollTo({ top: target, behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+    notePageScroll();
+  };
+  /** Forgets the target once the view has come to rest. */
+  const notePageScroll = () => {
+    if (pageScrollTargetRef.current === null) return;
+    window.clearTimeout(pageScrollRestRef.current);
+    pageScrollRestRef.current = window.setTimeout(() => { pageScrollTargetRef.current = null; }, 200);
+  };
+  useEffect(() => () => window.clearTimeout(pageScrollRestRef.current), []);
+
+  /** Another movement (a jump, the wheel, the pointer) takes over from a pending search reveal and page keys. */
   const cancelSearchReveal = useCallback(() => {
+    pageScrollTargetRef.current = null;
     pendingSearchRevealRef.current = null;
     if (searchRevealFrameRef.current !== null) cancelAnimationFrame(searchRevealFrameRef.current);
     searchRevealFrameRef.current = null;
@@ -596,6 +629,7 @@ function PdfReaderView({
         scrollAnchorRef.current = {
           page: nextPage,
           top: page.getBoundingClientRect().top - viewer.getBoundingClientRect().top,
+          ...(snapshotStateRef.current.continuousScrolling ? { scrollTop: viewer.scrollTop } : {}),
         };
       }
       pageNumberRef.current = nextPage;
@@ -697,7 +731,14 @@ function PdfReaderView({
     const page = anchor && pageElementsRef.current[anchor.page - 1];
     if (!anchor || !viewer || !page) return;
     const top = page.getBoundingClientRect().top - viewer.getBoundingClientRect().top;
-    viewer.scrollTop += top - anchor.top;
+    const scrolled = anchor.scrollTop === undefined ? 0 : viewer.scrollTop - anchor.scrollTop;
+    const shift = top - anchor.top + scrolled;
+    // Any write, even of the same value, ends the browser's own scroll animation (PageDown, Space, arrows).
+    if (anchor.scrollTop === undefined || Math.abs(shift) > 0.5) viewer.scrollTop += shift;
+    // The layout moved under a page key: its scroll goes on to the same place in the book.
+    if (anchor.scrollTop !== undefined && Math.abs(shift) > 0.5 && pageScrollTargetRef.current !== null) {
+      scrollToPageTarget(viewer, pageScrollTargetRef.current + shift);
+    }
     scrollAnchorRef.current = null;
   }, [zoomState, viewerSize, pageSizes, viewMode, continuousScrolling, pageElementsVersion, pageScale, pageNumber, applyZoomAnchor]);
   useLayoutEffect(() => {
@@ -1020,7 +1061,7 @@ function PdfReaderView({
   }, [totalPages, cancelSearchReveal, ensurePageGeometry]);
 
   /** Goes to a page and vertical offset, keeping zoom and layout, as bookmarks do. */
-  const goToLocation = useCallback((position: PdfDestinationTarget) => {
+  const goToLocation = useCallback((position: PdfDestinationTarget, fromMarks = false) => {
     const pdf = documentRef.current;
     if (!pdf || !Number.isInteger(position.page) || position.page < 1 || position.page > pdf.numPages) return;
     const navigation = beginNavigation();
@@ -1029,14 +1070,14 @@ function PdfReaderView({
       if (!await ensurePageGeometry(position.page) || navigation.aborted || pdf !== documentRef.current) return;
       pageNumberRef.current = position.page; setPageNumber(position.page);
       if (pdfViewerRef.current) pdfViewerRef.current.currentPageNumber = position.page;
-      pendingBookmarkRef.current = { pdf, navigation, position };
+      pendingBookmarkRef.current = { pdf, navigation, position, fromMarks };
       requestAnimationFrame(applyBookmark);
     })();
   }, [cancelSearchReveal, ensurePageGeometry, applyBookmark]);
   /** A jump: remembers where reading was, then goes. */
-  const jumpToLocation = useCallback((position: PdfDestinationTarget) => {
+  const jumpToLocation = useCallback((position: PdfDestinationTarget, fromMarks = false) => {
     recordJump();
-    goToLocation(position);
+    goToLocation(position, fromMarks);
   }, [recordJump, goToLocation]);
   /** Go to page and Home/End jump only when they change the page. */
   const jumpToPage = useCallback((page: number) => {
@@ -1171,6 +1212,16 @@ function PdfReaderView({
       top: direction === "up" ? -distance : direction === "down" ? distance : 0,
       behavior: "auto",
     });
+  }, [cancelSearchReveal]);
+
+  const scrollPdfPage = useCallback((direction: -1 | 1, repeat: boolean) => {
+    const viewer = viewerRef.current;
+    if (!viewer) return;
+    const target = pageScrollTarget({ scrollTop: viewer.scrollTop, target: pageScrollTargetRef.current, height: viewer.clientHeight,
+      max: viewer.scrollHeight - viewer.clientHeight, direction, repeat });
+    if (target === null) return;
+    cancelSearchReveal();
+    scrollToPageTarget(viewer, target);
   }, [cancelSearchReveal]);
 
   const panPdfPage = useCallback((direction: -1 | 1): boolean => {
@@ -1553,7 +1604,7 @@ function PdfReaderView({
     setPaletteScreen("root");
     setCommandQuery("");
     setOverlay(null);
-    requestAnimationFrame(() => viewerRef.current?.focus());
+    focusReader();
   }, []);
 
   // Tab switches: leaving closes the Index and hands over a snapshot (the
@@ -1622,6 +1673,7 @@ function PdfReaderView({
       navigatePageWithBoundary,
       scrollPdfToPageEdge,
       scrollPdfContinuous,
+      scrollPdfPage,
       setOverlay: (next) => {
         if (next === "commands") { openCommandIndex(); return; }
 
@@ -1632,6 +1684,7 @@ function PdfReaderView({
   );
 
   const dismissError = () => setError("");
+  useEscapeDismiss(active && !!error, dismissError);
   const searchStatusText = searching ? "Searching…" : matches.length
     ? `${activeMatch + 1} / ${matches.length} matches`
     : searchedQuery ? "No matches" : "";
@@ -1662,11 +1715,11 @@ function PdfReaderView({
   useEffect(() => {
     if (overlay === "commands") markCommandsSeen();
   }, [overlay]);
-  /** Opens the palette at its root (or a list from the root, with the root kept for Back), with `query` typed. */
+  /** Opens the palette at its root or, by a direct key, at a list (Back then returns to the page), with `query` typed. */
   function openCommandIndex(screen: PdfPaletteScreen = "root", query = "") {
     void highlights.prepare().then(valid => {
       if (!valid) return;
-      paletteParentsRef.current = screen === "root" ? [] : [{ screen: "root", query: "" }];
+      paletteParentsRef.current = [];
       setPaletteScreen(screen); setCommandQuery(query); setOverlay("commands");
       // Marks are listed for the ' prefix too.
       if (documentRef.current) void bookmarks.action("list");
@@ -1703,7 +1756,7 @@ function PdfReaderView({
       paletteParentsRef.current = []; setPaletteScreen("root"); setCommandQuery(""); setOverlay(null);
       runReaderCommand(id);
       if (!["open_document", "search", "goto_page_with_page_number", "recolor_set_lightcolor", "recolor_set_darkcolor"].includes(id)) {
-        requestAnimationFrame(() => viewerRef.current?.focus());
+        focusReader();
       }
       showHint(hint);
     };
@@ -1714,7 +1767,7 @@ function PdfReaderView({
       setPaletteScreen(next); setCommandQuery("");
       if (next === "marks") void bookmarks.action("list");
     };
-    const closeAndFocus = () => { paletteParentsRef.current = []; setPaletteScreen("root"); setCommandQuery(""); setOverlay(null); requestAnimationFrame(() => viewerRef.current?.focus()); };
+    const closeAndFocus = () => { paletteParentsRef.current = []; setPaletteScreen("root"); setCommandQuery(""); setOverlay(null); focusReader(); };
     const hintOf = (key: string, id: string) => firstKey(key) ? { id, key: firstKey(key) } : undefined;
     const commandEntry = (command: ReaderCommand, run: (hint?: { id: string; key: string }) => void, label = command.label ?? command.id): PaletteEntry => {
       const state = command.state ?? commandStates[command.id];
@@ -1745,7 +1798,7 @@ function PdfReaderView({
       row: { key: command.key!, label: command.label ?? "", right: command.shortcut || undefined },
       run: () => {
         if (!command.value) { bookmarks.setFeedback("Bookmark location unavailable; record retained"); return; }
-        jumpToLocation(JSON.parse(command.value) as ReadingPosition);
+        jumpToLocation(JSON.parse(command.value) as ReadingPosition, true);
       },
     }));
     const highlightEntries: PaletteEntry[] = highlights.records.filter(isHighlightRecord).flatMap(record => {
@@ -1763,7 +1816,7 @@ function PdfReaderView({
     }));
     const sizeEntries = [
       leaf(catalogCommand("zoom_in")), leaf(catalogCommand("zoom_out")),
-      leaf(catalogCommand("fit_to_page_width"), "Fit width"), leaf(catalogCommand("fit_to_page"), "Fit page"), leaf(catalogCommand("fit_to_spread"), "Fit spread"),
+      leaf(catalogCommand("fit_to_page_width")), leaf(catalogCommand("fit_to_page")), leaf(catalogCommand("fit_to_spread")),
       ...chromeEntries,
     ];
     const viewEntries = [
@@ -1938,7 +1991,7 @@ function PdfReaderView({
         <div
           className="document-viewport"
           ref={viewerRef}
-          onScroll={handleViewportScroll}
+          onScroll={() => { notePageScroll(); handleViewportScroll(); }}
           onWheelCapture={cancelSearchReveal}
           onPointerDownCapture={cancelSearchReveal}
           onTouchStartCapture={cancelSearchReveal}

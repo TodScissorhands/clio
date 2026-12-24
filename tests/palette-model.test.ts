@@ -3,6 +3,8 @@ import {
   columnWidth, entryWidth, fitShape, firstEnabled, GRID_ROWS, hairline, idleRoot, isFiltering, matchText, moveFocus, nextTimeHint, paletteRoot, parsePaletteQuery,
   helpEntries, listDirection, shownAlias, numberHint, placeEntry, positionLine, rankEntries, ROOT_KEYS, rootPlaceholder, resetNextTimeHintsForTests, roomFor, rowViewStart, sheetShape, viewStart,
 } from "../src/reader/paletteModel";
+import { commandNames, rankPalette } from "../src/reader/paletteEntries";
+import { EPUB_READER_COMMANDS, READER_COMMANDS } from "../src/reader/interactions";
 
 const label = (text: string) => ({ label: text });
 
@@ -276,7 +278,7 @@ describe("fitting the window", () => {
 });
 
 describe("the root", () => {
-  const order = ["Open", "Search", "Page", "Contents", "Tabs", "Marks", "Add mark", "Highlights", "Theme", "Size", "View", "Close tab", "Reopen tab", "Light/dark"];
+  const order = ["Open", "Search", "Page", "Contents", "Tabs", "Marks", "Add mark", "Highlights", "Theme", "Size", "View", "Close tab", "Reopen", "Light/dark"];
   test("exactly the fourteen commands, in order, for PDF and EPUB", () => {
     expect(paletteRoot("pdf", false).map(entry => entry.label)).toEqual(order);
     expect(paletteRoot("epub", false).map(entry => entry.label)).toEqual(order);
@@ -287,8 +289,8 @@ describe("the root", () => {
     expect(paletteRoot("epub", false).map(entry => entry.key)).toEqual(keys);
     expect(paletteRoot("pdf", true)[0]!.key).toBe("Cmd+O");
   });
-  test("the idle palette is Open, Reopen tab and Idle screen; the reader root never has Idle screen", () => {
-    expect(idleRoot(false).map(entry => entry.label)).toEqual(["Open", "Reopen tab", "Idle screen"]);
+  test("the idle palette is Open, Reopen and Idle screen; the reader root never has Idle screen", () => {
+    expect(idleRoot(false).map(entry => entry.label)).toEqual(["Open", "Reopen", "Idle screen"]);
     expect(idleRoot(false)[2]).toMatchObject({ id: "idle_screen", key: "" });
     for (const kind of ["pdf", "epub"] as const) {
       expect(paletteRoot(kind, false)).toHaveLength(14);
@@ -304,5 +306,24 @@ describe("next-time hint", () => {
     expect(nextTimeHint("page", "g")).toBeNull();
     expect(nextTimeHint("search", "/ · Ctrl+F")).toBe("Next time: /");
     expect(nextTimeHint("contents", "")).toBeNull();
+  });
+});
+
+describe("typed names", () => {
+  test("every command's full name picks that command, in both readers", () => {
+    for (const catalog of [READER_COMMANDS, EPUB_READER_COMMANDS]) {
+      const entries = catalog.map(command => ({ row: { key: command.id, label: command.label! }, run: () => {}, ...commandNames(command) }));
+      for (const command of catalog) expect(rankPalette(command.label!.toLowerCase(), entries)[0]!.row.key).toBe(command.id);
+    }
+  });
+  test("fit page, fit width and fit spread", () => {
+    const entries = READER_COMMANDS.map(command => ({ row: { key: command.id, label: command.label! }, run: () => {}, ...commandNames(command) }));
+    const picked = ["fit page", "fit width", "fit spread", "fit to page", "fit to page width", "fit to spread"].map(name => rankPalette(name, entries)[0]!.row);
+    expect(picked.map(row => row.key)).toEqual(["fit_to_page", "fit_to_page_width", "fit_to_spread", "fit_to_page", "fit_to_page_width", "fit_to_spread"]);
+    expect(picked.slice(0, 3).map(row => row.label)).toEqual(["Fit page", "Fit width", "Fit spread"]);
+  });
+  test("reopen tab still finds Reopen", () => {
+    const entries = paletteRoot("pdf", false).map(entry => ({ row: { key: entry.id, label: entry.label }, run: () => {}, aliases: entry.aliases }));
+    expect(rankPalette("reopen tab", entries)[0]!.row.key).toBe("reopen_tab");
   });
 });

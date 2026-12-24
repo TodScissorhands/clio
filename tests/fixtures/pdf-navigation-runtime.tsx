@@ -96,8 +96,27 @@ async function nativeKeys(...keys: string[]) {
   await sleep(150);
 }
 
+const palette = () => document.querySelector(".command-palette");
+const banner = () => document.querySelector(".error-banner");
+/** Gives the file chooser a file that cannot open. */
+function pickBad(name: string) {
+  const picked = new DataTransfer();
+  picked.items.add(new File([new Uint8Array([1, 2, 3])], name));
+  const chooser = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+  chooser.files = picked.files; chooser.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
 const evidence: Record<string, unknown> = {};
 async function run() {
+  // Escape dismisses an error on the idle screen: the shell's own, and a file the reader could not open.
+  for (const name of ["notes.txt", "broken.pdf"]) {
+    await until(() => document.querySelector(".workspace-slot"), () => "no idle reader");
+    pickBad(name);
+    await until(banner, () => `no error for ${name}`);
+    await press({ key: "Escape" }); await sleep(50);
+    check(!banner(), `Escape did not dismiss the error for ${name} on the idle screen`);
+  }
+
   for (const name of ["navigation.pdf", "plain.pdf"]) files.set(name, new Uint8Array(await (await fetch(`/${name}`)).arrayBuffer()));
   await window.__navApp.open({ kind: "pdf", bytes: files.get("navigation.pdf")!.slice(), name: "A.pdf", path: "/n/navigation.pdf" }, undefined, "replace");
   await shown("A.pdf");
@@ -105,7 +124,7 @@ async function run() {
   // The palette root has Contents as its fourth of fourteen entries.
   viewport().focus(); await press({ key: ":" });
   await until(() => rows().length, () => "Index root missing");
-  check(JSON.stringify(labels()) === JSON.stringify(["Open", "Search", "Page", "Contents", "Tabs", "Marks", "Add mark", "Highlights", "Theme", "Size", "View", "Close tab", "Reopen tab", "Light/dark"]), `root: ${labels().join("|")}`);
+  check(JSON.stringify(labels()) === JSON.stringify(["Open", "Search", "Page", "Contents", "Tabs", "Marks", "Add mark", "Highlights", "Theme", "Size", "View", "Close tab", "Reopen", "Light/dark"]), `root: ${labels().join("|")}`);
   await indexClose();
   await indexCommand("fit to page width");
   if (document.querySelector(".command-palette")) await indexClose();
@@ -167,6 +186,30 @@ async function run() {
   check(location.href === href && opened.every(url => url.endsWith("/clio")), `window navigated or wrong URL: ${location.href} ${opened.join(",")}`);
   evidence.opened = [...opened];
 
+  // Escape leaves a list the way it was opened: by its key to the page, from the root to the root.
+  for (const [key, shiftKey, list] of [["t", false, "Contents"], ["M", true, "Bookmarks"]] as const) {
+    viewport().focus(); await press({ key, shiftKey });
+    await until(() => document.querySelector(`[role="listbox"][aria-label="${list}"]`), () => `${key} did not open ${list}`);
+    await press({ key: "Escape" }); await sleep(50);
+    check(!document.querySelector(".command-palette") && document.activeElement === viewport(), `${key}, Escape: not back on the page (${labels().join("|")})`);
+  }
+  await contents();
+  await press({ key: "Escape" }); await sleep(50);
+  check(document.querySelector(".command-filter") && !document.querySelector(".command-crumb"), `Contents from the root, Escape: ${labels().join("|")}`);
+  await indexClose();
+  // Escape and at once `g`: the page's own focus, a frame later, leaves the editor alone.
+  for (const first of [{ key: "t" }, { key: "/" }]) {
+    viewport().focus(); await press(first); await sleep(80);
+    document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    await Promise.resolve();
+    (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", { key: "g", bubbles: true, cancelable: true }));
+    await sleep(150);
+    const editor = slot().querySelector<HTMLInputElement>('[aria-label="Page number"]');
+    check(editor && document.activeElement === editor, `${first.key}, Escape, g: the page editor has no focus (${editor ? document.activeElement?.className : "not open"})`);
+    await press({ key: "Escape" }); await sleep(50);
+    check(document.activeElement === viewport(), "Escape from the page editor did not focus the page");
+  }
+
   // Contents: nested rows, current section marked and focused, Enter jumps.
   await contents();
   check(JSON.stringify(labels()) === JSON.stringify(["Part One", "Chapter A", "Chapter B", "Part Two", "Web entry"]), `contents: ${labels().join("|")}`);
@@ -227,6 +270,40 @@ async function run() {
   await shown("A.pdf"); await at(6, 0, "tab switch kept the place");
   viewport().focus(); await back(); await at(1, 0, "history kept across a tab switch");
 
+  // Picking an earlier tab with the palette open (b and Enter, a number, Ctrl+Tab)
+  // leaves that tab live: its slot was already inert when the palette opened.
+  const digit = (n: number) => press({ key: String(n), code: `Digit${n}`, ctrlKey: true });
+  const ctrlTab = async () => {
+    await press({ key: "Tab", code: "Tab", ctrlKey: true });
+    (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keyup", { bubbles: true, key: "Control", code: "ControlLeft" }));
+  };
+  for (const [how, key, pick] of [["b, Enter", "b", () => press({ key: "Enter" })], [":, Ctrl+1", ":", () => digit(1)], [":, Ctrl+Tab", ":", ctrlTab]] as const) {
+    await digit(2); await shown("B.pdf"); await sleep(900); // past the dwell: A is the previous tab
+    viewport().focus(); await press({ key });
+    await until(palette, () => `${how}: the palette did not open`);
+    await pick(); await shown("A.pdf"); await sleep(50);
+    check(!palette() && !slot().closest("[inert]"), `${how}: the shown tab is inert`);
+    check([...document.querySelectorAll<HTMLElement>('.workspace-slot[data-shown="false"]')].every(hidden => hidden.inert), `${how}: a hidden tab is live`);
+    check(document.activeElement === viewport(), `${how}: the page has no focus`);
+    await press({ key: ":" });
+    await until(() => document.querySelector(".command-filter"), () => `${how}: ":" did not open the palette`);
+    const filter = document.querySelector<HTMLInputElement>(".command-filter")!;
+    check(document.activeElement === filter, `${how}: the palette has no focus`);
+    await setInput(filter, "fit page");
+    check(document.querySelector('.command-row[data-focused="true"] .command-label')?.textContent === "Fit page", `${how}: typing did not filter: ${labels().join("|")}`);
+    await press({ key: "Escape" }); await sleep(50);
+    check(!palette(), `${how}: Escape did not close the palette`);
+  }
+
+  // Escape dismisses an error over a PDF, once nothing else takes it.
+  pickBad("notes.txt");
+  await until(banner, () => "no error for a text file");
+  viewport().focus(); await press({ key: ":" }); await until(palette, () => "the palette did not open over an error");
+  await press({ key: "Escape" }); await sleep(50);
+  check(!palette() && banner(), "Escape in the palette also dismissed the error");
+  await press({ key: "Escape" }); await sleep(50);
+  check(!banner(), "Escape did not dismiss the error over a PDF");
+
   // Replacing a tab's document forgets its history.
   await window.__navApp.open({ kind: "pdf", bytes: files.get("navigation.pdf")!.slice(), name: "C.pdf", path: "/n/navigation-copy.pdf" }, undefined, "replace");
   await shown("C.pdf");
@@ -237,6 +314,66 @@ async function run() {
   await press({ key: "End", code: "End" }); await on(6, "End in C");
   await back(); await on(1, "C has its own history");
   check(!document.querySelector(".error-banner"), `error: ${document.querySelector(".error-banner")?.textContent}`);
+
+  // A page fitted to the window: Down and Up turn it. Fitted to the width it is
+  // taller than the window: they scroll it and stop at its end.
+  viewport().focus();
+  await press({ key: "ArrowDown", code: "ArrowDown" }); await on(2, "Down on a fitted page");
+  await press({ key: "j", code: "KeyJ" }); await on(3, "j on a fitted page");
+  await press({ key: "k", code: "KeyK" }); await on(2, "k on a fitted page");
+  await press({ key: "ArrowUp", code: "ArrowUp" }); await on(1, "Up on a fitted page");
+  await press({ key: "=" }); await sleep(300);
+  const top = viewport().scrollTop;
+  await press({ key: "ArrowDown", code: "ArrowDown" }); await sleep(100);
+  check(page() === 1 && viewport().scrollTop > top, `Down on a tall page did not scroll it: ${describe()}`);
+  for (let i = 0; i < 60; i++) await press({ key: "ArrowDown", code: "ArrowDown" });
+  await stays(1, "Down at the end of a tall page");
+  await press({ key: "Home", code: "Home" }); await on(1, "Home on a tall page");
+
+  // Continuous scrolling: every page press goes its full distance, across page
+  // changes (whose reading anchor used to end the scroll), when pressed quickly
+  // and held. A held key keeps pace with the view and stops soon after release.
+  viewport().focus(); await press({ key: "c" }); await sleep(300);
+  await press({ key: "Home", code: "Home" }); await on(1, "Home in continuous");
+  const rest = async () => {
+    for (let last = NaN, still = 0; still < 12; await sleep(25)) { const top = viewport().scrollTop; still = top === last ? still + 1 : 0; last = top; }
+  };
+  const down = (init: KeyboardEventInit) => document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }));
+  const up = (init: KeyboardEventInit) => document.activeElement!.dispatchEvent(new KeyboardEvent("keyup", { bubbles: true, ...init }));
+  await rest();
+  const step = Math.round(viewport().clientHeight * 0.8), moves: string[] = [];
+  const moved = async (what: string, run: () => Promise<unknown>, expected: number) => {
+    const from = viewport().scrollTop;
+    await run(); await rest();
+    const distance = viewport().scrollTop - from;
+    moves.push(`${what} ${Math.round(distance)}/${Math.round(expected)}`);
+    check(Math.abs(distance - expected) < 3, `continuous ${what}: moved ${distance}, not ${expected} (${moves.join(", ")})`);
+  };
+  const quickly = (init: KeyboardEventInit, times: number) => async () => {
+    for (let i = 0; i < times; i++) { down(init); up(init); await sleep(60); }
+  };
+  const PageDown = { key: "PageDown", code: "PageDown" }, PageUp = { key: "PageUp", code: "PageUp" };
+  const Space = { key: " ", code: "Space" }, ShiftSpace = { ...Space, shiftKey: true };
+  for (let i = 0; i < 4; i++) await moved(`PageDown ${i + 1}`, () => press(PageDown), step);
+  check(page() > 1, `four screens stayed on page ${page()}`);
+  for (let i = 0; i < 4; i++) await moved(`Shift+Space ${i + 1}`, () => press(ShiftSpace), -step);
+  await moved("three quick Spaces", quickly(Space, 3), 3 * step);
+  await moved("three quick PageUps", quickly(PageUp, 3), -3 * step);
+  {
+    const from = viewport().scrollTop;
+    down(PageDown);
+    for (let i = 0; i < 30; i++) { await sleep(33); down({ ...PageDown, repeat: true }); }
+    up(PageDown);
+    const released = viewport().scrollTop - from;
+    await rest();
+    const after = viewport().scrollTop - from, limit = viewport().scrollHeight - viewport().clientHeight - from;
+    moves.push(`held 1 s ${Math.round(released)}, then ${Math.round(after - released)}`);
+    check(Math.abs(after - limit) < 1 || released > 1.5 * step, `a held PageDown moved only ${released}`);
+    check(after - released <= 1.6 * step && (Math.abs(after - limit) < 1 || Math.abs(after / step - Math.round(after / step)) < 0.01), `after release the view ran on by ${after - released} to ${after}`);
+  }
+  evidence.continuousPaging = moves;
+  await press({ key: "Home", code: "Home" }); await on(1, "Home after continuous paging");
+  await press({ key: "c" }); await sleep(200); await on(1, "back to pages");
 
   // Last: real X11 Backspace / Shift+Backspace reach the reader. (Page timers can
   // stall once the view moves into the native window, so nothing follows.)

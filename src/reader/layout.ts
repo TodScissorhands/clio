@@ -253,3 +253,22 @@ export function hasViewportSizeChanged(
 ): boolean {
   return Math.abs(prev.width - next.width) >= minDelta || Math.abs(prev.height - next.height) >= minDelta;
 }
+
+/** How far one PageDown or Space goes in continuous scrolling, as the browser's own does. */
+const PAGE_SCROLL_SHARE = 0.8;
+/**
+ * Where a page key takes a continuous view: a full step from where it is
+ * already going, so quick presses add up. A held key's repeats wait until less
+ * than half a step is left, so the view keeps pace and stops soon after release;
+ * then null.
+ */
+export function pageScrollTarget(
+  { scrollTop, target, height, max, direction, repeat }:
+  { scrollTop: number; target: number | null; height: number; max: number; direction: -1 | 1; repeat: boolean },
+): number | null {
+  const step = Math.round(height * PAGE_SCROLL_SHARE);
+  // Turning round starts from what is on screen.
+  const from = target !== null && Math.sign(target - scrollTop) === direction ? target : scrollTop;
+  if (repeat && Math.abs(from - scrollTop) > step / 2) return null;
+  return Math.max(0, Math.min(max, from + direction * step));
+}

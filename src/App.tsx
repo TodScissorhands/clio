@@ -11,6 +11,7 @@ import { useDocumentTitle } from "./reader/useDocumentTitle";
 import "./App.css";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { useEscapeDismiss } from "./reader/useEscapeDismiss";
 import { closeWithin, createReaderSession } from "./reader/session";
 import type { ReaderSession } from "./reader/session";
 import { adoptChromeSettings, applyChromeSize, currentChromeSize, currentRecolorSettings, currentWorkspaceSettings, initGlobalSettings, subscribeChromeSize } from "./settings/globalSettings";
@@ -25,6 +26,7 @@ import { TabFooter, TabSwitcherTiles, useMetalRamp } from "./workspace/TabChrome
 import { EpubFooterLocation, EpubTabStandIn } from "./workspace/EpubTabStandIn";
 import { useEpubTabs } from "./workspace/useEpubTabs";
 import type { HostedReader } from "./workspace/useEpubTabs";
+import { isKeyRepeat, resolveDocumentKey } from "./reader/interactions";
 import type { ForwardedTabEvent } from "./reader/interactions";
 import type { TabSwitcherSource } from "./reader/TabSwitcher";
 import { currentPaletteSettings, setTabPreview } from "./settings/globalSettings";
@@ -434,13 +436,27 @@ function App() {
     return () => { void Promise.all(subscriptions).then(unlisten => unlisten.forEach(stop => stop())); };
   }, [openDocument, closeCommittedDocument, epubTabs.sessionClosed, epubTabs.resync, epubTabs.isTabReader, epubTabs.tabEvent]);
 
-  // Escape dismisses an error shown over an EPUB tab, back to its reader.
+  // Escape dismisses an error, over a PDF, an EPUB tab (back to its reader) and the idle screen.
+  useEscapeDismiss(!!openError, () => setOpenError(""));
+
+  // The tab switcher over an EPUB tab has the keyboard, not the reader: Ctrl+O
+  // and Ctrl+W close it and run here, as with the palette open in a reader.
+  const overEpubSwitcher = epubTabs.switcherQuery !== null;
   useEffect(() => {
-    if (!openError || !epubTabs.activeIsEpub) return;
-    const dismiss = (event: KeyboardEvent) => { if (event.key === "Escape") { event.preventDefault(); setOpenError(""); } };
-    window.addEventListener("keydown", dismiss);
-    return () => window.removeEventListener("keydown", dismiss);
-  }, [openError, epubTabs.activeIsEpub]);
+    if (!overEpubSwitcher) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      const command = resolveDocumentKey(event);
+      if (!command) return;
+      event.preventDefault();
+      if (isKeyRepeat(event)) return;
+      const active = workspaceRef.current?.tabs.activeId ?? null;
+      epubTabs.setSwitcherQuery(null);
+      if (command === "open_document") openDocument(undefined, "replace");
+      else if (active !== null) workspace.closeTabId(active);
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [overEpubSwitcher, epubTabs.setSwitcherQuery, openDocument, workspace.closeTabId]);
 
   const epubInWindow = Boolean(activeEpub?.session);
   // The palette's tab switcher reads the tabs when it opens; stable, so readers do not re-render.

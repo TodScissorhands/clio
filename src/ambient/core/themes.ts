@@ -24,6 +24,35 @@ export const METAL_RAMPS = {
   copper: { label: "Copper", stops: ["#F4CDB6", "#D98B62", "#9C4F2E", "#3E1A0D"] },
 } as const;
 export type MetalId = keyof typeof METAL_RAMPS;
+
+/** The palette sheet's ground (Reader.css): stop 4 at 30% over black. The footer is black. */
+export function sheetGround(stops: readonly string[]): string {
+  return `#${parseHex(stops[3]!).map(c => Math.round(c * 0.3).toString(16).padStart(2, "0")).join("")}`;
+}
+
+/** WCAG contrast of two opaque colours, 1 to 21. */
+export function contrast(a: string, b: string): number {
+  const luminance = (hex: string) => {
+    const [r, g, bl] = parseHex(hex).map(c => toLinear(c / 255)) as [number, number, number];
+    return 0.2126 * r + 0.7152 * g + 0.0722 * bl;
+  };
+  const [low, high] = [luminance(a), luminance(b)].sort((x, y) => x - y) as [number, number];
+  return (high + 0.05) / (low + 0.05);
+}
+
+/**
+ * The quiet text tone of a ramp (keys in the palette, asleep tabs in the
+ * footer): stop 3, raised towards stop 2 only as far as it takes to read at
+ * 3:1 on the sheet, so it stays well below the labels.
+ */
+export function quietTone(stops: readonly string[]): string {
+  const ground = sheetGround(stops);
+  for (let step = 0; step < 50; step++) {
+    const tone = step ? mixOklch(stops[2]!, stops[1]!, step / 50) : stops[2]!;
+    if (contrast(tone, ground) >= 3.05) return tone;
+  }
+  return stops[1]!;
+}
 export type ThemeId = "mono" | MetalId;
 export const THEME_IDS: readonly ThemeId[] = ["mono", ...(Object.keys(METAL_RAMPS) as MetalId[])];
 

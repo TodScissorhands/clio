@@ -365,7 +365,7 @@ async function indexRoot(format: "pdf" | "epub", width: number, height: number) 
   check(document.activeElement === filter(), "`:` does not focus the palette input");
   const labels = rows().map(row => row.querySelector(".command-label")!.textContent);
   check(JSON.stringify(labels) === JSON.stringify(["Open", "Search", "Page", "Contents", "Tabs", "Marks", "Add mark", "Highlights",
-    "Theme", "Size", "View", "Close tab", "Reopen tab", "Light/dark"]), `palette root changed: ${labels}`);
+    "Theme", "Size", "View", "Close tab", "Reopen", "Light/dark"]), `palette root changed: ${labels}`);
   const sheet = document.querySelector<HTMLElement>(".command-sheet")!;
   check(sheet.dataset.cols === "2" && sheet.dataset.rows === "7", `root is not 2 x 7 at ${width}x${height}`);
   const native = async (nativeKey: string) => {
