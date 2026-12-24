@@ -117,13 +117,13 @@ jobs:
           name: clio-linux-packages
           path: packages
 
-      - name: Install the test's own tools and the graphics driver library
-        # libegl1 is the one thing here the app itself needs. It belongs to the
-        # system's graphics drivers: every desktop has it, this runner does not,
-        # and the AppImage must not carry it (check-packages.sh).
+      - name: Install the test's own tools and the graphics driver libraries
+        # libegl1 and libgles2 are the only things here the app itself needs.
+        # They belong to the system's graphics drivers, which the AppImage uses
+        # and does not carry (docs/packaging.md); this runner lacks them.
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends xvfb xdotool dbus-daemon fonts-dejavu-core libegl1
+          sudo apt-get install -y --no-install-recommends xvfb xdotool dbus-daemon fonts-dejavu-core libegl1 libgles2
 
       - name: Require that the system has no WebKitGTK
         run: |
@@ -142,6 +142,14 @@ jobs:
           find "$work/squashfs-root/usr" -type f \( -name '*.so' -o -name '*.so.*' -o -name 'WebKit*Process' -o -name clio \) \
             -exec env LD_LIBRARY_PATH="$work/squashfs-root/usr/lib" ldd {} + > "$work/ldd.txt" 2>&1 || true
           grep -q 'libwebkit2gtk-4.1.so.0 => ' "$work/ldd.txt"
+          # GTK's libepoxy opens the driver libraries by name, when it first draws.
+          # (It also tries libGLX.so.1, which no system has, and then uses libGL.)
+          ldconfig -p > "$work/system.txt"
+          grep -aohE 'lib(EGL|GL|GLESv2)\.so\.[0-9]+' "$work"/squashfs-root/usr/lib/libepoxy.so.0 | sort -u > "$work/opened.txt"
+          grep -q libGLESv2 "$work/opened.txt"
+          while IFS= read -r library; do
+            grep -qF "$library " "$work/system.txt" || echo "$library => not found" >> "$work/ldd.txt"
+          done < "$work/opened.txt"
           if grep 'not found' "$work/ldd.txt" | sort -u; then
             echo "This system lacks the libraries above." >&2
             exit 1

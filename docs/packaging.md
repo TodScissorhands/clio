@@ -4,7 +4,7 @@ The Package workflow ([package.yml](../.github/workflows/package.yml)) builds an
 
 | File | Needs |
 |---|---|
-| `Clio_<version>_amd64.AppImage` | x86-64 and glibc 2.39 or newer: Ubuntu 24.04, Debian 13, Fedora 40, a current Arch. It carries its own WebKitGTK and GTK and uses the system's graphics drivers (`libEGL.so.1`, in Ubuntu's `libegl1`; desktops have it). Without FUSE, start it with `APPIMAGE_EXTRACT_AND_RUN=1`. |
+| `Clio_<version>_amd64.AppImage` | x86-64 and glibc 2.39 or newer: Ubuntu 24.04, Debian 13, Fedora 40, a current Arch. It carries its own WebKitGTK and GTK and uses the system's graphics drivers (`libEGL.so.1` and `libGLESv2.so.2`; Ubuntu's `libegl1` and `libgles2`). A desktop normally has both; without them Clio does not start or stops when it opens a dialog. Without FUSE, start it with `APPIMAGE_EXTRACT_AND_RUN=1`. |
 | `Clio_<version>_amd64.deb` | The same systems of the Debian family. It uses the system's WebKitGTK 4.1 and GTK 3, which apt installs. |
 | `ubuntu-packages.txt` | Goes wherever the AppImage goes: it says where the source of the Ubuntu libraries inside is. |
 
