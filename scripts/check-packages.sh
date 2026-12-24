@@ -3,9 +3,10 @@
 #
 #   bash scripts/check-packages.sh PACKAGE...
 #
-# Takes the .deb, the .AppImage or both. Nothing is installed. The .deb is opened
-# with ar and tar, so this runs on systems without dpkg. An AppImage unpacks
-# itself, so give it only one that you built.
+# Takes the .deb, the .AppImage, the Arch package or several of them. Nothing is
+# installed. The .deb is opened with ar and tar, so this runs on systems without
+# dpkg. An AppImage unpacks itself, so give it only one that you built. Given the
+# .deb and the Arch package, it also requires the same program in both.
 set -euo pipefail
 
 (( $# )) || { echo "Usage: bash scripts/check-packages.sh PACKAGE..." >&2; exit 2; }
@@ -78,7 +79,7 @@ check_appimage() { # FILE
     [[ -n $(find "$root" -name "$name" -print -quit) ]] || bad "AppImage: no $name of its own"
   done
   # These must be the system's: they have to match its graphics drivers.
-  for name in 'libwayland-client.so*' 'libEGL.so*' 'libGL.so*' 'libstdc++.so*'; do
+  for name in 'libwayland-client.so*' 'libEGL.so*' 'libGLESv2.so*' 'libGL.so*' 'libstdc++.so*'; do
     found=$(find "$root" -name "$name" -printf '%P ')
     [[ -z "$found" ]] || bad "AppImage: contains $found"
   done
@@ -95,6 +96,31 @@ check_appimage() { # FILE
 
   webkit=$(webkit_version "$root" 2>"$work/webkit.log") || { cat -- "$work/webkit.log" >&2; webkit="unknown (could not be loaded here)"; }
   echo "AppImage: $(size "$1"), needs ${glibc/GLIBC_/glibc }, carries WebKitGTK $webkit and $copyrights copyright files"
+}
+
+check_arch() { # FILE
+  local root="$work/arch" info="$work/arch/.PKGINFO" name version found
+  mkdir -- "$root"
+  tar --zstd -xf "$1" -C "$root"
+
+  [[ -x "$root/usr/bin/clio" ]] || bad "Arch package: no usr/bin/clio"
+  [[ "$root/usr/share/licenses/clio-reader-bin" -ef "$root/usr/lib/Clio/licenses" ]] \
+    || bad "Arch package: usr/share/licenses/clio-reader-bin does not lead to the notices"
+  check_menu_entry "Arch package" "$root"
+  check_notices "Arch package" "$root"
+  version=$(sed -n 's/^pkgver=//p' "$(dirname -- "${BASH_SOURCE[0]}")/../packaging/arch/PKGBUILD")
+  has "$info" '^pkgname = clio-reader-bin$' "Arch package: the name is not clio-reader-bin"
+  has "$info" "^pkgver = ${version//./\\.}-[0-9]+\$" "Arch package: the version is not $version"
+  has "$info" '^license = AGPL-3\.0-only$' "Arch package: the licence is not AGPL-3.0-only"
+  for name in webkit2gtk-4.1 gtk3; do
+    has "$info" "^depend = ${name//./\\.}\$" "Arch package: does not depend on $name"
+  done
+  lacks "$info" 'A Tauri App' "Arch package: .PKGINFO says 'A Tauri App'"
+  [[ ! -e "$root/usr/share/doc" ]] || bad "Arch package: contains usr/share/doc"
+  # Besides usr/, only pacman's own files.
+  found=$(find "$root" -mindepth 1 -maxdepth 1 -not -name usr -not -name .PKGINFO -not -name .BUILDINFO -not -name .MTREE -printf '%P ')
+  [[ -z "$found" ]] || bad "Arch package: contains $found"
+  echo "Arch package: $(size "$1")"
 }
 
 webkit_version() { # ROOT
@@ -114,9 +140,14 @@ for package in "$@"; do
   case "$package" in
     *.deb) check_deb "$package" ;;
     *.AppImage) check_appimage "$package" ;;
-    *) echo "Neither a .deb nor an .AppImage: $package" >&2; exit 2 ;;
+    *.pkg.tar.zst) check_arch "$package" ;;
+    *) echo "Not a .deb, an .AppImage or an Arch package: $package" >&2; exit 2 ;;
   esac
 done
+
+if [[ -d "$work/deb" && -d "$work/arch" ]]; then
+  cmp -- "$work/deb/usr/bin/clio" "$work/arch/usr/bin/clio" || bad "the program in the Arch package is not the one in the .deb"
+fi
 
 if (( failures )); then echo "$failures checks failed." >&2; exit 1; fi
 echo "All package checks passed."
