@@ -239,6 +239,22 @@ impl Entry<'_> {
 /// A set of parts of speech, one bit each; an unknown part is in no set.
 fn bit(part: u8) -> u16 { if usize::from(part) < PARTS.len() { 1 << part } else { 0 } }
 
+/// One short syllable that ends in a single vowel and a single consonant, not
+/// w, x or y: `hop`, `rat`, `us`. English doubles that consonant before -ing,
+/// -ed, -er and -est (`hopping`), so an undoubled one lost an -e (`hoping`).
+fn is_short_syllable(stem: &str) -> bool {
+    let is_vowel = |at: usize, letter: char| match letter {
+        'a' | 'e' | 'i' | 'o' => true,
+        'u' => !stem[..at].ends_with('q'),
+        'y' => at > 0,
+        _ => false,
+    };
+    let mut vowels = stem.char_indices().filter(|&(at, letter)| is_vowel(at, letter));
+    let (Some((at, vowel)), None) = (vowels.next(), vowels.next()) else { return false };
+    let mut after = stem[at + vowel.len_utf8()..].chars();
+    matches!((after.next(), after.next()), (Some(last), None) if last.is_ascii_lowercase() && !matches!(last, 'w' | 'x' | 'y'))
+}
+
 /// A base word and the parts of speech its form can be.
 struct Base<'a> { number: u32, entry: Entry<'a>, parts: u16 }
 
@@ -262,14 +278,22 @@ impl<'a> Dictionary<'a> {
         // A noun is no plural of another (`ass` is not two `as`), nor is a cry (`alas`, `ala`).
         let singular = own.as_ref().is_some_and(|(_, entry)| entry.has(NOUN) || entry.has(INTERJECTION));
         let mut bases = Vec::new();
-        self.add_bases(text, singular, |base| base.to_owned(), &mut bases);
+        let mut lost_e = self.add_bases(text, singular, |base| base.to_owned(), &mut bases);
         if let (Some((first, after)), Some((before, last))) = (text.split_once(' '), text.rsplit_once(' ')) {
-            self.add_bases(first, false, |base| format!("{base} {after}"), &mut bases);
-            self.add_bases(last, false, |base| format!("{before} {base}"), &mut bases);
+            lost_e.extend(self.add_bases(first, false, |base| format!("{base} {after}"), &mut bases));
+            lost_e.extend(self.add_bases(last, false, |base| format!("{before} {base}"), &mut bases));
         }
         if let Some((number, _)) = &own { bases.retain(|base| base.number != *number); }
         // Stable: equals keep the order the rules gave.
         bases.sort_by_key(|base| std::cmp::Reverse(base.entry.meanings_in(base.parts)));
+        // `hoping` is `hope` before `hop`, however many meanings `hop` has.
+        for (with_e, without) in lost_e {
+            let place = |number: u32| bases.iter().position(|base| base.number == number);
+            if let (Some(from), Some(to)) = (place(with_e), place(without)) && from > to {
+                let base = bases.remove(from);
+                bases.insert(to, base);
+            }
+        }
         own.map(|(_, entry)| self.word(&entry, ANY_PART)).into_iter()
             .chain(bases.iter().map(|base| self.word(&base.entry, base.parts)))
             .filter(|word| !word.parts.is_empty())
@@ -277,25 +301,35 @@ impl<'a> Dictionary<'a> {
     }
 
     /// Adds the words `form` can be a form of: irregular ones, then by ending.
-    /// `whole` puts a base back into its phrase.
-    fn add_bases(&self, form: &str, singular: bool, whole: impl Fn(&str) -> String, bases: &mut Vec<Base<'a>>) {
+    /// `whole` puts a base back into its phrase. Returns the pairs of base words
+    /// whose first, with its -e, goes before the second.
+    fn add_bases(&self, form: &str, singular: bool, whole: impl Fn(&str) -> String, bases: &mut Vec<Base<'a>>) -> Vec<(u32, u32)> {
+        // The base word's number, if it exists as that part of speech.
         let mut add = |part: u8, base: &str| {
-            let Some((number, entry)) = self.entry(&whole(base)) else { return };
-            if !entry.has(part) { return; }
+            let (number, entry) = self.entry(&whole(base)).filter(|(_, entry)| entry.has(part))?;
             match bases.iter_mut().find(|known| known.number == number) {
                 Some(known) => known.parts |= bit(part),
                 None => bases.push(Base { number, entry, parts: bit(part) }),
             }
+            Some(number)
         };
+        let mut irregular = Vec::new();
         if let Some((_, mut record)) = self.irregular.find(form) {
             while let (Some(part), Some(number)) = (record.u8(), record.u32()) {
-                if let Some(base) = self.words.record(number).and_then(|mut word| word.short_text()) { add(part, base); }
+                if let Some(base) = self.words.record(number).and_then(|mut word| word.short_text()) { irregular.extend(add(part, base)); }
             }
         }
+        let (mut with_e, mut without) = (Vec::new(), Vec::new());
         for (part, ending, replacement) in ENDINGS {
             if singular && part == NOUN && ending == "s" { continue; }
-            if let Some(stem) = form.strip_suffix(ending) { add(part, &format!("{stem}{replacement}")); }
+            let Some(stem) = form.strip_suffix(ending) else { continue };
+            let Some(number) = add(part, &format!("{stem}{replacement}")) else { continue };
+            if !matches!(ending, "ing" | "ed" | "er" | "est") || !is_short_syllable(stem) { continue; }
+            if replacement == "e" { with_e.push((ending, number)); }
+            // An irregular form's base word is never put behind another.
+            else if !irregular.contains(&number) { without.push((ending, number)); }
         }
+        with_e.iter().flat_map(|(ending, e)| without.iter().filter(move |(other, _)| other == ending).map(move |(_, plain)| (*e, *plain))).collect()
     }
 
     fn entry(&self, key: &str) -> Option<(u32, Entry<'a>)> {
@@ -352,6 +386,23 @@ mod tests {
         let mut axes = found("axes");
         axes.sort();
         assert_eq!(axes, ["ax", "axe", "axis"]);
+    }
+
+    #[test]
+    fn a_lost_e_comes_first_after_one_short_syllable() {
+        for (text, expected) in [
+            ("hoping", &["hope", "hop"][..]), ("hoped", &["hope", "hop"]), ("rated", &["rate", "rat"]), ("planed", &["plane", "plan"]),
+            ("cuter", &["cute", "cut"]), ("cutest", &["cute", "cut"]),
+            // A word with its own entry keeps its place.
+            ("staring", &["staring", "stare", "star"]),
+            // A doubled consonant, two syllables, a final vowel or x: as before.
+            ("hopping", &["hop"]), ("planned", &["plan"]), ("visiting", &["visiting", "visit"]), ("opened", &["opened", "open"]),
+            ("using", &["using", "use"]), ("seeing", &["seeing", "see"]), ("boxing", &["boxing", "box"]),
+        ] {
+            assert_eq!(found(text), expected, "{text}");
+        }
+        for stem in ["hop", "rat", "plan", "us", "quot", "typ", "yok", "star"] { assert!(is_short_syllable(stem), "{stem}"); }
+        for stem in ["", "s", "a", "see", "box", "row", "play", "visit", "open", "hopp", "wait", "bath", "né", "naï"] { assert!(!is_short_syllable(stem), "{stem}"); }
     }
 
     #[test]
