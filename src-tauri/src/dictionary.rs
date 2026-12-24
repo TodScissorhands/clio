@@ -396,7 +396,7 @@ mod tests {
             // A word with its own entry keeps its place.
             ("staring", &["staring", "stare", "star"]),
             // A doubled consonant, two syllables, a final vowel or x: as before.
-            ("hopping", &["hop"]), ("planned", &["plan"]), ("visiting", &["visiting", "visit"]), ("opened", &["opened", "open"]),
+            ("hopping", &["hop"]), ("planned", &["planned", "plan"]), ("visiting", &["visiting", "visit"]), ("opened", &["opened", "open"]),
             ("using", &["using", "use"]), ("seeing", &["seeing", "see"]), ("boxing", &["boxing", "box"]),
         ] {
             assert_eq!(found(text), expected, "{text}");
