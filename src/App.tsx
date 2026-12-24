@@ -5,7 +5,7 @@ import { prepareFoliateSession } from "./epub/foliateSession";
 import type { FoliateSession } from "./epub/foliateSession";
 import type { ReaderFileSource } from "./platform/tauriReaderFiles";
 import { isTauriRuntime, pickNativeReaderFile } from "./platform/tauriReaderFiles";
-import { preparePdfDocument } from "./pdf/engine";
+import { openErrorMessage, pdfErrorMessage, preparePdfDocument } from "./pdf/engine";
 import type { PdfLoadingTask, PdfReaderOpenRequest } from "./pdf/engine";
 import { useDocumentTitle } from "./reader/useDocumentTitle";
 import "./App.css";
@@ -310,7 +310,8 @@ function App() {
     // One tab per path: a document already open, PDF or EPUB, is shown, not opened again.
     if (!activeEpubRef.current?.session && source.path !== null && workspace.showPath(source.path)) return;
     if (source.kind === "epub") {
-      await openEpub(source, generation, mode);
+      try { await openEpub(source, generation, mode); }
+      catch (cause) { throw new Error(openErrorMessage(source.name, cause instanceof Error ? cause.message : String(cause))); }
       return;
     }
     const nativeGeneration = isTauriRuntime() ? (await nativeAcquisitionRef.current) ?? undefined : undefined;
@@ -355,7 +356,7 @@ function App() {
     } catch (cause) {
       if (generation !== openGenerationRef.current) return;
       if (pendingPdfOwnershipRef.current === ownership) cancelPendingPdf();
-      throw cause;
+      throw new Error(openErrorMessage(source.name, pdfErrorMessage(cause)));
     }
   }, [beginOpenRequest, cancelPendingPdf, openEpub, retireEpub, workspace.showPath, workspace.hasTabs, workspace.open, workspace.keepPathless, workspace.activeKind]);
   const restoreFocus = useCallback((generation: number) => {

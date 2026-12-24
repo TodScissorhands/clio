@@ -11,7 +11,7 @@ import { capturePdfBookmark, restorePdfBookmark } from "./pdfBookmarks";
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { recolorAppearanceKey } from "../workspace/tabPicture";
-import { preparePdfDocument, pdfErrorMessage } from "../pdf/engine";
+import { openErrorMessage, preparePdfDocument, pdfErrorMessage } from "../pdf/engine";
 import type { PdfDocument, PdfLoadingTask, PdfPageGeometry, PdfReaderOpenRequest } from "../pdf/engine";
 import { PdfViewerSurface } from "../pdf/PdfViewerSurface";
 import type { PdfLinkHandlers, PdfViewerHandle } from "../pdf/PdfViewerSurface";
@@ -1031,7 +1031,7 @@ function PdfReaderView({
         if (isCurrent()) {
           failed = true;
           loadingTaskRef.current = previousTask;
-          setError(`Could not open "${source.name}": ${pdfErrorMessage(cause)}`);
+          setError(openErrorMessage(source.name, pdfErrorMessage(cause)));
           onOpenFailedRef.current?.();
         }
       }

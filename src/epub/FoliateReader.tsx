@@ -307,18 +307,16 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   // first-visible CFIs, for this Book only. Foliate's own view.history is unused.
   const navigationHistory = useNavigationHistory<string>((a, b) => a === b);
   /**
-   * Goes to a target. A jump (`record`) remembers where reading was: true
-   * records the place just left, a CFI records that place instead.
+   * Goes to a target. A jump (`record`) remembers the place just left.
    */
-  const navigate = async (target: string | number, record: boolean | string = false) => {
+  const navigate = async (target: string | number, record = false) => {
     const view = viewRef.current;
     if (!view) return;
     queuedPages.current = 0;
     const before = view.lastLocation?.cfi;
     const resolved = await view.goTo(target);
     if (resolved && viewRef.current === view && view.lastLocation?.cfi !== before) {
-      const origin = typeof record === "string" ? record : record ? before : undefined;
-      if (origin) navigationHistory.record(origin);
+      if (record && before) navigationHistory.record(before);
       permitSave.current = true;
       queuePosition(view);
     }
@@ -402,7 +400,9 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
         if (!went) {
           went = true;
           showFound(known.matches, known.active, known.numbered);
-          await navigate(plan.target.cfi, origin ?? false);
+          // Also when the match is on screen already: a later match may leave the page.
+          if (origin) navigationHistory.record(origin);
+          await navigate(plan.target.cfi);
           if (signal.aborted || view !== viewRef.current) return;
         } else if (known.numbered) {
           // Counting on: a step may have left the target since it was numbered.

@@ -135,6 +135,11 @@ export async function preparePdfDocument(
 }
 
 
+/** What a reader is told when a file does not open, whatever is on screen. */
+export function openErrorMessage(name: string, reason: string): string {
+  return `Could not open "${name}": ${reason}`;
+}
+
 export function pdfErrorMessage(error: unknown): string {
   if (error instanceof Error) {
     if (error.name === "PasswordException") {

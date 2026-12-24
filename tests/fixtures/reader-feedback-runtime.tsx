@@ -294,6 +294,10 @@ async function run() {
     }
     await openFile("invalid.pdf");
     await until(() => document.querySelector(".error-banner"), "invalid PDF did not report an error");
+    // A broken file is named, in the same words over a PDF and over an EPUB.
+    const bannerText = () => document.querySelector(".error-banner span")!.textContent!;
+    const overPdf = bannerText();
+    check(overPdf === 'Could not open "invalid.pdf": This file does not appear to be a valid PDF.', `broken PDF over a PDF: ${overPdf}`);
     errorPresentation();
     check(document.querySelector(".status-page")!.textContent!.includes("/ 120") && document.querySelector(".pdfViewer .textLayer")!.textContent!.includes("Feedback PDF"),
       "invalid PDF replacement lost the valid document");
@@ -304,6 +308,12 @@ async function run() {
     await until(() => document.querySelector(".error-banner"), "invalid EPUB did not report an error");
     errorPresentation();
     check(epubText().includes("Feedback EPUB chapter 1"), "invalid EPUB replacement lost the retained book");
+    check(bannerText().startsWith('Could not open "invalid.epub": '), `broken EPUB: ${bannerText()}`);
+    await dismissError();
+    await openFile("invalid.pdf");
+    await until(() => document.querySelector(".error-banner"), "invalid PDF over an EPUB did not report an error");
+    check(bannerText() === overPdf, `broken PDF over an EPUB: ${bannerText()}`);
+    check(epubText().includes("Feedback EPUB chapter 1"), "invalid PDF lost the retained book");
     await dismissError();
     await command("next_chapter");
     await until(() => epubText().includes("Feedback EPUB chapter 2"), "EPUB navigation was not operational after error dismissal");

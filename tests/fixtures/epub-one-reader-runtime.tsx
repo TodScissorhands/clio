@@ -103,7 +103,15 @@ const cases: string[] = [];
   await until(() => status() === "1 / 1 matches" && section() === 0, "search wraps to the start");
   await press("Escape");
   await press("Backspace"); await until(() => section() === 1 && view().lastLocation?.cfi === began, "Backspace returns to where the search began");
-  cases.push("search-from-the-middle");
+  // The same when the first match was on screen already, so that only a later one turned the page.
+  await search("Paragraph");
+  await until(() => status() === "9 / 24 matches", "search again from chapter 2");
+  await press("Escape");
+  check(view().lastLocation?.cfi === began, `a match on screen moved the page: ${describe()}`);
+  for (let i = 0; i < 8 && view().lastLocation?.cfi === began; i++) { await press("n"); await sleep(300); }
+  check(view().lastLocation?.cfi !== began, `n never left the page: ${describe()}`);
+  await press("Backspace"); await until(() => view().lastLocation?.cfi === began, "Backspace returns to where a search with its first match on screen began");
+  cases.push("search-from-the-middle", "back-from-a-match-on-screen");
 
   // The way it is read is saved, once, and only when it changes.
   await press("c"); await until(() => flow() === "scrolled" && views.length === 1, "continuous was not saved");
