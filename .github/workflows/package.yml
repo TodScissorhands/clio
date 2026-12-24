@@ -20,6 +20,11 @@ concurrency:
 permissions:
   contents: read
 
+# Named, bash also stops when a command inside a pipe fails.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   build:
     name: Build and check the packages
@@ -112,10 +117,13 @@ jobs:
           name: clio-linux-packages
           path: packages
 
-      - name: Install the test's own tools only
+      - name: Install the test's own tools and the graphics driver library
+        # libegl1 is the one thing here the app itself needs. It belongs to the
+        # system's graphics drivers: every desktop has it, this runner does not,
+        # and the AppImage must not carry it (check-packages.sh).
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends xvfb xdotool dbus-daemon fonts-dejavu-core
+          sudo apt-get install -y --no-install-recommends xvfb xdotool dbus-daemon fonts-dejavu-core libegl1
 
       - name: Require that the system has no WebKitGTK
         run: |
@@ -125,7 +133,20 @@ jobs:
             exit 1
           fi
 
-      - name: Drive the AppImage
+      - name: Require every system library the AppImage relies on
+        # Names all that are missing; the app itself stops at the first.
         run: |
           chmod +x packages/*.AppImage
+          work=$(mktemp -d)
+          (cd "$work" && "$GITHUB_WORKSPACE"/packages/*.AppImage --appimage-extract > /dev/null)
+          find "$work/squashfs-root/usr" -type f \( -name '*.so' -o -name '*.so.*' -o -name 'WebKit*Process' -o -name clio \) \
+            -exec env LD_LIBRARY_PATH="$work/squashfs-root/usr/lib" ldd {} + > "$work/ldd.txt" 2>&1 || true
+          grep -q 'libwebkit2gtk-4.1.so.0 => ' "$work/ldd.txt"
+          if grep 'not found' "$work/ldd.txt" | sort -u; then
+            echo "This system lacks the libraries above." >&2
+            exit 1
+          fi
+
+      - name: Drive the AppImage
+        run: |
           APPIMAGE_EXTRACT_AND_RUN=1 bash scripts/test-app-smoke.sh packages/*.AppImage
