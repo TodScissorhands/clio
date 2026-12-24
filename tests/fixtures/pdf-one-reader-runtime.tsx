@@ -204,6 +204,8 @@ async function run() {
   check(page() === 6 && status() === "3 / 6 matches", `the restored search moved the page: ${describe()}`);
   evidence.restored = "3 / 6 matches on page 6";
 }
+// Settings another test left under the same port are not this one's.
+localStorage.clear();
 createRoot(document.getElementById("root")!).render(<StrictMode><App /></StrictMode>);
 const mounted = async () => { for (let i = 0; i < 400 && !window.__oneApp; i++) await sleep(25); };
 void mounted().then(run)

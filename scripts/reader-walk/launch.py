@@ -203,7 +203,7 @@ def start(kind, binary, books, out, work):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("out", type=Path)
-    parser.add_argument("--binary", default=ROOT / "src-tauri/target/release/tauri-app", type=Path)
+    parser.add_argument("--binary", default=ROOT / "src-tauri/target/release/clio", type=Path)
     parser.add_argument("--only", choices=["pdf", "epub"])
     parser.add_argument("--books", nargs=4, type=Path, metavar=("PDF", "PDF2", "EPUB", "EPUB2"))
     args = parser.parse_args()
