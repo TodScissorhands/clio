@@ -5,6 +5,7 @@ destination and a web entry) and, on page 1, link annotations: an explicit
 destination with a zoom, a named destination, a NextPage action, an https
 link, a tel: link (not opened) and a file: link (dropped by PDF.js).
 plain.pdf: three pages without an outline.
+mixed.pdf: sixty pages of different widths.
 """
 from pathlib import Path
 import sys
@@ -26,7 +27,7 @@ def write(name, objects):
     (folder / name).write_bytes(pdf)
 
 
-def document(name, pages, extra_lines, outline):
+def document(name, pages, extra_lines, outline, width=lambda index: 420):
     """Objects: 1 catalog, 2 pages, 3 font, then per page (page, content), then annotations and outline."""
     objects = [None, None, b'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>']
     page_refs = [4 + index * 2 for index in range(pages)]
@@ -44,7 +45,7 @@ def document(name, pages, extra_lines, outline):
                 lines.append(f'BT /F1 14 Tf 40 {y} Td ({label}) Tj ET')
         stream = ('\n'.join(lines) + '\n').encode()
         annots = f' /Annots [{" ".join(f"{ref} 0 R" for ref in annotation_refs)}]' if index == 0 and annotations else ''
-        objects.append(f'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 420 700] /Resources << /Font << /F1 3 0 R >> >> /Contents {page_refs[index] + 1} 0 R{annots} >>'.encode())
+        objects.append(f'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width(index)} 700] /Resources << /Font << /F1 3 0 R >> >> /Contents {page_refs[index] + 1} 0 R{annots} >>'.encode())
         objects.append(f'<< /Length {len(stream)} >>\nstream\n'.encode() + stream + b'endstream')
     objects.extend(annotations)
     outline_root = len(objects) + 1
@@ -110,3 +111,4 @@ document('navigation.pdf', 6,
         ('Web entry', '/A << /S /URI /URI (https://example.com/outline) >>', []),
     ])
 document('plain.pdf', 3, lambda pages: [], None)
+document('mixed.pdf', 60, lambda pages: [], None, lambda index: 420 + index % 7 * 20)

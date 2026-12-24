@@ -132,7 +132,7 @@ Ctrl+PageUp/PageDown stay page turns. Tab titles come from the file names. Tabs 
 | `=` / `w` / Shift+F | Fit width/page/spread |
 | `r` | Toggle saved document recoloring |
 
-Groups are single pages or spreads paired 1–2, 3–4, etc.; narrow windows fall back to single pages and navigation clamps at document ends. Shift+PageUp/PageDown retain ordinary page-key behavior. Keyboard zoom preserves the fit basis, limits and viewport-center anchor. Ctrl++ is zoom; chrome size is Ctrl+Alt+= / Ctrl+Alt+-. Use the palette for view grouping (View; `c` toggles continuous scrolling), document themes and advanced PDF colors (Theme).
+In continuous scrolling, changing to two pages and back keeps the place, on the page it was changed from. Groups are single pages or spreads paired 1–2, 3–4, etc.; narrow windows fall back to single pages and navigation clamps at document ends. Shift+PageUp/PageDown retain ordinary page-key behavior. Keyboard zoom preserves the fit basis, limits and viewport-center anchor. Ctrl++ is zoom; chrome size is Ctrl+Alt+= / Ctrl+Alt+-. Use the palette for view grouping (View; `c` toggles continuous scrolling), document themes and advanced PDF colors (Theme).
 
 ## EPUB
 

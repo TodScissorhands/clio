@@ -64,7 +64,7 @@ async function search(query: string) {
 const evidence: Record<string, unknown> = {};
 
 async function run() {
-  for (const name of ["navigation.pdf", "plain.pdf", "words.pdf"]) files.set(name, new Uint8Array(await (await fetch(`/${name}`)).arrayBuffer()));
+  for (const name of ["navigation.pdf", "plain.pdf", "words.pdf", "mixed.pdf"]) files.set(name, new Uint8Array(await (await fetch(`/${name}`)).arrayBuffer()));
 
   // A PDF opened for the first time starts at fit page, single and paged, and opening saves nothing.
   await open("first.pdf");
@@ -133,6 +133,24 @@ async function run() {
   await press("Escape");
   evidence.words = "hell 4, shell 2, ell 8 inside words";
   await open("first.pdf");
+
+  // Fast scrolling over pages of different widths, each fitted as it is reached: following the page never throws
+  // the view elsewhere. What was at the top edge stays within a page of it (a rescale moves it by less).
+  await open("mixed.pdf", "mixed.pdf");
+  await press("="); await press("c"); await sleep(400);
+  const pages = [...slot().querySelectorAll<HTMLElement>(".page")];
+  const edge = () => viewport().getBoundingClientRect().top;
+  const above = (element: HTMLElement) => { const rect = element.getBoundingClientRect(); return (edge() - rect.top) / rect.height; };
+  let furthest = 0;
+  for (const direction of [1, -1]) for (let i = 0; i < 25; i++) {
+    viewport().scrollTop += direction * 1.7 * pages[0]!.getBoundingClientRect().height;
+    const element = pages.find(candidate => candidate.getBoundingClientRect().bottom > edge())!, before = above(element);
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    furthest = Math.max(furthest, Math.abs(above(element) - before));
+  }
+  check(pages.length === 60 && furthest < 1, `fast scrolling threw the view ${furthest} pages away`);
+  evidence.fastScrolling = furthest;
+  await press("c"); await open("first.pdf");
 
   // Home part way down page 1 goes to its top; Backspace returns.
   await goTo(1);

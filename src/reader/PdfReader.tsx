@@ -717,6 +717,11 @@ function PdfReaderView({
       setPageNumber(nextPage);
     })();
   }, []);
+  /** PDF.js moved the view while applying a layout: that is not the reader's scrolling since the anchor was taken. */
+  const handleLayoutScroll = useCallback((distance: number) => {
+    const anchor = scrollAnchorRef.current;
+    if (anchor?.scrollTop !== undefined) scrollAnchorRef.current = { ...anchor, scrollTop: anchor.scrollTop + distance };
+  }, []);
   const handlePageElements = useCallback((pages: (HTMLDivElement | null)[]) => {
     if (pages.length === pageElementsRef.current.length &&
       pages.every((page, index) => page === pageElementsRef.current[index])) return;
@@ -1582,6 +1587,23 @@ function PdfReaderView({
       setZoomState({ mode: "fit-width" });
     })();
   }, [captureScrollAnchor, ensurePageGeometry, viewMode]);
+  // The page read when a continuous view changed to two pages. Its row has the
+  // first page's number, so going back to one page returns to the page itself.
+  const spreadPageRef = useRef<{ pdf: PdfDocument | null; page: number } | null>(null);
+  const captureViewModeAnchor = useCallback((nextMode: ViewMode) => {
+    captureScrollAnchor();
+    const { continuousScrolling: continuous } = snapshotStateRef.current;
+    const from = spreadPageRef.current, pdf = documentRef.current, viewer = viewerRef.current;
+    if (nextMode === "spread") {
+      if (effectiveViewMode !== "spread") spreadPageRef.current = continuous ? { pdf, page: pageNumberRef.current } : null;
+      return;
+    }
+    spreadPageRef.current = null;
+    if (!continuous || effectiveViewMode !== "spread" || !viewer || !pdf || from?.pdf !== pdf) return;
+    const row = getPageGroupIndices(pdf.numPages, "spread").find(group => group.includes(from.page - 1));
+    const page = row?.includes(pageNumberRef.current - 1) ? pageElementsRef.current[from.page - 1] : null;
+    if (page) scrollAnchorRef.current = { page: from.page, top: page.getBoundingClientRect().top - viewer.getBoundingClientRect().top };
+  }, [captureScrollAnchor, effectiveViewMode]);
   const changeViewMode = useCallback((nextMode: ViewMode) => {
     const current = zoomState;
     const nextFit: FitMode = current.mode === "manual"
@@ -1593,13 +1615,13 @@ function PdfReaderView({
     const currentPage = pageNumberRef.current;
     void (async () => {
       if (!await ensurePageGeometry(currentPage, nextMode, nextFit) || navigation.aborted) return;
-      captureScrollAnchor();
+      captureViewModeAnchor(nextMode);
       setViewMode(nextMode);
       setZoomState((value) => value.mode === "manual"
         ? { ...value, basis: value.basis === "fit-width" ? value.basis : nextFit }
         : nextFit === value.mode ? value : { mode: nextFit });
     })();
-  }, [captureScrollAnchor, ensurePageGeometry, zoomState]);
+  }, [captureViewModeAnchor, ensurePageGeometry, zoomState]);
 
   const runReaderCommand = useCallback((command: ReaderCommandId) => {
     if (command !== "highlight_selection") highlights.invalidateInvocation();
@@ -1676,7 +1698,7 @@ function PdfReaderView({
       case "fit_to_page":
         void (async () => {
           if (!await ensurePageGeometry(pageNumberRef.current, "single", "fit-page")) return;
-          captureScrollAnchor();
+          captureViewModeAnchor("single");
           setViewMode("single");
           setZoomState({ mode: "fit-page" });
         })();
@@ -1684,7 +1706,7 @@ function PdfReaderView({
       case "fit_to_spread":
         void (async () => {
           if (!await ensurePageGeometry(pageNumberRef.current, "spread", "fit-spread")) return;
-          captureScrollAnchor();
+          captureViewModeAnchor("spread");
           setViewMode("spread");
           setZoomState({ mode: "fit-spread" });
         })();
@@ -1714,7 +1736,7 @@ function PdfReaderView({
         requestAnimationFrame(() => colorInputRef.current?.focus());
         break;
     }
-  }, [stepMatch, totalPages, goToPage, jumpToPage, jumpToBeginning, moveThroughHistory, effectiveViewMode, handleZoomChange, ensurePageGeometry, restoreFitWidth, changeViewMode, captureScrollAnchor, onToggleNightMode, onOpenDocument, closeDocument, document, recolorSettings]);
+  }, [stepMatch, totalPages, goToPage, jumpToPage, jumpToBeginning, moveThroughHistory, effectiveViewMode, handleZoomChange, ensurePageGeometry, restoreFitWidth, changeViewMode, captureScrollAnchor, captureViewModeAnchor, onToggleNightMode, onOpenDocument, closeDocument, document, recolorSettings]);
 
   const closeOverlay = useCallback(() => {
     highlights.discard();
@@ -2130,6 +2152,7 @@ function PdfReaderView({
             matchesByPage={matchesByPage}
             activeMatch={activeMatch}
             onPageChange={handlePageChange}
+            onLayoutScroll={handleLayoutScroll}
             onActiveMatchElement={registerActiveMatchElement}
             onPageElements={handlePageElements}
             onRenderError={handlePageRenderError}

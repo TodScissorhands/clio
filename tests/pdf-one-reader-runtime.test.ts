@@ -61,7 +61,7 @@ test("PDF search from the middle, the saved view and Home in WebKitGTK", async (
       assets.set("/" + output.fileName, content);
       if (output.fileName.endsWith(".html")) html = String(content);
     }
-    for (const name of ["navigation.pdf", "plain.pdf", "words.pdf"]) assets.set("/" + name, new Uint8Array(await readFile(join(directory, name))));
+    for (const name of ["navigation.pdf", "plain.pdf", "words.pdf", "mixed.pdf"]) assets.set("/" + name, new Uint8Array(await readFile(join(directory, name))));
     server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
       const path = new URL(request.url).pathname;
       const value = path === "/" ? html : assets.get(path);
