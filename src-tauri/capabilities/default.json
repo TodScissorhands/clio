@@ -27,6 +27,7 @@
     "allow-pick-book-file",
     "allow-show-main-view",
     "allow-capture-epub-tab",
+    "allow-look-up-word",
     "core:default",
     "core:window:allow-set-title",
     "core:window:allow-set-background-color",
