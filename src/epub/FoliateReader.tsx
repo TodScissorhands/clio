@@ -759,7 +759,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   }, [tab, noteRead]);
   registerRef.current = register;
   useLayoutEffect(() => {
-    if (overlay === "search") searchInput.current?.focus({ preventScroll: true });
+    if (overlay === "search") { searchInput.current?.focus({ preventScroll: true }); searchInput.current?.select(); }
     else if (overlay === "jump") jumpInputRef.current?.focus({ preventScroll: true });
     else if (overlay === null && restoreHostFocus.current) {
       restoreHostFocus.current = false;

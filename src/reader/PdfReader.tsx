@@ -393,10 +393,18 @@ function PdfReaderView({
     searchedQuery,
     numbered,
   } = search;
+  // Marks show while search is open, and after a step to another match (n) until search is opened and closed again.
+  const [stepped, setStepped] = useState(false);
+  useEffect(() => setStepped(false), [document]);
+  const marksShown = overlay === "search" || stepped;
+  const stepMatch = useCallback((direction: number) => {
+    setStepped(true);
+    search.moveMatch(direction);
+  }, [search.moveMatch]);
   const matchesByPageRef = useRef(new Map<number, { index: number; match: SearchMatch }[]>());
   const matchesByPage = useMemo(() => {
     const grouped = new Map<number, { index: number; match: SearchMatch }[]>();
-    matches.forEach((match, index) => {
+    if (marksShown) matches.forEach((match, index) => {
       const pageMatches = grouped.get(match.page);
       if (pageMatches) pageMatches.push({ index, match });
       else grouped.set(match.page, [{ index, match }]);
@@ -410,7 +418,7 @@ function PdfReaderView({
     }
     matchesByPageRef.current = stablePages;
     return stablePages;
-  }, [matches]);
+  }, [matches, marksShown]);
   const appearance = getPdfThemeState(recolorSettings);
   const searchAppearance = useMemo(() => getPdfSearchAppearance(recolorSettings), [recolorSettings]);
   const themeLabel = DOCUMENT_THEMES.find((theme) => theme.id === appearance.effective)?.label ?? "Custom";
@@ -1627,10 +1635,10 @@ function PdfReaderView({
         setContinuousScrolling((current) => !current);
         break;
       case "next_item":
-        search.moveMatch(1);
+        stepMatch(1);
         break;
       case "previous_item":
-        search.moveMatch(-1);
+        stepMatch(-1);
         break;
       case "goto_page_with_page_number":
         if (!totalPages) return;
@@ -1706,10 +1714,11 @@ function PdfReaderView({
         requestAnimationFrame(() => colorInputRef.current?.focus());
         break;
     }
-  }, [search.moveMatch, totalPages, goToPage, jumpToPage, jumpToBeginning, moveThroughHistory, effectiveViewMode, handleZoomChange, ensurePageGeometry, restoreFitWidth, changeViewMode, captureScrollAnchor, onToggleNightMode, onOpenDocument, closeDocument, document, recolorSettings]);
+  }, [stepMatch, totalPages, goToPage, jumpToPage, jumpToBeginning, moveThroughHistory, effectiveViewMode, handleZoomChange, ensurePageGeometry, restoreFitWidth, changeViewMode, captureScrollAnchor, onToggleNightMode, onOpenDocument, closeDocument, document, recolorSettings]);
 
   const closeOverlay = useCallback(() => {
     highlights.discard();
+    if (overlayRef.current === "search") setStepped(false);
     bookmarks.clearSelection();
     paletteParentsRef.current = [];
     setPaletteScreen("root");
@@ -1761,7 +1770,7 @@ function PdfReaderView({
     },
     {
       closeOverlay,
-      moveMatch: search.moveMatch,
+      moveMatch: stepMatch,
       runSearch: () => {
         const pdf = documentRef.current, location = captureLocation();
         searchOriginRef.current = pdf && location ? { pdf, location } : null;

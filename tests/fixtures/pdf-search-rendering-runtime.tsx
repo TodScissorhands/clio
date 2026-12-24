@@ -223,7 +223,8 @@ async function unicodeSearch() {
   }
   await search("é", 9);
   for (let result = 0; result < 3; result++) { geometry(accents); await key("Enter"); }
-  await key("Escape");
+  // Escape takes the marks away; n and back shows them again at the same match.
+  await key("Escape"); await key("n"); await key("N", { shiftKey: true });
   for (const id of ["single_page_view", "two_page_spread", "toggle_continuous_scrolling", "zoom_in", "theme_dark", "theme_light", "theme_original"] as const) {
     await command(id);
     geometry(accents);
@@ -264,6 +265,7 @@ async function run() {
   await key("Enter", { shiftKey: true }); await position("1 / 9 matches");
   await key("Enter", { shiftKey: true }); await position("9 / 9 matches"); visible("previous wrap");
   await key("Escape"); check(status() === "9 / 9 matches" && !document.querySelector('input[aria-label="Search document"]'), "Escape discarded count/results");
+  check(marks().length === 0, "Escape left the marks on the page");
   await key("n"); await position("1 / 9 matches"); visible("n wrap");
   await key("N", { shiftKey: true }); await position("9 / 9 matches");
   await key("n"); await position("1 / 9 matches");
@@ -327,7 +329,7 @@ async function run() {
   selection.removeAllRanges(); visible("multiline whole result");
   const markerFill = getComputedStyle(document.querySelector(".pdfjs-search-highlight.is-active")!, "::before").backgroundColor;
   for (const theme of ["theme_dark", "theme_light", "theme_original"] as const) {
-    await key("Escape"); await command(theme); visible(theme);
+    await key("Escape"); await key("n"); await key("N", { shiftKey: true }); await command(theme); visible(theme);
     const selected = group.isConnected ? group.firstElementChild! : document.querySelector(".pdfjs-search-highlight.is-active")!;
     check(getComputedStyle(selected, "::before").backgroundColor === markerFill, "Recolor changed overlay pixels");
     check(getComputedStyle(selected, "::after").backgroundColor === (theme === "theme_dark" ? "rgb(255, 255, 255)" : "rgb(0, 0, 0)"), "Page-theme underline contrast lost");

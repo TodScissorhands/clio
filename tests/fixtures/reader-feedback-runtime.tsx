@@ -222,7 +222,9 @@ async function run() {
       const searchLayout = statusLayout(search);
       searchPresentation();
       if (width === 420) {
-        await key("Escape");
+        // Escape takes the marks away; n and back shows them again at the same match.
+        await key("Escape"); await key("n"); await key("N", { shiftKey: true });
+        await until(() => document.querySelector(".pdfjs-search-highlight.is-active"), "n did not show the search marks again");
         for (const theme of DOCUMENT_THEMES) {
           await command(`theme_${theme.id.replace(/-/g, "_")}`);
           searchThemes.push({ theme: theme.id, dark, ...searchPresentation(theme.foreground ?? "#000000") });

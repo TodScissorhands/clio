@@ -114,6 +114,16 @@ async function run() {
     `marks: ${fills.map(fill => `${fill.backgroundColor} ${fill.mixBlendMode}`)}`);
   const line = getComputedStyle(slot().querySelector(".pdfjs-search-highlight.is-active")!, "::after");
   check(line.height === "1px" && line.backgroundColor === "rgb(0, 0, 0)", `line: ${line.height} ${line.backgroundColor}`);
+  // Escape closes search and takes the marks away; n and Shift+N go on and show them; closing search again takes them away.
+  const count = () => slot().querySelectorAll(".pdfjs-search-highlight").length;
+  await press("Escape"); await until(() => !input() && !count(), "marks stayed after search closed");
+  check(status() === "1 / 4 matches", `closing search lost its results: ${describe()}`);
+  await press("n"); await until(() => status() === "2 / 4 matches" && count() === 3 && slot().querySelector(".is-active"), "n shows the next match");
+  await press("/");
+  check(document.activeElement === input() && input()!.value === "hell" && input()!.selectionStart === 0 && input()!.selectionEnd === 4, "/ did not select the old query");
+  await press("Escape"); await until(() => !count(), "marks stayed after search closed again");
+  await press("N", { shiftKey: true }); await until(() => status() === "1 / 4 matches" && count() === 3 && slot().querySelector(".is-active"), "Shift+N shows the previous match");
+  await press("/");
   await type("shell"); await press("Enter");
   await until(() => status() === "2 / 2 matches" && page() === 2, "shell also after a hyphen, not in Seashells");
   await type("ell"); await press("Enter");

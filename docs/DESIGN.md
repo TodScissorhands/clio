@@ -150,7 +150,7 @@ Show loading, validation and search feedback only when relevant. Footer editors 
 
 ## Search
 
-Keep the existing index, explicit Enter-to-search, wrapped next/previous navigation and temporary highlight layer. In both formats a search starts where reading is (`reader/searchFrom.ts`): it reads from there on, goes to the first match as soon as it is found, and numbers it once what lies before it is read. Enter/Shift+Enter move forward/backward after results are ready; `n`/`Shift+N` continue from the reader. Escape dismisses input without discarding the query/results. Editing the query clears stale results; submitting an empty query clears search. Document close/replacement clears its search state.
+Keep the existing index, explicit Enter-to-search, wrapped next/previous navigation and temporary highlight layer. In both formats a search starts where reading is (`reader/searchFrom.ts`): it reads from there on, goes to the first match as soon as it is found, and numbers it once what lies before it is read. Enter/Shift+Enter move forward/backward after results are ready; `n`/`Shift+N` continue from the reader. Escape dismisses input and the marks without discarding the query/results; `n`/`Shift+N` bring the marks back. Editing the query clears stale results; submitting an empty query clears search. Document close/replacement clears its search state.
 
 Search caches normalized text and source-offset mappings per PDF page for the in-memory document lifetime. First search still extracts every page; later queries reuse the index. Benchmark with `bun scripts/benchmark-pdf-search.ts [path/to/file.pdf]`.
 
