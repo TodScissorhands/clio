@@ -31,7 +31,8 @@ test("the main window CSP is the reviewed policy", () => {
     "style-src": ["'self'", "'unsafe-inline'", "blob:"],
     "img-src": ["'self'", "data:", "blob:"],
     "font-src": ["'self'", "data:", "blob:"],
-    "connect-src": ["ipc:", "http://ipc.localhost"],
+    // 'self' is Clio's own built files: PDF.js fetches its data from /pdfjs/.
+    "connect-src": ["'self'", "ipc:", "http://ipc.localhost"],
     "worker-src": ["'self'"],
     "frame-src": ["blob:", "about:"],
     "media-src": ["'none'"],
