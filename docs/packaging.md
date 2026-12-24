@@ -33,7 +33,7 @@ bash scripts/check-packages.sh Clio_<version>_amd64.deb <output folder>/*.pkg.ta
 The script needs an Arch system and an ordinary user. It installs and downloads nothing. It leaves the package, the `PKGBUILD` with the checksum filled in, and `.SRCINFO`. In git the checksum stays `@SHA256@`, so that a PKGBUILD nobody filled in does not build. The package file lists the packages installed where it was built (`.BUILDINFO`), so share the one from CI.
 
 - **Why it repacks the .deb:** CI has already checked those files. Tauri's own `pacman` target needs newer Tauri crates than Clio's locked ones, and adds a media plugin that Clio does not use.
-- **Why `clio-reader-bin`:** the AUR already has unrelated packages named `clio`, `clio-bin` and `clio-git`. `-bin` marks a package that carries a finished program. The command is still `clio`, so it conflicts with `clio`.
+- **Why `clio-reader-bin`:** the AUR already has unrelated packages named `clio`, `clio-bin` and `clio-git`. `-bin` marks a package that carries a finished program. The command is still `clio`, so it conflicts with `clio` and `clio-git`, which install the same command.
 
 For a release:
 
