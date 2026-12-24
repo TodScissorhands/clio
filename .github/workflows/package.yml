@@ -7,11 +7,19 @@ on:
   pull_request:
     paths:
       - .github/workflows/package.yml
+      - bun.lock
+      - package.json
+      - packaging/arch/**
+      - scripts/build-arch-package.sh
       - scripts/check-packages.sh
+      - scripts/test-app-smoke.sh
       - scripts/third-party-notices.ts
+      - src-tauri/Cargo.lock
       - src-tauri/Cargo.toml
+      - src-tauri/icons/**
       - src-tauri/tauri.conf.json
       - src-tauri/tauri.package.conf.json
+      - tests/smoke/**
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -158,3 +166,77 @@ jobs:
       - name: Drive the AppImage
         run: |
           APPIMAGE_EXTRACT_AND_RUN=1 bash scripts/test-app-smoke.sh packages/*.AppImage
+
+  arch:
+    name: Build the Arch package, install it and drive it
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    container:
+      image: archlinux:base-devel
+      # WebKit needs more shared memory than Docker's 64 MB.
+      options: --shm-size=1g
+    steps:
+      - name: Update Arch and install the test's own tools
+        # Not WebKitGTK or GTK: the package has to bring them.
+        run: |
+          pacman -Syu --noconfirm
+          pacman -S --noconfirm --needed namcap xorg-server-xvfb xdotool dbus python ttf-dejavu file binutils zstd
+          if pacman -Q webkit2gtk-4.1 || pacman -Q gtk3; then
+            echo "WebKitGTK or GTK is installed already, so this job would not prove the dependencies." >&2
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: clio-linux-packages
+          path: packages
+
+      - name: Build the Arch package as an ordinary user
+        # makepkg refuses to run as root. The dependencies are not installed yet,
+        # and repacking does not need them.
+        run: |
+          useradd --create-home builder
+          install -d -o builder arch-package
+          runuser -u builder -- env HOME=/home/builder \
+            bash scripts/build-arch-package.sh packages/*.deb arch-package --nodeps
+
+      - name: Check the package against the .deb
+        run: bash scripts/check-packages.sh packages/*.deb arch-package/*.pkg.tar.zst
+
+      - name: Install the package with its dependencies
+        run: |
+          pacman -U --noconfirm arch-package/*.pkg.tar.zst
+          pacman -Q webkit2gtk-4.1 gtk3 glibc
+          pacman -Qkk clio-reader-bin
+          ldd /usr/bin/clio | tee ldd.txt
+          if grep 'not found' ldd.txt; then echo "The package lacks a dependency." >&2; exit 1; fi
+
+      - name: Run namcap
+        # After the installation: namcap looks up who owns a library among the
+        # installed packages, so before it a missing dependency goes unnoticed.
+        run: |
+          namcap arch-package/PKGBUILD arch-package/*.pkg.tar.zst | tee namcap.txt
+          if grep ' E: ' namcap.txt; then echo "namcap found the errors above." >&2; exit 1; fi
+
+      - name: Drive the installed program
+        run: bash scripts/test-app-smoke.sh /usr/bin/clio
+
+      - name: Remove the package
+        run: |
+          pacman -R --noconfirm clio-reader-bin
+          for path in /usr/bin/clio /usr/lib/Clio; do
+            if [[ -e "$path" ]]; then echo "$path is still there." >&2; exit 1; fi
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: clio-arch-package
+          path: arch-package/
+          # .SRCINFO is a hidden file, which this action leaves out otherwise.
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7

@@ -1,0 +1,25 @@
+# Maintainer: TodScissorhands
+# Repacks Clio's .deb. scripts/build-arch-package.sh fills in the checksum; until
+# then this does not build (docs/packaging.md).
+pkgname=clio-reader-bin
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Desktop reader for PDF and EPUB'
+arch=('x86_64')
+url='https://github.com/TodScissorhands/clio'
+license=('AGPL-3.0-only')
+depends=('cairo' 'dbus' 'gdk-pixbuf2' 'glib2' 'glibc' 'gtk3' 'hicolor-icon-theme' 'libgcc' 'libsoup3' 'webkit2gtk-4.1')
+optdepends=('xdg-desktop-portal: the file picker of your desktop instead of the GTK one'
+            'xdg-utils: open web links with xdg-open instead of gio')
+provides=("clio-reader=$pkgver")
+conflicts=('clio-reader' 'clio')
+options=('!strip' '!debug')
+source=("Clio_${pkgver}_amd64.deb::$url/releases/download/v$pkgver/Clio_${pkgver}_amd64.deb")
+sha256sums=('@SHA256@')
+
+package() {
+  bsdtar -xf data.tar.* -C "$pkgdir"
+  rm -r "$pkgdir/usr/share/doc"
+  install -d "$pkgdir/usr/share/licenses"
+  ln -s ../../lib/Clio/licenses "$pkgdir/usr/share/licenses/$pkgname"
+}
