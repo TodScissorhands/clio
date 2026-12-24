@@ -1,4 +1,5 @@
 import type { SearchFrom } from "../reader/searchFrom";
+import { BEFORE_LENGTH, startsWord } from "../reader/wordStart";
 
 export type MatchSegment = { itemIndex: number; start: number; end: number };
 export type SearchMatch = { page: number; segments: MatchSegment[] };
@@ -191,9 +192,22 @@ export function buildPageSearchIndex(page: number, items: PdfSearchTextItem[]): 
   };
 }
 
+/** Every occurrence of `query` on a page, also inside words. */
 export function findPageMatchesInIndex(index: PdfPageSearchIndex, query: string): SearchMatch[] {
-  if (!query) return [];
-  const matches: SearchMatch[] = [];
+  return [...occurrences(index, query)].map(({ match }) => match);
+}
+
+/** The matches of `query` on a page: at the start of a word, and inside one (wordStart.ts). */
+export function findPageWordMatches(index: PdfPageSearchIndex, query: string): { matches: SearchMatch[]; inside: SearchMatch[] } {
+  const matches: SearchMatch[] = [], inside: SearchMatch[] = [];
+  for (const { from, match } of occurrences(index, query)) {
+    (startsWord(index.text.slice(Math.max(0, from - BEFORE_LENGTH), from), query) ? matches : inside).push(match);
+  }
+  return { matches, inside };
+}
+
+function* occurrences(index: PdfPageSearchIndex, query: string): Generator<{ from: number; match: SearchMatch }, void, undefined> {
+  if (!query) return;
   for (let from = 0; (from = index.text.indexOf(query, from)) !== -1; from += 1) {
     const segments: MatchSegment[] = [];
     let previousGroup = -1;
@@ -213,10 +227,10 @@ export function findPageMatchesInIndex(index: PdfPageSearchIndex, query: string)
         }
       }
     }
-    if (segments.length) matches.push({ page: index.page, segments });
+    if (segments.length) yield { from, match: { page: index.page, segments } };
   }
-  return matches;
 }
+
 /**
  * Searches the pages in `plan`'s order (searchFrom.ts), the first on its own
  * and then up to `batchSize` at once, and calls `onProgress` after each batch.
@@ -241,7 +255,10 @@ export async function searchPageIndexes(
     if (!pages.length) return;
     const indexes = await Promise.all(pages.map(getIndex));
     if (isCancelled()) return;
-    indexes.forEach((index, at) => plan.add(pages[at]!, findPageMatchesInIndex(index, query)));
+    indexes.forEach((index, at) => {
+      const { matches, inside } = findPageWordMatches(index, query);
+      plan.add(pages[at]!, matches, inside);
+    });
     onProgress();
   }
 }

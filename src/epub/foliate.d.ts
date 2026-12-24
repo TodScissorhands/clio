@@ -10,7 +10,7 @@ declare module "foliate-js/view.js" {
     getCover?(): Promise<Blob | null>;
     destroy(): void;
   };
-  export type SearchMatch = { cfi: string; excerpt: { pre: string; match: string; post: string } };
+  export type SearchMatch = { cfi: string; excerpt: { pre: string; match: string; post: string }; inWord?: boolean };
   export type SearchIterator = AsyncGenerator<SearchMatch | { index: number; subitems: SearchMatch[] } | { progress: number } | "done">;
   export class View extends HTMLElement {
     book: Book;
@@ -35,8 +35,8 @@ declare module "foliate-js/view.js" {
     getCFIProgress(cfi: string): Promise<{ fraction: number } | null>;
     next(distance?: number): Promise<void>;
     prev(distance?: number): Promise<void>;
-    /** Clio's patch: with `order`, the sections to search, read lazily; each gives its result, even when empty. */
-    search(options: { query: string; order?: Iterable<number> }): SearchIterator;
+    /** Clio's patch: with `order`, the sections to search, read lazily; each gives its result, even when empty. The caller draws its matches; `describe` adds to each one. */
+    search(options: { query: string; order?: Iterable<number>; describe?: (range: Range) => { inWord: boolean } }): SearchIterator;
     clearSearch(): void;
     addAnnotation(annotation: { value: string }): Promise<unknown>;
     deleteAnnotation(annotation: { value: string }): Promise<unknown>;
@@ -47,6 +47,7 @@ declare module "foliate-js/view.js" {
 
 declare module "foliate-js/overlayer.js" {
   export class Overlayer {
+    readonly element: SVGSVGElement;
     add(key: string, range: Range, draw: (rects: DOMRect[], options: {color?:string}) => SVGElement, options: {color?:string;interactive?:boolean}): void;
     remove(key: string): void;
     hitTest(point: {x:number;y:number}): [] | [string,Range,unknown];

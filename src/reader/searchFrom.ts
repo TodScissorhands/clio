@@ -7,11 +7,16 @@
  *   2. the sections before here: once they are known, so is its number;
  *   3. the rest, while the total still grows.
  * Nothing found from here on: the first match of the book is the one, number 1.
+ *
+ * The matches are those at the start of a word (wordStart.ts). A book with none
+ * at all has the matches inside words instead, from the same place.
  */
 export class SearchFrom<T> {
   /** The match to go to, as soon as it is known. */
   target: T | null = null;
   private readonly found = new Map<number, T[]>();
+  /** The matches inside words, kept until one at the start of a word is found. */
+  private readonly inside = new Map<number, T[]>();
   private readonly searched = new Set<number>();
   /** The place of here's section in `sections`. */
   private readonly start: number;
@@ -33,15 +38,26 @@ export class SearchFrom<T> {
     while (next < this.sections.length) yield this.sections[next++]!;
   }
 
-  /** The matches of one searched section, in its reading order (none is a result too). */
-  add(section: number, matches: readonly T[]): void {
+  /** The matches of one searched section, in its reading order (none is a result too): at the start of a word, and inside one. */
+  add(section: number, matches: readonly T[], inside: readonly T[] = []): void {
     this.searched.add(section);
     if (matches.length) this.found.set(section, [...matches]);
+    if (this.found.size) this.inside.clear();
+    else if (inside.length) this.inside.set(section, [...inside]);
     if (this.target !== null) return;
-    const place = this.sections.indexOf(section);
-    // Any other section: after here, or (wrapped) the first match of the book.
-    this.target = (place === this.start ? matches.find(match => !this.isBefore(match)) : matches[0]) ?? null;
-    if (this.target === null && this.complete) this.target = this.matches()[0] ?? null;
+    this.target = this.firstIn(section, matches);
+    if (this.target !== null || !this.complete) return;
+    if (!this.found.size) {
+      for (const [other, words] of this.inside) this.found.set(other, words);
+      this.inside.clear();
+      for (const other of this.sections.slice(this.start)) if ((this.target = this.firstIn(other, this.found.get(other) ?? [])) !== null) return;
+    }
+    this.target = this.matches()[0] ?? null;
+  }
+
+  /** A section's match to go to: in here's the first from here on, in any other (after here, or wrapped) its first. */
+  private firstIn(section: number, matches: readonly T[]): T | null {
+    return (section === this.sections[this.start] ? matches.find(match => !this.isBefore(match)) : matches[0]) ?? null;
   }
 
   get complete(): boolean { return this.searched.size === this.sections.length; }

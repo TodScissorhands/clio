@@ -113,20 +113,23 @@
      if (!book) throw new UnsupportedTypeError('File type not supported')
      return book
  }
-@@ -626,22 +548,24 @@
+@@ -626,22 +548,26 @@
          for (const match of matcher(doc, query))
              yield this.#toSearchMatch(index, match)
      }
 -    async * #searchBook(matcher, query) {
-+    // `order`: the sections to search, read lazily; each gives its result, even when empty
-+    async * #searchBook(matcher, query, order) {
++    // `order`: the sections to search, read lazily; each gives its result, even when empty.
++    // Its caller draws the matches; `describe(range)` adds to each one.
++    async * #searchBook(matcher, query, order, describe) {
          const { sections } = this.book
 -        for (const [index, { createDocument }] of sections.entries()) {
 +        for (const index of order ?? sections.keys()) {
 +            const { createDocument } = sections[index]
              if (!createDocument) continue
              const doc = await createDocument()
-             const subitems = Array.from(matcher(doc, query), match => this.#toSearchMatch(index, match))
+-            const subitems = Array.from(matcher(doc, query), match => this.#toSearchMatch(index, match))
++            const subitems = Array.from(matcher(doc, query), match =>
++                ({ ...this.#toSearchMatch(index, match), ...describe?.(match.range) }))
              const progress = (index + 1) / sections.length
              yield { progress }
 -            if (subitems.length) yield { index, subitems }
@@ -138,19 +141,28 @@
          const { searchMatcher } = await import('./search.js')
          const { sections } = this.book
 -        const { query, index, results } = opts
-+        const { query, index, results, order } = opts
++        const { query, index, results, order, describe } = opts
          const matcher = searchMatcher(textWalker,
              { defaultLocale: this.language, ...opts })
  
-@@ -659,7 +583,7 @@
+@@ -659,7 +585,7 @@
              })()
              : index != null
                  ? this.#searchSection(matcher, query, index)
 -                : this.#searchBook(matcher, query)
-+                : this.#searchBook(matcher, query, order)
++                : this.#searchBook(matcher, query, order, describe)
  
          const list = []
          const seen = new Set()
+@@ -680,7 +606,7 @@
+             if (result.subitems){
+                 const sectionList = []
+                 const sectionSeen = new Set()
+-                for (const item of result.subitems)
++                if (!order) for (const item of result.subitems)
+                     addHighlights(item.cfis ?? [item.cfi], sectionList, sectionSeen)
+                 this.#searchResults.set(result.index, sectionList)
+                 yield {
 --- a/paginator.js
 +++ b/paginator.js
 @@ -32,3 +32,6 @@

@@ -50,6 +50,7 @@ test("PDF search from the middle, the saved view and Home in WebKitGTK", async (
   try {
     const fixture = Bun.spawnSync([python!, join(import.meta.dir, "fixtures/create-navigation-pdfs.py"), directory]);
     expect(fixture.exitCode).toBe(0);
+    expect(Bun.spawnSync([python!, join(import.meta.dir, "fixtures/create-search-books.py"), directory]).exitCode).toBe(0);
     const built = await build({ configFile: false, root: join(import.meta.dir, ".."), plugins: [plugin, react()], logLevel: "error",
       build: { write: false, rollupOptions: { input: join(import.meta.dir, "fixtures/pdf-one-reader-runtime.html") } } });
     if (Array.isArray(built) || !("output" in built)) throw new Error("Expected single bundle");
@@ -60,7 +61,7 @@ test("PDF search from the middle, the saved view and Home in WebKitGTK", async (
       assets.set("/" + output.fileName, content);
       if (output.fileName.endsWith(".html")) html = String(content);
     }
-    for (const name of ["navigation.pdf", "plain.pdf"]) assets.set("/" + name, new Uint8Array(await readFile(join(directory, name))));
+    for (const name of ["navigation.pdf", "plain.pdf", "words.pdf"]) assets.set("/" + name, new Uint8Array(await readFile(join(directory, name))));
     server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
       const path = new URL(request.url).pathname;
       const value = path === "/" ? html : assets.get(path);

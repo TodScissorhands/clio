@@ -20,6 +20,7 @@ test("EPUB search from the middle, go to a percent and the saved view in WebKitG
   try {
     const fixture = Bun.spawnSync([python, join(import.meta.dir, "fixtures/create-epub-acquisition-document.py"), directory]);
     if (fixture.exitCode !== 0) throw new Error(new TextDecoder().decode(fixture.stderr));
+    expect(Bun.spawnSync([python, join(import.meta.dir, "fixtures/create-search-books.py"), directory]).exitCode).toBe(0);
     const built = await build({
       configFile: false,
       root: join(import.meta.dir, ".."),
@@ -39,10 +40,12 @@ test("EPUB search from the middle, go to a percent and the saved view in WebKitG
       if (output.fileName.endsWith(".html")) html = String(content);
     }
     // The reader fetches its publication from its own origin (item 9B).
-    assets.set("/publication",new Uint8Array(await readFile(join(directory,"acquisition-a.epub"))));
+    const books = { "/use-words": new Uint8Array(await readFile(join(directory, "words.epub"))), "/use-pages": new Uint8Array(await readFile(join(directory, "acquisition-a.epub"))) };
+    assets.set("/publication", books["/use-pages"]);
     server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
       const path = new URL(request.url).pathname;
       if (path === "/") return new Response(html, { headers: { "content-type": "text/html" } });
+      if (path === "/use-words" || path === "/use-pages") { assets.set("/publication", books[path]); return new Response(null, { status: 204 }); }
       const asset = assets.get(path);
       const type = /\.(?:js|mjs)$/.test(path) ? "application/javascript" : path.endsWith(".css") ? "text/css" : "application/octet-stream";
       return asset === undefined ? new Response(null, { status: 404 }) : new Response(assetBody(asset), { headers: { "content-type": type } });

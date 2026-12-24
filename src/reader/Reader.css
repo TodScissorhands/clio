@@ -135,6 +135,12 @@
   filter: var(--recolor-filter, url(#clio-recolor-matrix));
 }
 
+/* The marks of a search, in both readers (EPUB: epub/searchMarks.ts). */
+:root {
+  --search-fill: rgb(255 193 7 / 24%);
+  --search-fill-active: rgb(255 179 0 / 40%);
+}
+
 .pdfjs-search-highlights {
   position: absolute;
   inset: 0;
@@ -161,19 +167,19 @@
 /* Blend marker ink with the page; only the active match has an opaque accent. */
 .pdfjs-search-highlight::before {
   z-index: 2;
-  background: rgb(255 193 7 / 24%);
-  mix-blend-mode: var(--pdf-search-blend, multiply);
+  background: var(--search-fill);
+  mix-blend-mode: var(--search-blend, multiply);
 }
 
 .pdfjs-search-highlight.is-active::before {
-  background: rgb(255 179 0 / 40%);
+  background: var(--search-fill-active);
 }
 
 .pdfjs-search-highlight.is-active::after {
   z-index: 3;
   inset-block-start: auto;
   height: 1px;
-  background: var(--pdf-search-boundary, #000);
+  background: var(--search-boundary, #000);
 }
 
 

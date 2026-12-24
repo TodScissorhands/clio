@@ -10,7 +10,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { createPortal } from "react-dom";
 import { loadEpubReadingPosition, saveEpubReadingPosition } from "../platform/readingPosition";
 import { Channel, invoke } from "@tauri-apps/api/core";
-import type { View, Book, SearchMatch, SearchIterator, TOCItem } from "foliate-js/view.js";
+import type { View, Book, SearchIterator, TOCItem } from "foliate-js/view.js";
 import { applyFoliatePreferences, foliatePreferenceRetention, prepareFoliateSession, restoreFoliateTypography } from "./foliateSession";
 import type { FoliateSession } from "./foliateSession";
 import { createFoliateStatusLabeler } from "./foliateStatus";
@@ -20,7 +20,10 @@ import { SearchFrom, searchStatus, stepMatch } from "../reader/searchFrom";
 import { percentPlace, ReaderFooter } from "../reader/ReaderFooter";
 import { rampVariables } from "../ambient/core/themes";
 import { collapse, compare } from "foliate-js/epubcfi.js";
-import { Overlayer } from "foliate-js/overlayer.js";
+import { syncSearchMarks } from "./searchMarks";
+import type { EpubMatch, SearchMarks } from "./searchMarks";
+import { textBefore } from "./textBefore";
+import { startsWord } from "../reader/wordStart";
 import { DEFAULT_EPUB_PREFERENCES, loadEpubPreferences, normalizeEpubPreferences, saveEpubPreferences } from "./preferences";
 import type { EpubPreferences } from "./preferences";
 import { persistSessionPreferences } from "./sessionPreferences";
@@ -69,6 +72,9 @@ export function replayQueuedKeys(json: string, target: EventTarget | null = docu
     target.dispatchEvent(new KeyboardEvent("keyup", init));
   }
 }
+
+/** The query as searched for: no spaces around it, single ones inside, as in a PDF. */
+const typedQuery = (value: string) => value.replace(/\s+/g, " ").trim();
 
 export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onOpenDocument, nightMode, onToggleNightMode }: Props) {
   const host = useRef<HTMLDivElement>(null);
@@ -212,9 +218,9 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   const [searchQuery, setSearchQuery] = useState("");
   const [searching, setSearching] = useState(false);
   // What the search found so far, the match shown (-1: none) and whether its number is its true one (searchFrom.ts).
-  const [found, setFound] = useState<{ matches: SearchMatch[]; active: number; numbered: boolean }>({ matches: [], active: -1, numbered: false });
+  const [found, setFound] = useState<{ matches: EpubMatch[]; active: number; numbered: boolean }>({ matches: [], active: -1, numbered: false });
   const foundRef = useRef(found);
-  const showFound = (matches: SearchMatch[], active: number, numbered: boolean) => {
+  const showFound = (matches: EpubMatch[], active: number, numbered: boolean) => {
     foundRef.current = { matches, active, numbered };
     setFound(foundRef.current);
   };
@@ -226,11 +232,14 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   // Resolves once the shell commits this reader's native session (R3); rejects
   // when the reader session ends first.
   const untilCommittedRef = useRef<() => Promise<void>>(() => Promise.resolve());
+  // Marks show while search is open, and after a step to another match (n) until search is opened and closed again.
+  const [stepped, setStepped] = useState(false);
   const searchIterator = useRef<SearchIterator | null>(null);
   const permitSave = useRef(false);
   const writeQueue = useRef(Promise.resolve());
   const registerRef = useRef<(doc: Document) => () => void>(() => () => {});
-  const activeCfi = useRef<string | null>(null);
+  /** Draws what is in `marks` below over the chapters now loaded. */
+  const syncMarksRef = useRef(() => {});
   // The query of the last search run (results belong to it).
   const [searchedQuery, setSearchedQuery] = useState("");
   const searchedRef = useRef("");
@@ -330,6 +339,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     pendingStep.current = next === null ? direction : 0;
     if (next === null) return;
     showFound(matches, next, true);
+    setStepped(true);
     void navigate(matches[next]!.cfi);
   };
   /**
@@ -357,7 +367,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     const view = viewRef.current;
     const session = sessionRef.current;
     if (!view || !session) return;
-    const query = restore?.query ?? searchQuery;
+    const query = typedQuery(restore?.query ?? searchQuery);
     if (searchRunning.current && !restore && query === searchedRef.current) return;
     // One history entry per search: where reading was when it ran.
     const origin = restore ? undefined : view.lastLocation?.cfi;
@@ -367,26 +377,25 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     try {
       await guard<unknown>(signal, searchIterator.current?.return("done") ?? Promise.resolve());
       if (view !== viewRef.current) return;
-      view.clearSearch();
-      if (activeCfi.current) await guard(signal, view.deleteAnnotation({ value: activeCfi.current }));
-      activeCfi.current = null;
       showFound([], -1, false);
       pendingStep.current = 0;
-      setSearched(query.trim() ? query : "");
-      searchRunning.current = !!query.trim();
+      setSearched(query);
+      searchRunning.current = !!query;
       setSearching(searchRunning.current);
       if (!searchRunning.current) return;
       const sections = view.book.sections.map((_, index) => index);
       const here = origin === undefined ? null : { index: view.resolveCFI(origin).index, start: collapse(origin) };
-      const plan = new SearchFrom<SearchMatch>(sections, here?.index ?? 0, match => !!here && compare(collapse(match.cfi), here.start) < 0);
-      const iterator = view.search({ query, order: plan.order() });
+      const plan = new SearchFrom<EpubMatch>(sections, here?.index ?? 0, match => !!here && compare(collapse(match.cfi), here.start) < 0);
+      const iterator = view.search({ query, order: plan.order(),
+        describe: range => ({ inWord: !startsWord(textBefore(range), query) }) });
       searchIterator.current = iterator;
       onAbort(signal, () => iterator.return("done"));
       let went = false, counting = false;
       for await (const result of iterator) {
         if (signal.aborted || view !== viewRef.current) return;
         if (typeof result !== "object" || !("subitems" in result)) continue;
-        plan.add(result.index, result.subitems);
+        const all = result.subitems.map(match => ({ ...match, index: result.index }));
+        plan.add(result.index, all.filter(match => !match.inWord), all.filter(match => match.inWord));
         if (restore) { showFound(plan.matches(), -1, false); continue; }
         if (!plan.target) continue;
         const known = plan.view();
@@ -413,6 +422,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   snapshotStateRef.current = { mode, activeMatch, matchCount: matches.length };
   const closeOverlay = () => {
     highlights.discard();
+    if (overlay === "search") setStepped(false);
     setBookmarkFeedback(""); setSelectedMarks(new Set()); menuParents.current = []; setOverlay(null); setQuery(""); setMenu("root");
     restoreHostFocus.current = true;
   };
@@ -723,7 +733,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     if (overlay !== "commands") { marksListed.current = false; return; }
     if (menu === "root" && query.trimStart().startsWith("'") && !marksListed.current) { marksListed.current = true; void bookmarkAction("list"); }
   }, [overlay, menu, query]);
-  const register = useReaderKeyboard({ readerKind: "epub", documentIdentity: book, overlay, searchReady: searchedQuery === searchQuery, matchCount: matches.length, jumpInput, pageCount: 100, epubLayoutMode: mode }, {
+  const register = useReaderKeyboard({ readerKind: "epub", documentIdentity: book, overlay, searchReady: searchedQuery === typedQuery(searchQuery), matchCount: matches.length, jumpInput, pageCount: 100, epubLayoutMode: mode }, {
     closeOverlay, moveMatch, runSearch: () => void runSearch(), goToPage: percent => void goToPercent(percent), reportInvalidPage: setJumpError,
     runCommand, scrollContinuous: (direction, amount, repeat) => { void scrollContinuous(direction, amount, repeat); },
     setOverlay: next => { if (next === "commands") { void openMenu("root");return; } highlights.invalidateInvocation(); setOverlay(next); },
@@ -836,24 +846,8 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       }
       if (!owned || alive.aborted) return;
       view = owned.view;
-      view.addEventListener("draw-annotation", event => {
-        const { annotation, draw, doc } = (event as CustomEvent<{
-          annotation: { value: string };
-          draw: (method: typeof Overlayer.highlight, options: { color: string }) => void;
-          doc: Document;
-        }>).detail;
-        if (annotation.value === activeCfi.current) draw((rects, options) => {
-          const element = Overlayer.highlight(rects, options);
-          element.classList.add("clio-search-active");
-          element.style.opacity = "1";
-          element.setAttribute("stroke", doc.defaultView?.getComputedStyle(doc.body).color ?? "black");
-          element.setAttribute("stroke-width", "2");
-          return element;
-        }, { color: "rgba(255,180,0,.4)" });
-      }, { signal: alive });
-      view.addEventListener("create-overlay", () => {
-        if (activeCfi.current) void view?.addAnnotation({ value: activeCfi.current });
-      }, { signal: alive });
+      // A chapter's overlay is attached right after this event.
+      view.addEventListener("create-overlay", () => queueMicrotask(() => syncMarksRef.current()), { signal: alive });
       viewRef.current = view;
       host.current = owned.surface;
       owned.root.inert = false;
@@ -1029,17 +1023,6 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     };
   }, [sessionId, canonicalPath, prepared]);
 
-  const shownMatch = matches[activeMatch]?.cfi ?? null;
-  useEffect(() => {
-    const view = viewRef.current;
-    const cfi = shownMatch;
-    if (!view) return;
-    const previous = activeCfi.current;
-    activeCfi.current = cfi;
-    if (previous) void view.deleteAnnotation({ value: previous });
-    if (cfi) void view.addAnnotation({ value: cfi });
-    return () => { if (cfi) void view.deleteAnnotation({ value: cfi }); };
-  }, [shownMatch]);
 
   useEffect(() => {
     const view = viewRef.current;
@@ -1051,6 +1034,11 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     }
     applyFoliatePreferences(view, originalShown ? { ...preferences, theme: "original" } : preferences, mode);
   }, [preferences, mode, book, sessionId, originalShown]);
+  // After the preferences: the marks fit the colour now under the text.
+  const marks: SearchMarks | null = (overlay === "search" || stepped) && matches.length ? { matches, active: activeMatch } : null;
+  syncMarksRef.current = () => { if (viewRef.current) syncSearchMarks(viewRef.current, marks, backdrop); };
+  useLayoutEffect(() => syncMarksRef.current(), [found, overlay, stepped, book]);
+  useEffect(() => syncMarksRef.current(), [preferences, mode, originalShown]);
   // Paged or Continuous is kept for this book, once changed: queued with the
   // position saves, so retirement waits for it too.
   useEffect(() => {
@@ -1121,9 +1109,9 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       place={<span className="status-page">{percentPlace(percent)}</span>}
       search={{ inputRef: searchInput, value: searchQuery, onChange: value => {
         setSearchQuery(value);
-        const edit = sessionRef.current?.operation("search");
+        sessionRef.current?.operation("search");
         showFound([], -1, false); setSearched(""); searchRunning.current = false; setSearching(false);
-        void searchIterator.current?.return("done").then(() => { if (edit && !edit.aborted) viewRef.current?.clearSearch(); });
+        void searchIterator.current?.return("done");
       } }}
       searchStatus={searchStatusText}
       jump={{ inputRef: jumpInputRef, value: jumpInput, onChange: value => { setJumpInput(value); setJumpError(""); },

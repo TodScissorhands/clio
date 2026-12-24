@@ -64,7 +64,7 @@ async function search(query: string) {
 const evidence: Record<string, unknown> = {};
 
 async function run() {
-  for (const name of ["navigation.pdf", "plain.pdf"]) files.set(name, new Uint8Array(await (await fetch(`/${name}`)).arrayBuffer()));
+  for (const name of ["navigation.pdf", "plain.pdf", "words.pdf"]) files.set(name, new Uint8Array(await (await fetch(`/${name}`)).arrayBuffer()));
 
   // A PDF opened for the first time starts at fit page, single and paged, and opening saves nothing.
   await open("first.pdf");
@@ -100,6 +100,29 @@ async function run() {
   await until(() => status() === "4 / 6 matches", "a match above the first line on screen was taken");
   await press("Escape");
   evidence.search = "from page 4, wrapped, part way down page 3";
+
+  // Matches begin a word (reader/wordStart.ts); a book with none has those inside words. Number, count and place agree.
+  await open("words.pdf", "words.pdf");
+  await goTo(2);
+  await search("hell");
+  await until(() => status() === "1 / 4 matches" && page() === 2, "hell from page 2");
+  // The look the EPUB test holds the EPUB marks to.
+  const marks = [...slot().querySelectorAll(".pdfjs-search-highlight")];
+  const fills = marks.map(mark => getComputedStyle(mark, "::before"));
+  check(marks.length === 3 && marks.filter(mark => mark.classList.contains("is-active")).length === 1, `${marks.length} marks on page 2`);
+  check(fills.every((fill, at) => fill.mixBlendMode === "multiply" && fill.backgroundColor === (marks[at]!.classList.contains("is-active") ? "rgba(255, 179, 0, 0.4)" : "rgba(255, 193, 7, 0.24)")),
+    `marks: ${fills.map(fill => `${fill.backgroundColor} ${fill.mixBlendMode}`)}`);
+  const line = getComputedStyle(slot().querySelector(".pdfjs-search-highlight.is-active")!, "::after");
+  check(line.height === "1px" && line.backgroundColor === "rgb(0, 0, 0)", `line: ${line.height} ${line.backgroundColor}`);
+  await type("shell"); await press("Enter");
+  await until(() => status() === "2 / 2 matches" && page() === 2, "shell also after a hyphen, not in Seashells");
+  await type("ell"); await press("Enter");
+  await until(() => status() === "3 / 8 matches" && page() === 2, "ell begins no word: the matches inside words, from here");
+  await type("helle"); await press("Enter");
+  await until(() => status() === "1 / 1 matches" && page() === 3, "helle is only inside Michelle");
+  await press("Escape");
+  evidence.words = "hell 4, shell 2, ell 8 inside words";
+  await open("first.pdf");
 
   // Home part way down page 1 goes to its top; Backspace returns.
   await goTo(1);

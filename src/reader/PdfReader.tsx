@@ -2093,8 +2093,8 @@ function PdfReaderView({
         style={{
           "--recolor-light-color": recolorSettings.recolor ? recolorSettings.recolorLightcolor : undefined,
           "--recolor-filter": `url(#${recolorFilterId})`,
-          "--pdf-search-boundary": searchAppearance.boundary,
-          "--pdf-search-blend": searchAppearance.blend,
+          "--search-boundary": searchAppearance.boundary,
+          "--search-blend": searchAppearance.blend,
         } as React.CSSProperties}
       >
         <div

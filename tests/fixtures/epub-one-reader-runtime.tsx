@@ -140,5 +140,48 @@ const cases: string[] = [];
   await sleep(500);
   check(flow() === "paginated" && section() === 2 && view().lastLocation!.cfi === at, `the restored search moved the page: ${view().lastLocation!.cfi} for ${at}, ${describe()}`);
   cases.push("restored-search");
+
+  // Matches begin a word (reader/wordStart.ts); a book with none has those inside words. Number, count and place agree.
+  await fetch("/use-words"); await open();
+  await view().goTo(1); await until(() => section() === 1, "words chapter 2");
+  await search("hell");
+  await until(() => status() === "1 / 4 matches" && section() === 1, "hell from chapter 2");
+  // The PDF reader's marks (pdf-one-reader-runtime.tsx holds those to the same values), and none of foliate's outlines.
+  const shapes = (selector: string) => [...view().renderer.shadowRoot!.querySelectorAll<SVGElement>(`svg ${selector}`)];
+  const look = async (theme: string, blend: string, line: string) => {
+    await until(() => shapes(".clio-search-line").length === 1, `${theme}: one current match`);
+    const fills = shapes(".clio-search-fill").map(shape => ({ style: getComputedStyle(shape), active: !!shape.closest(".clio-search-active") }));
+    check(shapes(".clio-search-match").length === 4 && fills.filter(fill => fill.active).length === 1, `${theme}: ${shapes(".clio-search-match").length} marks, ${fills.length} fills`);
+    check(fills.every(({ style, active }) => style.fill === (active ? "rgba(255, 179, 0, 0.4)" : "rgba(255, 193, 7, 0.24)") && style.mixBlendMode === blend),
+      `${theme} marks: ${fills.map(({ style }) => `${style.fill} ${style.mixBlendMode}`)}`);
+    const current = shapes(".clio-search-line")[0]!;
+    check(getComputedStyle(current).fill === line && current.getAttribute("height") === "1", `${theme} line: ${getComputedStyle(current).fill}`);
+    const outlined = shapes("*").filter(shape => getComputedStyle(shape).stroke !== "none" || shape.getAttribute("fill") === "red");
+    check(!outlined.length, `${theme} outlines: ${outlined.map(shape => shape.outerHTML.slice(0, 200))}`);
+  };
+  await look("original", "multiply", "rgb(0, 0, 0)");
+  const theme = async (name: string) => {
+    await press("Escape"); await press(":");
+    const filter = document.querySelector<HTMLInputElement>(".command-filter")!;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(filter, name);
+    filter.dispatchEvent(new Event("input", { bubbles: true })); await sleep(100);
+    await press("Enter"); await sleep(100); await press("Escape"); await press("/");
+  };
+  await theme("dark"); await look("dark", "soft-light", "rgb(255, 255, 255)");
+  await theme("sepia"); await look("sepia", "multiply", "rgb(0, 0, 0)");
+  // Escape closes search and takes the marks away; n goes on and shows them; closing search again takes them away.
+  await press("Escape"); await until(() => !input() && !shapes(".clio-search-match").length, "marks stayed after search closed");
+  check(status() === "1 / 4 matches", `closing search lost its results: ${describe()}`);
+  await press("n"); await until(() => status() === "2 / 4 matches" && shapes(".clio-search-line").length === 1, "n shows the next match");
+  await press("/"); await press("Escape"); await until(() => !shapes(".clio-search-match").length, "marks stayed after search closed again");
+  cases.push("marks");
+  await press("/"); await type("shell"); await press("Enter");
+  await until(() => status() === "2 / 2 matches" && section() === 1, "shell also after a hyphen and over an element, not in Seashells");
+  await type("ell"); await press("Enter");
+  await until(() => status() === "3 / 8 matches" && section() === 1, "ell begins no word: the matches inside words, from here");
+  await type(" helle "); await press("Enter");
+  await until(() => status() === "1 / 1 matches" && section() === 2, "helle is only inside Michelle");
+  await press("Escape");
+  cases.push("word-start");
   bridge({ passed: true, cases, errors: [] });
 })().catch(error => bridge({ passed: false, error: String(error), cases }));

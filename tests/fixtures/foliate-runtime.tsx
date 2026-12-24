@@ -6,7 +6,7 @@ import ePub from "epubjs";
 import App from "../../src/App";
 import { applyFoliatePreferences, prepareFoliateSession } from "../../src/epub/foliateSession";
 import { DEFAULT_EPUB_PREFERENCES } from "../../src/epub/preferences";
-import type { View } from "foliate-js/view.js";
+import type { SearchIterator, View } from "foliate-js/view.js";
 import { FoliateReader } from "../../src/epub/FoliateReader";
 import type { FoliateSession } from "../../src/epub/foliateSession";
 
@@ -234,9 +234,8 @@ async function option(label: string) {
 function enter(input: HTMLInputElement, shiftKey = false) {
   input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", shiftKey, bubbles: true, cancelable: true }));
 }
-// R4: hold the stale search at its active-match cleanup (the await before it
-// resets results and starts Foliate's search), run a newer search to
-// completion, then release the stale one. It must not clear the newer results,
+// R4: hold the stale search at its first result, run a newer search to
+// completion, then give the stale one its results after all. It must not clear the newer results,
 // remove their highlights, or leave the search marked as running.
 async function overlappingSearches(view: View, input: HTMLInputElement, active: () => SVGGraphicsElement | null | undefined) {
   const status = () => document.querySelector(".search-status")?.textContent ?? "";
@@ -247,20 +246,25 @@ async function overlappingSearches(view: View, input: HTMLInputElement, active: 
   check(active(), "R4 setup needs an active match");
   const release = Promise.withResolvers<void>();
   let held = false;
-  view.deleteAnnotation = (annotation => {
-    // Foliate's own search highlights are prefixed; the active match is a bare CFI.
-    if (held || String(annotation.value).startsWith("foliate-search:")) return Object.getPrototypeOf(view).deleteAnnotation.call(view, annotation);
+  view.search = (options => {
+    const iterator = Object.getPrototypeOf(view).search.call(view, options) as SearchIterator;
+    if (held) return iterator;
     held = true;
-    return release.promise.then(() => Object.getPrototypeOf(view).deleteAnnotation.call(view, annotation));
-  }) as View["deleteAnnotation"];
+    // Ending it does not end Foliate's: what it found still comes in late.
+    const late = { next: () => release.promise.then(() => iterator.next()), return: async (value: unknown) => ({ done: true, value }),
+      [Symbol.asyncIterator]: () => late };
+    return late as unknown as SearchIterator;
+  }) as View["search"];
   try {
+    // A new query: Enter on the last one would step to its next match.
+    await type("fixture");
     enter(input);
-    await until(() => held, "stale search reached its active-match cleanup");
+    await until(() => held, "stale search started");
     await type("CFI sentence");
     enter(input);
     await until(() => /^[1-3] \/ 3 matches$/.test(status()) && active()?.getBBox().height, "newer search completed");
   } finally {
-    delete (view as Partial<View>).deleteAnnotation;
+    delete (view as Partial<View>).search;
     release.resolve();
   }
   for (let i = 0; i < 60; i++) await frame();

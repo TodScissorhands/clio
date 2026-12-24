@@ -1,0 +1,45 @@
+"""Write words.pdf and words.epub: the same three pages (chapters) of words for the search rule (reader/wordStart.ts)."""
+from pathlib import Path
+import sys
+import zipfile
+
+folder = Path(sys.argv[1])
+folder.mkdir(parents=True, exist_ok=True)
+# In order, "hell" begins a word four times, "shell" twice; "helle" is only inside Michelle.
+PAGES = [
+    ["The shell was empty.", "Seashells lay in a row."],
+    ["A hell-bent sailor said hello.", "Star-shells burst: a 'hell' of a noise."],
+    ["Hell was hot.", "Michelle laughed."],
+]
+
+objects = [b"<< /Type /Catalog /Pages 2 0 R >>",
+    f"<< /Type /Pages /Kids [{' '.join(f'{4 + n * 2} 0 R' for n in range(len(PAGES)))}] /Count {len(PAGES)} >>".encode(),
+    b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
+for number, lines in enumerate(PAGES):
+    stream = "\n".join(f"BT /F1 20 Tf 40 {620 - 60 * at} Td ({line}) Tj ET" for at, line in enumerate(lines)).encode()
+    objects.append(f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 420 700] /Resources << /Font << /F1 3 0 R >> >> /Contents {5 + number * 2} 0 R >>".encode())
+    objects.append(f"<< /Length {len(stream)} >>\nstream\n".encode() + stream + b"\nendstream")
+pdf, offsets = bytearray(b"%PDF-1.4\n"), []
+for number, content in enumerate(objects, 1):
+    offsets.append(len(pdf))
+    pdf += f"{number} 0 obj\n".encode() + content + b"\nendobj\n"
+xref = len(pdf)
+pdf += f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode() + b"".join(f"{offset:010} 00000 n \n".encode() for offset in offsets)
+pdf += f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF".encode()
+(folder / "words.pdf").write_bytes(pdf)
+
+# As books have it: a word with its first letter in an element of its own, and paragraphs with nothing between them.
+HTML = '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>{0}</title></head><body>{1}</body></html>'
+with zipfile.ZipFile(folder / "words.epub", "w", compression=zipfile.ZIP_DEFLATED) as book:
+    book.writestr("mimetype", "application/epub+zip", compress_type=zipfile.ZIP_STORED)
+    book.writestr("META-INF/container.xml", '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>')
+    chapters = range(1, len(PAGES) + 1)
+    for number, lines in zip(chapters, PAGES):
+        body = f"<h1>Chapter {number}</h1>" + "".join(f"<p>{line}</p>" for line in lines).replace("The shell", "The <span>s</span>hell")
+        book.writestr(f"c{number}.xhtml", HTML.format(f"Chapter {number}", body))
+    book.writestr("nav.xhtml", HTML.format("Contents", '<nav epub:type="toc"><ol>' + "".join(f'<li><a href="c{n}.xhtml">Chapter {n}</a></li>' for n in chapters) + "</ol></nav>"))
+    book.writestr("book.opf", '<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+        '<dc:identifier id="id">clio-search-words</dc:identifier><dc:title>Words</dc:title><dc:language>en</dc:language><meta property="dcterms:modified">2026-12-24T00:00:00Z</meta></metadata><manifest>'
+        '<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>'
+        + "".join(f'<item id="c{n}" href="c{n}.xhtml" media-type="application/xhtml+xml"/>' for n in chapters)
+        + "</manifest><spine>" + "".join(f'<itemref idref="c{n}"/>' for n in chapters) + "</spine></package>")
