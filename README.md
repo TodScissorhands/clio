@@ -71,7 +71,7 @@ For an optimised build without packaging:
 
 ```sh
 bun run tauri build --no-bundle
-./src-tauri/target/release/tauri-app
+./src-tauri/target/release/clio
 ```
 
 On Ubuntu 24.04, the packages CI installs are listed in [verify.yml](.github/workflows/verify.yml).

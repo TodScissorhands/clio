@@ -1,0 +1,6 @@
+{
+  "bundle": {
+    "resources": { "target/notices/": "licenses/" },
+    "linux": { "deb": { "files": { "/usr/share/doc/clio/copyright": "../LICENSE" } } }
+  }
+}
