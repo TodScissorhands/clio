@@ -1,12 +1,13 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
+import { pdfjsFiles } from "./scripts/pdfjs-files";
 // @ts-expect-error type error without @types/node package
 import process from "node:process";
 const host = process.env.TAURI_DEV_HOST;
 
 // https://vite.dev/config/
 export default defineConfig(() => ({
-  plugins: [react()],
+  plugins: [react(), pdfjsFiles()],
   build: {
     rollupOptions: {
       input: { main: "index.html", epubReader: "epub-reader.html" },
