@@ -32,6 +32,8 @@ declare module "foliate-js/view.js" {
     resolveNavigation(target: string | number): { index: number; anchor?: (doc: Document) => Range | Element | number | null | undefined } | null | undefined;
     goTo(target: string | number): Promise<{ index: number; anchor?: (doc: Document) => Range | Element } | undefined>;
     goToFraction(fraction: number): Promise<void>;
+    /** Where each section begins, as a fraction of the book, and then the book's end. */
+    getSectionFractions(): number[];
     getCFI(index: number, range?: Range): string;
     resolveCFI(cfi: string): { index: number; anchor: (doc: Document) => Range };
     getCFIProgress(cfi: string): Promise<{ fraction: number } | null>;

@@ -209,7 +209,8 @@ const cases: string[] = [];
   const landed = async (percent: number, what: string) => {
     await sleep(500);
     const end = view().lastLocation!.range.cloneRange(); end.collapse(false);
-    const last = (await view().getCFIProgress(view().getCFI(section(), end)))!.fraction * 100, shown = Number.parseInt(place());
+    const shownIn = view().renderer.getContents().find(({ doc }) => doc === end.startContainer.ownerDocument)!.index;
+    const last = (await view().getCFIProgress(view().getCFI(shownIn, end)))!.fraction * 100, shown = Number.parseInt(place());
     check(Math.abs(shown - percent) <= 1 || shown <= percent && percent <= last, `${what}: asked for ${percent}, the page shows ${shown} to ${last}: ${describe()}`);
   };
   for (const shownAs of ["paged", "continuous"]) {
@@ -257,6 +258,22 @@ const cases: string[] = [];
       await back(what);
     }
     cases.push(`percent-${shownAs}`);
+  }
+
+  // Little text around tall pictures: a percent is still one of the text, as the footer counts it.
+  await fetch("/use-pictures");
+  for (const shownAs of ["paged", "continuous"]) {
+    await open({ view: { kind: "epub", flow: shownAs } });
+    const pictures = view().renderer.getContents().flatMap(({ doc }) => [...doc.images]);
+    check(pictures.length >= 6 && pictures.every(picture => picture.naturalWidth === 300), `${shownAs}: ${pictures.length} pictures`);
+    const missed: string[] = [];
+    for (const percent of [25, 42, 58, 75, 90]) {
+      const from = cfi();
+      await goTo(String(percent)); await until(() => cfi() !== from, `${shownAs} pictures ${percent} did not go`);
+      await landed(percent, `${shownAs} pictures`).catch(error => missed.push(String(error)));
+    }
+    check(!missed.length, missed.join("; "));
+    cases.push(`pictures-${shownAs}`);
   }
   bridge({ passed: true, cases, errors: [] });
 })().catch(error => bridge({ passed: false, error: String(error), cases }));

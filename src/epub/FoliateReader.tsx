@@ -55,6 +55,35 @@ import "./FoliateReader.css";
 const COVER_IDLE_MS = 400;
 type EpubPaletteScreen = "root" | "contents" | "marks" | "highlights" | "theme" | "size" | "view" | "preferences" | "preference-field";
 type Props = { sessionId?: string; canonicalPath?: string | null; prepared?: FoliateSession; onClose?: () => void; onOpenDocument?: () => void; nightMode?: boolean; onToggleNightMode?: () => void };
+/**
+ * The place in an EPUB at a fraction of the book, counted as the footer counts
+ * it: sections by size, then text within the section. Foliate's own
+ * goToFraction takes a share of the section's height, which pictures stretch.
+ * Null when the section has no text before that point.
+ */
+async function textAtFraction(view: View, fraction: number): Promise<string | null> {
+  const starts = view.getSectionFractions(), { sections } = view.book;
+  const index = sections.findIndex((section, i) => section.linear !== "no" && starts[i + 1]! > starts[i]! && fraction < starts[i + 1]!);
+  if (index < 0) return null;
+  const doc = await sections[index]!.createDocument();
+  const walker = doc.createTreeWalker(doc.body ?? doc.documentElement, NodeFilter.SHOW_TEXT);
+  const nodes: Text[] = [];
+  while (walker.nextNode()) nodes.push(walker.currentNode as Text);
+  const total = nodes.reduce((sum, node) => sum + node.length, 0);
+  let left = Math.floor(Math.max(0, (fraction - starts[index]!) / (starts[index + 1]! - starts[index]!)) * total);
+  // Blank text has no place on the page: the end of the text before it stands for it.
+  let place: { node: Text; offset: number } | null = null;
+  for (const node of nodes) {
+    if (node.data.trim()) place = { node, offset: Math.min(left, node.length) };
+    if (left < node.length) break;
+    left -= node.length;
+  }
+  if (!place) return null;
+  const range = doc.createRange();
+  range.setStart(place.node, place.offset);
+  range.collapse(true);
+  return view.getCFI(index, range);
+}
 type Going = { view: View; next: number | null; done: Promise<void> };
 /** The longest a reader about to be shown waits for its percent, which the shell's footer shows with it. */
 const PROGRESS_WAIT_MS = 200;
@@ -489,7 +518,13 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
         const target = go.next;
         go.next = null;
         if (target >= 100 && last >= 0) await view.renderer.goTo({ index: last, anchor: 1 });
-        else await view.goToFraction(Math.max(0, Math.min(100, target)) / 100);
+        else {
+          const fraction = Math.max(0, Math.min(100, target)) / 100;
+          const place = fraction ? await textAtFraction(view, fraction) : null;
+          if (viewRef.current !== view) return;
+          if (place) await view.goTo(place);
+          else await view.goToFraction(fraction);
+        }
       }
     };
     const landed = land().finally(() => {
