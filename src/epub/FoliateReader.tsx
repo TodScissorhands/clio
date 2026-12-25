@@ -311,12 +311,19 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   // Back/forward (Backspace, Shift+Backspace) over the places this reader jumped from:
   // first-visible CFIs, for this Book only. Foliate's own view.history is unused.
   const navigationHistory = useNavigationHistory<string>((a, b) => a === b);
+  /** True when a target Foliate resolved is on screen: `goTo` can end without having moved. */
+  const arrived = (view: View, resolved: Awaited<ReturnType<View["goTo"]>>) => {
+    const doc = resolved && view.renderer.getContents().find(c => c.index === resolved.index)?.doc;
+    const anchor = doc && resolved.anchor?.(doc);
+    return !!doc && !!anchor && (doc.body ?? doc.documentElement).contains("startContainer" in anchor ? anchor.startContainer : anchor);
+  };
   /**
    * Goes to a target. A jump (`record`) remembers the place just left.
+   * Resolves to whether this reader is still the one that asked, and Foliate's answer.
    */
   const navigate = async (target: string | number, record = false) => {
     const view = viewRef.current;
-    if (!view) return;
+    if (!view) return null;
     queuedPages.current = 0;
     const before = view.lastLocation?.cfi;
     const resolved = await view.goTo(target);
@@ -325,6 +332,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       permitSave.current = true;
       queuePosition(view);
     }
+    return viewRef.current === view ? { view, resolved } : null;
   };
   // Jumps belong to one Book: opening another forgets them.
   useEffect(() => { navigationHistory.clear(); }, [book, navigationHistory.clear]);
@@ -425,8 +433,11 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   };
   runSearchRef.current = runSearch;
   snapshotStateRef.current = { mode, activeMatch, matchCount: matches.length };
+  /** The jump asked for in the Highlights list, until it ends or the list is left. */
+  const listJump = useRef<object | null>(null);
   const closeOverlay = () => {
     highlights.discard();
+    listJump.current = null;
     // A message the palette showed goes with it, not on to the footer.
     if (overlay === "commands") highlights.say("");
     if (overlay === "search") setStepped(false);
@@ -450,6 +461,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     setSelectedMarks(new Set());
     const parent = menuParents.current.pop();
     if (!parent) { closeOverlay(); return; }
+    listJump.current = null;
     setPreferenceField(parent.field); setMenu(parent.screen); setQuery(parent.query);
   };
   /** Goes to a whole-book percentage (0–100), as a jump. */
@@ -554,6 +566,14 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     : command.id === "history_forward" ? { ...command, disabled: !navigationHistory.canGoForward } : command);
   root.splice(2, 0, { id: "search", scope: "epub", label: "Search document", shortcut: "/ · Ctrl+F" });
   const highlightsList = menu === "highlights";
+  /** Goes to a highlight's passage from the list, which closes once it shows. */
+  const jumpToHighlight = async (cfi: string) => {
+    const jump = listJump.current = {};
+    const result = await navigate(cfi, true);
+    if (listJump.current !== jump || !result) return;
+    if (arrived(result.view, result.resolved)) closeOverlay();
+    else { listJump.current = null; highlights.say("Highlight not found"); }
+  };
   const palette = overlay === "commands" ? buildPalette() : null;
   // The Marks list, opened from the root, `M` or `'`, and Highlights (the root or `a`): they have their own keys.
   const markList = menu === "marks" || menu === "root" && parsePaletteQuery(query).kind === "marks";
@@ -604,16 +624,14 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
         void view.goTo(row.cfi).then(resolved => {
           if (view !== viewRef.current) return;
           if (!resolved) throw Error("Bookmark location could not be resolved");
-          const doc = view.renderer.getContents().find(c => c.index === resolved.index)?.doc;
-          const anchor = doc && resolved.anchor?.(doc);
-          if (!doc || !anchor || !(doc.body ?? doc.documentElement).contains("startContainer" in anchor ? anchor.startContainer : anchor)) throw Error("Bookmark passage unavailable");
+          if (!arrived(view, resolved)) throw Error("Bookmark passage unavailable");
           if (before && view.lastLocation?.cfi !== before) navigationHistory.record(before);
           permitSave.current = true; queuePosition(view); closeOverlay();
         }).catch(error => { if (view === viewRef.current) setBookmarkFeedback(String(error)); });
       },
     }));
     const highlightEntries = (filter: string): PaletteEntry[] => filterHighlights(filter, highlightItems).map(({ item: { record }, label, ranges }) => ({
-      row: { key: record.id, label, ranges, right: highlightPercents.current.known.get(record.id) || undefined }, run: () => { closeOverlay(); void navigate(record.anchor.cfi, true); },
+      row: { key: record.id, label, ranges, right: highlightPercents.current.known.get(record.id) || undefined }, run: () => void jumpToHighlight(record.anchor.cfi),
     }));
     const percentEntry = (percent: number): PaletteEntry => ({
       row: { key: `percent:${percent}`, label: `Go to ${percent}%`, disabled: percent > 100 },

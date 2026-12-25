@@ -2,8 +2,9 @@ import { useHighlights } from "./useHighlights";
 import { mountPdfHighlights } from "./highlightRendering";
 import { createHighlightSession } from "./highlightSession";
 import type { ReaderHighlightSession } from "./highlightSession";
-import { capturePdfSelection, resolvePdfAnchor } from "../pdf/selectionAnchors";
+import { capturePdfSelection, locatePdfAnchor, resolvePdfAnchor } from "../pdf/selectionAnchors";
 import { unavailable } from "./highlightAnchors";
+import type { PdfTextAnchor } from "./highlightAnchors";
 import { filterHighlights, highlightLabel, openingFocus, pdfHighlightList } from "./highlightList";
 import { flushBookmarkRetirements, retireBookmarkSession } from "./pdfBookmarkSessions";
 import { invoke, isTauri } from "@tauri-apps/api/core";
@@ -467,6 +468,15 @@ function PdfReaderView({
   },[highlightOwner,highlights.records]);
 
   const highlightItems = useMemo(() => pdfHighlightList(highlights.records), [highlights.records]);
+  // Where on the page being read each of its highlights starts: the list opens at the next one.
+  const highlightTops = useRef(new Map<string, number>());
+  useEffect(() => {
+    highlightTops.current = new Map();
+    const tops = highlightTops.current;
+    for (const { record } of highlightItems) if (record.anchor.segments[0]!.page === pageNumber)
+      void highlightOwner?.locate(record.anchor).then(place => { if (place) tops.set(record.id, place.top); });
+  }, [highlightItems, highlightOwner, pageNumber]);
+
   const committedAcquisitionRef = useRef<number | null>(null);
   useEffect(() => {
     const pdf = document;
@@ -493,6 +503,7 @@ function PdfReaderView({
       resolveVisible: (anchor,guard) => anchor.model === "pdf-text-offset-v1" ? resolvePdfAnchor(pdf,anchor,layers(),guard,true) : Promise.resolve(unavailable("Wrong format")),
       resolve: (anchor, guard) => anchor.model === "pdf-text-offset-v1"
         ? resolvePdfAnchor(pdf, anchor, layers(), guard) : Promise.resolve(unavailable("Wrong document format")),
+      locate: async anchor => anchor.model === "pdf-text-offset-v1" ? locatePdfAnchor(pdf, anchor) : null,
     });
     highlightSessionRef.current = session;setHighlightOwner(session);
     return () => { session.retire(); if (highlightSessionRef.current === session) highlightSessionRef.current = null; };
@@ -526,8 +537,8 @@ function PdfReaderView({
     const page = pageElementsRef.current[pending.position.page - 1];
     if (viewerRef.current && page && restorePdfBookmark(viewerRef.current, page, pending.position.offset)) {
       pendingBookmarkRef.current = null;
-      // The Marks list closes once its place shows; an editor or palette opened since a jump stays, with the focus.
-      if (pending.fromMarks && overlayRef.current === "commands") flushSync(() => setOverlay(null));
+      // The Marks or Highlights list closes once its place shows; an editor or palette opened since a jump stays, with the focus.
+      if (pending.fromMarks && overlayRef.current === "commands") flushSync(() => { highlights.discard(); highlights.say(""); setOverlay(null); });
       if (overlayRef.current === null) viewerRef.current.focus();
     }
   }, []);
@@ -1887,6 +1898,16 @@ function PdfReaderView({
     else goToPage(page);
   }
   const highlightsList = paletteScreen === "highlights";
+  /** Goes to a highlight's passage from the list; a newer navigation or another document wins. */
+  function jumpToHighlight(anchor: PdfTextAnchor) {
+    const pdf = documentRef.current, navigation = beginNavigation();
+    if (!pdf || !highlightOwner) return;
+    void highlightOwner.locate(anchor).then(place => {
+      if (navigation.aborted || pdf !== documentRef.current) return;
+      if (!place || place.page > pdf.numPages) { highlights.say("Highlight not found"); return; }
+      jumpToLocation({ page: place.page, offset: place.offset }, true);
+    });
+  }
   const palette = overlay === "commands" ? buildPalette() : null;
   // The Marks list, opened from the root, `M` or `'`, and Highlights (the root or `a`): they have their own keys.
   const markList = paletteScreen === "marks" || paletteScreen === "root" && parsePaletteQuery(commandQuery).kind === "marks";
@@ -1948,7 +1969,7 @@ function PdfReaderView({
     }));
     const highlightRight = (item: typeof highlightItems[number]) => `p. ${item.record.anchor.segments[0]!.page}`;
     const highlightEntries = (filter: string): PaletteEntry[] => filterHighlights(filter, highlightItems).map(({ item, label, ranges }) => ({
-      row: { key: item.record.id, label, ranges, right: highlightRight(item) }, run: () => { closeOverlay(); jumpToLocation({ page: item.record.anchor.segments[0]!.page, offset: 0 }); },
+      row: { key: item.record.id, label, ranges, right: highlightRight(item) }, run: () => jumpToHighlight(item.record.anchor),
     }));
     const themeEntries = themes.filter(command => command.id !== "back_to_commands").map(command => leaf(command));
     const advancedEntries = advancedAppearance.filter(command => command.id !== "back_to_commands")
@@ -2078,7 +2099,10 @@ function PdfReaderView({
         if (!highlightItems.length) emptyMessage = "No highlights";
         listKey += `|${highlights.loaded ? "loaded" : "loading"}`;
         const here = commandQuery.trim() ? null : captureLocation();
-        if (here) initialFocus = openingFocus(highlightItems, ({ record }) => record.anchor.segments[0]!.page >= here.page);
+        if (here) initialFocus = openingFocus(highlightItems, ({ record }) => {
+          const page = record.anchor.segments[0]!.page;
+          return page > here.page || page === here.page && (highlightTops.current.get(record.id) ?? 1) >= here.offset;
+        });
       }
     }
     const names: Record<PdfPaletteScreen, string> = {
