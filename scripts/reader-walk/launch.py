@@ -11,7 +11,7 @@ OUT/pdf and OUT/epub get report.txt and sheet.png. Exit 1 if either has a flag.
 Without --books it makes two PDFs (80 pages, with contents) and two EPUBs.
 Books of your own are copied; the PDF walk searches "rabbit", the EPUB walk "whale".
 The binary must have the frontend embedded (default: the release build):
-  bun run build && cargo build --release --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+  bun run tauri build --no-bundle
 """
 import argparse, os, shutil, signal, subprocess, sys, tempfile, time, zipfile
 from pathlib import Path
