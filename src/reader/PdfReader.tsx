@@ -73,7 +73,7 @@ import { idleColorEntries, idleScreenEntries } from "./idlePaletteEntries";
 import type { IdlePaletteEntry } from "./idlePaletteEntries";
 import type { ShellTabs, TabSwitcherSource } from "./TabSwitcher";
 import type { SwitcherInput } from "./tabSwitcherModel";
-import { helpEntries, IDLE_SCREEN_ALIASES, idleRoot, isFiltering, nextTimeHint, NO_CONTENTS_MESSAGE, numberHint, paletteRoot, parsePaletteQuery, ROOT_KEYS, rootPlaceholder } from "./paletteModel";
+import { helpEntries, IDLE_SCREEN_ALIASES, idleRoot, isFiltering, nextTimeHint, NO_CONTENTS_MESSAGE, numberHint, paletteRoot, parsePaletteQuery, percentPage, ROOT_KEYS, rootPlaceholder } from "./paletteModel";
 import type { CompactShape } from "./paletteModel";
 import type { RootEntry, RootId } from "./paletteModel";
 import { commandNames, firstKey, rankPalette } from "./paletteEntries";
@@ -2077,12 +2077,16 @@ function PdfReaderView({
       else if (query.kind === "tabs") { entries = []; emptyMessage = "No tabs in this window"; }
       else if (query.kind === "help") entries = rankPalette(query.text, helpEntries("pdf").map((entry): PaletteEntry => ({
         row: { key: `help:${entry.id}`, label: entry.label, right: entry.right, disabled: entry.id === "tabs" && !tabs },
-        // A prefix row types its prefix; Page clears the input and says what to type.
-        run: () => { setCommandQuery(entry.prefix ?? ""); if (entry.prefix === null) setPaletteHint(numberHint("pdf")); },
+        // A prefix row types its prefix; Page and Percent clear the input and say what to type.
+        run: () => { setCommandQuery(entry.prefix ?? ""); if (entry.prefix === null) setPaletteHint(numberHint("pdf", entry.id)); },
       })));
       else if (query.kind === "number") {
         const page = query.value;
         entries = [{ row: { key: `page:${page}`, label: `Page ${page}`, right: `of ${totalPages}`, disabled: page < 1 || page > totalPages },
+          run: () => { closeAndFocus(); jumpToPage(page); } }];
+      } else if (query.kind === "percent") {
+        const page = percentPage(query.value, totalPages);
+        entries = [{ row: { key: `percent:${query.value}`, label: `Page ${page}`, right: `${query.value} % of ${totalPages}`, disabled: query.value > 100 },
           run: () => { closeAndFocus(); jumpToPage(page); } }];
       } else entries = query.text.trim() ? rankPalette(query.text, [...rootEntries, ...catalogEntries]) : rootEntries;
     } else {

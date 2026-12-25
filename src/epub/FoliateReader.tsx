@@ -724,7 +724,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
         // A prefix row types its prefix; Percent clears the input and says what to type.
         run: () => { setQuery(entry.prefix ?? ""); if (entry.prefix === null) setPaletteHint(numberHint("epub")); },
       })));
-      else if (parsed.kind === "number") entries = [percentEntry(parsed.value)];
+      else if (parsed.kind === "number" || parsed.kind === "percent") entries = [percentEntry(parsed.value)];
       else entries = parsed.text.trim() ? rankPalette(parsed.text, [...rootEntries, ...catalogEntries]) : rootEntries;
     } else {
       const lists: Record<Exclude<EpubPaletteScreen, "root" | "highlights">, PaletteEntry[]> = {
