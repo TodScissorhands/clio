@@ -318,6 +318,7 @@ async function checkModifierRouting() {
           await expectRoute(letter("r"), shiftKey ? [] : ["toggle_recolor"]);
           // An accidental o opens nothing; Ctrl+O still opens.
           await expectRoute(letter("o"), []);
+          await expectRoute(letter("a"), shiftKey ? [] : ["show_highlights"]);
           await expectRoute(letter("b"), shiftKey ? [] : ["show_tabs"]);
           if (document.querySelector(".command-palette")) { updateOverlay(null); await settle(); reading(); }
           results.push({ kind, continuous, caps, shiftKey, direct: true });

@@ -1853,6 +1853,7 @@ function PdfReaderView({
         if (id === "mark_location") void bookmarks.action("add");
         else if (id === "show_tabs") { if (document) openCommandIndex("root", "@"); }
         else if (id === "show_bookmarks") { if (document) openCommandIndex("marks"); }
+        else if (id === "show_highlights") { if (document) openCommandIndex("highlights"); }
         else if (id === "go_to_contents") { if (document) openCommandIndex("contents"); }
         else if (id === "next_chapter" || id === "previous_chapter") moveChapter(id === "next_chapter" ? 1 : -1);
         else runReaderCommand(id);
@@ -2064,7 +2065,7 @@ function PdfReaderView({
     };
     // Catalog commands that a root entry stands for are found through it.
     const covered: Partial<Record<RootId, ReaderCommandId>> = {
-      open: "open_document", search: "search", page: "goto_page_with_page_number", contents: "go_to_contents", marks: "show_bookmarks",
+      open: "open_document", search: "search", page: "goto_page_with_page_number", contents: "go_to_contents", marks: "show_bookmarks", highlights: "show_highlights",
       tabs: "show_tabs", theme: "document_appearance", close_tab: "close_document", light_dark: "toggle_night_mode",
     };
     const rootEntries = (hasDocument ? paletteRoot("pdf") : idleRoot()).map((entry): PaletteEntry => {

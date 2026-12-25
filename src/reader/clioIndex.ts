@@ -4,7 +4,7 @@ import type { ReaderCommand } from "./interactions";
 export type IndexMode = "normal" | "filter" | "command";
 export function commandAlias(command: ReaderCommand): string {
   const aliases: Record<string, string> = {
-    highlight_selection: "highlight", show_bookmarks: "marks", show_tabs: "tabs", open_document: "open", close_document: "close", search: "search", go_to_chapter: "chapter",
+    highlight_selection: "highlight", show_bookmarks: "marks", show_highlights: "highlights", show_tabs: "tabs", open_document: "open", close_document: "close", search: "search", go_to_chapter: "chapter",
     goto_page_with_page_number: "page", document_appearance: "theme", epub_reading_preferences: "typography",
     fit_to_page_width: "fit width", go_to_contents: "contents", history_back: "back", history_forward: "forward",
   };

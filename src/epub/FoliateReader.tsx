@@ -500,6 +500,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       }
       case "mark_location": void bookmarkAction("add"); break;
       case "show_bookmarks": void openMenu("marks"); break;
+      case "show_highlights": void openMenu("highlights"); break;
       case "go_to_chapter": case "go_to_contents": void openMenu("contents"); break;
       // As a tab, the shell's switcher; an EPUB window has no tabs: the switcher says so.
       case "show_tabs": if (tab) forwardTab({ kind: "switcher" }); else void openMenu("root", "@"); break;
@@ -680,7 +681,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       return runs[entry.id];
     };
     const covered: Partial<Record<RootId, ReaderCommandId>> = {
-      open: "open_document", search: "search", page: "goto_percent", contents: "go_to_chapter", tabs: "show_tabs", marks: "show_bookmarks",
+      open: "open_document", search: "search", page: "goto_percent", contents: "go_to_chapter", tabs: "show_tabs", marks: "show_bookmarks", highlights: "show_highlights",
       theme: "document_appearance", close_tab: "close_document", light_dark: "toggle_night_mode",
     };
     const rootEntries = paletteRoot("epub").map((entry): PaletteEntry => {

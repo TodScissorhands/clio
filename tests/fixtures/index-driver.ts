@@ -27,7 +27,7 @@ export async function indexClose() {
 // Palette v2 rows carry their command id in data-key; root entries stand for catalog commands.
 const STANDS_FOR: Record<string, string[]> = {
   open_document: ["root:open"], search: ["root:search"], goto_page_with_page_number: ["root:page"],
-  go_to_contents: ["root:contents"], go_to_chapter: ["root:contents"], show_bookmarks: ["root:marks"],
+  go_to_contents: ["root:contents"], go_to_chapter: ["root:contents"], show_bookmarks: ["root:marks"], show_highlights: ["root:highlights"],
   document_appearance: ["root:theme"], close_document: ["root:close_tab"], toggle_night_mode: ["root:light_dark"],
   pdf_advanced_appearance: ["advanced"],
 };

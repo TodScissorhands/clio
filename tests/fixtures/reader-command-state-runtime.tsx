@@ -76,7 +76,7 @@ const fits = ["fit_to_page", "fit_to_page_width", "fit_to_spread"] as const;
 // Catalog commands that a root entry or a sub-list row stands for in Palette v2.
 const STANDS_FOR: Partial<Record<ReaderCommandId, string[]>> = {
   open_document: ["root:open"], search: ["root:search"], goto_page_with_page_number: ["root:page"],
-  go_to_contents: ["root:contents"], go_to_chapter: ["root:contents"], show_bookmarks: ["root:marks"],
+  go_to_contents: ["root:contents"], go_to_chapter: ["root:contents"], show_bookmarks: ["root:marks"], show_highlights: ["root:highlights"],
   document_appearance: ["root:theme"], close_document: ["root:close_tab"], toggle_night_mode: ["root:light_dark"],
   pdf_advanced_appearance: ["advanced"],
 };
