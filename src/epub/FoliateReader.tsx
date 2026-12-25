@@ -422,6 +422,8 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   snapshotStateRef.current = { mode, activeMatch, matchCount: matches.length };
   const closeOverlay = () => {
     highlights.discard();
+    // A message the palette showed goes with it, not on to the footer.
+    if (overlay === "commands") highlights.say("");
     if (overlay === "search") setStepped(false);
     setBookmarkFeedback(""); setSelectedMarks(new Set()); menuParents.current = []; setOverlay(null); setQuery(""); setMenu("root");
     restoreHostFocus.current = true;
@@ -462,7 +464,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     if (id !== "show_tabs") noteRead();
     const view = viewRef.current;
     switch (id) {
-      case "highlight_selection": void highlights.create(); break;
+      case "highlight_selection": void highlights.highlightSelection(); break;
       case "next_page": void turnPage(1); break;
       case "previous_page": void turnPage(-1); break;
       case "open_document":
@@ -676,7 +678,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
           : command.id === "epub_reading_preferences" ? commandEntry(command, () => void openMenu("preferences"), "Typography")
             : commandEntry(command, hint => runAndClose(command.id, hint))),
       commandEntry({ id: "highlight_selection", scope: "epub", label: "Highlight selection", shortcut: "", disabled: !highlights.ready || highlights.pending },
-        () => { void highlights.create().then(saved => { if (saved) closeOverlay(); }); }),
+        () => { void highlights.create(closeOverlay); }),
       ...themes.filter(command => command.id !== "back_to_commands").map(command => { const entry = leaf(command, `Theme: ${command.label}`); return { ...entry, aliases: [...entry.aliases ?? [], `Document theme: ${command.label}`] }; }),
       ...preferenceChoices.map(command => leaf(command)),
       ...chromeEntries,
@@ -1116,7 +1118,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       searchStatus={searchStatusText}
       jump={{ inputRef: jumpInputRef, value: jumpInput, onChange: value => { setJumpInput(value); setJumpError(""); },
         label: "Percent of the book", range: "0–100 %", error: jumpError }}
-      messages={[highlights.feedback, message, overlay === null && paletteHint]} />
+      messages={[overlay !== "commands" && highlights.feedback, message, overlay === null && paletteHint]} />
     {overlay === "search" && snippet && <div className="visually-hidden" role="status">{snippet}</div>}
     {palette && <ReaderCommandPalette
       rows={palette.entries.map(entry => entry.row)} listKey={palette.listKey} initialFocus={palette.initialFocus}
@@ -1125,7 +1127,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       onRun={(_row, index) => palette.entries[index]?.run()} filtered={palette.filtered}
       kind={palette.kind} measureRows={palette.measureRows}
       ariaLabel={palette.listName} inputLabel={`Filter ${palette.listName.toLowerCase()}`} emptyMessage={palette.emptyMessage}
-      feedback={bookmarkFeedback || paletteHint || undefined}
+      feedback={highlights.feedback || bookmarkFeedback || paletteHint || undefined}
       onListKey={(event, row) => {
         return markList && bookmarkListKey(event.nativeEvent, row?.key, bookmarkAction);
       }}

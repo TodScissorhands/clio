@@ -1631,7 +1631,7 @@ function PdfReaderView({
       return;
     }
     switch (command) {
-      case "highlight_selection": void highlights.create(); return;
+      case "highlight_selection": void highlights.highlightSelection(); return;
       case "open_document":
         onOpenDocument(focusReader);
         break;
@@ -1740,6 +1740,8 @@ function PdfReaderView({
 
   const closeOverlay = useCallback(() => {
     highlights.discard();
+    // A message the palette showed goes with it, not on to the footer.
+    if (overlayRef.current === "commands") highlights.say("");
     if (overlayRef.current === "search") setStepped(false);
     bookmarks.clearSelection();
     paletteParentsRef.current = [];
@@ -2022,7 +2024,7 @@ function PdfReaderView({
     const catalogEntries: PaletteEntry[] = !hasDocument ? [] : [
       ...searchableCommands.filter(command => !coveredIds.has(command.id) && command.id !== "document_appearance" && command.id !== "pdf_advanced_appearance").map(command =>
         command.id === "highlight_selection"
-          ? commandEntry(command, () => { void highlights.create().then(saved => { if (saved) closeOverlay(); }); })
+          ? commandEntry(command, () => { void highlights.create(closeOverlay); })
           : ["single_page_view", "two_page_spread", "toggle_continuous_scrolling", "zoom_in", "zoom_out", "fit_to_page_width", "fit_to_page", "fit_to_spread"].includes(command.id)
             ? leaf(command) : closing(command)),
       { row: { key: "pdf_advanced_appearance", label: "Advanced colors" }, run: () => openList("advanced"), ...commandNames(catalogCommand("pdf_advanced_appearance")) },
@@ -2179,7 +2181,7 @@ function PdfReaderView({
             searchStatus={searchStatusText}
             jump={{ inputRef: jumpInputRef, value: jumpInput, disabled: !document, label: "Page number", range: totalPages ? `1–${totalPages}` : "—", error: jumpError,
               onChange: value => { setJumpInput(value); setJumpError(""); } }}
-            messages={[highlights.feedback, overlay === null && bookmarkNotice, overlay === null && paletteHint]}>
+            messages={[overlay !== "commands" && highlights.feedback, overlay === null && bookmarkNotice, overlay === null && paletteHint]}>
             {overlay === "recolor-color" && <>
               <span className="status-prefix">{customColorTarget === "light" ? "Background (hex)" : "Foreground (hex)"}</span>
               <input
@@ -2233,7 +2235,7 @@ function PdfReaderView({
             ariaLabel={palette.listName}
             inputLabel={`Filter ${palette.listName.toLowerCase()}`}
             emptyMessage={palette.emptyMessage}
-            feedback={bookmarks.feedback || paletteHint || undefined}
+            feedback={highlights.feedback || bookmarks.feedback || paletteHint || undefined}
             onListKey={(event, row) => markList && bookmarkListKey(event.nativeEvent, row?.key, bookmarks.action)}
             keys={markList ? MARK_LIST_KEYS : palette.bookRoot && !commandQuery ? ROOT_KEYS : undefined}
             placeholder={palette.bookRoot ? rootPlaceholder("pdf") : undefined}
