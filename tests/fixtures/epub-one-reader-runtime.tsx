@@ -9,7 +9,7 @@ import type { ReaderSnapshot } from "../../src/reader/snapshot";
 import "../../src/index.css";
 
 type Renderer = HTMLElement & { primaryIndex: number; getContents(): { index: number; doc: Document }[] };
-type View = HTMLElement & { renderer: Renderer; lastLocation: { cfi: string } | null; goTo(target: number): Promise<unknown> };
+type View = HTMLElement & { renderer: Renderer; lastLocation: { cfi: string; range: Range } | null; getCFI(index: number, range: Range): string; getCFIProgress(cfi: string): Promise<{ fraction: number } | null>; goTo(target: number | string): Promise<unknown> };
 const w = window as unknown as { __TAURI_INTERNALS__: unknown; webkit: { messageHandlers: { test: { postMessage: (text: string) => void } } } };
 const bridge = (value: object) => w.webkit.messageHandlers.test.postMessage(JSON.stringify(value));
 const sleep = (ms = 40) => new Promise(resolve => setTimeout(resolve, ms));
@@ -194,5 +194,69 @@ const cases: string[] = [];
   await until(() => status() === "1 / 1 matches" && section() === 2, "helle is only inside Michelle");
   await press("Escape");
   cases.push("word-start");
+
+  // Going to a percent, in a book of six long chapters with hidden notes after them (linear="no").
+  await fetch("/use-notes");
+  const filter = () => document.querySelector<HTMLInputElement>(".command-filter");
+  const row = () => document.querySelector<HTMLElement>(".command-palette [role=option]")!;
+  const typed = async (text: string) => {
+    await press(":"); await until(filter, "the palette did not open");
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(filter()!, text);
+    filter()!.dispatchEvent(new Event("input", { bubbles: true })); await sleep(100);
+  };
+  const cfi = () => view().lastLocation!.cfi;
+  /** The footer within 1 of the percent asked for, or that point of the text on the page shown. */
+  const landed = async (percent: number, what: string) => {
+    await sleep(500);
+    const end = view().lastLocation!.range.cloneRange(); end.collapse(false);
+    const last = (await view().getCFIProgress(view().getCFI(section(), end)))!.fraction * 100, shown = Number.parseInt(place());
+    check(Math.abs(shown - percent) <= 1 || shown <= percent && percent <= last, `${what}: asked for ${percent}, the page shows ${shown} to ${last}: ${describe()}`);
+  };
+  for (const shownAs of ["paged", "continuous"]) {
+    await open({ view: { kind: "epub", flow: shownAs } });
+    // In continuous a place comes back with its first line whole (a known gap): begin where a return lands.
+    await view().goTo(1); await until(() => section() === 1 && place() === "17 %", `${shownAs}: chapter 2`);
+    await sleep(400); await view().goTo(cfi()); await sleep(400);
+    const start = cfi();
+    const back = async (what: string) => { await press("Backspace"); await until(() => cfi() === start && place() === "17 %", `${shownAs}: Backspace after ${what}`); };
+    await goTo("45"); await landed(45, `${shownAs} g 45`); await back("g 45");
+    for (const [text, percent] of [["45%", 45], ["80 %", 80]] as const) {
+      await typed(text);
+      check(row().textContent === `Go to ${percent}%`, `${shownAs} :${text} offers ${row()?.textContent}`);
+      await press("Enter"); await until(() => !filter() && cfi() !== start, `${shownAs} :${text} did not go`);
+      await landed(percent, `${shownAs} :${text}`); await back(`:${text}`);
+    }
+    await typed("101%");
+    check(row().getAttribute("aria-disabled") === "true", `${shownAs} :101% can be run`);
+    await press("Escape"); await until(() => !filter(), "the palette did not close");
+
+    // Goes in quick succession, at every moment of the one before: the last one wins, and Back is where the first began.
+    const beginning = async (what: string) => { await sleep(700); check(section() === 0 && place() === "0 %", `${what} did not end at the beginning: ${describe()}`); };
+    void press("End"); void press("Home"); await beginning(`${shownAs} End, Home at once`); await back("two goes at once");
+    void press("Home"); void press("End"); void press("Home"); await beginning(`${shownAs} Home, End, Home at once`); await back("three goes at once");
+    // The second as soon as the first has moved, which is before Foliate has finished it.
+    view().renderer.addEventListener("relocate", () => void press("Home"), { once: true });
+    await press("End"); await beginning(`${shownAs} Home while End lands`); await back("a go while another lands");
+    await press("g"); await type("30"); await press("Enter"); await press("g"); await type("80"); await press("Enter");
+    await landed(80, `${shownAs} g 30, g 80`);
+    await view().goTo(start); await until(() => cfi() === start, `${shownAs}: chapter 2 again`); await sleep(400);
+    // A page turn just after a go does not cancel it, and Backspace at once still returns.
+    void press("End"); void press("PageUp"); await sleep(1200);
+    check(section() === 5, `${shownAs} a page turn cancelled End: ${describe()}`); await back("a go and a page turn");
+    let left = false;
+    const leaving = () => { left ||= cfi() !== start; };
+    view().renderer.addEventListener("relocate", leaving);
+    void press("End"); await press("Backspace");
+    await until(() => left && cfi() === start && place() === "17 %", `${shownAs}: Backspace after a go still under way`);
+    view().renderer.removeEventListener("relocate", leaving);
+
+    // The end is that of the last chapter in reading order, not of the hidden notes.
+    for (const [what, go] of [["G", () => press("G", { shiftKey: true })], ["End", () => press("End")], ["g 100", () => goTo("100")]] as const) {
+      await go(); await until(() => cfi() !== start, `${shownAs} ${what} did not go`); await sleep(500);
+      check(section() === 5 && view().lastLocation!.range.toString().includes("The last line of the story."), `${shownAs} ${what} did not reach the end of the last chapter: ${describe()}`);
+      await back(what);
+    }
+    cases.push(`percent-${shownAs}`);
+  }
   bridge({ passed: true, cases, errors: [] });
 })().catch(error => bridge({ passed: false, error: String(error), cases }));

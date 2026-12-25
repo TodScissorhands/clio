@@ -22,6 +22,8 @@ declare module "foliate-js/view.js" {
       pages?: number;
       setStyles?(styles: string): void;
       render?(anchor?: Range): void;
+      /** A numeric anchor is a fraction of the section. */
+      goTo(target: { index: number; anchor?: number }): Promise<void>;
       getContents(): { doc: Document; index: number; overlayer?: import("foliate-js/overlayer.js").Overlayer }[];
       scrollBy?(x: number, y: number): void;
     };

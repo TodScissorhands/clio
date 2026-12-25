@@ -40,17 +40,17 @@ test("EPUB search from the middle, go to a percent and the saved view in WebKitG
       if (output.fileName.endsWith(".html")) html = String(content);
     }
     // The reader fetches its publication from its own origin (item 9B).
-    const books = { "/use-words": new Uint8Array(await readFile(join(directory, "words.epub"))), "/use-pages": new Uint8Array(await readFile(join(directory, "acquisition-a.epub"))) };
+    const books = { "/use-words": new Uint8Array(await readFile(join(directory, "words.epub"))), "/use-notes": new Uint8Array(await readFile(join(directory, "notes.epub"))), "/use-pages": new Uint8Array(await readFile(join(directory, "acquisition-a.epub"))) };
     assets.set("/publication", books["/use-pages"]);
     server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
       const path = new URL(request.url).pathname;
       if (path === "/") return new Response(html, { headers: { "content-type": "text/html" } });
-      if (path === "/use-words" || path === "/use-pages") { assets.set("/publication", books[path]); return new Response(null, { status: 204 }); }
+      if (path === "/use-words" || path === "/use-notes" || path === "/use-pages") { assets.set("/publication", books[path]); return new Response(null, { status: 204 }); }
       const asset = assets.get(path);
       const type = /\.(?:js|mjs)$/.test(path) ? "application/javascript" : path.endsWith(".css") ? "text/css" : "application/octet-stream";
       return asset === undefined ? new Response(null, { status: 404 }) : new Response(assetBody(asset), { headers: { "content-type": type } });
     } });
-    child = Bun.spawn([python, join(import.meta.dir, "fixtures/run-palette-webkit.py"), `http://127.0.0.1:${server.port}/`], {
+    child = Bun.spawn([python, join(import.meta.dir, "fixtures/run-palette-webkit.py"), `http://127.0.0.1:${server.port}/`, "110"], {
       env: { ...process.env, GDK_BACKEND: "x11", GDK_SCALE: "1", GDK_DPI_SCALE: "1" }, stdout: "pipe", stderr: "pipe",
     });
     const [stdout, stderr, exitCode] = await Promise.all([

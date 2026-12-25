@@ -55,6 +55,7 @@ import "./FoliateReader.css";
 const COVER_IDLE_MS = 400;
 type EpubPaletteScreen = "root" | "contents" | "marks" | "highlights" | "theme" | "size" | "view" | "preferences" | "preference-field";
 type Props = { sessionId?: string; canonicalPath?: string | null; prepared?: FoliateSession; onClose?: () => void; onOpenDocument?: () => void; nightMode?: boolean; onToggleNightMode?: () => void };
+type Going = { view: View; next: number | null; done: Promise<void> };
 /** The longest a reader about to be shown waits for its percent, which the shell's footer shows with it. */
 const PROGRESS_WAIT_MS = 200;
 /**
@@ -267,7 +268,11 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       if (viewRef.current === view) setMessage(`Position not saved: ${error}`);
     });
   };
+  /** The go to a percent under way: the one to run next, and when it has landed. */
+  const going = useRef<Going | null>(null);
   const turnPage = async (direction: number, distance?: number) => {
+    // A turn while a go is under way would make Foliate drop the go: it turns from where that lands.
+    if (going.current) await going.current.done;
     const view = viewRef.current;
     if (!view) return;
     const before = view.lastLocation?.cfi;
@@ -336,7 +341,8 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   };
   // Jumps belong to one Book: opening another forgets them.
   useEffect(() => { navigationHistory.clear(); }, [book, navigationHistory.clear]);
-  const moveThroughHistory = (direction: "back" | "forward") => {
+  const moveThroughHistory = async (direction: "back" | "forward") => {
+    if (going.current) await going.current.done;
     const here = viewRef.current?.lastLocation?.cfi;
     if (!here) return;
     const target = direction === "back" ? navigationHistory.back(here) : navigationHistory.forward(here);
@@ -464,17 +470,37 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     listJump.current = null;
     setPreferenceField(parent.field); setMenu(parent.screen); setQuery(parent.query);
   };
-  /** Goes to a whole-book percentage (0–100), as a jump. */
+  /**
+   * Goes to a whole-book percentage (0–100), as a jump. Foliate's own jumps
+   * overlap and either can win, so one asked for during another waits for it,
+   * and only the last one asked for runs: one Back step, to where the first began.
+   */
   const goToPercent = async (percent: number) => {
     const view = viewRef.current;
     if (!view) return;
     queuedPages.current = 0;
+    if (going.current?.view === view) { going.current.next = percent; return; }
+    const go: Going = going.current = { view, next: percent, done: Promise.resolve() };
     const before = view.lastLocation?.cfi;
-    await view.goToFraction(Math.max(0, Math.min(100, percent)) / 100);
-    if (viewRef.current !== view || view.lastLocation?.cfi === before) return;
-    if (before) navigationHistory.record(before);
-    permitSave.current = true;
-    queuePosition(view);
+    const land = async () => {
+      // Foliate's own end is the last section even when it is outside the reading order (linear="no").
+      const last = view.book.sections.map(section => section.linear !== "no").lastIndexOf(true);
+      while (go.next !== null && viewRef.current === view) {
+        const target = go.next;
+        go.next = null;
+        if (target >= 100 && last >= 0) await view.renderer.goTo({ index: last, anchor: 1 });
+        else await view.goToFraction(Math.max(0, Math.min(100, target)) / 100);
+      }
+    };
+    const landed = land().finally(() => {
+      if (going.current === go) going.current = null;
+      if (viewRef.current !== view || view.lastLocation?.cfi === before) return;
+      if (before) navigationHistory.record(before);
+      permitSave.current = true;
+      queuePosition(view);
+    });
+    go.done = landed.catch(() => {});
+    await landed;
   };
   const runCommand = (id: ReaderCommandId) => {
     if (id !== "highlight_selection") highlights.invalidateInvocation();
@@ -517,8 +543,8 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
         if (updated) setPreferences(updated);
         break;
       }
-      case "history_back": moveThroughHistory("back"); break;
-      case "history_forward": moveThroughHistory("forward"); break;
+      case "history_back": void moveThroughHistory("back"); break;
+      case "history_forward": void moveThroughHistory("forward"); break;
       case "document_appearance": void openMenu("theme"); break;
       case "epub_reading_preferences": void openMenu("preferences"); break;
       case "paged_layout": setMode("paged"); break;
