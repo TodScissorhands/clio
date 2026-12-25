@@ -9,7 +9,7 @@ import type { ReaderSnapshot } from "../../src/reader/snapshot";
 import "../../src/index.css";
 
 type Renderer = HTMLElement & { primaryIndex: number; getContents(): { index: number; doc: Document }[] };
-type View = HTMLElement & { renderer: Renderer; lastLocation: { cfi: string; range: Range } | null; getCFI(index: number, range: Range): string; getCFIProgress(cfi: string): Promise<{ fraction: number } | null>; goTo(target: number | string): Promise<unknown> };
+type View = HTMLElement & { renderer: Renderer; book: { sections: { load(): Promise<string> }[] }; lastLocation: { cfi: string; range: Range } | null; getCFI(index: number, range: Range): string; getCFIProgress(cfi: string): Promise<{ fraction: number } | null>; goTo(target: number | string): Promise<unknown> };
 const w = window as unknown as { __TAURI_INTERNALS__: unknown; webkit: { messageHandlers: { test: { postMessage: (text: string) => void } } } };
 const bridge = (value: object) => w.webkit.messageHandlers.test.postMessage(JSON.stringify(value));
 const sleep = (ms = 40) => new Promise(resolve => setTimeout(resolve, ms));
@@ -17,6 +17,7 @@ function check(value: unknown, message: string): asserts value { if (!value) thr
 
 let stored: { position: unknown; snapshot: unknown; view: unknown } = { position: null, snapshot: null, view: null };
 const views: unknown[] = [];
+let marks: unknown[] = [];
 let lifecycle: ((message: string) => void) | null = null;
 const callbacks = new Map<number, (value: unknown) => void>();
 let nextCallback = 1;
@@ -31,7 +32,8 @@ w.__TAURI_INTERNALS__ = {
     }
     if (command === "load_epub_session_position") return { ...stored, preferences: null, chrome: null, hosted: false, name: "one.epub" };
     if (command === "save_epub_session_view") { views.push(args.view); return; }
-    if (command === "epub_bookmarks" || command === "epub_highlights") return { records: [], changed: false, warning: null };
+    if (command === "epub_bookmarks") return { records: marks, changed: false, warning: null };
+    if (command === "epub_highlights") return { records: [], changed: false, warning: null };
     return null;
   },
 };
@@ -258,6 +260,29 @@ const cases: string[] = [];
       await back(what);
     }
     cases.push(`percent-${shownAs}`);
+
+    // A jump into the chapter a go is still loading waits for the go: Foliate never finishes a load that another replaces.
+    await search("last line of the story"); await until(() => status() === "1 / 1 matches" && section() === 5, `${shownAs}: the last line`);
+    await press("Escape");
+    marks = [{ id: "end", cfi: cfi(), cfiModel: "foliate-html-v1", label: "The end" }];
+    const last = view().book.sections[5]!, load = last.load;
+    let loading = Promise.resolve();
+    last.load = async () => { await loading; return load.call(last); };
+    for (const [what, jump] of [
+      ["n", () => press("n")],
+      ["a bookmark", async () => { await typed("'"); await until(() => row()?.textContent === "The end", `${shownAs}: the bookmark is not listed`); await press("Enter"); }],
+    ] as const) {
+      await press("Home"); await until(() => section() === 0 && place() === "0 %", `${shownAs}: Home before ${what}`);
+      let loaded = () => {};
+      loading = new Promise(resolve => { loaded = resolve; });
+      await press("End"); await sleep(80); await jump(); await sleep(80); loaded();
+      await until(() => section() === 5 && !filter(), `${shownAs}: ${what} while End loads did not land`); await sleep(400);
+      await press("Home"); await until(() => section() === 0 && place() === "0 %", `${shownAs}: Home after ${what} while End loads`);
+      const top = cfi();
+      await press("PageDown"); await until(() => cfi() !== top, `${shownAs}: Page Down after ${what} while End loads`);
+    }
+    marks = [];
+    cases.push(`jump-during-go-${shownAs}`);
   }
 
   // Little text around tall pictures: a percent is still one of the text, as the footer counts it.

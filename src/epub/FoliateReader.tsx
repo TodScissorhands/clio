@@ -357,7 +357,9 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
    */
   const navigate = async (target: string | number, record = false) => {
     const view = viewRef.current;
-    if (!view) return null;
+    // Two loads of one chapter at once would leave the go waiting for good.
+    if (going.current) await going.current.done;
+    if (!view || viewRef.current !== view) return null;
     queuedPages.current = 0;
     const before = view.lastLocation?.cfi;
     const resolved = await view.goTo(target);
@@ -679,9 +681,12 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     }));
     const markEntries: PaletteEntry[] = bookmarkRows(bookmarkRecords).map(row => ({
       row: { key: row.key, label: row.label, right: row.cfi ? undefined : "Unavailable" },
-      run: () => {
+      run: async () => {
         const view = viewRef.current;
         if (!view || !row.cfi) { setBookmarkFeedback("Bookmark location unavailable; record retained"); return; }
+        // As in `navigate`.
+        if (going.current) await going.current.done;
+        if (view !== viewRef.current) return;
         const before = view.lastLocation?.cfi;
         void view.goTo(row.cfi).then(resolved => {
           if (view !== viewRef.current) return;
