@@ -58,6 +58,19 @@ async function mount(){
  document.querySelector<HTMLElement>('.status-input')!.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",code:"Escape",bubbles:true,cancelable:true}));
  await until(()=>forwarded.at(-1)?.kind==="location"&&forwarded.at(-1).own_footer===false&&forwarded.at(-1).input===false&&drawn(),"closing search did not give the footer back to the shell");
  area().focus();await sleep();
+ // A search count: this footer from the first moment to the last, never the shell's in between, and the shell's again after.
+ await press({key:"/",code:"Slash"});
+ const box=document.querySelector<HTMLInputElement>('.status-input')!;
+ Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value")!.set!.call(box,"book");box.dispatchEvent(new Event("input",{bubbles:true}));await sleep();
+ box.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",code:"Enter",bubbles:true,cancelable:true}));
+ await until(()=>/^\d+ \/ \d+ matches$/.test(document.querySelector('.search-status')?.textContent??""),"no matches for book");
+ forwarded.length=0;
+ box.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",code:"Escape",bubbles:true,cancelable:true}));
+ await until(()=>/ for “book” · n next$/.test(document.querySelector('.search-status')?.textContent??""),"closing search does not show the count");
+ await until(drawn,"the count stayed");await sleep();
+ const footers=forwarded.filter(event=>event.kind==="location").map(event=>`${event.own_footer} ${event.input}`).join();
+ check(footers==="true false,false false",`the footer went back and forth: ${footers}`);
+ area().focus();await sleep();
  forwarded.length=0;
  // Ctrl+Tab: forwarded, held Tab steps again, Ctrl's release is forwarded once.
  await fire("keydown",{key:"Control",code:"ControlLeft",ctrlKey:true});

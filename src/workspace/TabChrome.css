@@ -17,6 +17,8 @@
   z-index: 2;
   overflow: hidden;
   pointer-events: none;
+  /* The footer's ground: a list or a whisper covers a message under it. */
+  background: #000;
   /* The chrome font (index.css), for the title and the list alike. */
   font-family: var(--clio-chrome-font);
   font-size: var(--clio-chrome-size);
@@ -25,6 +27,11 @@
 
 .tab-footer[hidden] {
   display: none;
+}
+
+/* A message shows in the reader's footer: there is no title over it. */
+.tab-footer[data-mode="message"] {
+  background: none;
 }
 
 .tab-layer {
@@ -40,6 +47,7 @@
 
 .tab-footer[data-mode="list"] .tab-title-layer,
 .tab-footer[data-mode="switcher"] .tab-title-layer,
+.tab-footer[data-mode="message"] .tab-layer,
 .tab-footer[data-mode="rest"] .tab-list,
 .tab-footer[data-mode="whisper"] .tab-list {
   opacity: 0;
@@ -63,7 +71,7 @@
   color: var(--tab-s1, currentColor);
 }
 
-/* The title (short at rest, full in the whisper): a switch changes only its text. */
+/* The title (short and dim at rest, full and lit in the whisper). */
 .tab-title {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -83,6 +91,9 @@
 
 /* Ctrl+Tab previews: floating pages, 12 px above the footer, from its left padding. */
 .tab-tiles {
+  /* How bright the pages are that are not selected: awake, and asleep. */
+  --tile-dim: .4;
+  --tile-dim-asleep: .28;
   position: fixed;
   z-index: 3;
   right: calc(12px * var(--clio-chrome-scale));
@@ -138,12 +149,12 @@
   object-fit: fill;
   /* A ramp tone, never a white rectangle on dark themes. */
   background: var(--tab-s4, #222);
-  filter: brightness(.8);
+  filter: brightness(var(--tile-dim));
 }
 
 .tab-tile.is-asleep img,
 .tab-tile.is-asleep .tab-tile-blank {
-  filter: brightness(.55);
+  filter: brightness(var(--tile-dim-asleep));
 }
 
 .tab-tile.is-selected {

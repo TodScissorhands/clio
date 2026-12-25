@@ -4,7 +4,8 @@
  *
  * - TabFooter is one shell element laid over the shown reader's (empty)
  *   footer title element, so switching never remounts it: the current tab's
- *   short title at rest; a terminal-style window list of the tabs in tab
+ *   short title at rest (dim, so what takes its place stands out: a message
+ *   in the reader's own footer, for which it steps aside); a terminal-style window list of the tabs in tab
  *   order (tabList.ts, always one line) while Alt is held or the pointer is
  *   on the footer; the full title for about a second after a switch made with
  *   no list showing (the whisper); and, once the switcher's previews show,
@@ -14,6 +15,7 @@
  * Colours come from the active metal ramp (useMetalRamp, set on the app root).
  */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { rampVariables } from "../ambient/core/themes";
 import { currentIdleSettings, subscribeIdleSettings } from "../settings/globalSettings";
 import type { TabId, WorkspaceTab } from "./tabs";
@@ -115,6 +117,25 @@ function useTitleBox(target: HTMLElement | null): { box: Box | null; hidden: boo
 }
 
 /**
+ * The message in the shown reader's footer (`data-message`: its id, higher is
+ * newer), or null. Read again before the change is painted, so the title and
+ * the message are never both on screen.
+ */
+function useReaderMessage(target: HTMLElement | null): number | null {
+  const [id, setId] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    const bar = target?.closest<HTMLElement>(".status-bar");
+    const read = () => setId(bar?.dataset.message ? Number(bar.dataset.message) : null);
+    read();
+    if (!bar) return;
+    const observer = new MutationObserver(() => flushSync(read));
+    observer.observe(bar, { attributes: true, attributeFilter: ["data-message"] });
+    return () => observer.disconnect();
+  }, [target]);
+  return id;
+}
+
+/**
  * The footer's tab title: one element owned by the shell, laid over the shown
  * reader's footer title element, so a switch never remounts it. It holds two
  * layers that are always mounted: the title (short at rest, full during the
@@ -133,6 +154,7 @@ export function TabFooter({ target, tabs, activeId, awake, switcher, listed: ask
   if (history.active !== activeId) setHistory({ active: activeId, previous: history.active });
   const previousId = history.active === activeId ? history.previous : history.active;
   const { box, hidden } = useTitleBox(target);
+  const message = useReaderMessage(target);
 
   // Hovering anywhere on the shown footer opens the tab list (this element
   // lets the pointer through to it).
@@ -150,7 +172,12 @@ export function TabFooter({ target, tabs, activeId, awake, switcher, listed: ask
   // shows it. It is the same tab-order list as the Alt list.
   const switching = !!switcher?.visible;
   const listed = switching || hover || asked;
-  const mode = switching ? "switcher" : hover || asked ? "list" : whisper === activeId ? "whisper" : "rest";
+  // The whisper and "Opening …" count as messages: a newer one covers them, and they cover an older one.
+  const own = opening !== null ? "opening" : whisper === activeId ? "whisper" : null;
+  const [since, setSince] = useState<{ own: typeof own; message: number }>({ own: null, message: 0 });
+  if (since.own !== own) setSince({ own, message: message ?? 0 });
+  const covered = message !== null && (own === null || since.own === own && message > since.message);
+  const mode = switching ? "switcher" : hover || asked ? "list" : covered ? "message" : whisper === activeId ? "whisper" : "rest";
   const selected = switching ? switcher.order[switcher.index] : activeId;
   const tabOrder = tabs.map(tab => `${tab.id}:${tab.name}:${tab.title ?? ""}`).join("|");
   const width = box?.width ?? 0;
@@ -161,7 +188,7 @@ export function TabFooter({ target, tabs, activeId, awake, switcher, listed: ask
   const listedAtCommit = useRef(false);
   const listedBefore = listedAtCommit.current;
   useLayoutEffect(() => { listedAtCommit.current = listed; });
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (previous.current === activeId) return;
     previous.current = activeId;
     if (listedBefore || listed) { setWhisper(null); return; }
@@ -193,7 +220,7 @@ export function TabFooter({ target, tabs, activeId, awake, switcher, listed: ask
   return (
     <div className="tab-footer" data-mode={mode} style={style} hidden={!box || hidden} aria-hidden="true">
       <span className="tab-layer tab-title-layer">
-        <span className="tab-name is-lit tab-title">{title}</span>
+        <span className={mode === "whisper" || opening !== null ? "tab-name is-lit tab-title" : "tab-name tab-title"}>{title}</span>
       </span>
       <span ref={listRef} className="tab-layer tab-list">
         {planned?.plan.start && <span className="tab-range">{planned.plan.start.text}</span>}
@@ -222,7 +249,7 @@ type TilesProps = {
 /**
  * The Ctrl+Tab previews: one floating page per tab, in tab order (as the footer list),
  * with no box or ground; the selected one has a thin light outline, the others
- * are a little darker (asleep ones darker still). Past the window width the
+ * are much darker (asleep ones darker still). Past the window width the
  * row scrolls to keep the selected page in view, its far end fading out.
  */
 export function TabSwitcherTiles({ switcher, awake, thumb }: TilesProps) {

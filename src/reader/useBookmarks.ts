@@ -7,7 +7,8 @@ export type BookmarkResult = { records: unknown[]; changed: boolean; warning?: s
 export function useBookmarks({ identity, transact, onMessage }: {
   identity: unknown;
   transact: (action: string, ids: string[]) => Promise<BookmarkResult | null>;
-  onMessage: (message: string, previous?: string) => void;
+  /** `previous`: only that text goes; `lasting`: it stays until the next action (a warning or an error). */
+  onMessage: (message: string, previous?: string, lasting?: boolean) => void;
 }) {
   const [records, setRecords] = useState<unknown[]>([]);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -46,7 +47,7 @@ export function useBookmarks({ identity, transact, onMessage }: {
       const warning = typeof result.warning === "string" && result.warning.length ? result.warning : undefined;
       const text = warning ?? (action === "add" ? result.changed ? "Bookmark saved" : "Already bookmarked" : action === "delete" ? "Bookmarks removed" : action === "undo" ? result.changed ? "Bookmarks restored" : "Nothing to undo" : "");
       cancelFeedbackTimer();
-      setFeedback(text); latest.current.onMessage(text); displayedMessage.current = text;
+      setFeedback(text); latest.current.onMessage(text, undefined, warning !== undefined); displayedMessage.current = text;
       if (text && warning === undefined) {
         const sequence = feedbackSequence.current;
         feedbackTimer.current = setTimeout(() => {
@@ -61,7 +62,7 @@ export function useBookmarks({ identity, transact, onMessage }: {
       if (generation.current === owner) {
         cancelFeedbackTimer();
         const text = String(error);
-        setFeedback(text); latest.current.onMessage(text); displayedMessage.current = text;
+        setFeedback(text); latest.current.onMessage(text, undefined, true); displayedMessage.current = text;
       }
     } finally {
       if (generation.current === owner) busy.current = false;

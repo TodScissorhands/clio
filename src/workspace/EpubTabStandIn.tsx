@@ -10,7 +10,7 @@
  * title box the shell's TabFooter covers, where the book is (sent by its
  * reader), and the commands. While the reader has something of its own in its
  * footer (search, a message, the palette) there is none here, as a PDF reader
- * drops its title then. Nothing here animates.
+ * drops its title then; only the tab list covers a message there. Nothing here animates.
  */
 import { useLayoutEffect, useState } from "react";
 import { ReaderCommandPalette } from "../reader/ReaderCommandPalette";
@@ -32,8 +32,10 @@ type Props = {
   location: EpubLocation | null;
   /** How tall the footer is in CSS pixels (0: none, the reader's own shows). */
   onFooterHeight: (height: number) => void;
-  /** A slow open is announced in the title's place: this footer then shows, also over a message or matches in the reader's own. */
+  /** A slow open is announced in the title's place: this footer then shows, also over an older message in the reader's own. */
   opening: boolean;
+  /** The tab list shows (Alt, the pointer on the footer, the Ctrl+Tab previews): over any message, never over an input. */
+  listed: boolean;
   /** "Commands :" was clicked: the reader's palette opens. */
   onCommands: () => void;
   /** The tab switcher, while it is open from this tab (b, @, the Tabs row). */
@@ -43,25 +45,33 @@ type Props = {
   onCloseSwitcher: () => void;
 };
 
-export function EpubTabStandIn({ name, title, onTitleSlot, onFooterLeave, location, onFooterHeight, opening, onCommands, switcher, query, onQueryChange, onCloseSwitcher }: Props) {
+export function EpubTabStandIn({ name, title, onTitleSlot, onFooterLeave, location, onFooterHeight, opening, listed, onCommands, switcher, query, onQueryChange, onCloseSwitcher }: Props) {
   const [footer, setFooter] = useState<HTMLElement | null>(null);
+  // The pointer is on this footer, whose list shows (TabFooter): a message does not take it away.
+  const [hovered, setHovered] = useState(false);
+  // Whether the reader's message was there before "Opening …": a newer one shows over it.
+  const [older, setOlder] = useState({ opening, message: false });
+  const message = !!location?.ownFooter && !location.input;
+  if (older.opening !== opening) setOlder({ opening, message: opening && message });
+  else if (older.message && !message) setOlder({ opening, message: false });
   useLayoutEffect(() => {
-    if (!footer) { onFooterHeight(0); return; }
+    if (!footer) { onFooterHeight(0); setHovered(false); return; }
     const measure = () => onFooterHeight(footer.getBoundingClientRect().height);
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(footer);
     return () => observer.disconnect();
   }, [footer, onFooterHeight]);
-  const own = !!location?.ownFooter && (location.input || !opening);
+  const own = !!location?.input || message && !listed && !hovered && !(opening && older.message);
   return (
     <div className="epub-stand-in" aria-label={`${tabFullTitle({ name, title })} (EPUB)`} data-own-footer={own ? "true" : undefined}
       data-overlay={switcher ? "true" : undefined}>
       <div className="epub-stand-in__area" onPointerMove={onFooterLeave} />
       {/* With the tab switcher open its input takes the footer, as a PDF's palette does. */}
-      {!own && <ReaderFooter footerRef={setFooter} className="epub-stand-in__footer" hidden onPointerLeave={onFooterLeave}
+      {!own && <ReaderFooter footerRef={setFooter} className="epub-stand-in__footer" hidden
+        onPointerEnter={() => setHovered(true)} onPointerLeave={() => { setHovered(false); onFooterLeave(); }}
         overlay={switcher ? "commands" : null} commandsHint={!currentHints().commandsSeen} onCommandsClick={onCommands}
-        title={<span className="status-title" ref={onTitleSlot} />}
+        title={{ boxRef: onTitleSlot }}
         place={!switcher && <span className="status-page">{percentPlace(location?.progress)}</span>} />}
       {switcher && <ReaderCommandPalette rows={[]} listKey="epub-tab-switcher" query={query}
         // Backspace over the `@` leaves the switcher, back to the book.

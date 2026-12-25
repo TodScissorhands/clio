@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { SearchFrom, searchStatus, stepMatch } from "../src/reader/searchFrom";
+import { SearchFrom, searchMessage, SEARCH_WORD_LIMIT, searchStatus, stepMatch } from "../src/reader/searchFrom";
 
 type Match = { section: number; at: number };
 /** Searches a book (each section's matches by place) from `here`, one section at a time as the readers do. */
@@ -66,4 +66,19 @@ test("the footer gives a number only when it is the true one", () => {
   expect(searchStatus({ ...state, numbered: true, active: 211, total: 1322 })).toBe("212 / 1322 matches");
   expect(searchStatus({ ...state, searching: false, total: 0 })).toBe("No matches");
   expect(searchStatus({ searched: false, searching: false, numbered: false, active: 0, total: 0 })).toBe("");
+});
+
+test("a search message is the number, then the word and the key, each long word cut", () => {
+  const state = { searched: true, searching: false, numbered: true, active: 2, total: 54 };
+  expect(searchMessage(state, " whale ")).toEqual({ text: "3 / 54", detail: "matches for “whale” · n next" });
+  // n does nothing without a match, or before the search knows one: not named.
+  expect(searchMessage({ ...state, total: 0 }, "whale")).toEqual({ text: "No matches", detail: "for “whale”" });
+  expect(searchMessage({ ...state, searching: true, numbered: false }, "whale")).toEqual({ text: "Searching…", detail: "for “whale”" });
+  expect(searchMessage({ ...state, searched: false, total: 0 }, "")).toBeNull();
+  const word = "a".repeat(SEARCH_WORD_LIMIT);
+  expect(searchMessage({ ...state, total: 0 }, word)?.detail).toBe(`for “${word}”`);
+  expect(searchMessage({ ...state, total: 0 }, `${word}b`)?.detail).toBe(`for “${word.slice(1)}…”`);
+  // Never half a character, and no space before the ellipsis.
+  expect(searchMessage({ ...state, total: 0 }, "🐋".repeat(30))?.detail).toBe(`for “${"🐋".repeat(SEARCH_WORD_LIMIT - 1)}…”`);
+  expect(searchMessage({ ...state, total: 0 }, `${"a".repeat(SEARCH_WORD_LIMIT - 2)} bcd`)?.detail).toBe(`for “${"a".repeat(SEARCH_WORD_LIMIT - 2)}…”`);
 });

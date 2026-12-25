@@ -5,6 +5,7 @@
  * movement and the sliding view, and how the sheet fits the window.
  * No React and no DOM, so every rule is tested on its own.
  */
+import type { FooterMessage } from "./footerMessages";
 import type { ReaderKind } from "./interactions";
 
 /**
@@ -470,11 +471,11 @@ const hinted = new Set<string>();
  * "Next time: g" after a command with a direct key ran from the palette, once
  * per command per session. Null when the command has no key or was hinted.
  */
-export function nextTimeHint(command: string, key: string): string | null {
+export function nextTimeHint(command: string, key: string): FooterMessage | null {
   const first = key.split(" · ")[0]!.trim();
   if (!first || hinted.has(command)) return null;
   hinted.add(command);
-  return `Next time: ${first}`;
+  return { text: first, detail: "Next time:", detailFirst: true };
 }
 
 /** Tests only. */

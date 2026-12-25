@@ -581,6 +581,7 @@ function App() {
           }} onOpenDocument={openDocument} nightMode={nightMode} onToggleNightMode={toggleNightMode} />}
       {standInTab && <EpubTabStandIn name={standInTab.name} title={standInTab.title} onTitleSlot={setStandInTitle} onFooterLeave={epubTabs.endHover}
         location={epubTabs.locationOf(standInTab.id)} onFooterHeight={epubTabs.setFooterHeight} onCommands={epubTabs.openReaderCommands} opening={opening !== null}
+        listed={epubTabs.altHeld || epubTabs.hoverAsked || !!workspace.switcher?.visible}
         switcher={standInSwitcher} query={epubTabs.switcherQuery ?? ""} onQueryChange={epubTabs.setSwitcherQuery}
         onCloseSwitcher={() => epubTabs.setSwitcherQuery(null)} />}
       {/* One reader per awake PDF tab; only the shown one is visible and takes input. */}
@@ -628,13 +629,13 @@ function App() {
       })}
       {screenPicture && <div className="workspace-slot" data-shown="true" aria-hidden="true">
         <TabPictureCover key={pictureKey(screenPicture)} picture={screenPicture} painted={false} />
-        <ReaderFooter title={<span className="status-title" ref={setPictureTitle} />} place={screenPicture.status} />
+        <ReaderFooter title={{ boxRef: setPictureTitle }} place={screenPicture.status} />
       </div>}
       {epubPictures.map(({ id, picture }) => {
         const shown = epubPictureShown?.picture === picture;
         return <div key={pictureKey(picture)} className="workspace-slot epub-wake-picture" data-shown={shown ? "true" : "false"} aria-hidden="true">
           <TabPictureCover picture={picture} painted={false} onDrawn={() => epubTabs.pictureDrawn(picture)} />
-          <ReaderFooter title={<span className="status-title" ref={shown ? setEpubPictureTitle : undefined} />}
+          <ReaderFooter title={{ boxRef: shown ? setEpubPictureTitle : undefined }}
             place={<span className="status-page">{percentPlace(epubTabs.locationOf(id)?.progress)}</span>} />
         </div>;
       })}

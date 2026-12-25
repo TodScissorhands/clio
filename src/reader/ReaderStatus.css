@@ -27,13 +27,40 @@
   flex: 0 0 auto;
 }
 
-/* The left side, left empty: the shell's tab footer (TabChrome) lies over it. It pushes the page number right. */
-.status-title {
+/*
+ * The left side, all the room the page number leaves: the title (in a tab the
+ * shell's, TabChrome, which lies over this box), a message or an input. Its
+ * content never changes its size, so the page number never moves.
+ */
+.status-title,
+.status-editor {
   display: flex;
-  flex: 1 1 auto;
+  flex: 1 1 0;
   align-items: center;
   min-width: 0;
   overflow: hidden;
+}
+
+.status-editor {
+  gap: inherit;
+}
+
+/* Colours: the metal ramp, bright for what changed, dim for the details and for the title at rest. */
+.status-title-text,
+.status-message {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--tab-s2, currentColor);
+  text-overflow: ellipsis;
+}
+
+.status-message .message-text {
+  color: var(--tab-s1, #f5f5f5);
+}
+
+.message-detail {
+  color: var(--tab-s2, currentColor);
 }
 
 /* The commands entry is a bare ":"; the word shows on hover or until the palette was first opened. */
@@ -44,6 +71,13 @@
 .status-bar:hover .status-commands-word,
 .status-bar[data-commands-hint="true"] .status-commands-word {
   display: inline;
+}
+
+.status-commands-room {
+  flex: 0 0 auto;
+  margin-left: auto;
+  padding: 0 4px;
+  visibility: hidden;
 }
 
 .status-commands {

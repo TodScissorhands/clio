@@ -17,7 +17,8 @@ import type { FoliateSession } from "./foliateSession";
 import { createFoliateStatusLabeler } from "./foliateStatus";
 import { clampSearchActive, parseReaderSnapshot, parseReaderView } from "../reader/snapshot";
 import type { ReaderSnapshot } from "../reader/snapshot";
-import { SearchFrom, searchStatus, stepMatch } from "../reader/searchFrom";
+import { SearchFrom, searchMessage, searchStatus, stepMatch } from "../reader/searchFrom";
+import { MESSAGE_MS, messageText, useFooterMessages, useSearchMessage } from "../reader/footerMessages";
 import { percentPlace, ReaderFooter } from "../reader/ReaderFooter";
 import { rampVariables } from "../ambient/core/themes";
 import { collapse, compare } from "foliate-js/epubcfi.js";
@@ -104,6 +105,8 @@ export function replayQueuedKeys(json: string, target: EventTarget | null = docu
   }
 }
 
+const OPENING = { source: "opening" as const, message: { text: "Opening publication…" } };
+
 /** The query as searched for: no spaces around it, single ones inside, as in a PDF. */
 const typedQuery = (value: string) => value.replace(/\s+/g, " ").trim();
 
@@ -115,6 +118,10 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   const highlightSessionRef = useRef<ReaderHighlightSession | null>(null);
   const [highlightOwner,setHighlightOwner]=useState<ReaderHighlightSession|null>(null);
   const highlights=useHighlights(highlightOwner);
+  const [overlay, setOverlay] = useState<ReaderOverlay>(null);
+  // Everything the footer says, one at a time in the title's place.
+  const messages = useFooterMessages(overlay === "commands", OPENING);
+  useLayoutEffect(() => messages.post("highlights", highlights.notice.text), [highlights.notice, messages.post]);
   useEffect(()=>{
     if(!highlightOwner)return;
     return viewRef.current ? mountEpubHighlights(viewRef.current,highlights.records,highlightOwner) : undefined;
@@ -129,7 +136,6 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   const queuedPages = useRef(0);
   const [book, setBook] = useState<Book | null>(null);
   const [mounted, setMounted] = useState<FoliateSession | null>(null);
-  const [message, setMessage] = useState("Opening publication…");
   const [location, setLocation] = useState("");
   // Embedded in the shell, Light/dark comes as a prop; in its own window it is the stored choice (or the desktop's).
   const { nightMode: nativeNightMode, toggleNightMode: toggleNativeNightMode } = useNightMode();
@@ -144,7 +150,6 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   const [mode, setMode] = useState<"paged" | "continuous">("paged");
   // `r`: Original shown in place of the saved theme, for this window only (the saved theme is kept).
   const [originalShown, setOriginalShown] = useState(false);
-  const [overlay, setOverlay] = useState<ReaderOverlay>(null);
   // The Go to editor (`g`): a percent.
   const [jumpInput, setJumpInput] = useState("");
   const [jumpError, setJumpError] = useState("");
@@ -154,7 +159,6 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   // Hosted in the main window among the shell's tabs (from the opening): tab
   // keys, b and @ go to the shell, and the footer names the book like a tab.
   const [tab, setTab] = useState<{ name: string } | null>(null);
-  const [whisper, setWhisper] = useState(false);
   const readSent = useRef(false);
   // The location last sent to the shell's footer, as JSON (null: send again).
   const locationSent = useRef<string | null>(null);
@@ -187,28 +191,21 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
         .then(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
         .then(() => forwardTab({ kind: "ready", shown: token }), () => undefined);
     }
-    if (shown) { locationSent.current = null; setShownCount(count => count + 1); } // Sent again: the shell may not have known this reader.
-    if (message === "whisper") setWhisper(true);
+    if (shown) {
+      locationSent.current = null; setShownCount(count => count + 1); // Sent again: the shell may not have known this reader.
+      messages.endShort(); quietSearch();
+    }
+    if (message === "whisper" && shownTitle) messages.post("whisper", tabFullTitle(shownTitle), WHISPER_MS);
     // Keys pressed while the shell showed this tab's picture (it was waking), now that it is on screen.
     if (message.startsWith("keys:")) replayQueuedKeys(message.slice(5));
   };
-  useEffect(() => {
-    if (!whisper) return;
-    const timer = setTimeout(() => setWhisper(false), WHISPER_MS);
-    return () => clearTimeout(timer);
-  }, [whisper]);
   // The palette's list: the root, or a sub-list opened from it (parents kept for Back).
   const [menu, setMenu] = useState<EpubPaletteScreen>("root");
   const menuParents = useRef<{ screen: EpubPaletteScreen; field: EpubPreferenceField; query: string }[]>([]);
   const [preferenceField, setPreferenceField] = useState<EpubPreferenceField>("fontScale");
   const [query, setQuery] = useState("");
-  // "Next time: m" after a command with a direct key ran from the palette.
-  const [paletteHint, setPaletteHint] = useState("");
-  useEffect(() => {
-    if (!paletteHint) return;
-    const timer = setTimeout(() => setPaletteHint(""), 3000);
-    return () => clearTimeout(timer);
-  }, [paletteHint]);
+  // A place that could not be opened is the open list's to say.
+  useLayoutEffect(() => messages.clear("mark"), [overlay, menu, messages.clear]);
   const chromeSize = useChromeSize();
   // An EPUB window has no shell to set the chrome tokens: it sets its own.
   // Its changes (size, Light/dark) are saved through its own session, and it
@@ -236,7 +233,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   const statusLabelRef = useRef<(cfi: string) => string>(() => "EPUB");
   const bookmarks = useBookmarks({
     identity: sessionId ?? prepared ?? canonicalPath,
-    onMessage: (text, previous) => setMessage(current => previous === undefined || current === previous ? text : current),
+    onMessage: (text, _previous, lasting) => messages.post("bookmarks", text, lasting ? null : MESSAGE_MS),
     transact: async (action, ids) => {
       if (!sessionId) return null;
       // A bookmark made before the shell commits the session waits for it.
@@ -248,8 +245,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       return view === viewRef.current ? result : null;
     },
   });
-  const { records: bookmarkRecords, setSelected: setSelectedMarks,
-    feedback: bookmarkFeedback, setFeedback: setBookmarkFeedback, action: bookmarkAction } = bookmarks;
+  const { records: bookmarkRecords, setSelected: setSelectedMarks, action: bookmarkAction } = bookmarks;
   const [searchQuery, setSearchQuery] = useState("");
   const [searching, setSearching] = useState(false);
   // What the search found so far, the match shown (-1: none) and whether its number is its true one (searchFrom.ts).
@@ -260,14 +256,22 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     setFound(foundRef.current);
   };
   const { matches, active: activeMatch, numbered } = found;
+  // The query of the last search run (results belong to it).
+  const [searchedQuery, setSearchedQuery] = useState("");
+  const searchedRef = useRef("");
+  const setSearched = (query: string) => { searchedRef.current = query; setSearchedQuery(query); };
+  const searchState = { searched: !!searchedQuery, searching, numbered, active: activeMatch, total: matches.length };
+  const { ask: askSearch, quiet: quietSearch, forget: forgetSearch, pending: searchAsked } = useSearchMessage(messages, searchMessage(searchState, searchQuery), activeMatch, overlay === null);
   const searchRunning = useRef(false);
   // A step past the matches found so far, taken once the next one is known.
   const pendingStep = useRef(0);
+  // A search Escape stopped, and the match it was at: a step searches again from there.
+  const stoppedSearch = useRef<{ match: EpubMatch | null } | null>(null);
   const sessionRef = useRef<ReaderSession | null>(null);
   // Resolves once the shell commits this reader's native session (R3); rejects
   // when the reader session ends first.
   const untilCommittedRef = useRef<() => Promise<void>>(() => Promise.resolve());
-  // Marks show while search is open, and after a step to another match (n) until search is opened and closed again.
+  // Marks show while search is open, and after a step to another match (n) until Escape or search is opened and closed again.
   const [stepped, setStepped] = useState(false);
   const searchIterator = useRef<SearchIterator | null>(null);
   const permitSave = useRef(false);
@@ -275,10 +279,6 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   const registerRef = useRef<(doc: Document) => () => void>(() => () => {});
   /** Draws what is in `marks` below over the chapters now loaded. */
   const syncMarksRef = useRef(() => {});
-  // The query of the last search run (results belong to it).
-  const [searchedQuery, setSearchedQuery] = useState("");
-  const searchedRef = useRef("");
-  const setSearched = (query: string) => { searchedRef.current = query; setSearchedQuery(query); };
   // The flow this book opened with or last saved: only a change is saved.
   const savedFlow = useRef<"paged" | "continuous" | null>(null);
   const restoreHostFocus = useRef(false);
@@ -293,8 +293,11 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       if (viewRef.current !== view) return;
       return sessionId ? invoke<void>("save_epub_session_position", { sessionId, cfi })
         : saveEpubReadingPosition(canonicalPath!, { cfi, cfiModel: "foliate-html-v1" });
-    }).catch(error => {
-      if (viewRef.current === view) setMessage(`Position not saved: ${error}`);
+    }).then(() => {
+      // Saved: whatever was wrong with the position before is solved.
+      if (viewRef.current === view) messages.clear("position");
+    }, error => {
+      if (viewRef.current === view) messages.post("position", `Position not saved: ${error}`, null);
     });
   };
   /** The go to a percent under way: the one to run next, and when it has landed. */
@@ -380,6 +383,8 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     if (target) void navigate(target);
   };
   const moveMatch = (direction: number) => {
+    const stopped = stoppedSearch.current;
+    if (stopped) { setStepped(true); void runSearch(undefined, { after: stopped.match, direction }); return; }
     const { matches, active, numbered } = foundRef.current;
     if (!matches.length) return;
     // Its number is not known yet, or the next match is not: the step waits for it.
@@ -394,7 +399,9 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
    * Runs the search box's query from where reading is: goes to the first match
    * at or after it (wrapping) as soon as that is known, then counts on. A
    * restored search (`restore`) reruns a snapshot's query and selects its
-   * clamped active match without navigating: the restored position wins.
+   * clamped active match without navigating: the restored position wins. After
+   * a stopped search (`resume`) it starts at the match that was at, if any, and
+   * goes one step from there.
    */
   const runSearchRef = useRef<(restore?: { query: string; active: number }) => Promise<void>>(async () => {});
   // Snapshot inputs read outside render (the retire message).
@@ -411,7 +418,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       ...(searchedRef.current && state.matchCount ? { search: { query: searchedRef.current, active: Math.max(0, state.activeMatch) } } : {}),
     });
   };
-  const runSearch = async (restore?: { query: string; active: number }) => {
+  const runSearch = async (restore?: { query: string; active: number }, resume?: { after: EpubMatch | null; direction: number }) => {
     const view = viewRef.current;
     const session = sessionRef.current;
     if (!view || !session) return;
@@ -422,17 +429,21 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     // The latest search (or query edit) wins; a superseded search unwinds at
     // its next await instead of resetting or restarting the newer one (R4).
     const signal = session.operation("search");
+    stoppedSearch.current = null;
     try {
       await guard<unknown>(signal, searchIterator.current?.return("done") ?? Promise.resolve());
       if (view !== viewRef.current) return;
       showFound([], -1, false);
+      messages.clear("search-error");
       pendingStep.current = 0;
       setSearched(query);
       searchRunning.current = !!query;
       setSearching(searchRunning.current);
       if (!searchRunning.current) return;
+      if (resume) askSearch();
       const sections = view.book.sections.map((_, index) => index);
-      const here = origin === undefined ? null : { index: view.resolveCFI(origin).index, start: collapse(origin) };
+      const after = resume?.after, from = after?.cfi ?? origin;
+      const here = from === undefined ? null : { index: after?.index ?? view.resolveCFI(from).index, start: collapse(from) };
       const plan = new SearchFrom<EpubMatch>(sections, here?.index ?? 0, match => !!here && compare(collapse(match.cfi), here.start) < 0);
       const iterator = view.search({ query, order: plan.order(),
         describe: range => ({ inWord: !startsWord(textBefore(range), query) }) });
@@ -451,8 +462,11 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
           went = true;
           showFound(known.matches, known.active, known.numbered);
           // Also when the match is on screen already: a later match may leave the page.
-          if (origin) navigationHistory.record(origin);
-          await navigate(plan.target.cfi);
+          // From a match it is a step, not a new search: no history entry.
+          if (origin && !after) navigationHistory.record(origin);
+          // The step from the target is taken below, once the match there is known.
+          if (resume && (after || resume.direction < 0)) pendingStep.current = resume.direction;
+          else await navigate(plan.target.cfi);
           if (signal.aborted || view !== viewRef.current) return;
         } else if (known.numbered) {
           // Counting on: a step may have left the target since it was numbered.
@@ -465,10 +479,30 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       searchRunning.current = false;
       if (restore) { const all = plan.matches(); showFound(all, all.length ? clampSearchActive(restore.active, all.length) : -1, true); }
       else if (pendingStep.current) moveMatch(pendingStep.current);
-    } catch (error) { if (!signal.aborted) setMessage(String(error)); }
+    } catch (error) { if (!signal.aborted) messages.post("search-error", String(error), null); }
     finally { if (!signal.aborted) { searchRunning.current = false; setSearching(false); } }
   };
   runSearchRef.current = runSearch;
+  /** Ends a running search and forgets what it found. */
+  const dropSearch = () => {
+    sessionRef.current?.operation("search");
+    showFound([], -1, false); setSearched(""); searchRunning.current = false; setSearching(false);
+    void searchIterator.current?.return("done");
+  };
+  const clearSearch = () => {
+    const running = searchRunning.current;
+    if (!running && !(stepped && matches.length) && messages.shown?.source !== "search" && !searchAsked) return false;
+    if (running) {
+      // What it found goes, as its count would be wrong; the query stays for the next step.
+      const match = foundRef.current.matches[foundRef.current.active] ?? null;
+      dropSearch();
+      pendingStep.current = 0;
+      stoppedSearch.current = { match };
+    }
+    setStepped(false);
+    forgetSearch();
+    return true;
+  };
   snapshotStateRef.current = { mode, activeMatch, matchCount: matches.length };
   /** The jump asked for in the Highlights list, until it ends or the list is left. */
   const listJump = useRef<object | null>(null);
@@ -477,8 +511,8 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     listJump.current = null;
     // A message the palette showed goes with it, not on to the footer.
     if (overlay === "commands") highlights.say("");
-    if (overlay === "search") setStepped(false);
-    setBookmarkFeedback(""); setSelectedMarks(new Set()); menuParents.current = []; setOverlay(null); setQuery(""); setMenu("root");
+    if (overlay === "search") { setStepped(false); askSearch(); }
+    setSelectedMarks(new Set()); menuParents.current = []; setOverlay(null); setQuery(""); setMenu("root");
     restoreHostFocus.current = true;
   };
   /** Opens the palette at its root, or a sub-list (inside the open palette, its parent is kept for Back). */
@@ -489,7 +523,6 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       return;
     }
     setSelectedMarks(new Set());
-    setBookmarkFeedback("");
     if (overlay === "commands") menuParents.current.push({ screen: menu, field: preferenceField, query });
     setMenu(next); setQuery(""); setOverlay("commands");
     if (next === "marks") void bookmarkAction("list");
@@ -572,7 +605,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       case "goto_end": void goToPercent(100); break;
       case "toggle_continuous_scrolling": setMode(current => current === "paged" ? "continuous" : "paged"); break;
       case "toggle_recolor":
-        if (preferences.theme === "original") setPaletteHint("The saved theme is Original");
+        if (preferences.theme === "original") messages.post("hint", "The saved theme is Original");
         else setOriginalShown(current => !current);
         break;
       case "epub_text_larger": case "epub_text_smaller": {
@@ -587,8 +620,8 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       case "paged_layout": setMode("paged"); break;
       case "continuous_layout": setMode("continuous"); break;
       case "search": highlights.invalidateInvocation(); setOverlay("search"); break;
-      case "next_item": moveMatch(1); break;
-      case "previous_item": moveMatch(-1); break;
+      case "next_item": moveMatch(1); askSearch(); break;
+      case "previous_item": moveMatch(-1); askSearch(); break;
       case "close_document":
         // As a tab, the shell shows the next tab at once, then retires this
         // reader out of sight ("retire": it saves its place, then closes).
@@ -644,8 +677,8 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   function buildPalette() {
     const rootStates = getEpubCommandStates(mode);
     const showHint = (hint?: { id: string; key: string }) => {
-      const text = hint && nextTimeHint(hint.id, hint.key);
-      if (text) setPaletteHint(text);
+      const next = hint && nextTimeHint(hint.id, hint.key);
+      if (next) messages.post("hint", next);
     };
     const hintOf = (key: string, id: string) => firstKey(key) ? { id, key: firstKey(key) } : undefined;
     /** Runs an ordinary command: the palette closes first. */
@@ -683,7 +716,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       row: { key: row.key, label: row.label, right: row.cfi ? undefined : "Unavailable" },
       run: async () => {
         const view = viewRef.current;
-        if (!view || !row.cfi) { setBookmarkFeedback("Bookmark location unavailable; record retained"); return; }
+        if (!view || !row.cfi) { messages.post("mark", "Bookmark location unavailable; record retained", null); return; }
         // As in `navigate`.
         if (going.current) await going.current.done;
         if (view !== viewRef.current) return;
@@ -694,7 +727,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
           if (!arrived(view, resolved)) throw Error("Bookmark passage unavailable");
           if (before && view.lastLocation?.cfi !== before) navigationHistory.record(before);
           permitSave.current = true; queuePosition(view); closeOverlay();
-        }).catch(error => { if (view === viewRef.current) setBookmarkFeedback(String(error)); });
+        }).catch(error => { if (view === viewRef.current) messages.post("mark", String(error), null); });
       },
     }));
     const highlightEntries = (filter: string): PaletteEntry[] => filterHighlights(filter, highlightItems).map(({ item: { record }, label, ranges }) => ({
@@ -788,7 +821,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       else if (parsed.kind === "help") entries = rankPalette(parsed.text, helpEntries("epub", !!tab).map((entry): PaletteEntry => ({
         row: { key: `help:${entry.id}`, label: entry.label, right: entry.right },
         // A prefix row types its prefix; Percent clears the input and says what to type.
-        run: () => { setQuery(entry.prefix ?? ""); if (entry.prefix === null) setPaletteHint(numberHint("epub")); },
+        run: () => { setQuery(entry.prefix ?? ""); if (entry.prefix === null) messages.post("hint", numberHint("epub")); },
       })));
       else if (parsed.kind === "number" || parsed.kind === "percent") entries = [percentEntry(parsed.value)];
       else entries = parsed.text.trim() ? rankPalette(parsed.text, [...rootEntries, ...catalogEntries]) : rootEntries;
@@ -856,7 +889,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     if (menu === "root" && query.trimStart().startsWith("'") && !marksListed.current) { marksListed.current = true; void bookmarkAction("list"); }
   }, [overlay, menu, query]);
   const register = useReaderKeyboard({ readerKind: "epub", documentIdentity: book, overlay, searchReady: searchedQuery === typedQuery(searchQuery), matchCount: matches.length, jumpInput, pageCount: 100, epubLayoutMode: mode }, {
-    closeOverlay, moveMatch, runSearch: () => void runSearch(), goToPage: percent => void goToPercent(percent), reportInvalidPage: setJumpError,
+    closeOverlay, moveMatch, clearSearch, runSearch: () => void runSearch(), goToPage: percent => void goToPercent(percent), reportInvalidPage: setJumpError,
     runCommand, scrollContinuous: (direction, amount, repeat) => { void scrollContinuous(direction, amount, repeat); },
     setOverlay: next => { if (next === "commands") { void openMenu("root");return; } highlights.invalidateInvocation(); setOverlay(next); },
     forwardTab: tab ? forwardTab : undefined,
@@ -1055,17 +1088,19 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
           const target = restored.anchor(targetDocument);
           const node = target && "startContainer" in target ? target.startContainer : target;
           if (!node || !(targetDocument.body ?? targetDocument.documentElement).contains(node)) throw Error("Unresolved saved passage");
-          setMessage("");
+          messages.clear("opening");
         } catch {
           if (alive.aborted) return;
           await view.init({ showTextStart: true });
           if (alive.aborted) return;
-          setMessage("Saved EPUB position could not be restored. Original retained until you navigate.");
+          messages.clear("opening");
+          messages.post("position", "Saved EPUB position could not be restored. Original retained until you navigate.", null);
         }
       } else {
         // Opened without its start laid out (a place was expected, then none was usable).
         if (!view.lastLocation) { await view.init({ showTextStart: true }); if (alive.aborted) return; }
-        setMessage(positionWarning);
+        messages.clear("opening");
+        messages.post("position", positionWarning, null);
       }
       if (!alive.aborted) {
         restoring = false;
@@ -1126,7 +1161,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     void open().catch(error => {
       if (!alive.aborted) {
         session.transition("fail");
-        setMessage(`Cannot open publication: ${error}`);
+        messages.post("opening", `Cannot open publication: ${error}`, null);
         if (sessionId) void invoke("ready_epub_session", { sessionId, error: String(error) });
       }
     });
@@ -1201,8 +1236,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     }, COVER_IDLE_MS);
     return () => window.clearTimeout(timer);
   }, [tab, book, shownCount, forwardTab]);
-  const searchStatusText = searchStatus({ searched: !!searchedQuery, searching, numbered, active: activeMatch, total: matches.length });
-  const ownFooter = overlay !== null || !!message || !!highlights.feedback || !!paletteHint || !!searchStatusText;
+  const ownFooter = overlay !== null || messages.any || searchAsked;
   const percent = progress === null ? null : Math.round(progress * 100);
   useEffect(() => {
     if (!tab) return;
@@ -1218,7 +1252,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     mounted.surface.style.background = backdrop;
     mounted.surface.setAttribute("aria-busy", String(!book));
   }, [mounted, effectiveNightMode, backdrop, book]);
-  if (!mounted) return <main className="clio-app foliate-reader" aria-label="EPUB reader"><p role="status">{message}</p></main>;
+  if (!mounted) return <main className="clio-app foliate-reader" aria-label="EPUB reader"><p role="status">{messages.shown && messageText(messages.shown.message)}</p></main>;
   return createPortal(<>
     {/* As a tab with nothing of its own here, the shell's same footer lies over this one, which is
         always drawn: whichever of the two webviews draws first, the footer is never empty. */}
@@ -1226,19 +1260,17 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       overlay={overlay} commandsHint={!commandsSeen} onCommands={() => void openMenu("root")}
       onPointerEnter={tab ? () => forwardTab({ kind: "footer_hover", inside: true }) : undefined}
       onPointerLeave={tab ? () => forwardTab({ kind: "footer_hover", inside: false }) : undefined}
-      title={<span className="status-title epub-status__title" title={shownTitle ? tabFullTitle(shownTitle) : undefined}>
-        {shownTitle && (whisper ? tabFullTitle(shownTitle) : tabShortTitle(shownTitle))}</span>}
+      title={{ className: "epub-status__title", text: shownTitle && tabShortTitle(shownTitle), full: shownTitle ? tabFullTitle(shownTitle) : undefined }}
       place={<span className="status-page">{percentPlace(percent)}</span>}
       search={{ inputRef: searchInput, value: searchQuery, onChange: value => {
         setSearchQuery(value);
-        sessionRef.current?.operation("search");
-        showFound([], -1, false); setSearched(""); searchRunning.current = false; setSearching(false);
-        void searchIterator.current?.return("done");
+        stoppedSearch.current = null;
+        dropSearch();
       } }}
-      searchStatus={searchStatusText}
+      searchStatus={searchStatus(searchState)}
       jump={{ inputRef: jumpInputRef, value: jumpInput, onChange: value => { setJumpInput(value); setJumpError(""); },
         label: "Percent of the book", range: "0–100 %", error: jumpError }}
-      messages={[overlay !== "commands" && highlights.feedback, message, overlay === null && paletteHint]} />
+      message={messages.shown} said={messages.said} note={messages.besideInput} />
     {overlay === "search" && snippet && <div className="visually-hidden" role="status">{snippet}</div>}
     {palette && <ReaderCommandPalette
       rows={palette.entries.map(entry => entry.row)} listKey={palette.listKey} initialFocus={palette.initialFocus}
@@ -1247,7 +1279,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       onRun={(_row, index) => palette.entries[index]?.run()} filtered={palette.filtered}
       kind={palette.kind} measureRows={palette.measureRows}
       ariaLabel={palette.listName} inputLabel={`Filter ${palette.listName.toLowerCase()}`} emptyMessage={palette.emptyMessage}
-      feedback={highlights.feedback || bookmarkFeedback || paletteHint || undefined}
+      feedback={messages.inPalette}
       onListKey={(event, row) => {
         return (markList || highlightsList) && bookmarkListKey(event.nativeEvent, row?.key, highlightsList ? highlights.action : bookmarkAction);
       }}

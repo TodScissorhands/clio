@@ -6,6 +6,7 @@ import "../../src/index.css";
 
 declare global {
   interface Window {
+    __oneGate?: (page: number) => Promise<void> | undefined;
     __oneApp: { open: (source: ReaderFileSource, generation?: number, mode?: "replace" | "new") => Promise<void> };
     __oneRead: (path: string) => Promise<Uint8Array>;
     __oneViews: Map<string, unknown>;
@@ -24,7 +25,8 @@ function check(value: unknown, message: string): asserts value { if (!value) thr
 const slot = () => document.querySelector<HTMLElement>('.workspace-slot[data-shown="true"]')!;
 const viewport = () => slot().querySelector<HTMLElement>(".document-viewport")!;
 const page = () => Number(slot()?.querySelector(".status-page")?.textContent?.match(/Page (\d+) \//)?.[1] ?? 0);
-const status = () => slot()?.querySelector(".search-status")?.textContent ?? "";
+/** The count, beside the search input or in the message while reading, without that message's word and key. */
+const status = () => slot()?.querySelector(".search-status")?.textContent?.replace(/ for “.*$/, "") ?? "";
 const input = () => slot()?.querySelector<HTMLInputElement>(".status-input");
 const layout = () => {
   const viewer = slot().querySelector(".pdfViewer")!;
@@ -160,6 +162,52 @@ async function run() {
   await type("helle"); await press("Enter");
   await until(() => status() === "1 / 1 matches" && page() === 3, "helle is only inside Michelle");
   await press("Escape");
+  // Escape while reading takes the marks and the count away in one press; the page stays, and n goes on from the match.
+  const place = () => `${page()} ${viewport().scrollTop} ${viewport().scrollLeft}`;
+  const cleared = async (when: string) => {
+    const before = place();
+    await press("Escape"); await until(() => !count() && !status(), `Escape left the marks or the count ${when}`);
+    await sleep(300); check(place() === before && !count() && !status(), `Escape moved the page ${when}: ${before} then ${place()}`);
+  };
+  await goTo(2); await search("hell"); await until(() => status() === "1 / 4 matches", "hell again");
+  await press("Escape"); viewport().focus();
+  check(!count() && status() === "1 / 4 matches", "the first Escape closes the input only");
+  await cleared("with only the count");
+  await press("n"); await until(() => status() === "2 / 4 matches" && count() === 3, "n after Escape");
+  await cleared("with both");
+  await press("N", { shiftKey: true }); await until(() => status() === "1 / 4 matches" && count() === 3, "Shift+N after Escape");
+  await until(() => !status(), "the count did not go by itself"); check(count() === 3, "the marks went with the count");
+  // A list, the palette or an input goes first, and the marks stay.
+  for (const key of ["t", ":", "g"]) {
+    const open = () => slot().querySelector(".command-palette") || input();
+    await press(key); await until(open, `${key} did not open`);
+    await press("Escape"); await until(() => !open(), `Escape did not close what ${key} opened`);
+    check(count() === 3, `Escape closed what ${key} opened and the marks too`);
+    viewport().focus();
+  }
+  // So does an error.
+  await window.__oneApp.open({ kind: "pdf", bytes: new TextEncoder().encode("no pdf"), name: "broken.pdf", path: "/books/broken.pdf" }, undefined, "replace").catch(() => {});
+  await until(() => document.querySelector(".error-banner"), "no error for a broken file");
+  viewport().focus(); await press("Escape"); await until(() => !document.querySelector(".error-banner"), "Escape did not dismiss the error");
+  check(count() === 3, "Escape dismissed the error and took the marks too");
+  await cleared("with only the marks");
+  // Escape stops a running search: before it has found anything, and after it went to its first match.
+  for (const [last, gone] of [[1, false], [2, true]] as const) {
+    await open(`stopped-${last}.pdf`, "words.pdf"); await goTo(2);
+    let release = () => {};
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    window.__oneGate = number => gone ? number === 2 ? undefined : gate : gate;
+    await search("hell"); await until(() => status() === "Searching…" && !!count() === gone, "the search did not wait");
+    await press("Escape"); viewport().focus(); check(status() === "Searching…", `closing the input stopped the search: ${describe()}`);
+    await cleared("while searching");
+    window.__oneGate = undefined; release(); await sleep(400);
+    check(!status() && !count() && page() === 2, `the stopped search went on: ${describe()}`);
+    // Stopped at the first match, the next is the second; stopped before any, the first from here.
+    await press("n"); await until(() => status() === `${last} / 4 matches` && count() === 3, `n after a stopped search, ${last} expected`);
+    await cleared("after a stopped search");
+    await press("N", { shiftKey: true }); await until(() => status() === `${last === 1 ? 4 : 1} / 4 matches` && count(), "Shift+N after a stopped search");
+    await cleared("at the end");
+  }
   evidence.words = "hell 4, shell 2, ell 8 inside words";
   await open("first.pdf");
 
@@ -273,10 +321,15 @@ async function run() {
   await goTo(6);
   await open("beside.pdf", "plain.pdf", "new"); await open("third.pdf", "plain.pdf", "new"); await open("fourth.pdf", "plain.pdf", "new");
   await press("1", { code: "Digit1", ctrlKey: true });
-  await until(() => document.title === "sleeper.pdf — Clio" && status() === "3 / 6 matches", "the search did not come back");
-  await sleep(500);
-  check(page() === 6 && status() === "3 / 6 matches", `the restored search moved the page: ${describe()}`);
-  evidence.restored = "3 / 6 matches on page 6";
+  await until(() => document.title === "sleeper.pdf — Clio" && page() === 6, "the sleeping tab did not wake");
+  // It says nothing until n, which goes on from the match it had.
+  for (let i = 0; i < 20; i++) { check(page() === 6 && !status(), `the restored search moved the page or spoke: ${describe()}`); await sleep(50); }
+  await press("n"); await until(() => status() === "4 / 6 matches" && page() === 4, "the search did not come back");
+  // Nor does it when a live tab is shown again within the three seconds.
+  await press("2", { code: "Digit2", ctrlKey: true }); await until(() => document.title === "beside.pdf — Clio", "beside.pdf");
+  await press("1", { code: "Digit1", ctrlKey: true }); await until(() => document.title === "sleeper.pdf — Clio", "back to sleeper.pdf");
+  check(!status(), `an old count was still there: ${describe()}`);
+  evidence.restored = "quiet on page 6, then 4 / 6 matches";
 }
 // Settings another test left under the same port are not this one's.
 localStorage.clear();

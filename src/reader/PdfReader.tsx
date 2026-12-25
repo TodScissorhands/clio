@@ -31,7 +31,8 @@ import { loadReadingPosition } from "../platform/readingPosition";
 import type { ReadingPosition } from "../platform/readingPosition";
 import { loadReadingView, saveReadingView } from "../platform/readingView";
 import { createViewSaver } from "./viewSaver";
-import { searchStatus } from "./searchFrom";
+import { searchMessage, searchStatus } from "./searchFrom";
+import { MESSAGE_MS, useFooterMessages, useSearchMessage } from "./footerMessages";
 import {
   computeSvgColorMatrix,
   isValidHexColor,
@@ -211,13 +212,10 @@ function PdfReaderView({
   // The palette's list: the root, or a sub-list opened from it (parents kept for Back).
   const [paletteScreen, setPaletteScreen] = useState<PdfPaletteScreen>("root");
   const paletteParentsRef = useRef<{ screen: PdfPaletteScreen; query: string }[]>([]);
-  // "Next time: g" after a command with a direct key ran from the palette.
-  const [paletteHint, setPaletteHint] = useState("");
-  useEffect(() => {
-    if (!paletteHint) return;
-    const timer = setTimeout(() => setPaletteHint(""), 3000);
-    return () => clearTimeout(timer);
-  }, [paletteHint]);
+  // Everything the footer says, one at a time in the title's place.
+  const messages = useFooterMessages(overlay === "commands");
+  // A place that could not be opened is the open list's to say.
+  useLayoutEffect(() => messages.clear("mark"), [overlay, paletteScreen, messages.clear]);
   const chromeSize = useChromeSize();
   // The idle screen settings, for the palette's idle lists (changes re-render it).
   const idleSettings = useIdleSettings();
@@ -395,14 +393,33 @@ function PdfReaderView({
     searchedQuery,
     numbered,
   } = search;
-  // Marks show while search is open, and after a step to another match (n) until search is opened and closed again.
+  // Marks show while search is open, and after a step to another match (n) until Escape or search is opened and closed again.
   const [stepped, setStepped] = useState(false);
   useEffect(() => setStepped(false), [document]);
   const marksShown = overlay === "search" || stepped;
+  const searchState = { searched: !!searchedQuery, searching, numbered, active: activeMatch, total: matches.length };
+  const { ask: askSearch, quiet: quietSearch, forget: forgetSearch, pending: searchAsked } = useSearchMessage(messages, searchMessage(searchState, searchQuery), activeMatch, overlay === null);
   const stepMatch = useCallback((direction: number) => {
     setStepped(true);
-    search.moveMatch(direction);
-  }, [search.moveMatch]);
+    const stopped = search.stoppedRef.current;
+    if (stopped) {
+      const pdf = documentRef.current, location = captureLocation();
+      // From a match it is a step, not a new search: no history entry.
+      searchOriginRef.current = !stopped.match && pdf && location ? { pdf, location } : null;
+      void search.resume(direction, location);
+    } else search.moveMatch(direction);
+    // Beside an open search input the count shows already.
+    if (overlayRef.current === null) askSearch();
+  }, [search.moveMatch, search.resume, captureLocation, askSearch]);
+  const clearSearch = () => {
+    if (!searching && !(stepped && matches.length) && messages.shown?.source !== "search" && !searchAsked) return false;
+    // The page stays: a match still being scrolled to is let go.
+    cancelSearchReveal();
+    search.stop();
+    setStepped(false);
+    forgetSearch();
+    return true;
+  };
   const matchesByPageRef = useRef(new Map<number, { index: number; match: SearchMatch }[]>());
   const matchesByPage = useMemo(() => {
     const grouped = new Map<number, { index: number; match: SearchMatch }[]>();
@@ -456,12 +473,12 @@ function PdfReaderView({
     searchOriginRef.current = null;
   }, [document, navigationHistory.clear]);
   const pendingBookmarkRef = useRef<{pdf: PdfDocument; navigation: AbortSignal; position: ReadingPosition; fromMarks: boolean} | null>(null);
-  const [bookmarkNotice, setBookmarkNotice] = useState("");
   const [bookmarkSession, setBookmarkSession] = useState<string | null>(null);
   const bookmarkSessionRef = useRef<string | null>(null);
   const highlightSessionRef = useRef<ReaderHighlightSession | null>(null);
   const [highlightOwner,setHighlightOwner]=useState<ReaderHighlightSession|null>(null);
   const highlights=useHighlights(highlightOwner);
+  useLayoutEffect(() => messages.post("highlights", highlights.notice.text), [highlights.notice, messages.post]);
   useEffect(()=>{
     if(!highlightOwner)return;
     return viewerRef.current ? mountPdfHighlights(viewerRef.current,highlights.records,highlightOwner) : undefined;
@@ -519,7 +536,7 @@ function PdfReaderView({
       if (action === "add" && !position) throw Error("Bookmark location unavailable");
       return invoke("pdf_bookmarks", { sessionId, action, ids, page: position?.page ?? null,
         offset: position?.offset ?? null, label: position ? `Page ${position.page}` : null });
-    }, onMessage: setBookmarkNotice,
+    }, onMessage: (text, _previous, lasting) => messages.post("bookmarks", text, lasting ? null : MESSAGE_MS),
   });
   useEffect(() => () => {
     const sessionId = bookmarkSessionRef.current;
@@ -527,9 +544,6 @@ function PdfReaderView({
     if (sessionId) void retireBookmarkSession(sessionId).catch(() => {});
     else void flushBookmarkRetirements().catch(() => {});
   }, []);
-  useEffect(() => {
-    setBookmarkNotice("");
-  }, [bookmarkSession]);
   const applyBookmark = useCallback(() => {
     const pending = pendingBookmarkRef.current;
     if (!pending) return;
@@ -1755,7 +1769,7 @@ function PdfReaderView({
     highlights.discard();
     // A message the palette showed goes with it, not on to the footer.
     if (overlayRef.current === "commands") highlights.say("");
-    if (overlayRef.current === "search") setStepped(false);
+    if (overlayRef.current === "search") { setStepped(false); askSearch(); }
     bookmarks.clearSelection();
     paletteParentsRef.current = [];
     setPaletteScreen("root");
@@ -1771,6 +1785,8 @@ function PdfReaderView({
   useEffect(() => {
     if (wasActiveRef.current === active) return;
     wasActiveRef.current = active;
+    messages.endShort();
+    quietSearch();
     if (!active) {
       if (overlay) {
         highlights.discard(); bookmarks.clearSelection(); paletteParentsRef.current = [];
@@ -1808,6 +1824,7 @@ function PdfReaderView({
     {
       closeOverlay,
       moveMatch: stepMatch,
+      clearSearch,
       runSearch: () => {
         const pdf = documentRef.current, location = captureLocation();
         searchOriginRef.current = pdf && location ? { pdf, location } : null;
@@ -1843,7 +1860,6 @@ function PdfReaderView({
 
   const dismissError = () => setError("");
   useEscapeDismiss(active && !!error, dismissError);
-  const searchStatusText = searchStatus({ searched: !!searchedQuery, searching, numbered, active: activeMatch, total: matches.length });
   // Links in the page: internal ones are jumps, external ones go to the system browser.
   const pdfLinks: PdfLinkHandlers = {
     destination: dest => {
@@ -1892,10 +1908,10 @@ function PdfReaderView({
     if (!document) return;
     const pages = loadedContents ? chapterPages(loadedContents) : [];
     // A short footer hint instead of silence: no outline, or no chapter that way.
-    if (!pages.length) { setPaletteHint(NO_CONTENTS_MESSAGE); return; }
+    if (!pages.length) { messages.post("hint", NO_CONTENTS_MESSAGE); return; }
     const current = pageNumberRef.current;
     const page = direction > 0 ? pages.filter(p => p > current).sort((a, b) => a - b)[0] : pages.filter(p => p < current).sort((a, b) => b - a)[0];
-    if (page === undefined) setPaletteHint(direction > 0 ? "Last chapter" : "First chapter");
+    if (page === undefined) messages.post("hint", direction > 0 ? "Last chapter" : "First chapter");
     else goToPage(page);
   }
   const highlightsList = paletteScreen === "highlights";
@@ -1915,8 +1931,8 @@ function PdfReaderView({
   function buildPalette() {
     const hasDocument = document !== null && !loading;
     const showHint = (hint?: { id: string; key: string }) => {
-      const text = hint && nextTimeHint(hint.id, hint.key);
-      if (text) setPaletteHint(text);
+      const next = hint && nextTimeHint(hint.id, hint.key);
+      if (next) messages.post("hint", next);
     };
     /** Runs an ordinary command: the palette closes first. */
     const runAndClose = (id: ReaderCommandId, hint?: { id: string; key: string }) => {
@@ -1964,7 +1980,7 @@ function PdfReaderView({
     const markEntries: PaletteEntry[] = bookmarkCommands.map(command => ({
       row: { key: command.key!, label: command.label ?? "", right: command.shortcut || undefined },
       run: () => {
-        if (!command.value) { bookmarks.setFeedback("Bookmark location unavailable; record retained"); return; }
+        if (!command.value) { messages.post("mark", "Bookmark location unavailable; record retained", null); return; }
         jumpToLocation(JSON.parse(command.value) as ReadingPosition, true);
       },
     }));
@@ -2078,7 +2094,7 @@ function PdfReaderView({
       else if (query.kind === "help") entries = rankPalette(query.text, helpEntries("pdf").map((entry): PaletteEntry => ({
         row: { key: `help:${entry.id}`, label: entry.label, right: entry.right, disabled: entry.id === "tabs" && !tabs },
         // A prefix row types its prefix; Page and Percent clear the input and say what to type.
-        run: () => { setCommandQuery(entry.prefix ?? ""); if (entry.prefix === null) setPaletteHint(numberHint("pdf", entry.id)); },
+        run: () => { setCommandQuery(entry.prefix ?? ""); if (entry.prefix === null) messages.post("hint", numberHint("pdf", entry.id)); },
       })));
       else if (query.kind === "number") {
         const page = query.value;
@@ -2202,7 +2218,7 @@ function PdfReaderView({
             releaseDocument={!active && !busy && !loading && !keepDocumentCache}
           />
           <ReaderFooter overlay={overlay} commandsHint={commandsHint} live="polite" onCommands={() => openCommandIndex()}
-            title={(document || tabbed) && <span className="status-title" ref={onTitleSlot} />}
+            title={document || tabbed ? { boxRef: onTitleSlot } : null}
             place={<>
               <span className="status-page">{document ? `Page ${pageNumber} / ${totalPages}` : tabbed ? "" : opening ?? "Ctrl+O Open PDF or EPUB"}</span>
               {recolorSettings.recolor && <span className="status-preset" title={themeLabel}>
@@ -2214,10 +2230,11 @@ function PdfReaderView({
               cancelSearchReveal();
               search.setQuery(value);
             } }}
-            searchStatus={searchStatusText}
+            searchStatus={searchStatus(searchState)}
             jump={{ inputRef: jumpInputRef, value: jumpInput, disabled: !document, label: "Page number", range: totalPages ? `1–${totalPages}` : "—", error: jumpError,
               onChange: value => { setJumpInput(value); setJumpError(""); } }}
-            messages={[overlay !== "commands" && highlights.feedback, overlay === null && bookmarkNotice, overlay === null && paletteHint]}>
+            // The idle reader's "Opening …" is in the message's place.
+            message={!document && !tabbed && opening ? null : messages.shown} said={messages.said} note={messages.besideInput}>
             {overlay === "recolor-color" && <>
               <span className="status-prefix">{customColorTarget === "light" ? "Background (hex)" : "Foreground (hex)"}</span>
               <input
@@ -2271,7 +2288,7 @@ function PdfReaderView({
             ariaLabel={palette.listName}
             inputLabel={`Filter ${palette.listName.toLowerCase()}`}
             emptyMessage={palette.emptyMessage}
-            feedback={highlights.feedback || bookmarks.feedback || paletteHint || undefined}
+            feedback={messages.inPalette}
             onListKey={(event, row) => (markList || highlightsList) && bookmarkListKey(event.nativeEvent, row?.key, highlightsList ? highlights.action : bookmarks.action)}
             keys={markList || highlightsList ? MARK_LIST_KEYS : palette.bookRoot && !commandQuery ? ROOT_KEYS : undefined}
             placeholder={palette.bookRoot ? rootPlaceholder("pdf") : undefined}

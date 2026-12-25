@@ -40,7 +40,8 @@ w.__TAURI_INTERNALS__ = {
 const view = () => document.querySelector("foliate-view") as unknown as View;
 const flow = () => view()?.renderer?.getAttribute("flow");
 const place = () => document.querySelector(".epub-status .status-page")?.textContent ?? "";
-const status = () => document.querySelector(".search-status")?.textContent ?? "";
+/** The count, beside the search input or in the message while reading, without that message's word and key. */
+const status = () => document.querySelector(".search-status")?.textContent?.replace(/ for “.*$/, "") ?? "";
 const input = () => document.querySelector<HTMLInputElement>(".status-input");
 const section = () => view().renderer.primaryIndex;
 const describe = () => `place=${place()} status="${status()}" section=${view()?.renderer?.primaryIndex} flow=${flow()} views=${JSON.stringify(views)} footer=${document.querySelector(".epub-status")?.textContent}`;
@@ -115,6 +116,45 @@ const cases: string[] = [];
   await press("Backspace"); await until(() => view().lastLocation?.cfi === began, "Backspace returns to where a search with its first match on screen began");
   cases.push("search-from-the-middle", "back-from-a-match-on-screen");
 
+  // One place for messages, the title's; the page number never moves (reader-feedback-runtime.tsx asks the same of a PDF).
+  await sleep(3200);
+  const box = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
+  const colour = (selector: string) => getComputedStyle(document.querySelector(selector)!).color;
+  const edges = () => { const { left, right } = box(".epub-status .status-page"); return `${left} ${right}`; };
+  const message = () => document.querySelector(".status-message")?.textContent ?? "";
+  const name = document.querySelector(".status-title-text")?.textContent, titleLeft = box(".status-title-text").left, dim = colour(".status-title-text"), rest = edges();
+  check(name && !message(), `no title at rest: ${describe()}`);
+  const still = (when: string) => check(edges() === rest, `the page number moved ${when}: ${rest} then ${edges()}`);
+  await press("m"); await until(() => message() === "Already bookmarked", "m");
+  still("with a message");
+  check(box(".status-message").left === titleLeft && !document.querySelector(".status-title-text"), `the message is not in the title's place: ${box(".status-message").left}, title ${titleLeft}`);
+  check(colour(".message-text") !== dim, "a message is as dim as the title");
+  check(document.querySelector(".epub-status > [role=status]")?.textContent === "Already bookmarked", "the message was not said");
+  await until(() => !message(), "the message stayed");
+  check(document.querySelector(".status-title-text")?.textContent === name && !document.querySelector(".epub-status > [role=status]")?.textContent, `the title did not come back alone: ${describe()}`);
+  await press("n"); await until(message, "n");
+  check(/^\d+ \/ 24 matches for “Paragraph” · n next$/.test(message()) && colour(".message-detail") === dim, `search message: ${message()}`);
+  still("with a search count");
+  // Each n starts the three seconds again.
+  await sleep(2000); await press("n"); await sleep(2000);
+  check(message(), "the second n did not start the time again");
+  await sleep(1500); check(!message(), `the count stayed: ${message()}`);
+  still("after the count");
+  await press("/"); still("during search");
+  check(box(".status-prefix").left === titleLeft, "the search input is not in the title's place");
+  await press("Escape"); await press("g"); still("during go to");
+  await type("101"); await press("Enter"); still("with a refused percent");
+  await press("Escape");
+  // The palette's bar has the message in the same two parts, and it goes on in the footer.
+  await press(":"); const commands = document.querySelector<HTMLInputElement>(".command-filter")!;
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(commands, "add mark");
+  commands.dispatchEvent(new Event("input", { bubbles: true })); await sleep(100); await press("Enter");
+  await until(() => message() === "Already bookmarked", "a mark from the palette");
+  // Only the word Commands, gone once the palette was open, had moved it.
+  const seen = edges(); await sleep(3200);
+  check(!message() && edges() === seen, `the page number moved at the end: ${seen} then ${edges()}`);
+  cases.push("messages");
+
   // The way it is read is saved, once, and only when it changes.
   await press("c"); await until(() => flow() === "scrolled" && views.length === 1, "continuous was not saved");
   check(JSON.stringify(views) === '[{"kind":"epub","flow":"continuous"}]', `saved ${JSON.stringify(views)}`);
@@ -146,9 +186,10 @@ const cases: string[] = [];
   const snapshot: ReaderSnapshot = { version: 1, format: "epub", position: { kind: "epub", cfi: at, cfiModel: "foliate-html-v1" },
     view: { kind: "epub", flow: "paged" }, search: { query: "Paragraph", active: 3 } };
   await open({ snapshot, view: { kind: "epub", flow: "continuous" } });
-  await until(() => status() === "4 / 24 matches", "the search did not come back");
-  await sleep(500);
+  // It says nothing until n, which goes on from the match it had.
+  for (let i = 0; i < 20; i++) { check(!status(), `an old search spoke: ${describe()}`); await sleep(50); }
   check(flow() === "paginated" && section() === 2 && view().lastLocation!.cfi === at, `the restored search moved the page: ${view().lastLocation!.cfi} for ${at}, ${describe()}`);
+  await press("n"); await until(() => status() === "5 / 24 matches" && section() === 0, "the search did not come back");
   cases.push("restored-search");
 
   // Matches begin a word (reader/wordStart.ts); a book with none has those inside words. Number, count and place agree.
@@ -196,6 +237,53 @@ const cases: string[] = [];
   await until(() => status() === "1 / 1 matches" && section() === 2, "helle is only inside Michelle");
   await press("Escape");
   cases.push("word-start");
+
+  // Escape while reading takes the marks and the count away in one press; the page stays, and n goes on from the match.
+  const count = () => shapes(".clio-search-match").length;
+  const cleared = async (when: string) => {
+    const before = view().lastLocation!.cfi;
+    await press("Escape"); await until(() => !count() && !status(), `Escape left the marks or the count ${when}`);
+    await sleep(300); check(view().lastLocation!.cfi === before && !count() && !status(), `Escape moved the page ${when}: ${before} then ${view().lastLocation!.cfi}`);
+  };
+  await view().goTo(1); await until(() => section() === 1, "words chapter 2 again");
+  await search("hell"); await until(() => status() === "1 / 4 matches", "hell again");
+  await press("Escape");
+  check(!count() && status() === "1 / 4 matches", "the first Escape closes the input only");
+  await cleared("with only the count");
+  await press("n"); await until(() => status() === "2 / 4 matches" && count(), "n after Escape");
+  await cleared("with both");
+  await press("N", { shiftKey: true }); await until(() => status() === "1 / 4 matches" && count(), "Shift+N after Escape");
+  await until(() => !status(), "the count did not go by itself"); check(count(), "the marks went with the count");
+  // A list, the palette or an input goes first, and the marks stay.
+  for (const key of ["t", ":", "g"]) {
+    const shown = () => document.querySelector(".command-palette") || input();
+    await press(key); await until(shown, `${key} did not open`);
+    await press("Escape"); await until(() => !shown(), `Escape did not close what ${key} opened`);
+    check(count(), `Escape closed what ${key} opened and the marks too`);
+  }
+  await cleared("with only the marks");
+  // Escape stops a running search: before it has found anything, and after it went to its first match.
+  for (const [last, gone] of [[1, false], [2, true]] as const) {
+    await open(); await view().goTo(1); await until(() => section() === 1, "chapter 2 for a stopped search");
+    let release = () => {}, held = true;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const book = view() as unknown as { search: (options: object) => AsyncGenerator<unknown> }, real = book.search.bind(book);
+    book.search = async function* (options) {
+      if (held && !gone) await gate;
+      for await (const result of real(options)) { yield result; if (held && (result as { subitems?: unknown[] }).subitems?.length) await gate; }
+    };
+    await search("hell"); await until(() => status() === "Searching…" && !!count() === gone, "the search did not wait");
+    await press("Escape"); check(status() === "Searching…", `closing the input stopped the search: ${describe()}`);
+    await cleared("while searching");
+    held = false; release(); await sleep(400);
+    check(!status() && !count() && section() === 1, `the stopped search went on: ${describe()}`);
+    // Stopped at the first match, the next is the second; stopped before any, the first from here.
+    await press("n"); await until(() => status() === `${last} / 4 matches` && count(), `n after a stopped search, ${last} expected`);
+    await cleared("after a stopped search");
+    await press("N", { shiftKey: true }); await until(() => status() === `${last === 1 ? 4 : 1} / 4 matches` && count(), "Shift+N after a stopped search");
+    await cleared("at the end");
+  }
+  cases.push("escape-clears-search");
 
   // Going to a percent, in a book of six long chapters with hidden notes after them (linear="no").
   await fetch("/use-notes");

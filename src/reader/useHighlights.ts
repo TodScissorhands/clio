@@ -137,5 +137,5 @@ export function useHighlights(owner: ReaderHighlightSession | null) {
   };
   /** The list's keys (bookmarkListKey). */
   const action = (name: string, ids: readonly string[] = []) => change(name === "undo" ? "undo" : ids);
-  return { loaded: recordOwner.current === owner, records: recordOwner.current === owner ? records : emptyRecords, ready: ready && invocations.draft?.owner === owner, pending, feedback: notice.text, say, prepare, create, highlightSelection, action, discard, invalidateInvocation };
+  return { loaded: recordOwner.current === owner, records: recordOwner.current === owner ? records : emptyRecords, ready: ready && invocations.draft?.owner === owner, pending, feedback: notice.text, notice, say, prepare, create, highlightSelection, action, discard, invalidateInvocation };
 }

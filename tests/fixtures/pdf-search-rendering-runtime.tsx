@@ -29,7 +29,8 @@ async function until(predicate: () => unknown, message: string) {
 }
 const viewer = () => { const value = host.__searchViewer?.current; check(value, "PDF viewer missing"); return value; };
 const viewport = () => document.querySelector<HTMLDivElement>(".document-viewport")!;
-const status = () => document.querySelector(".search-status")?.textContent ?? "";
+/** The count, beside the search input or in the message while reading, without that message's word and key. */
+const status = () => document.querySelector(".search-status")?.textContent?.replace(/ for “.*$/, "") ?? "";
 const marks = () => [...document.querySelectorAll<HTMLDivElement>(".pdfjs-search-highlight")];
 const active = () => document.querySelector<HTMLDivElement>(".pdfjs-search-highlight.is-active")?.parentElement;
 function value(input: HTMLInputElement, text: string) {

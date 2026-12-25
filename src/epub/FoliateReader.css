@@ -14,5 +14,3 @@
   background: #aeb7c2;
   border-radius: 3px;
 }
-/* The title in this reader's own footer: the shell's tab title colour (TabChrome.css). */
-.epub-status__title { display: block; color: var(--tab-s1, currentColor); text-overflow: ellipsis; }

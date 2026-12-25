@@ -16,6 +16,8 @@ import type { IdleScreenSettings } from "../settings/globalSettings";
 import { PREVIEW_KEY_HINT, SWITCHER_KEYS, useTabSwitcher } from "./TabSwitcher";
 import type { TabSwitcherSource } from "./TabSwitcher";
 import { PositionLine } from "./PositionLine";
+import { MessageParts } from "./ReaderFooter";
+import type { FooterMessage } from "./footerMessages";
 
 export type PaletteRow = {
   key: string;
@@ -61,7 +63,7 @@ type ReaderCommandPaletteProps = {
   /** The input's accessible name. */
   inputLabel?: string;
   emptyMessage?: string;
-  feedback?: string;
+  feedback?: FooterMessage | string;
   /** List-specific keys (removal and its undo); true when consumed. */
   onListKey?: (event: ReactKeyboardEvent, row: PaletteRow | undefined) => boolean;
   /** The footer's key hint; a list with extra keys names them. */
@@ -340,7 +342,7 @@ export function ReaderCommandPalette({
           value={query}
           onChange={event => onQueryChange(event.currentTarget.value)}
         />
-        {feedback && <span className="command-feedback" role="status">{feedback}</span>}
+        {feedback && <span className="command-feedback" role="status"><MessageParts message={typeof feedback === "string" ? { text: feedback } : feedback} /></span>}
         {tabs.active && <span className="command-keys command-keys-extra" aria-hidden="true">{PREVIEW_KEY_HINT}</span>}
         <span className="command-keys" aria-hidden="true">{tabs.active ? SWITCHER_KEYS : keys}</span>
       </div>
