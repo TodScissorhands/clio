@@ -82,6 +82,11 @@
   isolation: isolate;
 }
 
+/* PDF.js makes each page's text focusable, so a click and then a key drew the browser's focus box round the page. */
+.pdfViewer .textLayer:focus-visible {
+  outline: none;
+}
+
 .pdfViewer.paged-presentation .page,
 .pdfViewer.paged-presentation.removePageBorders .page {
   margin: 0;
