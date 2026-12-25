@@ -544,10 +544,14 @@ function PdfReaderView({
     if (sessionId) void retireBookmarkSession(sessionId).catch(() => {});
     else void flushBookmarkRetirements().catch(() => {});
   }, []);
+  // The page whose layout is on screen. Another page can bring another scale, and a jump made before
+  // PDF.js has applied it, or while it does, is scrolled away again.
+  const laidOutPageRef = useRef(pageNumber);
   const applyBookmark = useCallback(() => {
     const pending = pendingBookmarkRef.current;
     if (!pending) return;
     if (pending.pdf !== documentRef.current || pending.navigation.aborted) { pendingBookmarkRef.current = null; return; }
+    if (laidOutPageRef.current !== pending.position.page) return;
     const page = pageElementsRef.current[pending.position.page - 1];
     if (viewerRef.current && page && restorePdfBookmark(viewerRef.current, page, pending.position.offset)) {
       pendingBookmarkRef.current = null;
@@ -557,6 +561,8 @@ function PdfReaderView({
     }
   }, []);
   useLayoutEffect(() => {
+    // The surface below has applied this page's scale: its layout effect ran first.
+    laidOutPageRef.current = pageNumber;
     const frame = requestAnimationFrame(applyBookmark);
     return () => cancelAnimationFrame(frame);
   }, [applyBookmark, pageElementsVersion, pageNumber, document]);
