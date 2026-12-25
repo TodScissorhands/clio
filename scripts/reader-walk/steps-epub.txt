@@ -82,9 +82,9 @@ Ctrl+Shift+T right after Ctrl+W | key --delay 30 ctrl+w ctrl+shift+t | same=left
 # Highlights. Messages last 3 seconds: wait them out before a picture to compare with.
 highlight place | key c ; wait 0.6 ; key g ; type 20 ; key Return ; wait 1 | quiet
 H with nothing selected | key shift+h
-select a word | wait 3.2 ; sh xdotool mousemove 640 400 click --repeat 2 1
+select a word | wait 3.2 ; sh xdotool mousemove 240 380 click --repeat 2 1
 H highlights it | key shift+h
-highlight on another page | key g ; type 30 ; key Return ; wait 1 ; sh xdotool mousemove 640 400 click --repeat 2 1 ; wait 0.4 ; key shift+h
+highlight on another page | key g ; type 30 ; key Return ; wait 1 ; sh xdotool mousemove 240 380 click --repeat 2 1 ; wait 0.4 ; key shift+h
 # A click and then a key must leave no focus box on the page.
 clear the selection | sh xdotool mousemove 640 400 click 1 ; key Shift_L | quiet
 page at rest | wait 3.5 | quiet
@@ -95,4 +95,15 @@ Backspace from the highlight | key BackSpace | same=page_at_rest slow=600
 Delete in highlights | key a ; key Delete
 Ctrl+Z in highlights | key ctrl+z
 Esc after undo | key Escape | same=page_at_rest
+# Notes (EPUB only): two marks at the top of chapter 1, a short note and one longer than the panel.
+a page with notes | key Home ; wait 1 ; sh xdotool mousemove 640 400 | quiet
+f shows a note | key f
+f again shows the next, a long one | key f
+Esc closes the note | key Escape | same=a_page_with_notes
+f after the last note closes it | key f ; key f ; key f | same=a_page_with_notes
+click on a mark | sh xdotool mousemove 246 142 click 1
+Enter goes to the note | key Return | slow=600
+Backspace from the note | key BackSpace | same=a_page_with_notes slow=600
+a page with no notes | key Next Next ; wait 1 | quiet
+f with no notes | key f
 Ctrl+W from the palette | key colon ; key ctrl+w | slow=1200
