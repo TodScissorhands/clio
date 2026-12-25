@@ -1,6 +1,7 @@
 use serde_json::{json, Value};
 use std::io::Write;
 use std::{
+    collections::HashMap,
     fs,
     path::Path,
     sync::{
@@ -8,8 +9,40 @@ use std::{
         Mutex,
     },
 };
+/// The lock over the highlights file, and what each reader session removed
+/// last, with its place in the list: one undo step, keyed by session id, never
+/// by path. Taken after the sessions lock, never before it.
 #[derive(Default)]
-pub struct Highlights(Mutex<()>);
+pub struct Highlights(Mutex<HashMap<String, Vec<(usize, Value)>>>);
+impl Highlights {
+    /// Keeps the undo steps of the sessions `keep` accepts.
+    pub fn retain_undo(&self, keep: impl Fn(&str) -> bool) -> Result<(), String> {
+        self.0
+            .lock()
+            .map_err(|e| e.to_string())?
+            .retain(|session, _| keep(session));
+        Ok(())
+    }
+}
+/// A reader session ended: its bookmark and highlight undo steps go with it.
+pub fn forget_undo(
+    marks: &super::bookmarks::Bookmarks,
+    highlights: &Highlights,
+    session: &str,
+) -> Result<(), String> {
+    let marks = marks.0.lock().map(|mut undo| {
+        undo.remove(session);
+    });
+    highlights.retain_undo(|id| id != session)?;
+    marks.map_err(|e| e.to_string())
+}
+/// The supported records a delete may remove: anything else is not Clio's to change.
+fn removable(record: &Value, ids: &[String]) -> bool {
+    record["version"] == 1
+        && record["id"]
+            .as_str()
+            .is_some_and(|id| ids.iter().any(|wanted| wanted == id))
+}
 fn digest(v: &Value) -> bool {
     v.as_str().is_some_and(|s| {
         s.len() == 64
@@ -59,16 +92,19 @@ fn valid(anchor: &Value, format: &str) -> bool {
             ok
         })
 }
+#[allow(clippy::too_many_arguments)]
 pub fn transaction(
     state: &Highlights,
     path: &Path,
     document: &str,
+    session: &str,
     format: &str,
     action: &str,
     draft: Option<Value>,
+    ids: &[String],
 ) -> Result<Value, String> {
-    let _lock = state.0.lock().map_err(|e| e.to_string())?;
-    if action != "list" && action != "add" {
+    let mut undo = state.0.lock().map_err(|e| e.to_string())?;
+    if !matches!(action, "list" | "add" | "delete" | "undo") {
         return Err("Unsupported highlight action".into());
     }
     let mut recovery_warning = None;
@@ -115,6 +151,8 @@ pub fn transaction(
         .or_insert_with(|| json!([]))
         .as_array_mut()
         .ok_or("Malformed document highlights; original retained")?;
+    let mut removed = Vec::new();
+    let mut changed = false;
     if action == "add" {
         let draft = draft.ok_or("Missing highlight")?;
         if !draft["excerpt"].is_string() || !valid(&draft["anchor"], format) {
@@ -125,18 +163,47 @@ pub fn transaction(
             .duration_since(std::time::UNIX_EPOCH)
             .map_err(|e| e.to_string())?;
         records.push(json!({"version":1,"id":format!("{:x}-{}-{}",now.as_nanos(),std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed)),"createdAt":now.as_millis() as u64,"excerpt":draft["excerpt"],"anchor":draft["anchor"]}));
+        changed = true;
+    } else if action == "delete" {
+        for (index, record) in records.iter().enumerate() {
+            if removable(record, ids) {
+                removed.push((index, record.clone()));
+            }
+        }
+        for (index, _) in removed.iter().rev() {
+            records.remove(*index);
+        }
+        changed = !removed.is_empty();
+    } else if action == "undo" {
+        // The list as it is now, with what another session added since.
+        for (index, record) in undo.get(session).into_iter().flatten() {
+            if records
+                .iter()
+                .any(|r| r["id"] == record["id"] || r["anchor"] == record["anchor"])
+            {
+                continue;
+            }
+            records.insert((*index).min(records.len()), record.clone());
+            changed = true;
+        }
     }
     let result = records.clone();
-    let warning = if action == "add" {
+    let warning = if changed {
         super::bookmarks::write(path, &store)?
     } else {
         None
     };
+    // Only once the file has changed: a failed write leaves the step as it was.
+    if action == "delete" && changed {
+        undo.insert(session.into(), removed);
+    } else if action == "undo" {
+        undo.remove(session);
+    }
     let warning = match (recovery_warning, warning) {
         (Some(a), Some(b)) => Some(format!("{a}. {b}")),
         (a, b) => a.or(b),
     };
-    Ok(json!({"records":result,"changed":action=="add","warning":warning}))
+    Ok(json!({"records":result,"changed":changed,"warning":warning}))
 }
 #[cfg(test)]
 mod tests {
@@ -155,26 +222,30 @@ mod tests {
             &Highlights::default(),
             &path,
             "b",
+            "s",
             "pdf",
             "add",
             Some(draft.clone()),
+            &[],
         )
         .unwrap();
-        let result = transaction(&Highlights::default(), &path, "b", "pdf", "list", None).unwrap();
+        let result = transaction(&Highlights::default(), &path, "b", "s", "pdf", "list", None, &[]).unwrap();
         assert_eq!(result["records"].as_array().unwrap().len(), 1);
         let raw: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(raw["future"], true);
         assert_eq!(raw["documents"]["a"][0]["unknown"], true);
         fs::write(&path, b"{broken").unwrap();
-        assert!(transaction(&Highlights::default(), &path, "b", "pdf", "list", None).is_err());
+        assert!(transaction(&Highlights::default(), &path, "b", "s", "pdf", "list", None, &[]).is_err());
         assert_eq!(fs::read(&path).unwrap(), b"{broken");
         let recovered = transaction(
             &Highlights::default(),
             &path,
             "b",
+            "s",
             "pdf",
             "add",
             Some(draft),
+            &[],
         )
         .unwrap();
         assert!(recovered["warning"].as_str().unwrap().contains("preserved"));
@@ -187,5 +258,166 @@ mod tests {
             }
         }
         fs::remove_file(path).unwrap();
+    }
+
+    fn draft(exact: &str) -> Value {
+        json!({"excerpt":exact,"anchor":{"model":"pdf-text-offset-v1","segments":[{"page":1,"start":0,"end":exact.len(),"exact":exact,"prefix":"","suffix":"","digest":"a".repeat(64)}]}})
+    }
+    fn excerpts(result: &Value) -> Vec<&str> {
+        result["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["excerpt"].as_str().unwrap_or("?"))
+            .collect()
+    }
+    struct Store {
+        directory: std::path::PathBuf,
+        path: std::path::PathBuf,
+        state: Highlights,
+    }
+    impl Store {
+        fn new(name: &str) -> Self {
+            let directory =
+                std::env::temp_dir().join(format!("clio-highlights-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&directory);
+            fs::create_dir_all(&directory).unwrap();
+            Store { path: directory.join("highlights.json"), directory, state: Highlights::default() }
+        }
+        fn try_run(&self, session: &str, action: &str, draft: Option<Value>, ids: &[&str]) -> Result<Value, String> {
+            let ids: Vec<String> = ids.iter().map(|id| id.to_string()).collect();
+            transaction(&self.state, &self.path, "book", session, "pdf", action, draft, &ids)
+        }
+        fn run(&self, session: &str, action: &str, ids: &[&str]) -> Value {
+            self.try_run(session, action, None, ids).unwrap()
+        }
+        /// Adds a highlight and returns its id.
+        fn add(&self, session: &str, exact: &str) -> String {
+            let result = self.try_run(session, "add", Some(draft(exact)), &[]).unwrap();
+            result["records"].as_array().unwrap().last().unwrap()["id"].as_str().unwrap().into()
+        }
+        fn raw(&self) -> Value {
+            serde_json::from_slice(&fs::read(&self.path).unwrap()).unwrap()
+        }
+    }
+    impl Drop for Store {
+        fn drop(&mut self) { let _ = fs::remove_dir_all(&self.directory); }
+    }
+
+    #[test]
+    fn delete_then_undo_puts_one_record_back_in_its_place_once() {
+        let store = Store::new("undo");
+        let ids: Vec<String> = ["one", "two", "three"].iter().map(|x| store.add("s", x)).collect();
+        // A field a later version adds comes back with its record.
+        let mut raw = store.raw();
+        raw["documents"]["book"][1]["note"] = json!({"text":"keep me"});
+        fs::write(&store.path, serde_json::to_vec(&raw).unwrap()).unwrap();
+        let deleted = store.run("s", "delete", &[&ids[1]]);
+        assert_eq!((excerpts(&deleted), &deleted["changed"]), (vec!["one", "three"], &json!(true)));
+        assert_eq!(excerpts(&store.run("other", "undo", &[])), ["one", "three"], "another session has nothing to undo");
+        assert_eq!(excerpts(&store.run("s", "undo", &[])), ["one", "two", "three"]);
+        assert_eq!(store.raw(), raw);
+        let before = fs::read(&store.path).unwrap();
+        assert_eq!(store.run("s", "undo", &[])["changed"], false);
+        assert_eq!(fs::read(&store.path).unwrap(), before);
+        // One step: the second removal replaces the first.
+        store.run("s", "delete", &[&ids[0]]);
+        store.run("s", "delete", &[&ids[2]]);
+        assert_eq!(excerpts(&store.run("s", "undo", &[])), ["two", "three"]);
+        assert_eq!(store.run("s", "undo", &[])["changed"], false);
+    }
+
+    #[test]
+    fn an_unknown_id_writes_nothing_and_keeps_the_undo_step() {
+        let store = Store::new("unknown-id");
+        assert_eq!(store.run("s", "delete", &["missing"])["changed"], false);
+        assert!(!store.path.exists());
+        let id = store.add("s", "one");
+        store.add("s", "two");
+        store.run("s", "delete", &[&id]);
+        // Re-spaced by hand: any write at all would show.
+        fs::write(&store.path, serde_json::to_string_pretty(&store.raw()).unwrap()).unwrap();
+        let before = fs::read(&store.path).unwrap();
+        for ids in [&["missing"][..], &[], &[&id]] {
+            assert_eq!(store.run("s", "delete", ids)["changed"], false);
+            assert_eq!(fs::read(&store.path).unwrap(), before);
+        }
+        assert_eq!(excerpts(&store.run("s", "undo", &[])), ["one", "two"]);
+    }
+
+    #[test]
+    fn records_that_are_not_clios_survive_a_delete_and_an_undo() {
+        let store = Store::new("foreign");
+        let id = store.add("s", "one");
+        let mut raw = store.raw();
+        raw["future"] = json!({"keep":[1, 2.5, null]});
+        raw["documents"]["other"] = json!([{"version":1,"id":id,"excerpt":"another book's"}]);
+        let records = raw["documents"]["book"].as_array_mut().unwrap();
+        records.insert(0, json!({"version":9,"id":"future","anchor":{"model":"future"},"opaque":{"keep":true}}));
+        records.push(json!("not even a record"));
+        fs::write(&store.path, serde_json::to_vec(&raw).unwrap()).unwrap();
+        assert_eq!(store.run("s", "delete", &["future"])["changed"], false, "a later version's record is not removed");
+        store.run("s", "delete", &[&id]);
+        let mut expected = raw.clone();
+        expected["documents"]["book"].as_array_mut().unwrap().remove(1);
+        assert_eq!(store.raw(), expected);
+        store.run("s", "undo", &[]);
+        assert_eq!(store.raw(), raw);
+    }
+
+    #[test]
+    fn undo_keeps_what_another_session_did_and_never_doubles() {
+        let store = Store::new("two-sessions");
+        let ids: Vec<String> = ["one", "two", "three"].iter().map(|x| store.add("a", x)).collect();
+        store.run("a", "delete", &[&ids[2]]);
+        store.add("b", "from b");
+        assert_eq!(excerpts(&store.run("a", "undo", &[])), ["one", "two", "three", "from b"]);
+        // The list is shorter than the old place: at the end.
+        store.run("a", "delete", &[&ids[2]]);
+        store.run("b", "delete", &[&ids[0]]);
+        store.run("b", "delete", &[&ids[1]]);
+        assert_eq!(excerpts(&store.run("a", "undo", &[])), ["from b", "three"]);
+        // The same passage was highlighted again meanwhile: nothing to put back, and the step is used.
+        store.run("a", "delete", &[&ids[2]]);
+        store.add("b", "three");
+        let before = fs::read(&store.path).unwrap();
+        assert_eq!(store.run("a", "undo", &[])["changed"], false);
+        assert_eq!(fs::read(&store.path).unwrap(), before);
+        assert_eq!(excerpts(&store.run("a", "list", &[])), ["from b", "three"]);
+    }
+
+    #[test]
+    fn delete_and_undo_never_touch_a_malformed_or_newer_store() {
+        let store = Store::new("malformed");
+        let id = store.add("s", "one");
+        store.run("s", "delete", &[&id]);
+        for bytes in [&b"{broken"[..], br#"{"version":2,"documents":{"book":[]}}"#, br#"{"version":1,"documents":{"book":{}}}"#] {
+            fs::write(&store.path, bytes).unwrap();
+            for action in ["delete", "undo"] {
+                assert!(store.try_run("s", action, None, &[&id]).is_err());
+                assert_eq!(fs::read(&store.path).unwrap(), bytes);
+            }
+        }
+        assert_eq!(fs::read_dir(&store.directory).unwrap().count(), 1, "no backup was made");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_write_changes_neither_the_file_nor_the_undo_step() {
+        use std::os::unix::fs::PermissionsExt;
+        let store = Store::new("failed-write");
+        let ids: Vec<String> = ["one", "two"].iter().map(|x| store.add("s", x)).collect();
+        store.run("s", "delete", &[&ids[0]]);
+        let before = fs::read(&store.path).unwrap();
+        let mode = |mode| fs::set_permissions(&store.directory, fs::Permissions::from_mode(mode)).unwrap();
+        mode(0o500);
+        let writable = fs::write(store.directory.join("probe"), b"").is_ok();
+        let failed = (store.try_run("s", "delete", None, &[&ids[1]]), store.try_run("s", "undo", None, &[]));
+        mode(0o700);
+        // Root writes anywhere: nothing to check there.
+        if writable { return; }
+        assert!(failed.0.is_err() && failed.1.is_err());
+        assert_eq!(fs::read(&store.path).unwrap(), before);
+        assert_eq!(excerpts(&store.run("s", "undo", &[])), ["one", "two"], "the first removal can still be undone");
     }
 }

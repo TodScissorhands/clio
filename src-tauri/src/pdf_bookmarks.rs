@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tauri::{AppHandle, Manager, State, Webview};
 use super::bookmarks::{Bookmarks, Location};
+use super::highlights::Highlights;
 
 #[derive(Default)]
 pub struct PdfBookmarkSessions(Arc<Mutex<HashMap<String, Session>>>);
@@ -28,13 +29,12 @@ pub async fn activate_pdf_bookmarks(app: AppHandle, webview: Webview, sessions: 
     super::blocking_io(move || activate(&state, &app.state::<Bookmarks>(), &caller, path, generation)).await
 }
 
-fn retire(sessions: &PdfBookmarkSessions, marks: &Bookmarks, caller: &str, id: &str) -> Result<(), String> {
+fn retire(sessions: &PdfBookmarkSessions, marks: &Bookmarks, highlights: &Highlights, caller: &str, id: &str) -> Result<(), String> {
     super::caller::require_shell(caller, "retire PDF bookmarks")?;
     let mut live = sessions.0.lock().map_err(|e| e.to_string())?;
     if live.contains_key(id) {
-        let mut undo = marks.0.lock().map_err(|e| e.to_string())?;
         live.remove(id);
-        undo.remove(id);
+        super::highlights::forget_undo(marks, highlights, id)?;
     }
     Ok(())
 }
@@ -43,7 +43,7 @@ fn retire(sessions: &PdfBookmarkSessions, marks: &Bookmarks, caller: &str, id: &
 pub async fn retire_pdf_bookmarks(app: AppHandle, webview: Webview, sessions: State<'_, PdfBookmarkSessions>, session_id: String) -> Result<(), String> {
     let caller = super::caller::webview_label(&webview).to_owned();
     let state = PdfBookmarkSessions(Arc::clone(&sessions.0));
-    super::blocking_io(move || retire(&state, &app.state::<Bookmarks>(), &caller, &session_id)).await
+    super::blocking_io(move || retire(&state, &app.state::<Bookmarks>(), &app.state::<Highlights>(), &caller, &session_id)).await
 }
 
 fn session_transaction(sessions: &PdfBookmarkSessions, marks: &Bookmarks, caller: &str, id: &str, store: &std::path::Path, action: &str, location: Option<Location>, label: Option<String>, ids: Vec<String>) -> Result<serde_json::Value, String> {
@@ -127,9 +127,9 @@ mod tests {
         assert!(activate(&sessions, &marks, "main", dir.join("missing.pdf").to_string_lossy().into(), generation).is_err());
         assert!(sessions.0.lock().unwrap().contains_key(&token));
         let candidate = activate(&sessions, &marks, "main", pdf.to_string_lossy().into(), generation).unwrap();
-        retire(&sessions, &marks, "main", &candidate).unwrap();
+        retire(&sessions, &marks, &Highlights::default(), "main", &candidate).unwrap();
         assert!(sessions.0.lock().unwrap().contains_key(&token));
-        retire(&sessions, &marks, "main", &token).unwrap();
+        retire(&sessions, &marks, &Highlights::default(), "main", &token).unwrap();
         assert!(sessions.0.lock().unwrap().is_empty());
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -145,7 +145,7 @@ mod tests {
         std::thread::scope(|scope| {
             let pending = scope.spawn(|| {
                 started.send(()).unwrap();
-                retire(&sessions, &marks, "main", "pdf:old").unwrap();
+                retire(&sessions, &marks, &Highlights::default(), "main", "pdf:old").unwrap();
             });
             observed.recv().unwrap();
             assert!(matches!(sessions.0.try_lock(), Err(std::sync::TryLockError::WouldBlock)));
@@ -173,7 +173,7 @@ mod tests {
         assert!(!path.exists());
         run("main", "pdf:live").unwrap();
         let before = std::fs::read(&path).unwrap();
-        retire(&sessions, &marks, "main", "pdf:live").unwrap();
+        retire(&sessions, &marks, &Highlights::default(), "main", "pdf:live").unwrap();
         assert!(run("main", "pdf:live").is_err());
         assert_eq!(std::fs::read(&path).unwrap(), before);
         std::fs::remove_file(path).unwrap();
@@ -181,21 +181,21 @@ mod tests {
 }
 
 #[tauri::command]
-pub async fn pdf_highlights(app: AppHandle, webview: Webview, sessions: State<'_, PdfBookmarkSessions>, session_id: String, action: String, draft: Option<serde_json::Value>) -> Result<serde_json::Value, String> {
+pub async fn pdf_highlights(app: AppHandle, webview: Webview, sessions: State<'_, PdfBookmarkSessions>, session_id: String, action: String, draft: Option<serde_json::Value>, ids: Option<Vec<String>>) -> Result<serde_json::Value, String> {
     let caller = super::caller::webview_label(&webview).to_owned();
     let state = PdfBookmarkSessions(Arc::clone(&sessions.0));
     super::blocking_io(move || {
         let store = app.path().app_data_dir().map_err(|e|e.to_string())?.join("highlights.json");
-        session_highlights(&state, &caller, &session_id, &app.state::<super::highlights::Highlights>(), &store, &action, draft)
+        session_highlights(&state, &caller, &session_id, &app.state::<super::highlights::Highlights>(), &store, &action, draft, &ids.unwrap_or_default())
     }).await
 }
 
-fn session_highlights(sessions: &PdfBookmarkSessions, caller: &str, id: &str, highlights: &super::highlights::Highlights, store: &std::path::Path, action: &str, draft: Option<serde_json::Value>) -> Result<serde_json::Value, String> {
+fn session_highlights(sessions: &PdfBookmarkSessions, caller: &str, id: &str, highlights: &super::highlights::Highlights, store: &std::path::Path, action: &str, draft: Option<serde_json::Value>, ids: &[String]) -> Result<serde_json::Value, String> {
     super::caller::require_shell(caller, "manage PDF highlights")?;
     let live = sessions.0.lock().map_err(|e|e.to_string())?;
     let session = live.get(id).ok_or("Closed PDF session")?;
     if action == "authorize" { return Ok(serde_json::json!({"authorized":true})); }
-    super::highlights::transaction(highlights, store, &session.path, "pdf", action, draft)
+    super::highlights::transaction(highlights, store, &session.path, id, "pdf", action, draft, ids)
 }
 
 #[cfg(test)]
@@ -205,13 +205,34 @@ mod highlight_security_tests {
  let sessions=PdfBookmarkSessions::default();let highlights=super::super::highlights::Highlights::default();
  let path=std::env::temp_dir().join(format!("clio-pdf-highlight-auth-{}.json",std::process::id()));
  sessions.0.lock().unwrap().insert("pdf:test".into(), Session {path:"canonical.pdf".into()});
- assert!(session_highlights(&sessions,"epub-test","pdf:test",&highlights,&path,"list",None).is_err());
+ assert!(session_highlights(&sessions,"epub-test","pdf:test",&highlights,&path,"list",None,&[]).is_err());
 
- assert!(session_highlights(&sessions,"main","pdf:test",&highlights,&path,"list",None).is_ok());
+ assert!(session_highlights(&sessions,"main","pdf:test",&highlights,&path,"list",None,&[]).is_ok());
  std::fs::write(&path,b"{broken").unwrap();
- assert!(session_highlights(&sessions,"main","pdf:test",&highlights,&path,"authorize",None).is_ok());
+ assert!(session_highlights(&sessions,"main","pdf:test",&highlights,&path,"authorize",None,&[]).is_ok());
  assert_eq!(std::fs::read(&path).unwrap(),b"{broken");std::fs::remove_file(&path).unwrap();
  sessions.0.lock().unwrap().clear();
- assert!(session_highlights(&sessions,"main","pdf:test",&highlights,&path,"list",None).is_err());assert!(!path.exists());
+ assert!(session_highlights(&sessions,"main","pdf:test",&highlights,&path,"list",None,&[]).is_err());assert!(!path.exists());
+ }
+
+ #[test]
+ fn only_a_live_session_deletes_and_undoes_and_retirement_drops_its_undo() {
+    let (sessions, highlights) = (PdfBookmarkSessions::default(), Highlights::default());
+    let path = std::env::temp_dir().join(format!("clio-pdf-highlight-delete-{}.json", std::process::id()));
+    std::fs::write(&path, serde_json::to_vec(&serde_json::json!({"version":1,"documents":{"book.pdf":[{"version":1,"id":"a"},{"version":1,"id":"b"}]}})).unwrap()).unwrap();
+    let open = |id: &str| sessions.0.lock().unwrap().insert(id.into(), Session {path:"book.pdf".into()});
+    let run = |caller: &str, id: &str, action: &str| session_highlights(&sessions, caller, id, &highlights, &path, action, None, &["a".into()]);
+    open("pdf:1");
+    let before = std::fs::read(&path).unwrap();
+    for action in ["delete", "undo"] {
+        for (caller, id) in [("epub-1", "pdf:1"), ("main", "pdf:2")] { assert!(run(caller, id, action).is_err()); }
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert_eq!(run("main", "pdf:1", "delete").unwrap()["changed"], true);
+    retire(&sessions, &Bookmarks::default(), &highlights, "main", "pdf:1").unwrap();
+    for action in ["delete", "undo"] { assert!(run("main", "pdf:1", action).is_err()); }
+    open("pdf:1");
+    assert_eq!(run("main", "pdf:1", "undo").unwrap()["changed"], false);
+    std::fs::remove_file(&path).unwrap();
  }
 }

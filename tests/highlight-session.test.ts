@@ -48,3 +48,24 @@ test("capture snapshots selection before deferred native authorization", async (
   session.retire();expect(session.isCurrent()).toBe(false);
  }finally{(globalThis as any).window=previous}
 });
+test("remove, undo and locate check the owner before and after, and remove sends exact ids", async () => {
+ const previous=(globalThis as any).window;
+ const calls:any[]=[];let release:null|((v:unknown)=>void)=null,hold=false,ready=false;
+ (globalThis as any).window={__TAURI_INTERNALS__:{invoke:async (command:string,args:any)=>{calls.push([command,args]);
+   if(hold)return new Promise(resolve=>{release=resolve});return {records:[],changed:true};}}};
+ const make=()=>createHighlightSession({format:"epub",sessionId:"7",current:()=>true,beforeTransaction:async()=>{ready=true},capture:async()=>({status:"resolved",value:draft()}),resolve:async()=>({status:"resolved",value:[]}),
+   locate:async()=>({page:3,offset:.5,top:.6})});
+ try {
+  const session=make(),ids=["a","b"];
+  const removing=session.remove(ids);ids.push("c");
+  expect((await removing)?.changed).toBe(true);expect(ready).toBe(true);
+  expect((await session.undo())?.changed).toBe(true);
+  expect(calls).toEqual([["epub_highlights",{sessionId:"7",action:"delete",draft:null,ids:["a","b"]}],["epub_highlights",{sessionId:"7",action:"undo",draft:null}]]);
+  expect(await session.locate(draft().anchor)).toEqual({page:3,offset:.5,top:.6});
+  hold=true;const late=session.remove(["a"]);await Promise.resolve();await Promise.resolve();await Promise.resolve();
+  session.retire();release!({records:[],changed:true});expect(await late).toBeNull();
+  hold=false;const count=calls.length;
+  expect(await session.remove(["a"])).toBeNull();expect(await session.undo()).toBeNull();expect(await session.locate(draft().anchor)).toBeNull();
+  expect(calls.length).toBe(count);
+ }finally{(globalThis as any).window=previous}
+});

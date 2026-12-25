@@ -115,5 +115,27 @@ export function useHighlights(owner: ReaderHighlightSession | null) {
     if (!await create() && invocations.draft === draft) { invocations.finish(draft); setReady(false); }
   };
 
-  return { records: recordOwner.current === owner ? records : emptyRecords, ready: ready && invocations.draft?.owner === owner, pending, feedback: notice.text, say, prepare, create, highlightSelection, discard, invalidateInvocation };
+  /** Removes the named highlights, or undoes the last removal: one write at a time, as `create`. */
+  const change = async (request: "undo" | readonly string[]) => {
+    const session = live.current;
+    if (!session || saving.current) return;
+    const epoch = ownerEpoch.current;
+    const current = () => epoch === ownerEpoch.current && session === live.current && session.isCurrent();
+    saving.current = true; setPending(true);
+    try {
+      const result = request === "undo" ? await session.undo() : await session.remove(request);
+      if (!current() || !result) return;
+      // A first load still under way is older than this.
+      revision.current++;
+      recordOwner.current = session; setRecords(result.records);
+      say(result.warning ?? (request === "undo" ? result.changed ? "Highlight restored" : "Nothing to undo" : result.changed ? "Highlight removed" : ""));
+    } catch {
+      if (current()) say(request === "undo" ? "Could not restore highlight" : "Could not remove highlight");
+    } finally {
+      if (epoch === ownerEpoch.current) { saving.current = false; setPending(false); }
+    }
+  };
+  /** The list's keys (bookmarkListKey). */
+  const action = (name: string, ids: readonly string[] = []) => change(name === "undo" ? "undo" : ids);
+  return { loaded: recordOwner.current === owner, records: recordOwner.current === owner ? records : emptyRecords, ready: ready && invocations.draft?.owner === owner, pending, feedback: notice.text, say, prepare, create, highlightSelection, action, discard, invalidateInvocation };
 }

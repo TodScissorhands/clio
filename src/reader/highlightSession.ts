@@ -1,13 +1,22 @@
 import { authorizeHighlightSession, highlightTransaction } from "../platform/highlights";
+import type { HighlightRequest } from "../platform/highlights";
 import { unavailable } from "./highlightAnchors";
 import type { AnchorResult, HighlightAnchor } from "./highlightAnchors";
 
 export type CapturedHighlight = { excerpt: string; anchor: HighlightAnchor };
+/** Where a passage is, as a fraction of its page's height: where to scroll to, and its own top edge. */
+export type HighlightPlace = { page: number; offset: number; top: number };
 export type ReaderHighlightSession = {
   capture(): Promise<AnchorResult<CapturedHighlight>>;
   resolve(anchor: HighlightAnchor): Promise<AnchorResult<Range[]>>;
   add(captured: CapturedHighlight): ReturnType<typeof highlightTransaction>;
   list(): ReturnType<typeof highlightTransaction>;
+  /** Removes these records, exactly by id. */
+  remove(ids: readonly string[]): ReturnType<typeof highlightTransaction>;
+  /** Puts back what `remove` took last, once. */
+  undo(): ReturnType<typeof highlightTransaction>;
+  /** Where a highlight's passage is (PDF); null once the document has gone. */
+  locate(anchor: HighlightAnchor): Promise<HighlightPlace | null>;
   resolveVisible(anchor: HighlightAnchor): Promise<AnchorResult<Range[]>>;
   isCurrent(): boolean;
   retire(): void;
@@ -22,14 +31,15 @@ export function createHighlightSession(options: {
   capture(current: () => boolean): Promise<AnchorResult<CapturedHighlight>>;
   resolve(anchor: HighlightAnchor, current: () => boolean): Promise<AnchorResult<Range[]>>;
   resolveVisible?(anchor: HighlightAnchor, current: () => boolean): Promise<AnchorResult<Range[]>>;
+  locate?(anchor: HighlightAnchor): Promise<HighlightPlace | null>;
 }): ReaderHighlightSession {
   let retired = false;
   const current = () => !retired && options.current();
   const captures = new WeakSet<CapturedHighlight>();
-  const transact = async (draft?: CapturedHighlight) => {
+  const transact = async (request: HighlightRequest) => {
     if (!current() || !options.sessionId) return null;
     await options.beforeTransaction?.();
-    return highlightTransaction(options.format, options.sessionId, current, draft);
+    return highlightTransaction(options.format, options.sessionId, current, request);
   };
   // A native lease may have been retired before the WebView receives destruction.
   const authorized = async () => {
@@ -69,9 +79,15 @@ export function createHighlightSession(options: {
     async add(captured) {
       if (!captures.has(captured)) return null;
       // Snapshot before awaiting the retirement barrier; callers cannot mutate IPC data.
-      return transact(structuredClone(captured));
+      return transact({ action: "add", draft: structuredClone(captured) });
     },
-    list: () => transact(),
+    list: () => transact({ action: "list" }),
+    remove: ids => transact({ action: "delete", ids: [...ids] }),
+    undo: () => transact({ action: "undo" }),
+    async locate(anchor) {
+      const place = current() && await options.locate?.(anchor).catch(() => null);
+      return current() && place || null;
+    },
     isCurrent: current,
     retire() { retired = true; },
   };
