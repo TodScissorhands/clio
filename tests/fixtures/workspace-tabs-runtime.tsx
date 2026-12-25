@@ -454,6 +454,36 @@ async function run() {
     check(whispers === 0 && footer()?.dataset.mode === "rest", `a whisper followed a switch made in the list: ${summary()}`);
   }
 
+  // A message in the reader's footer takes the title's place; Alt's list covers it, and it is still there after.
+  {
+    const message = () => shownSlot()?.querySelector<HTMLElement>(".status-message") ?? null;
+    const layer = (name: string) => getComputedStyle(footer()!.querySelector(name)!).opacity;
+    const covers = () => {
+      const over = footer()!.getBoundingClientRect(), under = message()!.getBoundingClientRect();
+      return getComputedStyle(footer()!).backgroundColor === "rgb(0, 0, 0)" && over.left <= under.left && over.right >= under.right && over.top <= under.top && over.bottom >= under.bottom;
+    };
+    const dim = getComputedStyle(footer()!.querySelector(".tab-title")!).color;
+    shownSlot()!.querySelector<HTMLElement>(".document-viewport")!.focus();
+    await press({ key: "]", code: "BracketRight" });
+    check(message()?.textContent === "No contents" && footer()?.dataset.mode === "message" && layer(".tab-title-layer") === "0" && layer(".tab-list") === "0", `a message with the title over it: ${footer()?.outerHTML}`);
+    check(getComputedStyle(footer()!).backgroundColor === "rgba(0, 0, 0, 0)", "the tab footer covers the message");
+    await press({ key: "Alt", code: "AltLeft", altKey: true }, false);
+    check(footer()?.dataset.mode === "list" && layer(".tab-list") === "1" && layer(".tab-title-layer") === "0" && message() && covers(), `Alt over a message: ${footer()?.outerHTML}`);
+    await press({ key: "Alt", code: "AltLeft" });
+    check(footer()?.dataset.mode === "message" && message(), "the message did not come back after the list");
+    // The whisper is newer: it covers the message. A message newer than the whisper covers it.
+    await digit(2, "alt"); await until(() => title() === "B.pdf — Clio", describe);
+    check(footer()?.dataset.mode === "whisper" && getComputedStyle(footer()!.querySelector(".tab-title")!).color !== dim, `whisper: ${footer()?.outerHTML}`);
+    await press({ key: "]", code: "BracketRight" });
+    check(footer()?.dataset.mode === "message" && message()?.textContent === "No contents", `a message during the whisper: ${footer()?.outerHTML}`);
+    await until(() => !message(), () => "the message stayed");
+    check(footer()?.dataset.mode === "rest" && getComputedStyle(footer()!.querySelector(".tab-title")!).color === dim, `the title is not back, dim: ${footer()?.outerHTML}`);
+    // Back in the first tab nothing is left of its message.
+    await digit(3, "alt"); await shown("C.pdf");
+    await until(() => footer()?.dataset.mode === "rest", () => `the whisper did not settle: ${footer()?.outerHTML}`);
+    await dwell();
+  }
+
   // After a switch the full title whispers for about a second, then settles.
   await digit(2, "alt"); await shown("B.pdf");
   check(footer()?.dataset.mode === "whisper", `no whisper after a switch: ${footer()?.outerHTML}`);

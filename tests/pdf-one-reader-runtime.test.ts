@@ -23,6 +23,9 @@ const plugin = {
       replace(`    readPdf: async path => new Uint8Array(await invoke<ArrayBuffer>("read_pdf_file", { path })),`,
         "    readPdf: path => window.__oneRead(path),");
     }
+    if (id.endsWith("/src/pdf/search.ts")) {
+      replace("const page = await pdf.getPage(pageNumber);", "await window.__oneGate?.(pageNumber);\n      const page = await pdf.getPage(pageNumber);");
+    }
     if (id.endsWith("/src/platform/readingPosition.ts")) {
       replace("export async function loadReadingPosition(path: string): Promise<ReadingPosition | null> {",
         "export async function loadReadingPosition(path: string): Promise<ReadingPosition | null> {\n  return null;");

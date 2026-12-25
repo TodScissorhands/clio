@@ -177,6 +177,70 @@ async function dismissError() {
 window.addEventListener("error", (event) => bridge({ passed: false, error: event.message }));
 createRoot(document.getElementById("root")!).render(<StrictMode><App /></StrictMode>);
 
+/** One place for messages, the title's; the page number never moves (epub-one-reader-runtime.tsx asks the same of an EPUB). */
+async function footerMessages() {
+  const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+  const box = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
+  const colour = (selector: string) => getComputedStyle(document.querySelector(selector)!).color;
+  const edges = () => { const { left, right } = box(".status-page"); return `${left} ${right}`; };
+  const message = () => document.querySelector(".status-message")?.textContent ?? "";
+  /** What an eye sees at the left: the shell's title, a message, or both (never). */
+  const seen = () => [...document.querySelectorAll<HTMLElement>(".tab-title, .status-message")]
+    .filter(element => !element.closest("[hidden]") && getComputedStyle(element.closest(".tab-layer") ?? element).opacity !== "0").map(element => element.textContent).join("|");
+  for (const [width, height] of [[420, 600], [1000, 700]]) {
+    await resize(width!, height!);
+    document.querySelector<HTMLElement>(".document-viewport")!.focus();
+    await until(() => seen() === "feedback", `title at rest: ${seen()}`);
+    const rest = edges(), titleLeft = box(".tab-title").left, dim = colour(".tab-title");
+    const still = (when: string) => check(edges() === rest, `the page number moved ${when} at ${width}: ${rest} then ${edges()}`);
+    const both: string[] = [];
+    let watching = true;
+    const watch = () => { if (seen().includes("|") || !seen() && !document.querySelector(".status-input, .command-palette")) both.push(seen()); if (watching) requestAnimationFrame(watch); };
+    requestAnimationFrame(watch);
+    await key("]");
+    await until(() => seen() === "No contents", `a message: ${seen()}`);
+    still("with a message");
+    check(box(".status-message").left === titleLeft, `the message starts at ${box(".status-message").left}, the title at ${titleLeft}`);
+    check(colour(".message-text") !== dim, "a message is as dim as the title");
+    check(document.querySelector(".status-bar > [role=status]")!.textContent === "No contents", "the message was not said");
+    await until(() => seen() === "feedback", `the title did not come back: ${seen()}`);
+    check(!document.querySelector(".status-bar > [role=status]")!.textContent, "a message that went is still there to be read");
+    await key("/"); still("during search");
+    check(box(".status-prefix").left === titleLeft, "the search input is not in the title's place");
+    await value(document.querySelector<HTMLInputElement>('[aria-label="Search document"]')!, "needle"); await key("Enter");
+    await until(() => /\/ 2280 matches$/.test(document.querySelector(".search-status")?.textContent ?? ""), "count beside the input");
+    still("with a count beside the input");
+    await key("Escape"); await key("n");
+    await until(() => /^\d+ \/ 2280 matches for “needle” · n next$/.test(message()), `search message: ${message()}`);
+    still("with a search count");
+    check(colour(".message-detail") === dim && box(".status-message").right <= box(".status-page").left, "the search message's details, or its end");
+    // Each n starts the three seconds again.
+    await sleep(2000); await key("n"); await sleep(2000);
+    check(message(), "the second n did not start the time again");
+    await sleep(1500); check(seen() === "feedback", `the count stayed: ${seen()}`);
+    await key("g"); still("during go to");
+    await value(document.querySelector<HTMLInputElement>('[aria-label="Page number"]')!, "999"); await key("Enter"); still("with a refused page");
+    await key("Escape"); await until(() => seen() === "feedback", "title after go to");
+    // After a command from the palette: its key is bright, "Next time:" dim. Once a session.
+    if (width === 1000) {
+      await command("fit page");
+      await until(() => message() === "Next time: w", `hint: ${message()}`);
+      check(document.querySelector(".message-detail")!.textContent === "Next time:" && document.querySelector(".message-text")!.textContent === "w", "the hint's parts");
+      await until(() => seen() === "feedback", "title after the hint");
+    }
+    watching = false;
+    check(!both.length, `the left side showed ${JSON.stringify(both)}`);
+    still("at the end");
+  }
+  // A long word is cut, and the message ends before the page number.
+  await resize(420, 600);
+  await key("/"); await value(document.querySelector<HTMLInputElement>('[aria-label="Search document"]')!, "x".repeat(60)); await key("Enter");
+  await until(() => document.querySelector(".search-status")?.textContent === "No matches", "no matches");
+  await key("Escape");
+  check(message() === `No matches for “${"x".repeat(23)}…”` && box(".status-message").right <= box(".status-page").left, `long word: ${message()}`);
+  await until(() => !message(), "the long message stayed");
+}
+
 async function run() {
   await until(() => document.querySelector(".document-viewport"), "reader did not mount");
   document.querySelector<HTMLElement>(".document-viewport")!.focus();
@@ -202,6 +266,7 @@ async function run() {
   }
   await fetch("/__release-worker");
   await until(() => !opening() && document.querySelector(".pdfViewer .textLayer"), "PDF did not finish opening");
+  await footerMessages();
   const cases: object[] = [];
   const errorRatios: object[] = [];
   const searchThemes: object[] = [];

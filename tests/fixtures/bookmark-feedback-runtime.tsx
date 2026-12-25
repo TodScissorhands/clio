@@ -19,6 +19,7 @@ let replaceMessage!: (value: string) => void;
 let response: BookmarkResult | Error = { records: [], changed: true, warning: null };
 let release: ((value: BookmarkResult) => void) | null = null;
 let held = false;
+let lasting: boolean | undefined;
 function Harness() {
   const [owner, setOwner] = useState("A"); identity = setOwner;
   const [message, setMessage] = useState(""); replaceMessage = setMessage;
@@ -28,7 +29,7 @@ function Harness() {
       if (response instanceof Error) throw response;
       return response;
     },
-    onMessage: (text, previous) => setMessage(current => previous === undefined || current === previous ? text : current),
+    onMessage: (text, previous, stays) => { if (text) lasting = stays; setMessage(current => previous === undefined || current === previous ? text : current); },
   });
   return <><output id="feedback">{manager.feedback}</output><output id="message">{message}</output></>;
 }
@@ -49,6 +50,7 @@ const root = createRoot(document.getElementById("root")!);
     response = { records: [], changed };
     await manager.action(action); await settle();
     check(read("feedback") === text && read("message") === text, `${action} feedback missing`);
+    check(lasting === false, `${action} said to stay`);
     await advance(2999); check(read("feedback") === text, `${action} expired early`);
     await advance(1); check(read("feedback") === "" && read("message") === "", `${action} did not expire`);
     await manager.action(action); await advance(2500);
@@ -66,9 +68,11 @@ const root = createRoot(document.getElementById("root")!);
   await manager.action("delete"); await advance(500);
   response = new Error("Storage unavailable"); await manager.action("delete"); await advance(5000);
   check(read("feedback")?.includes("Storage unavailable") && read("message")?.includes("Storage unavailable"), "old success timer cleared error");
+  check(lasting === true, "an error was not said to stay");
   response = { records: [], changed: true, warning: "Updated; directory sync failed" };
   await manager.action("undo"); await advance(5000);
   check(read("feedback") === response.warning && read("message") === response.warning, "warning expired");
+  check(lasting === true, "a warning was not said to stay");
   response = { records: [], changed: true, warning: null };
   await manager.action("add"); await settle(); replaceMessage("Publication error"); await advance(3000);
   check(read("message") === "Publication error", "expiry cleared unrelated reader message");

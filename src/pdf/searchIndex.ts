@@ -268,3 +268,9 @@ export function isAbove(match: SearchMatch, offset: number, bottoms: Float32Arra
   if (offset <= 0 || !bottoms) return false;
   return match.segments.every(segment => (bottoms[segment.itemIndex] ?? 1) < offset);
 }
+
+/** Whether `match` begins before `other`, on the same page. */
+export function isEarlierOnPage(match: SearchMatch, other: SearchMatch): boolean {
+  const a = match.segments[0], b = other.segments[0];
+  return !!a && !!b && (a.itemIndex - b.itemIndex || a.start - b.start) < 0;
+}

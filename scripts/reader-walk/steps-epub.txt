@@ -24,7 +24,25 @@ back to 40 percent | key BackSpace | same=percent_40
 search starts here | key slash ; type whale ; key Return | slow=1000
 close search | key Escape | quiet
 next match | key n
-Backspace returns | key BackSpace
+# The count of that match goes meanwhile: wait it out, so only Backspace is timed.
+Backspace returns | wait 3.2 ; key BackSpace
+# A message takes the title's place for 3 seconds. The page number never moves; what is over a message covers it whole.
+the count goes away | key n ; sh true | secs=3.6 slow=3600
+n brings it back | key n
+Esc clears the marks and the count | key Escape
+the page without marks | wait 0.3 ; sh true | quiet
+n marks the next match | key n
+Esc clears them again | wait 3.2 ; key Escape
+n once more | key n
+title at rest | wait 3.2 ; sh true | quiet
+m says so | key m
+the title comes back | sh true | secs=3.4 slow=3400 same=title_at_rest
+Alt over a message | key m ; hold alt
+let Alt go | release alt ; wait 3.2 | quiet
+Ctrl+Tab held over a message | key m ; hold ctrl ; key Tab | slow=1200
+Esc keeps this tab | wait 1 ; key Escape
+let Ctrl go | release ctrl ; wait 3.2 | quiet
+H says so too | key shift+h
 pick an earlier tab with b | key b ; key Return | slow=1200
 page after picking | wait 1.2 | quiet
 palette after picking | key colon

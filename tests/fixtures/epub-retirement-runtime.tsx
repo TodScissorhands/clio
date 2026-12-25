@@ -621,6 +621,15 @@ const cases: Record<string, () => Promise<unknown>> = {
         "the shell's footer stayed over the reader's own");
       emit("epub-tab-event", { sessionId: id, event: { kind: "location", progress: 12, own_footer: false, input: false } });
       await until(() => chapter() === "12 %" && (heights().at(-1) ?? 0) > 0, "the shell's footer did not come back");
+      // A message in the reader: its own footer again, but Alt's list covers it.
+      emit("epub-tab-event", { sessionId: id, event: { kind: "location", progress: 12, own_footer: true, input: false } });
+      await until(() => !chapter() && document.querySelector<HTMLElement>(".tab-footer")?.hidden, "the shell's footer stayed over a message");
+      emit("epub-tab-event", { sessionId: id, event: { kind: "alt_down" } });
+      await until(() => chapter() === "12 %" && footerShown() && document.querySelector('.tab-footer[data-mode="list"]'), "Alt over a message did not show the tab list");
+      emit("epub-tab-event", { sessionId: id, event: { kind: "alt_up" } });
+      await until(() => !chapter() && !footerShown(), "the message did not come back after the list");
+      emit("epub-tab-event", { sessionId: id, event: { kind: "location", progress: 12, own_footer: false, input: false } });
+      await until(() => chapter() === "12 %" && footerShown(), "the shell's footer did not come back after a message");
       // Read, so it stays awake beside the PDF tab (an unread EPUB tab sleeps when left).
       await read(id);
       // Ctrl+1 in the shell: the PDF tab, kept awake, not read again; the shell shows itself.

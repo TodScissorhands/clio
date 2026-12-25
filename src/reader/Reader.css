@@ -223,20 +223,20 @@
   opacity: 1;
 }
 
-.search-status {
+/* Beside an input (ReaderStatus.css has the messages in the title's place). */
+.status-editor .search-status {
   margin-left: auto;
-  white-space: nowrap;
 }
 
-.search-status,
-.status-feedback {
+.status-editor .search-status,
+.status-editor .status-feedback {
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.status-feedback {
+.status-editor .status-feedback {
   color: #f5f5f5;
 }
 
@@ -511,6 +511,10 @@
   color: var(--palette-s1);
 }
 
+.command-feedback .message-detail {
+  color: var(--palette-s2);
+}
+
 .command-keys {
   flex: none;
 }
@@ -684,8 +688,9 @@
   }
 }
 
+/* Also at rest: a theme name that came and went with an input would move the page number. */
 @media (max-width: 600px) {
-  .status-bar[data-overlay] .status-preset {
+  .status-preset {
     display: none;
   }
 }

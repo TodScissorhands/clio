@@ -304,9 +304,9 @@ describe("the root", () => {
 describe("next-time hint", () => {
   afterEach(resetNextTimeHintsForTests);
   test("once per command per session, only with a key", () => {
-    expect(nextTimeHint("page", "g")).toBe("Next time: g");
+    expect(nextTimeHint("page", "g")).toEqual({ text: "g", detail: "Next time:", detailFirst: true });
     expect(nextTimeHint("page", "g")).toBeNull();
-    expect(nextTimeHint("search", "/ · Ctrl+F")).toBe("Next time: /");
+    expect(nextTimeHint("search", "/ · Ctrl+F")).toEqual({ text: "/", detail: "Next time:", detailFirst: true });
     expect(nextTimeHint("contents", "")).toBeNull();
   });
 });

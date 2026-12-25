@@ -1,3 +1,5 @@
+import type { FooterMessage } from "./footerMessages";
+
 /**
  * Search from where reading is, for both readers: the first match at or after
  * here, wrapping to the start of the book, and its true number.
@@ -95,9 +97,23 @@ export function stepMatch(active: number, direction: number, known: number, comp
   return complete ? (next + known) % known : null;
 }
 
-/** The footer's words for a search, the same in both readers. */
-export function searchStatus(state: { searched: boolean; searching: boolean; numbered: boolean; active: number; total: number }): string {
+type SearchState = { searched: boolean; searching: boolean; numbered: boolean; active: number; total: number };
+
+/** The footer's words for a search beside its input, the same in both readers. */
+export function searchStatus(state: SearchState): string {
   if (state.total && state.numbered) return `${state.active + 1} / ${state.total} matches`;
   if (state.searching) return "Searching…";
   return state.searched ? "No matches" : "";
+}
+
+/** A search word in a message stops at this many characters. */
+export const SEARCH_WORD_LIMIT = 24;
+
+/** The same as a message while reading, where the word searched for is not on screen and `n` works. */
+export function searchMessage(state: SearchState, word: string): FooterMessage | null {
+  const letters = [...word.replace(/\s+/g, " ").trim()];
+  const named = `for “${letters.length > SEARCH_WORD_LIMIT ? `${letters.slice(0, SEARCH_WORD_LIMIT - 1).join("").trimEnd()}…` : letters.join("")}”`;
+  if (state.total && state.numbered) return { text: `${state.active + 1} / ${state.total}`, detail: `matches ${named} · n next` };
+  const text = searchStatus(state);
+  return text ? { text, detail: named } : null;
 }

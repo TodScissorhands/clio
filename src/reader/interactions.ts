@@ -1,4 +1,5 @@
 import { flushSync } from "react-dom";
+import { escapeDismisses } from "./useEscapeDismiss";
 import { changeChromeSize } from "../settings/globalSettings";
 import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 
@@ -201,6 +202,8 @@ type ReaderKeyboardActions = {
   paletteKey?: (event: KeyboardEvent) => void;
   closeOverlay: () => void;
   moveMatch: (direction: number) => void;
+  /** Escape while reading: takes the search marks and count away and stops a running search. False: there was nothing. */
+  clearSearch?: () => boolean;
   runSearch: () => void;
   /** The Go to editor's number: a PDF page, or a percent of an EPUB. */
   goToPage: (page: number) => void;
@@ -748,6 +751,11 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
         return;
       }
       if (typing || overlay) return;
+      // With Ctrl or Alt held it belongs to the tab lists; an error goes before the marks.
+      if (event.key === "Escape" && unmodified && !event.defaultPrevented && !escapeDismisses()) {
+        if (!isKeyRepeat(event) && current.actions.clearSearch?.()) event.preventDefault();
+        return;
+      }
       const historyCommand = resolveHistoryKey(event);
       if (historyCommand) {
         event.preventDefault();
