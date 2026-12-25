@@ -2,7 +2,7 @@
  * Palette entries as the readers build them: a row to show and what running it
  * does, ranked by the filter (paletteModel.rankEntries).
  */
-import { commandAlias } from "./clioIndex";
+import { commandAliases } from "./clioIndex";
 import { rankEntries } from "./paletteModel";
 import type { ReaderCommand } from "./interactions";
 import type { PaletteRow } from "./ReaderCommandPalette";
@@ -35,9 +35,8 @@ export function rankPalette(query: string, entries: readonly PaletteEntry[]): Pa
 export function commandNames(command: ReaderCommand): { aliases: string[]; matchOnly: string[] } {
   const label = (command.label ?? "").replace(/…$/, "");
   const spaced = command.id.replace(/_/g, " ");
-  const alias = commandAlias(command);
   return {
-    aliases: [alias === spaced && alias !== command.id ? "" : alias, label].filter(Boolean),
+    aliases: [...commandAliases(command).map(alias => alias === spaced && alias !== command.id ? "" : alias), label].filter(Boolean),
     matchOnly: [command.id, spaced],
   };
 }

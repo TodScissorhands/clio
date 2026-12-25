@@ -248,7 +248,8 @@
  * app root; Steel where none is set). No radius, shadow, dimming, scrollbar,
  * transition or animation.
  */
-.command-palette {
+.command-palette,
+.text-panel-layer {
   --palette-s1: var(--tab-s1, #D6DEE6);
   --palette-s2: var(--tab-s2, #8E9CAB);
   --palette-s3: var(--tab-s3, #4D5A68);
@@ -262,6 +263,9 @@
   --palette-pad: calc(3px * var(--clio-chrome-scale));
   --palette-inset: calc(6px * var(--clio-chrome-scale));
   --palette-margin: calc(12px * var(--clio-chrome-scale));
+}
+
+.command-palette {
   position: fixed;
   inset: 0;
   z-index: 10;
@@ -275,6 +279,7 @@
 
 .command-palette,
 .command-palette *,
+.text-panel-layer *,
 .status-bar,
 .status-bar * {
   scrollbar-width: none;
@@ -284,6 +289,7 @@
 
 .command-palette::-webkit-scrollbar,
 .command-palette *::-webkit-scrollbar,
+.text-panel-layer *::-webkit-scrollbar,
 .status-bar::-webkit-scrollbar,
 .status-bar *::-webkit-scrollbar {
   display: none;
@@ -298,6 +304,11 @@
   overflow: hidden;
   /* No side padding: the rows carry the sheet's 6 px sides, so the focused row runs edge to edge. */
   padding: 0;
+}
+
+/* The ground, text and rules of a sheet, the palette's and the text panel's. */
+.command-sheet,
+.text-panel {
   background: color-mix(in srgb, var(--palette-s4) 30%, #000);
   border-top: 1px solid color-mix(in srgb, var(--palette-s3) 55%, transparent);
   border-right: 1px solid color-mix(in srgb, var(--palette-s3) 55%, transparent);
@@ -444,6 +455,83 @@
   line-height: var(--palette-row);
   color: var(--palette-s3);
   /* A safety net: messages are short enough for one column, and never wrap or overflow. */
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/*
+ * The text panel (TextPanel.tsx): the reading area's bottom-left corner, or its
+ * top-left. As wide as its text needs, at most 560 px × scale; its last line
+ * stays while the text scrolls under the wheel.
+ */
+.text-panel-layer {
+  position: fixed;
+  inset: 0 0 var(--clio-footer-height);
+  z-index: 9;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.text-panel {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(calc(560px * var(--clio-chrome-scale)), calc(100% - var(--palette-margin)));
+  max-height: calc(100% * var(--panel-share));
+  font-family: var(--clio-chrome-font);
+  font-size: var(--clio-chrome-size);
+  line-height: 1.5;
+  pointer-events: auto;
+}
+
+.text-panel[data-place="top"] {
+  top: 0;
+  bottom: auto;
+  border-top: 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--palette-s3) 55%, transparent);
+}
+
+.text-panel-body {
+  position: relative;
+  display: flex;
+  flex: 0 1 auto;
+  min-height: 0;
+}
+
+.text-panel-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: var(--palette-inset) calc(var(--palette-side) + var(--palette-inset)) 0;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
+}
+
+.text-panel-text p {
+  margin: 0;
+}
+
+.text-panel-text p + p {
+  margin-top: var(--palette-inset);
+}
+
+.text-panel-dim {
+  color: var(--palette-s2);
+}
+
+.text-panel-keys {
+  flex: none;
+  padding: 0 calc(var(--palette-side) + var(--palette-inset));
+  line-height: var(--palette-row);
+  color: var(--palette-quiet);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;

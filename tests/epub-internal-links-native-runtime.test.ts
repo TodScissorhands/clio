@@ -12,8 +12,9 @@ const probe = process.platform === "linux" && process.env.DISPLAY && python
   ? Bun.spawnSync([python, "-c", "import gi; gi.require_version('WebKit2', '4.1'); from gi.repository import WebKit2"], { stdout: "ignore", stderr: "ignore" })
   : null;
 
-// Regression for Issue #5: a real click on an in-book link (cross-chapter, footnote, SVG
-// xlink, undecodable fragment) moves the reader to its target without blanking it; a
+// Regression for Issue #5: a real click on an in-book link (cross-chapter, SVG xlink,
+// undecodable fragment) moves the reader to its target without blanking it; one on a footnote
+// mark shows the note and the page stays, with real f, Escape, Enter and Backspace after it; a
 // stripped external link and an image-map area that only Clio's fallback guard stops stay
 // inert; no click may navigate a section frame. Paged and continuous layouts.
 // X11/XTEST input only; native Wayland and physical input are not covered.
@@ -64,7 +65,7 @@ test.skipIf(!probe || probe.exitCode !== 0)("native clicks on EPUB links navigat
     const result = JSON.parse(stdout);
     expect(result.passed).toBe(true);
     expect(result.cases).toEqual(["paged", "continuous"].flatMap(mode =>
-      ["link-cross back/forward", "link-cross", "link-footnote", "link-svg", "link-external", "link-badfragment", "link-area"].map(id => `${mode}: ${id}`)));
+      ["link-cross back/forward", "link-cross", "link-footnote", "link-endnote", "link-svg", "link-external", "link-badfragment", "link-area"].map(id => `${mode}: ${id}`)));
     console.info("WebKit EPUB in-book links results:", JSON.stringify(result));
   } finally {
     child?.kill(); server?.stop(true);

@@ -117,8 +117,11 @@ def make_epub(path, title, chapters=20):
     page = '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>{0}</title></head><body>{1}</body></html>'
     numbers = range(1, chapters + 1)
     def body(n):
-        return f"<h1>Chapter {n}</h1>" + "".join(
-            f"<p>{n}.{p} {TEXT if p % 12 != 7 or n % 3 else 'Then the whale rose, white and slow, and the boat was still.'} {TEXT}</p>" for p in range(1, 41))
+        # Chapter 1 begins with two note marks; their notes, a short one and one longer than the panel, are at its end.
+        marks = '<p>Two notes: a short one<a epub:type="noteref" href="#n1"><sup>1</sup></a> and a long one<a epub:type="noteref" href="#n2"><sup>2</sup></a>.</p>'
+        notes = f'<p id="n1">1. A short note.</p><p id="n2">2. A long note. {" ".join([TEXT] * 30)}</p>'
+        return f"<h1>Chapter {n}</h1>" + (marks if n == 1 else "") + "".join(
+            f"<p>{n}.{p} {TEXT if p % 12 != 7 or n % 3 else 'Then the whale rose, white and slow, and the boat was still.'} {TEXT}</p>" for p in range(1, 41)) + (notes if n == 1 else "")
     with zipfile.ZipFile(path, "w") as book:
         book.writestr("mimetype", "application/epub+zip")
         book.writestr("META-INF/container.xml", '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>')

@@ -88,9 +88,15 @@ test("EPUB: n and Shift+N are search matches, g the percent editor, r the theme,
     expect(resolveDirectReaderKey(letter("n", true, caps), "epub")).toBe("previous_item");
     expect(resolveDirectReaderKey(letter("g", false, caps), "epub")).toBe("goto_percent");
     expect(resolveDirectReaderKey(letter("r", false, caps), "epub")).toBe("toggle_recolor");
+    // f shows a note; Shift+F is only the PDF's fit spread.
+    expect(resolveDirectReaderKey(letter("f", false, caps), "epub")).toBe("show_note");
+    expect(resolveDirectReaderKey(letter("f", true, caps), "epub")).toBeNull();
+    expect(resolveDirectReaderKey(letter("f", false, caps), "pdf")).toBeNull();
     // o no longer opens a file in an EPUB; Ctrl+O is routed elsewhere.
     expect(resolveDirectReaderKey(letter("o", false, caps), "epub")).toBeNull();
   }
+  // Ctrl+F stays search, routed elsewhere.
+  expect(resolveDirectReaderKey(key("f", { ctrl: true }, "KeyF"), "epub")).toBeNull();
   expect(resolveDirectReaderKey(key("Home", {}, "Home"), "epub")).toBe("goto_beginning");
   expect(resolveDirectReaderKey(key("End", {}, "End"), "epub")).toBe("goto_end");
   // PDF keeps its own n, g, r, Home and End handling in the router.
@@ -114,7 +120,7 @@ test("EPUB text size: + and -, Ctrl+= and Ctrl+-; PDF zoom keys are left alone; 
 
 test("no direct key is a tab key, and no tab key is a direct key", () => {
   for (const kind of ["pdf", "epub"] as const) {
-    for (const l of ["b", "t", "c", "h", "m", "g", "n", "r"]) {
+    for (const l of ["b", "t", "c", "h", "m", "g", "n", "r", "f"]) {
       for (const shift of [false, true]) expect(resolveTabKey(letter(l, shift, false))).toBeNull();
     }
     expect(resolveDirectReaderKey(key("t", { ctrl: true }, "KeyT"), kind)).toBeNull();

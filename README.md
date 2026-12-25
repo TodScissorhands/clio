@@ -9,7 +9,7 @@ Clio is a desktop reader for PDF and EPUB. It is local-first: no account, no clo
 ## What works today
 
 - **PDF:** single pages, spreads and continuous scrolling, fit and zoom, recolouring, text search, contents, and links.
-- **EPUB:** paged and continuous layouts, themes and typography settings, whole-book search, contents, and links inside the book.
+- **EPUB:** paged and continuous layouts, themes and typography settings, whole-book search, contents, links inside the book, and footnotes read without leaving the page.
 - **Tabs:** PDFs and EPUBs share one window and one tab order. There is no tab bar; hold `Alt` to see the list.
 - **Your place in each book:** Clio remembers the reading position, bookmarks and highlights of every file by its path. Moving or renaming a file makes it a new document to Clio.
 - **A command palette:** press `:` and type to find a command, setting, chapter, bookmark or tab.
@@ -30,6 +30,7 @@ EPUB files are treated as untrusted: scripts in a book never run, and each book 
 | `t` | Contents |
 | `]` / `[` | Next / previous chapter |
 | `g` | Go to a page (PDF) or percent (EPUB) |
+| `f` | Show the next footnote on the page (EPUB) |
 | `Backspace` | Back to where you were before a jump |
 | `m` / `M` | Add a bookmark / list bookmarks |
 | `H` / `a` | Highlight the selected text / list highlights |

@@ -2,8 +2,10 @@ declare module "foliate-js/view.js" {
   export type TOCItem = { label: string; href: string; subitems?: TOCItem[] };
   export type Book = {
     transformTarget: EventTarget;
-    sections: { id: string; linear?: string; spineProperties?: string[]; createDocument: () => Promise<Document> }[];
+    sections: { id: string; linear?: string; spineProperties?: string[]; resolveHref?(href: string): string; createDocument: () => Promise<Document> }[];
     toc?: TOCItem[];
+    /** Null when the book has no such file. */
+    resolveHref?(href: string): { index: number } | null;
     /** A string, or a map of languages to strings. */
     metadata?: { title?: string | Record<string, string> };
     /** The cover image, if the book has one (its media type as the blob's type). */

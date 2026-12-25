@@ -92,7 +92,7 @@ The same table for both formats. A fitted PDF page is one that fits the window w
 
 Open the contents from the palette: Contents in the root, `#` in the input, or type `contents` / `toc`. Rows are nested; the section being read is marked **Current section** and has focus when the list opens. Type to filter by title, use the arrows to move, Enter to jump, Escape or Backspace (empty filter) to go back. A PDF without an outline shows "No contents".
 
-Click a link in a PDF to follow it. Links inside the document jump there and keep the current zoom and layout. Web and mail links (`http`, `https`, `mailto`) open in the system browser, never inside Clio; other kinds of link do nothing. EPUB in-book links jump inside the book; EPUB external links stay inert.
+Click a link in a PDF to follow it. Links inside the document jump there and keep the current zoom and layout. Web and mail links (`http`, `https`, `mailto`) open in the system browser, never inside Clio; other kinds of link do nothing. EPUB in-book links jump inside the book, except footnote marks, which [show their note](#footnotes-in-an-epub); EPUB external links stay inert.
 
 | Keys | Action |
 | --- | --- |
@@ -100,6 +100,22 @@ Click a link in a PDF to follow it. Links inside the document jump there and kee
 | Shift+Backspace | Forward again |
 
 Jumps are: following a link, a contents entry, a bookmark, a search (one entry for the whole search, the place you searched from), go to page or percent (`g`, or a number in the palette), and Home/End, Ctrl+Home/End and Go to beginning/end. Page turns, scrolling, zoom and chapter turns (`]`/`[`) are not jumps. A new jump clears Forward. Each tab remembers up to 50 places each way while it is awake; a sleeping tab forgets them, and opening, replacing or closing a document clears them. In the palette, `back` and `forward` do the same and are disabled when there is nowhere to go. Backspace deletes as usual in text fields and footer inputs (go to page, percent, search) and goes back a list in the palette; only while reading is it Back. Alt is the tab list (Alt+Left/Alt+Right were the history keys until EPUB tabs). Real Backspace/Shift+Backspace delivery is tested on X11 under Xvfb (PDF, and EPUB with focus in the publication); other platforms, compositors and physical keyboards are not.
+
+### Footnotes in an EPUB
+
+Click a footnote mark, or press `f`, to read its note in a small panel at the bottom left, over the page. The page and the footer stay as they are. If the mark is where the panel would be, the panel is at the top left.
+
+| Input | Does |
+| --- | --- |
+| Click on a mark | Shows its note; another mark replaces it |
+| `f` | The first note on the page, then the next, then closes; after a click it goes on from that mark |
+| Wheel over the panel | Scrolls a note longer than the panel; the line on its right edge shows where you are |
+| Enter | Goes to the note in the book; Backspace comes back |
+| Escape, or a press outside the panel | Closes it |
+
+It also closes when the page moves, when a list, search or an editor opens, on a resize or a change of text size, and on leaving the tab. Its text can be selected and copied. `Show note` in the palette (type `note`, `footnote` or `endnote`) does the same as `f`.
+
+A mark is a link the book marks as a note, or a small one that looks like one: a number, letter or symbol, raised, in brackets or a symbol by itself, with text before it. A plain number that is not raised stays an ordinary link. A note over 4,000 characters, or with a table, math or a picture, is not shown: a click goes to it as any link does, and `f` passes over it (if no note on the page can be shown, `f` goes to the first). Notes show as plain text. PDFs have no note panel.
 
 ## PDF tabs
 
@@ -147,6 +163,7 @@ In continuous scrolling, changing to two pages and back keeps the place, on the 
 | `m` | Save a bookmark at the current location |
 | `+` / `-`, Ctrl+= / Ctrl+- | Text size larger/smaller (Ctrl++ and the numpad too; Ctrl+Alt+= / Ctrl+Alt+- are chrome size) |
 | Home / End, `G` | Beginning / end of the book |
+| `f` | Show the first [note](#footnotes-in-an-epub) on the page; again, the next one; after the last, close it. With no notes on the page the footer says "No notes on this page" |
 | `g` | Go to 0–100 %: `g 4 5 Enter` goes to 45 %; `g g` to the beginning |
 
 Search is the same in both formats. It starts at the first line on screen: the page goes to the first match from there as soon as it is found, without waiting for the rest of the book, and past the last one it wraps to the first. The footer says `Searching…` until the match's true number is known, then for example `212 / 640 matches`; the total can still grow. After Escape, and after each `n` or Shift+N, the count shows in the footer for 3 seconds in the title's place (`212 / 640 matches for “hell” · n next`). Backspace returns to where the search began. A search finds the starts of words: `hell` finds hell, hello and hell-bent, not shell. Anything that is no letter or digit ends a word, such as a hyphen, an apostrophe, a quote or a dash, so `shell` also finds star-shells. Two searches match anywhere: one in a script written without spaces, such as Chinese or Japanese, and one that starts with a symbol. When no word in the whole book starts with the query, the matches inside words are shown instead, so a PDF with badly spaced text can still be searched; this is known only once the whole book is read. The matches look the same in both formats: a light fill, and on the current one a stronger fill with a thin line under it. Escape takes them off the page, and `n` or Shift+N shows them again at the next or previous match. While reading, Escape takes away the marks and the count in one press, and stops a search that is still running: the page does not move and the query is kept. After a stopped search `n` or Shift+N searches again, from the match it was at, or from where you are if it had found none. A list, the palette, an input or an error closes first. Opening search again selects the old query, so typing replaces it. A search that comes back with a sleeping tab does not move the page, and its count shows only after `n`.
