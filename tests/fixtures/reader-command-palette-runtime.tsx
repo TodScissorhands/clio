@@ -609,8 +609,8 @@ async function run() {
   await type("?");
   {
     const rights = rows().map(row => row.querySelector(".command-shortcut")?.textContent);
-    check(JSON.stringify(labels()) === JSON.stringify(["Contents", "Marks", "Tabs", "Page", "Commands"]) && JSON.stringify(rights) === JSON.stringify(["#", "'", "@", "12", "a–z"])
-      && shape() === "1x5" && sheet().dataset.kind === "grid", `? list: ${labels()} | ${rights} | ${shape()}`);
+    check(JSON.stringify(labels()) === JSON.stringify(["Contents", "Marks", "Tabs", "Page", "Percent", "Commands"]) && JSON.stringify(rights) === JSON.stringify(["#", "'", "@", "12", "40%", "a–z"])
+      && shape() === "1x6" && sheet().dataset.kind === "grid", `? list: ${labels()} | ${rights} | ${shape()}`);
     check(focused() === "Contents" && near(box(rows()[0]!).top, box(sheet()).top + 1, .5), "the ? list does not read top-down from Contents");
   }
   await key("Enter");

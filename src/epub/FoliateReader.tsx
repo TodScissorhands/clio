@@ -56,6 +56,36 @@ import "./FoliateReader.css";
 const COVER_IDLE_MS = 400;
 type EpubPaletteScreen = "root" | "contents" | "marks" | "highlights" | "theme" | "size" | "view" | "preferences" | "preference-field";
 type Props = { sessionId?: string; canonicalPath?: string | null; prepared?: FoliateSession; onClose?: () => void; onOpenDocument?: () => void; nightMode?: boolean; onToggleNightMode?: () => void };
+/**
+ * The place in an EPUB at a fraction of the book, counted as the footer counts
+ * it: sections by size, then text within the section. Foliate's own
+ * goToFraction takes a share of the section's height, which pictures stretch.
+ * Null when the section has no text before that point.
+ */
+async function textAtFraction(view: View, fraction: number): Promise<string | null> {
+  const starts = view.getSectionFractions(), { sections } = view.book;
+  const index = sections.findIndex((section, i) => section.linear !== "no" && starts[i + 1]! > starts[i]! && fraction < starts[i + 1]!);
+  if (index < 0) return null;
+  const doc = await sections[index]!.createDocument();
+  const walker = doc.createTreeWalker(doc.body ?? doc.documentElement, NodeFilter.SHOW_TEXT);
+  const nodes: Text[] = [];
+  while (walker.nextNode()) nodes.push(walker.currentNode as Text);
+  const total = nodes.reduce((sum, node) => sum + node.length, 0);
+  let left = Math.floor(Math.max(0, (fraction - starts[index]!) / (starts[index + 1]! - starts[index]!)) * total);
+  // Blank text has no place on the page: the end of the text before it stands for it.
+  let place: { node: Text; offset: number } | null = null;
+  for (const node of nodes) {
+    if (node.data.trim()) place = { node, offset: Math.min(left, node.length) };
+    if (left < node.length) break;
+    left -= node.length;
+  }
+  if (!place) return null;
+  const range = doc.createRange();
+  range.setStart(place.node, place.offset);
+  range.collapse(true);
+  return view.getCFI(index, range);
+}
+type Going = { view: View; next: number | null; done: Promise<void> };
 /** The longest a reader about to be shown waits for its percent, which the shell's footer shows with it. */
 const PROGRESS_WAIT_MS = 200;
 /**
@@ -270,7 +300,11 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       if (viewRef.current === view) messages.post("position", `Position not saved: ${error}`, null);
     });
   };
+  /** The go to a percent under way: the one to run next, and when it has landed. */
+  const going = useRef<Going | null>(null);
   const turnPage = async (direction: number, distance?: number) => {
+    // A turn while a go is under way would make Foliate drop the go: it turns from where that lands.
+    if (going.current) await going.current.done;
     const view = viewRef.current;
     if (!view) return;
     const before = view.lastLocation?.cfi;
@@ -326,7 +360,9 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
    */
   const navigate = async (target: string | number, record = false) => {
     const view = viewRef.current;
-    if (!view) return null;
+    // Two loads of one chapter at once would leave the go waiting for good.
+    if (going.current) await going.current.done;
+    if (!view || viewRef.current !== view) return null;
     queuedPages.current = 0;
     const before = view.lastLocation?.cfi;
     const resolved = await view.goTo(target);
@@ -339,7 +375,8 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   };
   // Jumps belong to one Book: opening another forgets them.
   useEffect(() => { navigationHistory.clear(); }, [book, navigationHistory.clear]);
-  const moveThroughHistory = (direction: "back" | "forward") => {
+  const moveThroughHistory = async (direction: "back" | "forward") => {
+    if (going.current) await going.current.done;
     const here = viewRef.current?.lastLocation?.cfi;
     if (!here) return;
     const target = direction === "back" ? navigationHistory.back(here) : navigationHistory.forward(here);
@@ -497,17 +534,43 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     listJump.current = null;
     setPreferenceField(parent.field); setMenu(parent.screen); setQuery(parent.query);
   };
-  /** Goes to a whole-book percentage (0–100), as a jump. */
+  /**
+   * Goes to a whole-book percentage (0–100), as a jump. Foliate's own jumps
+   * overlap and either can win, so one asked for during another waits for it,
+   * and only the last one asked for runs: one Back step, to where the first began.
+   */
   const goToPercent = async (percent: number) => {
     const view = viewRef.current;
     if (!view) return;
     queuedPages.current = 0;
+    if (going.current?.view === view) { going.current.next = percent; return; }
+    const go: Going = going.current = { view, next: percent, done: Promise.resolve() };
     const before = view.lastLocation?.cfi;
-    await view.goToFraction(Math.max(0, Math.min(100, percent)) / 100);
-    if (viewRef.current !== view || view.lastLocation?.cfi === before) return;
-    if (before) navigationHistory.record(before);
-    permitSave.current = true;
-    queuePosition(view);
+    const land = async () => {
+      // Foliate's own end is the last section even when it is outside the reading order (linear="no").
+      const last = view.book.sections.map(section => section.linear !== "no").lastIndexOf(true);
+      while (go.next !== null && viewRef.current === view) {
+        const target = go.next;
+        go.next = null;
+        if (target >= 100 && last >= 0) await view.renderer.goTo({ index: last, anchor: 1 });
+        else {
+          const fraction = Math.max(0, Math.min(100, target)) / 100;
+          const place = fraction ? await textAtFraction(view, fraction) : null;
+          if (viewRef.current !== view) return;
+          if (place) await view.goTo(place);
+          else await view.goToFraction(fraction);
+        }
+      }
+    };
+    const landed = land().finally(() => {
+      if (going.current === go) going.current = null;
+      if (viewRef.current !== view || view.lastLocation?.cfi === before) return;
+      if (before) navigationHistory.record(before);
+      permitSave.current = true;
+      queuePosition(view);
+    });
+    go.done = landed.catch(() => {});
+    await landed;
   };
   const runCommand = (id: ReaderCommandId) => {
     if (id !== "highlight_selection") highlights.invalidateInvocation();
@@ -550,8 +613,8 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
         if (updated) setPreferences(updated);
         break;
       }
-      case "history_back": moveThroughHistory("back"); break;
-      case "history_forward": moveThroughHistory("forward"); break;
+      case "history_back": void moveThroughHistory("back"); break;
+      case "history_forward": void moveThroughHistory("forward"); break;
       case "document_appearance": void openMenu("theme"); break;
       case "epub_reading_preferences": void openMenu("preferences"); break;
       case "paged_layout": setMode("paged"); break;
@@ -651,9 +714,12 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     }));
     const markEntries: PaletteEntry[] = bookmarkRows(bookmarkRecords).map(row => ({
       row: { key: row.key, label: row.label, right: row.cfi ? undefined : "Unavailable" },
-      run: () => {
+      run: async () => {
         const view = viewRef.current;
         if (!view || !row.cfi) { messages.post("mark", "Bookmark location unavailable; record retained", null); return; }
+        // As in `navigate`.
+        if (going.current) await going.current.done;
+        if (view !== viewRef.current) return;
         const before = view.lastLocation?.cfi;
         void view.goTo(row.cfi).then(resolved => {
           if (view !== viewRef.current) return;
@@ -757,7 +823,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
         // A prefix row types its prefix; Percent clears the input and says what to type.
         run: () => { setQuery(entry.prefix ?? ""); if (entry.prefix === null) messages.post("hint", numberHint("epub")); },
       })));
-      else if (parsed.kind === "number") entries = [percentEntry(parsed.value)];
+      else if (parsed.kind === "number" || parsed.kind === "percent") entries = [percentEntry(parsed.value)];
       else entries = parsed.text.trim() ? rankPalette(parsed.text, [...rootEntries, ...catalogEntries]) : rootEntries;
     } else {
       const lists: Record<Exclude<EpubPaletteScreen, "root" | "highlights">, PaletteEntry[]> = {

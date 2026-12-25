@@ -140,7 +140,8 @@ export function rankEntries<T>(query: string, items: readonly T[], names: (item:
 /**
  * What the input asks for at the root: `?` the prefixes, `#` contents, `'`
  * bookmarks, `@` tabs (the tab switcher), a bare number a page (PDF) or
- * percent (EPUB), anything else a command filter.
+ * percent (EPUB), a whole number with `%` a percent in both, anything else a
+ * command filter.
  */
 export type PaletteQuery =
   | { kind: "text"; text: string }
@@ -148,7 +149,8 @@ export type PaletteQuery =
   | { kind: "contents"; text: string }
   | { kind: "marks"; text: string }
   | { kind: "tabs"; text: string }
-  | { kind: "number"; value: number; text: string };
+  | { kind: "number"; value: number; text: string }
+  | { kind: "percent"; value: number; text: string };
 
 export function parsePaletteQuery(raw: string): PaletteQuery {
   const head = raw.trimStart();
@@ -157,15 +159,22 @@ export function parsePaletteQuery(raw: string): PaletteQuery {
   if (head.startsWith("'")) return { kind: "marks", text: head.slice(1) };
   if (head.startsWith("@")) return { kind: "tabs", text: head.slice(1) };
   if (/^\d+$/.test(raw.trim())) return { kind: "number", value: Number(raw.trim()), text: raw.trim() };
+  const percent = /^(\d+)\s*%$/.exec(raw.trim());
+  if (percent) return { kind: "percent", value: Number(percent[1]), text: raw.trim() };
   return { kind: "text", text: raw };
 }
 
+/** The page a percent of a PDF stands for: the total times the percent, rounded, and at least 1. */
+export function percentPage(percent: number, totalPages: number): number {
+  return Math.max(1, Math.round(totalPages * percent / 100));
+}
+
 /** A row of the `?` list: what to type (dim at the right), and what Enter puts in the input (null: it clears it and says what to type). */
-export type HelpEntry = { id: "contents" | "marks" | "tabs" | "page" | "commands"; label: string; right: string; prefix: string | null };
+export type HelpEntry = { id: "contents" | "marks" | "tabs" | "page" | "percent" | "commands"; label: string; right: string; prefix: string | null };
 
 /**
  * The `?` list: the prefixes and what they open, in a grid. Enter on a
- * prefix row types it; Page (Percent) clears the input and says what to
+ * prefix row types it; Page and Percent clear the input and say what to
  * type; Commands clears the input to the root. An EPUB window has no tabs.
  */
 export function helpEntries(kind: ReaderKind, tabs = kind === "pdf"): HelpEntry[] {
@@ -173,13 +182,16 @@ export function helpEntries(kind: ReaderKind, tabs = kind === "pdf"): HelpEntry[
     { id: "contents", label: "Contents", right: "#", prefix: "#" },
     { id: "marks", label: "Marks", right: "'", prefix: "'" },
     ...(tabs ? [{ id: "tabs", label: "Tabs", right: "@", prefix: "@" } as const] : []),
-    kind === "pdf" ? { id: "page", label: "Page", right: "12", prefix: null } : { id: "page", label: "Percent", right: "45", prefix: null },
+    ...(kind === "pdf"
+      ? [{ id: "page", label: "Page", right: "12", prefix: null }, { id: "percent", label: "Percent", right: "40%", prefix: null }] as const
+      : [{ id: "page", label: "Percent", right: "45", prefix: null }] as const),
     { id: "commands", label: "Commands", right: "a–z", prefix: "" },
   ];
 }
 
-/** The footer's message after Enter on the `?` list's Page (PDF) or Percent (EPUB) row. */
-export function numberHint(kind: ReaderKind): string {
+/** The footer's message after Enter on the `?` list's Page or Percent row; an EPUB's Percent row is its `page`. */
+export function numberHint(kind: ReaderKind, row: HelpEntry["id"] = "page"): string {
+  if (row === "percent") return "Type a percent, like 40%";
   return kind === "pdf" ? "Type a page number" : "Type a percent";
 }
 
@@ -193,7 +205,7 @@ export const ROOT_KEYS = "? prefixes · ↵ run · esc";
 
 /** True when the query narrows its list (a prefix alone does not). */
 export function isFiltering(query: PaletteQuery): boolean {
-  return query.kind === "number" || query.text.trim().length > 0;
+  return query.kind === "number" || query.kind === "percent" || query.text.trim().length > 0;
 }
 
 // ---------------------------------------------------------------- the grid
