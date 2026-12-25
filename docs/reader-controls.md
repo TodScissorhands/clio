@@ -4,9 +4,9 @@ Shortcuts apply when the reader receives keyboard input and no editor owns it. C
 
 ## Clio Index (the palette)
 
-Press `:` (or click the footer's `:`) to open the palette (`b`, `t` and `M` open it straight at the tab switcher, Contents and Marks): a small sheet bottom-left above the footer, with its input in the footer, focused. Type straight away to filter; Enter runs the focused entry ([design](DESIGN.md#commands-and-focus)). With no book open it offers only Open, Reopen and Idle screen.
+Press `:` (or click the footer's `:`) to open the palette (`b`, `t`, `M` and `a` open it straight at the tab switcher, Contents, Marks and Highlights): a small sheet bottom-left above the footer, with its input in the footer, focused. Type straight away to filter; Enter runs the focused entry ([design](DESIGN.md#commands-and-focus)). With no book open it offers only Open, Reopen and Idle screen.
 
-The root has 14 commands, the key to use next time dim on the right: Open (Ctrl+O), Search (/), Page (g), Contents (t), Tabs (b), Marks (M), Add mark (m), Highlights, Theme (r), Size (+ -), View (c), Close tab (Ctrl+W), Reopen (Ctrl+Shift+T), Light/dark (i). In an EPUB tab, Tabs, `b` and `@` open the window's tab switcher; an EPUB in its own window (EPUB window set to Own window) has no tabs, so there Tabs is disabled and `b` and `@` show "No tabs in this window". Everything else is found by typing: `back`, `forward`, `highlight`, `fit width`, `typography`, `sepia`, `chrome size` and so on. `:marks`, `:contents`, `:toc`, `:back`, `:forward` and `:highlight` still work: type the name after `:`.
+The root has 14 commands, the key to use next time dim on the right: Open (Ctrl+O), Search (/), Page (g), Contents (t), Tabs (b), Marks (M), Add mark (m), Highlights (a), Theme (r), Size (+ -), View (c), Close tab (Ctrl+W), Reopen (Ctrl+Shift+T), Light/dark (i). In an EPUB tab, Tabs, `b` and `@` open the window's tab switcher; an EPUB in its own window (EPUB window set to Own window) has no tabs, so there Tabs is disabled and `b` and `@` show "No tabs in this window". Everything else is found by typing: `back`, `forward`, `highlight`, `fit width`, `typography`, `sepia`, `chrome size` and so on. `:marks`, `:contents`, `:toc`, `:back`, `:forward` and `:highlight` still work: type the name after `:`.
 
 | Input | Shows |
 | --- | --- |
@@ -22,10 +22,10 @@ The root has 14 commands, the key to use next time dim on the right: Open (Ctrl+
 | Up / Down | Move; in a grid from the bottom of a column to the top of the next. While filtering the best match is next to the input: Up goes to the next match, Down back |
 | Left / Right | Jump a grid's column; past the last column in view the view slides one column, stopping at the ends. Nothing in a one-column list (Contents, Marks, Highlights, tabs), which slides by row |
 | Enter, click | Run the focused entry |
-| Escape | Close; inside a sub-list with an empty filter, back to the list it was opened from first (a list opened by its key, `t` or `M`, closes) |
+| Escape | Close; inside a sub-list with an empty filter, back to the list it was opened from first (a list opened by its key, `t`, `M` or `a`, closes) |
 | Ctrl+O / Ctrl+W | Close the palette, then open a document / close the tab |
 | Backspace (empty filter) | Back from a sub-list |
-| Delete / Ctrl+Z (Marks list) | Remove the focused bookmark / undo the last removal |
+| Delete / Ctrl+Z (Marks and Highlights lists) | Remove the focused bookmark or highlight / undo the last removal. Held, Delete removes one |
 | Ctrl+Alt+= / Ctrl+Alt+- / Ctrl+Alt+0 | Chrome size up / down / back to 11 px (also outside the palette) |
 
 ### Tab switcher
@@ -59,7 +59,8 @@ Theme, Size, View, typography and colour choices apply at once and keep their li
 | Ctrl+Alt+0 | Chrome size back to 11 px |
 | `m` | Save a bookmark at the current location (native PDF/EPUB) |
 | `M` (Shift+M) | Open the bookmarks list |
-| `H` (Shift+H) | Highlight the selection (same as `:highlight`) |
+| `H` (Shift+H) | Highlight the selection (same as `:highlight`); with nothing selected the footer says "Select text first" |
+| `a` | Open the highlights list (native PDF/EPUB) |
 | `b` | Open the tab switcher. An EPUB in its own window has no tabs: there `b` and `@` show "No tabs in this window" |
 | `t` | Open the contents (PDF outline, EPUB chapters) |
 | `c` | Toggle continuous: PDF continuous scrolling, EPUB Paged/Continuous |
@@ -190,6 +191,8 @@ Bookmarks persist separately from reading positions; see [storage](reading-posit
 
 ## Persistent highlights
 
-Select text, press `:` (or click the footer's `:`), type `highlight`, then Enter. There is no additional shortcut. For a native EPUB selection, the footer `:` button also works where content-focused keyboard delivery is unverified. The root's Highlights lists saved highlights (excerpt, and page in a PDF); Enter goes to one.
+Select text and press `H`. Or press `:` (or click the footer's `:`), type `highlight`, then Enter. For a native EPUB selection, the footer `:` button also works where content-focused keyboard delivery is unverified.
 
-Selection alone never saves. Opening the palette captures a validated, session-owned draft before focus moves. Dismissing the palette discards an unused draft. Highlight is disabled without a valid selection; failed saving retains the draft for an explicit retry. Saved highlights return after reopening and do not intercept selection or copying. Management, removal, notes and multiple colors are deferred. See [rendering and acceptance](highlight-rendering.md).
+`a`, or Highlights in the root, lists the document's highlights in its own order: the excerpt, with the page in a PDF and the percent of the book in an EPUB. It opens at the first highlight at or after the place being read. Enter (or a click) goes to the passage, with about two lines above it in a PDF, and Backspace comes back. Delete removes the focused highlight at once and Ctrl+Z brings the last one back, for as long as the document is open. Typing filters by the words of the whole excerpt (exact, prefix or contains, never letters in order); a match far into a long excerpt is shown with `…` in front.
+
+Selection alone never saves. Opening the palette captures a validated, session-owned draft before focus moves. Dismissing the palette discards an unused draft. Highlight is disabled without a valid selection; failed saving from the palette retains the draft for an explicit retry, and after a failed `H` the selection is still there to press `H` again. Saved highlights return after reopening and do not intercept selection or copying. Notes, export and multiple colors are deferred. See [rendering and acceptance](highlight-rendering.md).

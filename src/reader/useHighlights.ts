@@ -17,14 +17,16 @@ export function useHighlights(owner: ReaderHighlightSession | null) {
   const [records, setRecords] = useState<unknown[]>([]);
   const [ready, setReady] = useState(false);
   const [pending, setPending] = useState(false);
-  const [feedback, setFeedback] = useState("");
+  // A new object each time, so the same message again starts its three seconds over.
+  const [notice, setNotice] = useState({ text: "" });
+  const say = (text: string) => setNotice({ text });
 
   useEffect(() => {
     const epoch = ++ownerEpoch.current, initialRevision = revision.current;
     invocations.ownerChanged(owner);
     recordOwner.current = null;
     saving.current = false;
-    setReady(invocations.draft?.owner === owner); setPending(false); setRecords([]); setFeedback("");
+    setReady(invocations.draft?.owner === owner); setPending(false); setRecords([]); say("");
     const current = () => epoch === ownerEpoch.current && live.current === owner;
     const load = async () => {
       if (!owner || !current()) return;
@@ -38,7 +40,7 @@ export function useHighlights(owner: ReaderHighlightSession | null) {
         if (!current()) return;
         // EPUB transactions wait for the shell's commit signal, so a listing
         // never reaches an uncommitted session.
-        setFeedback("Highlights unavailable");
+        say("Highlights unavailable");
       }
     };
     void load();
@@ -46,10 +48,10 @@ export function useHighlights(owner: ReaderHighlightSession | null) {
   }, [owner]);
 
   useEffect(() => {
-    if (!feedback) return;
-    const timer = setTimeout(() => setFeedback(""), 3000);
+    if (!notice.text) return;
+    const timer = setTimeout(() => say(""), 3000);
     return () => clearTimeout(timer);
-  }, [feedback, owner]);
+  }, [notice, owner]);
 
   const discard = () => { invocations.discard(); setReady(false); };
   // Retire the UI invocation independently from its document/session owner.
@@ -63,12 +65,23 @@ export function useHighlights(owner: ReaderHighlightSession | null) {
     return outcome.open;
   };
 
-  const create = async (): Promise<boolean> => {
+  /**
+   * Saves the draft made when the palette opened. `onSaved` runs just before
+   * the message shows, so a palette it closes never shows the message too.
+   */
+  const create = async (onSaved?: () => void): Promise<boolean> => {
     const captured = invocations.draft;
     if (!captured || saving.current || captured.owner !== live.current) return false;
     const epoch = ownerEpoch.current, invocation = invocations.invocation;
     const finishDraft = () => { if (invocations.draft === captured) { invocations.finish(captured); setReady(false); } };
     const current = () => epoch === ownerEpoch.current && captured.owner === live.current && captured.owner.isCurrent();
+    // An accepted save may update this owner, but must not dismiss a newer Index/search.
+    const finish = (text: string) => {
+      const latest = invocation === invocations.invocation;
+      finishDraft();
+      if (latest) { onSaved?.(); say(text); }
+      return latest;
+    };
     saving.current = true; revision.current++; setPending(true);
     try {
       // Listing is only duplicate suppression. Explicit add retains native malformed-file recovery.
@@ -77,23 +90,52 @@ export function useHighlights(owner: ReaderHighlightSession | null) {
       if (existing) {
         recordOwner.current = captured.owner; setRecords(existing.records);
         if (existing.records.some(r => isHighlightRecord(r) && sameHighlightAnchor(r.anchor, captured.value.anchor))) {
-          if (invocation === invocations.invocation) setFeedback("Already highlighted");
-          finishDraft(); return invocation === invocations.invocation;
+          return finish("Already highlighted");
         }
       }
       const result = await captured.owner.add(captured.value);
       if (!current() || !result) return false;
       recordOwner.current = captured.owner; setRecords(result.records);
-      if (invocation === invocations.invocation) setFeedback(result.warning ?? "Highlight saved");
-      finishDraft();
-      // An accepted save may update this owner, but must not dismiss a newer Index/search.
-      return invocation === invocations.invocation;
+      return finish(result.warning ?? "Highlight saved");
     } catch {
-      if (current() && invocation === invocations.invocation) setFeedback("Could not save highlight");
+      if (current() && invocation === invocations.invocation) say("Could not save highlight");
       return false;
     } finally {
       if (current()) { saving.current = false; setPending(false); }
     }
   };
-  return { records: recordOwner.current === owner ? records : emptyRecords, ready: ready && invocations.draft?.owner === owner, pending, feedback, prepare, create, discard, invalidateInvocation };
+  /** `H`: highlights what is selected now, in one step. A write under way, or a newer action, wins. */
+  const highlightSelection = async () => {
+    const session = live.current;
+    if (!session || saving.current) return;
+    if (!await prepare() || session !== live.current) return;
+    const draft = invocations.draft;
+    if (!draft) { say("Select text first"); return; }
+    // The selection is still there to try again; a draft kept here would only keep the tab awake.
+    if (!await create() && invocations.draft === draft) { invocations.finish(draft); setReady(false); }
+  };
+
+  /** Removes the named highlights, or undoes the last removal: one write at a time, as `create`. */
+  const change = async (request: "undo" | readonly string[]) => {
+    const session = live.current;
+    if (!session || saving.current) return;
+    const epoch = ownerEpoch.current;
+    const current = () => epoch === ownerEpoch.current && session === live.current && session.isCurrent();
+    saving.current = true; setPending(true);
+    try {
+      const result = request === "undo" ? await session.undo() : await session.remove(request);
+      if (!current() || !result) return;
+      // A first load still under way is older than this.
+      revision.current++;
+      recordOwner.current = session; setRecords(result.records);
+      say(result.warning ?? (request === "undo" ? result.changed ? "Highlight restored" : "Nothing to undo" : result.changed ? "Highlight removed" : ""));
+    } catch {
+      if (current()) say(request === "undo" ? "Could not restore highlight" : "Could not remove highlight");
+    } finally {
+      if (epoch === ownerEpoch.current) { saving.current = false; setPending(false); }
+    }
+  };
+  /** The list's keys (bookmarkListKey). */
+  const action = (name: string, ids: readonly string[] = []) => change(name === "undo" ? "undo" : ids);
+  return { loaded: recordOwner.current === owner, records: recordOwner.current === owner ? records : emptyRecords, ready: ready && invocations.draft?.owner === owner, pending, feedback: notice.text, say, prepare, create, highlightSelection, action, discard, invalidateInvocation };
 }

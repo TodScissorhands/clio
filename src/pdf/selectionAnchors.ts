@@ -1,17 +1,20 @@
 import type { PdfDocument } from "./engine";
 import { captureTextSegment, unavailable, validateTextSegment, isHighlightRecord } from "../reader/highlightAnchors";
 import type { AnchorResult, PdfTextAnchor } from "../reader/highlightAnchors";
+import type { HighlightPlace } from "../reader/highlightSession";
 
 // Extraction is immutable for a PDFDocument; DOM geometry is deliberately never cached.
-const sourcePages = new WeakMap<PdfDocument, Map<number, Promise<string[]>>>();
-function pageText(pdf: PdfDocument, page: number): Promise<string[]> {
+const sourcePages = new WeakMap<PdfDocument, Map<number, Promise<PageItem[]>>>();
+type PageItem = { str: string; transform: number[]; width: number };
+const pageText = async (pdf: PdfDocument, page: number) => (await pageItems(pdf, page)).map(item => item.str);
+function pageItems(pdf: PdfDocument, page: number): Promise<PageItem[]> {
   let pages = sourcePages.get(pdf);
   if (!pages) { pages = new Map(); sourcePages.set(pdf, pages); }
   let pending = pages.get(page);
   if (!pending) {
     pending = (async () => {
       const content = await (await pdf.getPage(page)).getTextContent({ disableNormalization: true });
-      return content.items.flatMap(item => "str" in item && item.str ? [item.str] : []);
+      return content.items.flatMap(item => "str" in item && item.str ? [{ str: item.str, transform: item.transform as number[], width: item.width }] : []);
     })();
     pages.set(page, pending);
     const entry = pending;
@@ -72,4 +75,32 @@ export async function resolvePdfAnchor(pdf: PdfDocument, anchor: PdfTextAnchor, 
     }
     return current() && ranges.length && ranges.every(r => r.startContainer.isConnected && r.endContainer.isConnected) ? { status: "resolved", value: ranges } : unavailable("Retired or empty anchor");
   } catch { return unavailable("Unresolvable anchor"); }
+}
+
+/** Space left above a passage a jump goes to: about two lines, in heights of its text. */
+const SPACE_ABOVE = 2.5;
+const fraction = (value: number) => Math.max(0, Math.min(1, value));
+/**
+ * Where an anchor's passage starts, from the page's text items: no rendered
+ * page or text layer is needed. The page's top when the text there is no
+ * longer the anchor's, or anything fails.
+ */
+export async function locatePdfAnchor(pdf: PdfDocument, anchor: PdfTextAnchor): Promise<HighlightPlace> {
+  const segment = anchor.segments[0]!, top = { page: segment.page, offset: 0, top: 0 };
+  try {
+    const items = await pageItems(pdf, segment.page);
+    if (!await validateTextSegment(segment, items.map(item => item.str).join(""))) return top;
+    let into = segment.start;
+    const item = items.find(({ str }) => into < str.length || (into -= str.length, false));
+    if (!item) return top;
+    const viewport = (await pdf.getPage(segment.page)).getViewport({ scale: 1 });
+    // The item's baseline starts at (e, f), runs along (a, b) and is as high as (c, d).
+    const [a, b, c, d, e, f] = item.transform as [number, number, number, number, number, number];
+    const run = Math.hypot(a, b) || 1, along = item.width * into / item.str.length;
+    const y = (x: number, up: number) => viewport.convertToViewportPoint(e + a / run * x + c * up, f + b / run * x + d * up)[1] as number;
+    // On a turned page the text runs down or up the screen: its start is the passage's own letter.
+    const edge = Math.min(y(along, 0), y(along, 1));
+    const place = { page: segment.page, offset: fraction((edge - SPACE_ABOVE * Math.hypot(c, d)) / viewport.height), top: fraction(edge / viewport.height) };
+    return Number.isFinite(place.offset) && Number.isFinite(place.top) ? place : top;
+  } catch { return top; }
 }

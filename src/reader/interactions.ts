@@ -32,6 +32,7 @@ export type ReaderCommandId =
   | "continuous_layout"
   | "mark_location"
   | "show_bookmarks"
+  | "show_highlights"
   | "show_tabs"
   | "goto_percent"
   | "select_bookmark"
@@ -87,6 +88,7 @@ export type ReaderCommand = {
 export const READER_COMMANDS: ReaderCommand[] = [
   { id: "highlight_selection", shortcut: "H", label: "Highlight selection" },
   { id: "show_bookmarks", shortcut: "M", scope: "pdf", label: "Bookmarks…" },
+  { id: "show_highlights", shortcut: "a", scope: "pdf", label: "Highlights…" },
   { id: "show_tabs", shortcut: "b", scope: "pdf", label: "Tabs…" },
   { id: "open_document", shortcut: "Ctrl+O", label: "Open document" },
   { id: "close_document", shortcut: "Ctrl+W", label: "Close document" },
@@ -118,6 +120,7 @@ export const READER_COMMANDS: ReaderCommand[] = [
 
 export const EPUB_READER_COMMANDS: ReaderCommand[] = [
   { id: "show_bookmarks", shortcut: "M", scope: "epub", label: "Bookmarks…" },
+  { id: "show_highlights", shortcut: "a", scope: "epub", label: "Highlights…" },
   { id: "show_tabs", shortcut: "b", scope: "epub", label: "Tabs…" },
   { id: "open_document", shortcut: "Ctrl+O", scope: "epub", label: "Open document" },
   { id: "close_document", shortcut: "Ctrl+W", scope: "epub", label: "Close document" },
@@ -396,6 +399,7 @@ export function resolveDirectReaderKey(
     if (kind === "epub" && key === "n") return "previous_item";
     return null;
   }
+  if (key === "a") return "show_highlights";
   if (key === "b") return "show_tabs";
   if (key === "t") return "go_to_contents";
   if (key === "c") return "toggle_continuous_scrolling";

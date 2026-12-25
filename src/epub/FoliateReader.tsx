@@ -3,7 +3,8 @@ import { mountEpubHighlights } from "../reader/highlightRendering";
 import { createHighlightSession } from "../reader/highlightSession";
 import type { ReaderHighlightSession } from "../reader/highlightSession";
 import { captureEpubSelection, resolveEpubAnchor } from "./selectionAnchors";
-import { isHighlightRecord, unavailable } from "../reader/highlightAnchors";
+import { unavailable } from "../reader/highlightAnchors";
+import { epubHighlightList, filterHighlights, highlightLabel, openingFocus, safely } from "../reader/highlightList";
 import { useBookmarks, bookmarkListKey } from "../reader/useBookmarks";
 import { bookmarkRows } from "./bookmarks";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -88,6 +89,10 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     if(!highlightOwner)return;
     return viewRef.current ? mountEpubHighlights(viewRef.current,highlights.records,highlightOwner) : undefined;
   },[highlightOwner,highlights.records]);
+
+  const highlightItems = useMemo(() => epubHighlightList(highlights.records, compare), [highlights.records]);
+  const highlightPercents = useRef<{ view: View | null; known: Map<string, string>; running: boolean }>({ view: null, known: new Map(), running: false });
+  const [, setPercentsKnown] = useState(0);
 
   const keyboardMovement = useRef<View | null>(null);
   /** Page presses made while a keyboard movement runs, forward less back; a jump drops them. */
@@ -306,12 +311,19 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   // Back/forward (Backspace, Shift+Backspace) over the places this reader jumped from:
   // first-visible CFIs, for this Book only. Foliate's own view.history is unused.
   const navigationHistory = useNavigationHistory<string>((a, b) => a === b);
+  /** True when a target Foliate resolved is on screen: `goTo` can end without having moved. */
+  const arrived = (view: View, resolved: Awaited<ReturnType<View["goTo"]>>) => {
+    const doc = resolved && view.renderer.getContents().find(c => c.index === resolved.index)?.doc;
+    const anchor = doc && resolved.anchor?.(doc);
+    return !!doc && !!anchor && (doc.body ?? doc.documentElement).contains("startContainer" in anchor ? anchor.startContainer : anchor);
+  };
   /**
    * Goes to a target. A jump (`record`) remembers the place just left.
+   * Resolves to whether this reader is still the one that asked, and Foliate's answer.
    */
   const navigate = async (target: string | number, record = false) => {
     const view = viewRef.current;
-    if (!view) return;
+    if (!view) return null;
     queuedPages.current = 0;
     const before = view.lastLocation?.cfi;
     const resolved = await view.goTo(target);
@@ -320,6 +332,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       permitSave.current = true;
       queuePosition(view);
     }
+    return viewRef.current === view ? { view, resolved } : null;
   };
   // Jumps belong to one Book: opening another forgets them.
   useEffect(() => { navigationHistory.clear(); }, [book, navigationHistory.clear]);
@@ -420,8 +433,13 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   };
   runSearchRef.current = runSearch;
   snapshotStateRef.current = { mode, activeMatch, matchCount: matches.length };
+  /** The jump asked for in the Highlights list, until it ends or the list is left. */
+  const listJump = useRef<object | null>(null);
   const closeOverlay = () => {
     highlights.discard();
+    listJump.current = null;
+    // A message the palette showed goes with it, not on to the footer.
+    if (overlay === "commands") highlights.say("");
     if (overlay === "search") setStepped(false);
     setBookmarkFeedback(""); setSelectedMarks(new Set()); menuParents.current = []; setOverlay(null); setQuery(""); setMenu("root");
     restoreHostFocus.current = true;
@@ -443,6 +461,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     setSelectedMarks(new Set());
     const parent = menuParents.current.pop();
     if (!parent) { closeOverlay(); return; }
+    listJump.current = null;
     setPreferenceField(parent.field); setMenu(parent.screen); setQuery(parent.query);
   };
   /** Goes to a whole-book percentage (0–100), as a jump. */
@@ -462,7 +481,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     if (id !== "show_tabs") noteRead();
     const view = viewRef.current;
     switch (id) {
-      case "highlight_selection": void highlights.create(); break;
+      case "highlight_selection": void highlights.highlightSelection(); break;
       case "next_page": void turnPage(1); break;
       case "previous_page": void turnPage(-1); break;
       case "open_document":
@@ -481,6 +500,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       }
       case "mark_location": void bookmarkAction("add"); break;
       case "show_bookmarks": void openMenu("marks"); break;
+      case "show_highlights": void openMenu("highlights"); break;
       case "go_to_chapter": case "go_to_contents": void openMenu("contents"); break;
       // As a tab, the shell's switcher; an EPUB window has no tabs: the switcher says so.
       case "show_tabs": if (tab) forwardTab({ kind: "switcher" }); else void openMenu("root", "@"); break;
@@ -546,8 +566,17 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     : command.id === "history_back" ? { ...command, disabled: !navigationHistory.canGoBack }
     : command.id === "history_forward" ? { ...command, disabled: !navigationHistory.canGoForward } : command);
   root.splice(2, 0, { id: "search", scope: "epub", label: "Search document", shortcut: "/ · Ctrl+F" });
+  const highlightsList = menu === "highlights";
+  /** Goes to a highlight's passage from the list, which closes once it shows. */
+  const jumpToHighlight = async (cfi: string) => {
+    const jump = listJump.current = {};
+    const result = await navigate(cfi, true);
+    if (listJump.current !== jump || !result) return;
+    if (arrived(result.view, result.resolved)) closeOverlay();
+    else { listJump.current = null; highlights.say("Highlight not found"); }
+  };
   const palette = overlay === "commands" ? buildPalette() : null;
-  // The Marks list, opened from the root or by `'`: it has its own keys.
+  // The Marks list, opened from the root, `M` or `'`, and Highlights (the root or `a`): they have their own keys.
   const markList = menu === "marks" || menu === "root" && parsePaletteQuery(query).kind === "marks";
   function buildPalette() {
     const rootStates = getEpubCommandStates(mode);
@@ -596,18 +625,15 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
         void view.goTo(row.cfi).then(resolved => {
           if (view !== viewRef.current) return;
           if (!resolved) throw Error("Bookmark location could not be resolved");
-          const doc = view.renderer.getContents().find(c => c.index === resolved.index)?.doc;
-          const anchor = doc && resolved.anchor?.(doc);
-          if (!doc || !anchor || !(doc.body ?? doc.documentElement).contains("startContainer" in anchor ? anchor.startContainer : anchor)) throw Error("Bookmark passage unavailable");
+          if (!arrived(view, resolved)) throw Error("Bookmark passage unavailable");
           if (before && view.lastLocation?.cfi !== before) navigationHistory.record(before);
           permitSave.current = true; queuePosition(view); closeOverlay();
         }).catch(error => { if (view === viewRef.current) setBookmarkFeedback(String(error)); });
       },
     }));
-    const highlightEntries: PaletteEntry[] = highlights.records.filter(isHighlightRecord).flatMap(record => record.anchor.model !== "epub-cfi-range-v1" ? [] : [{
-      row: { key: record.id, label: record.excerpt.replace(/\s+/g, " ").trim() || "Highlight" },
-      run: () => { const cfi = (record.anchor as { cfi: string }).cfi; closeOverlay(); void navigate(cfi, true); },
-    }]);
+    const highlightEntries = (filter: string): PaletteEntry[] => filterHighlights(filter, highlightItems).map(({ item: { record }, label, ranges }) => ({
+      row: { key: record.id, label, ranges, right: highlightPercents.current.known.get(record.id) || undefined }, run: () => void jumpToHighlight(record.anchor.cfi),
+    }));
     const percentEntry = (percent: number): PaletteEntry => ({
       row: { key: `percent:${percent}`, label: `Go to ${percent}%`, disabled: percent > 100 },
       run: () => { closeOverlay(); void goToPercent(percent); },
@@ -655,7 +681,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       return runs[entry.id];
     };
     const covered: Partial<Record<RootId, ReaderCommandId>> = {
-      open: "open_document", search: "search", page: "goto_percent", contents: "go_to_chapter", tabs: "show_tabs", marks: "show_bookmarks",
+      open: "open_document", search: "search", page: "goto_percent", contents: "go_to_chapter", tabs: "show_tabs", marks: "show_bookmarks", highlights: "show_highlights",
       theme: "document_appearance", close_tab: "close_document", light_dark: "toggle_night_mode",
     };
     const rootEntries = paletteRoot("epub").map((entry): PaletteEntry => {
@@ -676,7 +702,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
           : command.id === "epub_reading_preferences" ? commandEntry(command, () => void openMenu("preferences"), "Typography")
             : commandEntry(command, hint => runAndClose(command.id, hint))),
       commandEntry({ id: "highlight_selection", scope: "epub", label: "Highlight selection", shortcut: "", disabled: !highlights.ready || highlights.pending },
-        () => { void highlights.create().then(saved => { if (saved) closeOverlay(); }); }),
+        () => { void highlights.create(closeOverlay); }),
       ...themes.filter(command => command.id !== "back_to_commands").map(command => { const entry = leaf(command, `Theme: ${command.label}`); return { ...entry, aliases: [...entry.aliases ?? [], `Document theme: ${command.label}`] }; }),
       ...preferenceChoices.map(command => leaf(command)),
       ...chromeEntries,
@@ -687,7 +713,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     let filtered = query.trim().length > 0;
     let emptyMessage = "No match";
     let initialFocus = 0;
-    const listKey = `${menu === "preference-field" ? `field:${preferenceField}` : menu}|${query}`;
+    let listKey = `${menu === "preference-field" ? `field:${preferenceField}` : menu}|${query}`;
     if (menu === "root") {
       filtered = isFiltering(parsed);
       if (parsed.kind === "contents") { entries = rankPalette(parsed.text, contentsEntries); if (!parsed.text.trim()) initialFocus = Math.max(0, currentToc); }
@@ -701,14 +727,19 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       else if (parsed.kind === "number") entries = [percentEntry(parsed.value)];
       else entries = parsed.text.trim() ? rankPalette(parsed.text, [...rootEntries, ...catalogEntries]) : rootEntries;
     } else {
-      const lists: Record<Exclude<EpubPaletteScreen, "root">, PaletteEntry[]> = {
-        contents: contentsEntries, marks: markEntries, highlights: highlightEntries, theme: themeEntries, size: sizeEntries,
+      const lists: Record<Exclude<EpubPaletteScreen, "root" | "highlights">, PaletteEntry[]> = {
+        contents: contentsEntries, marks: markEntries, theme: themeEntries, size: sizeEntries,
         view: viewEntries, preferences: preferenceEntries, "preference-field": fieldEntries,
       };
-      entries = rankPalette(query, lists[menu]);
+      entries = menu === "highlights" ? highlightEntries(query) : rankPalette(query, lists[menu]);
       if (menu === "contents" && !query.trim()) initialFocus = Math.max(0, currentToc);
       if (menu === "marks" && !markEntries.length) emptyMessage = "No bookmarks";
-      if (menu === "highlights" && !highlightEntries.length) emptyMessage = "No highlights";
+      if (menu === "highlights") {
+        if (!highlightItems.length) emptyMessage = "No highlights";
+        listKey += `|${highlights.loaded ? "loaded" : "loading"}`;
+        const here = query.trim() ? undefined : viewRef.current?.lastLocation?.cfi;
+        if (here) initialFocus = openingFocus(highlightItems, ({ record }) => safely((a, b) => compare(collapse(a), collapse(b)), record.anchor.cfi, here) >= 0);
+      }
     }
     const names: Record<EpubPaletteScreen, string> = {
       root: "Reader commands", contents: "Choose a chapter", marks: "Bookmarks", highlights: "Highlights", theme: "Document themes",
@@ -723,10 +754,35 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     // Lists of text are one column as wide as the whole list's longest entry.
     const textList = menu === "root" ? (parsed.kind === "contents" ? "contents" : parsed.kind === "marks" ? "marks" : null)
       : menu === "contents" || menu === "marks" || menu === "highlights" ? menu : null;
-    const measureRows = textList ? { contents: contentsEntries, marks: markEntries, highlights: highlightEntries }[textList].map(entry => entry.row) : undefined;
+    const measureRows = textList ? textList === "highlights"
+      // Every row is measured with the widest percent, so the column keeps its width as they arrive.
+      ? highlightItems.map(({ record, text }) => ({ key: record.id, label: highlightLabel(text).label, right: "100%" }))
+      : { contents: contentsEntries, marks: markEntries }[textList].map(entry => entry.row) : undefined;
     return { entries, filtered, emptyMessage, initialFocus, listKey, listName, crumb: crumbs[menu] || undefined,
       kind: textList ? "column" as const : "grid" as const, measureRows };
   }
+  // The whole-book percent of each highlight, worked out one at a time from when the list first opens, and kept for this book.
+  const latestHighlights = useRef(highlightItems);
+  latestHighlights.current = highlightItems;
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!book || !view || overlay !== "commands" || menu !== "highlights") return;
+    if (highlightPercents.current.view !== view) highlightPercents.current = { view, known: new Map(), running: false };
+    const percents = highlightPercents.current;
+    if (percents.running) return;
+    percents.running = true;
+    void (async () => {
+      for (;;) {
+        const next = latestHighlights.current.find(({ record }) => !percents.known.has(record.id));
+        if (!next || viewRef.current !== view) break;
+        const fraction = (await view.getCFIProgress(next.record.anchor.cfi).catch(() => null))?.fraction;
+        if (viewRef.current !== view) break;
+        percents.known.set(next.record.id, typeof fraction === "number" && fraction >= 0 && fraction <= 1 ? `${Math.round(fraction * 100)}%` : "");
+        setPercentsKnown(percents.known.size);
+      }
+      percents.running = false;
+    })();
+  }, [book, overlay, menu, highlightItems]);
   // Marks are listed for the ' prefix too, once per opening.
   const marksListed = useRef(false);
   useEffect(() => {
@@ -1116,7 +1172,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       searchStatus={searchStatusText}
       jump={{ inputRef: jumpInputRef, value: jumpInput, onChange: value => { setJumpInput(value); setJumpError(""); },
         label: "Percent of the book", range: "0–100 %", error: jumpError }}
-      messages={[highlights.feedback, message, overlay === null && paletteHint]} />
+      messages={[overlay !== "commands" && highlights.feedback, message, overlay === null && paletteHint]} />
     {overlay === "search" && snippet && <div className="visually-hidden" role="status">{snippet}</div>}
     {palette && <ReaderCommandPalette
       rows={palette.entries.map(entry => entry.row)} listKey={palette.listKey} initialFocus={palette.initialFocus}
@@ -1125,11 +1181,11 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       onRun={(_row, index) => palette.entries[index]?.run()} filtered={palette.filtered}
       kind={palette.kind} measureRows={palette.measureRows}
       ariaLabel={palette.listName} inputLabel={`Filter ${palette.listName.toLowerCase()}`} emptyMessage={palette.emptyMessage}
-      feedback={bookmarkFeedback || paletteHint || undefined}
+      feedback={highlights.feedback || bookmarkFeedback || paletteHint || undefined}
       onListKey={(event, row) => {
-        return markList && bookmarkListKey(event.nativeEvent, row?.key, bookmarkAction);
+        return (markList || highlightsList) && bookmarkListKey(event.nativeEvent, row?.key, highlightsList ? highlights.action : bookmarkAction);
       }}
-      keys={markList ? MARK_LIST_KEYS : menu === "root" && !query ? ROOT_KEYS : undefined}
+      keys={markList || highlightsList ? MARK_LIST_KEYS : menu === "root" && !query ? ROOT_KEYS : undefined}
       placeholder={menu === "root" ? rootPlaceholder("epub", !!tab) : undefined} />}
   </>, mounted.chrome);
 }

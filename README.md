@@ -32,15 +32,16 @@ EPUB files are treated as untrusted: scripts in a book never run, and each book 
 | `g` | Go to a page (PDF) or percent (EPUB) |
 | `Backspace` | Back to where you were before a jump |
 | `m` / `M` | Add a bookmark / list bookmarks |
+| `H` / `a` | Highlight the selected text / list highlights |
 | `+` / `-` | Zoom (PDF) or text size (EPUB) |
 | `c` / `r` / `i` | Continuous layout / document theme / light or dark interface |
 
-To highlight, select text, press `:`, type `highlight` and press `Enter`. The complete list is in [Reader controls](docs/reader-controls.md).
+To highlight, select text and press `H`. In the list (`a`), `Enter` goes to a highlight, `Delete` removes it and `Ctrl+Z` brings it back. The complete list is in [Reader controls](docs/reader-controls.md).
 
 ## Known limits
 
 - Scanned PDFs have no searchable text; there is no OCR.
-- Highlights cannot be removed, coloured or annotated yet.
+- Highlights cannot be coloured, annotated or exported yet.
 - Web links inside EPUBs do not open.
 - Tabs are not restored after a restart.
 - Screen readers and input methods (IME) have not been tested. Windows and macOS have not been tested.

@@ -425,7 +425,7 @@ export function paletteRoot(kind: ReaderKind, mac = isMac()): RootEntry[] {
     { id: "tabs", label: "Tabs", key: "b", aliases: ["tab switcher", "switch tab"] },
     { id: "marks", label: "Marks", key: "M", aliases: ["bookmarks", "bookmarks…"] },
     { id: "add_mark", label: "Add mark", key: "m", aliases: ["bookmark here", "mark location"] },
-    { id: "highlights", label: "Highlights", key: "", aliases: [] },
+    { id: "highlights", label: "Highlights", key: "a", aliases: ["annotations", "highlights…"] },
     { id: "theme", label: "Theme", key: "r", aliases: ["document theme", "document theme…"] },
     { id: "size", label: "Size", key: "+ -", aliases: pdf ? ["zoom"] : ["text size"] },
     { id: "view", label: "View", key: "c", aliases: pdf ? ["page layout", "layout"] : ["layout", "paged", "continuous"] },

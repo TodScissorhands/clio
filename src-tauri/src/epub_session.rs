@@ -184,6 +184,11 @@ fn placement_of<R: Runtime>(app: &AppHandle<R>, id: &str) -> Option<Placement> {
     app.state::<Readers>().0.lock().ok().and_then(|open| open.get(id).copied())
 }
 
+/// The session ended: what it could undo (bookmarks, highlights) goes with it.
+fn forget_undo<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<(), String> {
+    super::highlights::forget_undo(&app.state::<super::bookmarks::Bookmarks>(), &app.state::<super::highlights::Highlights>(), id)
+}
+
 /// The one cleanup for a reader that is gone, whichever way it closed: its
 /// session and bookmark undo state go, and the shell is told (it then asks for
 /// what its tabs need, with `show_main_view`). What the main window shows does
@@ -194,7 +199,7 @@ fn placement_of<R: Runtime>(app: &AppHandle<R>, id: &str) -> Option<Placement> {
 fn reader_closed<R: Runtime>(app: &AppHandle<R>, id: &str) {
     if take_reader(&app.state::<Readers>(), id).is_none() { return; }
     if let Ok(mut sessions) = app.state::<Sessions>().0.lock() { sessions.remove(id); }
-    if let Ok(mut undo) = app.state::<super::bookmarks::Bookmarks>().0.lock() { undo.remove(id); }
+    let _ = forget_undo(app, id);
     let _ = app.emit_to(shell_target(), "epub-session-closed", id);
 }
 
@@ -623,12 +628,13 @@ fn close_reader<R: Runtime>(reader: &Webview<R>) -> tauri::Result<()> {
     Ok(())
 }
 
-pub(crate) fn shutdown_sessions(app: &AppHandle) {
+pub(crate) fn shutdown_sessions<R: Runtime>(app: &AppHandle<R>) {
     // The shell is gone: no reader cleans up or tells it anything after this,
     // and none is kept on screen.
     super::main_view::shutdown(app);
     if let Ok(mut readers) = app.state::<Readers>().0.lock() { readers.clear(); }
     if let Ok(mut undo) = app.state::<super::bookmarks::Bookmarks>().0.lock() { undo.clear(); }
+    let _ = app.state::<super::highlights::Highlights>().retain_undo(|_| false);
     OPEN_GENERATION.fetch_add(1, Ordering::SeqCst);
     if let Ok(mut sessions) = app.state::<Sessions>().0.lock() { sessions.clear(); }
     if let Ok(mut retired) = app.state::<RetiredSnapshots>().0.lock() { retired.clear(); }
@@ -896,7 +902,7 @@ pub fn retire_epub_session(app: AppHandle, webview: Webview, sessions: State<'_,
     }
     let snapshot = collect_snapshot(&app.state::<RetiredSnapshots>(), &session_id)?;
     sessions.0.lock().map_err(|e| e.to_string())?.remove(&session_id);
-    app.state::<super::bookmarks::Bookmarks>().0.lock().map_err(|e|e.to_string())?.remove(&session_id);
+    forget_undo(&app, &session_id)?;
     if let Some(reader) = reader_webview(&app, &session_id) {
         close_reader(&reader).map_err(|e| e.to_string())?;
     }
@@ -1047,7 +1053,7 @@ pub fn close_epub_session(webview: Webview, sessions: State<'_, Sessions>, sessi
     let _ = deposit_snapshot(&webview.app_handle().state::<RetiredSnapshots>(), &session_id, snapshot);
     state.remove(&session_id);
     drop(state);
-    webview.app_handle().state::<super::bookmarks::Bookmarks>().0.lock().map_err(|e|e.to_string())?.remove(&session_id);
+    forget_undo(webview.app_handle(), &session_id)?;
     close_reader(&webview).map_err(|e| e.to_string())
 }
 
@@ -1639,21 +1645,22 @@ mod bookmark_security_tests {
 }
 
 #[tauri::command]
-pub async fn epub_highlights(app: AppHandle, webview: Webview, sessions: State<'_, Sessions>, session_id: String, action: String, draft: Option<serde_json::Value>) -> Result<serde_json::Value, String> {
+pub async fn epub_highlights(app: AppHandle, webview: Webview, sessions: State<'_, Sessions>, session_id: String, action: String, draft: Option<serde_json::Value>, ids: Option<Vec<String>>) -> Result<serde_json::Value, String> {
     let caller = super::caller::webview_label(&webview).to_owned();
     let state = Sessions(Arc::clone(&sessions.0));
     super::blocking_io(move || {
         let store = app.path().app_data_dir().map_err(|e|e.to_string())?.join("highlights.json");
-        session_highlights(&state, &caller, &session_id, &app.state::<super::highlights::Highlights>(), &store, &action, draft)
+        session_highlights(&state, &caller, &session_id, &app.state::<super::highlights::Highlights>(), &store, &action, draft, &ids.unwrap_or_default())
     }).await
 }
 
-fn session_highlights(sessions: &Sessions, caller: &str, id: &str, highlights: &super::highlights::Highlights, store: &std::path::Path, action: &str, draft: Option<serde_json::Value>) -> Result<serde_json::Value, String> {
+fn session_highlights(sessions: &Sessions, caller: &str, id: &str, highlights: &super::highlights::Highlights, store: &std::path::Path, action: &str, draft: Option<serde_json::Value>, ids: &[String]) -> Result<serde_json::Value, String> {
     let live = authorized_sessions(sessions, caller, id)?;
     let session = live.get(id).ok_or("Closed EPUB session")?;
     if !session.committed { return Err("Uncommitted EPUB session".into()); }
     if action == "authorize" { return Ok(serde_json::json!({"authorized":true})); }
-    super::highlights::transaction(highlights, store, &session.path, "epub", action, draft)
+    highlights.retain_undo(|id| id.starts_with("pdf:") || live.contains_key(id))?;
+    super::highlights::transaction(highlights, store, &session.path, id, "epub", action, draft, ids)
 }
 
 #[cfg(test)]
@@ -1663,15 +1670,40 @@ mod highlight_security_tests {
  let sessions=Sessions::default();let highlights=super::super::highlights::Highlights::default();
  let path=std::env::temp_dir().join(format!("clio-epub-highlight-auth-{}.json",std::process::id()));
  sessions.0.lock().unwrap().insert("test".into(), Session {path:"canonical.epub".into(),bytes:Arc::from([]),ready:None,generation:1,committed:false, lifecycle: None, snapshot: None, host: String::new()});
- assert!(session_highlights(&sessions,"main","test",&highlights,&path,"list",None).is_err());
- assert!(session_highlights(&sessions,"epub-test","test",&highlights,&path,"list",None).is_err());
+ assert!(session_highlights(&sessions,"main","test",&highlights,&path,"list",None,&[]).is_err());
+ assert!(session_highlights(&sessions,"epub-test","test",&highlights,&path,"list",None,&[]).is_err());
  sessions.0.lock().unwrap().get_mut("test").unwrap().committed=true;
- assert!(session_highlights(&sessions,"epub-test","test",&highlights,&path,"list",None).is_ok());
+ assert!(session_highlights(&sessions,"epub-test","test",&highlights,&path,"list",None,&[]).is_ok());
  std::fs::write(&path,b"{broken").unwrap();
- assert!(session_highlights(&sessions,"epub-test","test",&highlights,&path,"authorize",None).is_ok());
+ assert!(session_highlights(&sessions,"epub-test","test",&highlights,&path,"authorize",None,&[]).is_ok());
  assert_eq!(std::fs::read(&path).unwrap(),b"{broken");std::fs::remove_file(&path).unwrap();
  sessions.0.lock().unwrap().clear();
- assert!(session_highlights(&sessions,"epub-test","test",&highlights,&path,"list",None).is_err());assert!(!path.exists());
+ assert!(session_highlights(&sessions,"epub-test","test",&highlights,&path,"list",None,&[]).is_err());assert!(!path.exists());
+ }
+
+ #[test]
+ fn only_a_committed_live_session_deletes_and_undoes_and_a_gone_ones_undo_goes() {
+    let (sessions, highlights) = (Sessions::default(), super::super::highlights::Highlights::default());
+    let path = std::env::temp_dir().join(format!("clio-epub-highlight-delete-{}.json", std::process::id()));
+    std::fs::write(&path, serde_json::to_vec(&serde_json::json!({"version":1,"documents":{"book.epub":[{"version":1,"id":"a"},{"version":1,"id":"b"}]}})).unwrap()).unwrap();
+    let open = |id: &str, committed| sessions.0.lock().unwrap().insert(id.into(), Session {path:"book.epub".into(),bytes:Arc::from([]),ready:None,generation:1,committed, lifecycle: None, snapshot: None, host: String::new()});
+    let run = |caller: &str, id: &str, action: &str| session_highlights(&sessions, caller, id, &highlights, &path, action, None, &["a".into()]);
+    open("1", false);
+    let before = std::fs::read(&path).unwrap();
+    for action in ["delete", "undo"] {
+        for (caller, id) in [("main", "1"), ("epub-2", "1"), ("epub-1", "1"), ("epub-2", "2")] { assert!(run(caller, id, action).is_err()); }
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    open("1", true);
+    assert_eq!(run("epub-1", "1", "delete").unwrap()["changed"], true);
+    // Retired: refused, and what it could undo is dropped by the next reader's transaction, in case its own end missed it.
+    sessions.0.lock().unwrap().clear();
+    for action in ["delete", "undo"] { assert!(run("epub-1", "1", action).is_err()); }
+    open("2", true);
+    assert_eq!(run("epub-2", "2", "undo").unwrap()["changed"], false);
+    open("1", true);
+    assert_eq!(run("epub-1", "1", "undo").unwrap()["changed"], false);
+    std::fs::remove_file(&path).unwrap();
  }
 }
 
@@ -1699,6 +1731,8 @@ mod hosted_reader_tests {
             .manage(spare_reader::SpareReader::default())
             .manage(super::super::main_view::MainView::default())
             .manage(super::super::bookmarks::Bookmarks::default())
+            .manage(super::super::highlights::Highlights::default())
+            .manage(RetiredSnapshots::default())
             // Every command "runs" here. The ACL refuses a command before any handler
             // runs, from the capability files compiled into the context, so a command
             // that resolves means the caller holds its permission.
@@ -1918,6 +1952,42 @@ mod hosted_reader_tests {
         assert!(handle.get_webview("epub-7").is_some(), "it stays under the next page until that is painted");
         let number = swapped.linger.expect("it lingers");
         assert_eq!(view.0.lock().unwrap().lingered(number).as_deref(), Some("7"), "then it is closed");
+    }
+
+    /// Reader 7 in `main`, committed, has just deleted a highlight.
+    fn deleted_a_highlight(app: &App<MockRuntime>, path: &std::path::Path) {
+        host(app);
+        app.state::<Readers>().0.lock().unwrap().insert("7".into(), Placement::Main);
+        let mut session = Session::served_from("b0123456789abcdef0123456789abcdef", b"");
+        session.path = "book.epub".into();
+        session.committed = true;
+        app.state::<Sessions>().0.lock().unwrap().insert("7".into(), session);
+        std::fs::write(path, serde_json::to_vec(&serde_json::json!({"version":1,"documents":{"book.epub":[{"version":1,"id":"a"}]}})).unwrap()).unwrap();
+        let deleted = super::super::highlights::transaction(&app.state(), path, "book.epub", "7", "epub", "delete", None, &["a".into()]).unwrap();
+        assert_eq!(deleted["changed"], true);
+    }
+    fn can_undo(app: &App<MockRuntime>, path: &std::path::Path) -> bool {
+        super::super::highlights::transaction(&app.state(), path, "book.epub", "7", "epub", "undo", None, &[]).unwrap()["changed"] == true
+    }
+
+    #[test]
+    fn a_readers_highlight_undo_goes_with_it_however_it_ends() {
+        type End = fn(&App<MockRuntime>);
+        let ends: [(&str, bool, End); 4] = [
+            ("nothing ended", true, |_| {}),
+            // What close_epub_session and retire_epub_session call.
+            ("its session was closed or retired", false, |app| forget_undo(app.handle(), "7").unwrap()),
+            ("its webview went", false, |app| reader_closed(app.handle(), "7")),
+            ("the app shut down", false, |app| shutdown_sessions(app.handle())),
+        ];
+        for (index, (name, kept, end)) in ends.into_iter().enumerate() {
+            let app = app();
+            let path = std::env::temp_dir().join(format!("clio-highlight-undo-{index}-{}.json", std::process::id()));
+            deleted_a_highlight(&app, &path);
+            end(&app);
+            assert_eq!(can_undo(&app, &path), kept, "{name}");
+            std::fs::remove_file(&path).unwrap();
+        }
     }
 
     #[test]

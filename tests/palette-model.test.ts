@@ -286,7 +286,7 @@ describe("the root", () => {
     expect(paletteRoot("epub", false).map(entry => entry.label)).toEqual(order);
   });
   test("every row shows its direct reading key, the same in both formats", () => {
-    const keys = ["Ctrl+O", "/", "g", "t", "b", "M", "m", "", "r", "+ -", "c", "Ctrl+W", "Ctrl+Shift+T", "i"];
+    const keys = ["Ctrl+O", "/", "g", "t", "b", "M", "m", "a", "r", "+ -", "c", "Ctrl+W", "Ctrl+Shift+T", "i"];
     expect(paletteRoot("pdf", false).map(entry => entry.key)).toEqual(keys);
     expect(paletteRoot("epub", false).map(entry => entry.key)).toEqual(keys);
     expect(paletteRoot("pdf", true)[0]!.key).toBe("Cmd+O");
@@ -323,6 +323,20 @@ describe("typed names", () => {
     const picked = ["fit page", "fit width", "fit spread", "fit to page", "fit to page width", "fit to spread"].map(name => rankPalette(name, entries)[0]!.row);
     expect(picked.map(row => row.key)).toEqual(["fit_to_page", "fit_to_page_width", "fit_to_spread", "fit_to_page", "fit_to_page_width", "fit_to_spread"]);
     expect(picked.slice(0, 3).map(row => row.label)).toEqual(["Fit page", "Fit width", "Fit spread"]);
+  });
+  test("highlights finds one row, the list; highlight still creates one", () => {
+    for (const [kind, catalog] of [["pdf", READER_COMMANDS], ["epub", EPUB_READER_COMMANDS]] as const) {
+      // As the readers build it: the root row stands for show_highlights; an EPUB adds Highlight selection itself.
+      const list = catalog.find(command => command.id === "show_highlights")!;
+      const create = { id: "highlight_selection" as const, shortcut: "H", label: "Highlight selection" };
+      const root = paletteRoot(kind, false).find(entry => entry.id === "highlights")!;
+      const entries = [{ row: { key: "root", label: root.label }, run: () => {}, aliases: [...root.aliases, ...commandNames(list).aliases], matchOnly: commandNames(list).matchOnly },
+        ...[...catalog.filter(command => command.id !== "show_highlights" && command.id !== "highlight_selection"), create].map(command => ({ row: { key: command.id as string, label: command.label! }, run: () => {}, ...commandNames(command) }))];
+      // Highlight selection still matches by letters in order, below it.
+      expect(rankPalette("highlights", entries).map(entry => entry.row.key)).toEqual(["root", "highlight_selection"]);
+      expect(rankPalette("annotations", entries).map(entry => entry.row.key)).toEqual(["root"]);
+      expect(rankPalette("highlight", entries)[0]!.row.key).toBe("highlight_selection");
+    }
   });
   test("reopen tab still finds Reopen", () => {
     const entries = paletteRoot("pdf", false).map(entry => ({ row: { key: entry.id, label: entry.label }, run: () => {}, aliases: entry.aliases }));

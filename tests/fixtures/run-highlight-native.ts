@@ -27,7 +27,7 @@ const plugin = {
   name: "h1a1-owned-observation", enforce: "pre" as const,
   transform(source: string, id: string) {
     const sourceId = id.split("?")[0]!;
-    if (sourceId.endsWith("/src/reader/highlightSession.ts")) source=source.replace("return transact(structuredClone(captured));", "if(window.__h1bHold){window.__h1bAccepted=true;await new Promise(resolve=>{window.__h1bRelease=resolve});if(window.__h1bFail)throw Error('Delayed test-owned save failure')}return transact(structuredClone(captured));");
+    if (sourceId.endsWith("/src/reader/highlightSession.ts")) source=source.replace('return transact({ action: "add", draft: structuredClone(captured) });', "if(window.__h1bHold){window.__h1bAccepted=true;await new Promise(resolve=>{window.__h1bRelease=resolve});if(window.__h1bFail)throw Error('Delayed test-owned save failure')}return transact({ action: 'add', draft: structuredClone(captured) });");
     if (id.endsWith("/src/App.tsx") && source.split('if (epub.nativeId) await invoke("commit_epub_session", { sessionId: epub.nativeId });').length !== 2) throw Error("Native commit observation seam changed");
     if (id.endsWith("/src/App.tsx")) source=source.replace('if (epub.nativeId) await invoke("commit_epub_session", { sessionId: epub.nativeId });', 'if (epub.nativeId) { await new Promise(resolve=>setTimeout(resolve,700)); await invoke("commit_epub_session", {sessionId:epub.nativeId}); }');
     if (id.endsWith("/src/App.tsx")) source = source.replace("  return (\n    <main", "  window.__h1aApp = {open: openReaderSource};\n  return (\n    <main");
@@ -114,7 +114,7 @@ try {
   const spool=join(directory,"spool");await mkdir(spool);
   await build({configFile:false,root:resolve(import.meta.dir,"../.."),plugins:[plugin,react()],logLevel:"error",define:{"process.env.NODE_ENV":JSON.stringify(process.env.CLIO_ANCHOR_REACT_MODE ?? "production")},build:{outDir:join(directory,"dist"),rollupOptions:{input:{main:resolve("index.html"),epub:resolve("epub-reader.html")}}}});
   const native=join(directory,"native");await mkdir(native);
-  for(const name of ["src","icons","permissions","capabilities","build.rs","Cargo.toml","Cargo.lock","tauri.conf.json"]) await cp(resolve("src-tauri",name),join(native,name),{recursive:true});
+  for(const name of ["src","data","icons","permissions","capabilities","build.rs","Cargo.toml","Cargo.lock","tauri.conf.json"]) await cp(resolve("src-tauri",name),join(native,name),{recursive:true});
   const manifest=await readFile(join(native,"Cargo.toml"),"utf8");
   // The app already depends on webkit2gtk on Linux (closing readers end their web process): add glib to that table.
   const linux='[target.\'cfg(target_os = "linux")\'.dependencies]';
@@ -126,6 +126,9 @@ try {
   console.info("Building disposable native observer",directory);
   await run(["cargo","build","--quiet","--manifest-path",join(native,"Cargo.toml"),"--target-dir",resolve("src-tauri/target"),"--bin","clio-h1a1-acceptance"]);
   server=Bun.serve({hostname:"127.0.0.1",port:1420,fetch(req){const path=new URL(req.url).pathname;return new Response(Bun.file(join(directory,"dist",path==='/'?'index.html':path)))}});
+  // EPUBs open as tabs unless the setting says otherwise; this harness drives a reader in its own window.
+  await mkdir(join(directory,"data/io.github.todscissorhands.clio"),{recursive:true});
+  await writeFile(join(directory,"data/io.github.todscissorhands.clio/settings.json"),JSON.stringify({version:1,workspace:{epubPlacement:"window"}}));
   child = Bun.spawn([resolve(import.meta.dir, "../../src-tauri/target/debug/clio-h1a1-acceptance")], {
     env: { ...process.env, GDK_BACKEND: "x11", WAYLAND_DISPLAY: "", GDK_SCALE: "1", GDK_DPI_SCALE: "1", CLIO_H1A_OBSERVATION:spool, XDG_DATA_HOME: join(directory, "data"), XDG_CONFIG_HOME: join(directory, "config") }, stdout: "ignore", stderr: Bun.file(join(directory,"native.log")),
   });

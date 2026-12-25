@@ -7,7 +7,7 @@
 
 `launch.py` does the whole thing: it starts the release build twice, off the desktop, makes three PDFs and three EPUBs, opens the first ones, and runs both walks side by side (about 2 minutes). Close other heavy work first: the times suffer from it.
 
-    bun run build && cargo build --release --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+    bun run tauri build --no-bundle
     python3 scripts/reader-walk/launch.py /tmp/walk
 
 `walk.py` only presses keys and looks; it does not start Clio or open books. Each steps file says what must be open first. The steps that open a file use `$WALK_PICK`, `$WALK_THIRD`, `$WALK_ACCEPT` and `$WALK_BROKEN`, which `launch.py` sets. Needs python3, xdotool, ffmpeg and ImageMagick, X11 only (Xvfb; no window manager needed), never the real screen.
