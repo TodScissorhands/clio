@@ -186,7 +186,7 @@ async function run() {
       check(document.activeElement === viewer(), "focus is not on the page");
       await press("Backspace");
       await until(() => Math.abs(viewer().scrollTop - before) < 2, `Back from ${before} went to ${viewer().scrollTop}`);
-      check(!document.querySelector(".jump-cover"), "jump cover left behind");
+      await until(() => !document.querySelector(".jump-cover"), "jump cover left behind");
     }
   }
   await press("c");
