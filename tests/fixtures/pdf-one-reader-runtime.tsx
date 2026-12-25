@@ -150,6 +150,51 @@ async function run() {
   }
   check(pages.length === 60 && furthest < 1, `fast scrolling threw the view ${furthest} pages away`);
   evidence.fastScrolling = furthest;
+
+  // Going to a page of another width changes the scale: the view still arrives, and Backspace and Shift+Backspace return.
+  const top = (number: number) => pages[number - 1]!.getBoundingClientRect().top - edge();
+  const arrived = async (number: number, wanted: number, what: string) => {
+    await sleep(450);
+    check(page() === number && Math.abs(top(number) - wanted) <= 14, `${what}: page ${page()}, page ${number} at ${top(number)}, not ${wanted}`);
+  };
+  const jumpTo = async (number: number) => { await press("g"); await type(String(number)); await press("Enter"); await arrived(number, 0, `go to ${number}`); };
+  await press("Home"); await arrived(1, 0, "Home after scrolling");
+  for (const number of [31, 5, 59, 30, 12]) {
+    const from = page(), was = top(from);
+    await jumpTo(number);
+    await press("Backspace"); await arrived(from, was, `Backspace from ${number}`);
+    await press("Backspace", { shiftKey: true }); await arrived(number, 0, `Shift+Backspace to ${number}`);
+  }
+  await press("End"); await sleep(450);
+  check(page() >= 59, `End: page ${page()}`);
+  await press("Home"); await arrived(1, 0, "Home");
+
+  // After a fast scroll the view comes to rest: it does not flip between two pages, and a jump from there arrives.
+  await jumpTo(21);
+  for (let i = 0; i < 4; i++) { viewport().scrollTop += 1.6 * viewport().clientHeight; await new Promise(resolve => requestAnimationFrame(resolve)); }
+  await sleep(500);
+  const rest = viewport().scrollTop, restPage = page();
+  for (let i = 0; i < 20; i++) {
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    check(viewport().scrollTop === rest && page() === restPage, `the view flips: ${rest} on page ${restPage}, then ${viewport().scrollTop} on page ${page()}`);
+  }
+  await jumpTo(27);
+
+  // Zooming by hand keeps the page and what is in the middle of the window; another window size keeps the page and its top.
+  await jumpTo(24);
+  viewport().scrollTop += .6 * pages[23]!.getBoundingClientRect().height; await sleep(300);
+  const middle = () => { const rect = pages[23]!.getBoundingClientRect(); return (edge() + viewport().clientHeight / 2 - rect.top) / rect.height; };
+  for (const key of ["+", "+", "-", "-", "-"]) {
+    const was = middle(), size = width();
+    await press(key); await sleep(300);
+    check(width() !== size && page() === 24 && Math.abs(middle() - was) < .01, `${key}: page ${page()}, middle ${was} then ${middle()}, width ${size} then ${width()}`);
+  }
+  for (const size of [[800, 600], [1200, 750], [1000, 700]]) {
+    const was = top(24), before = width();
+    bridge({ resize: size, scale: 1 }); await until(() => width() !== before, `resize to ${size}`); await sleep(400);
+    check(page() === 24 && Math.abs(top(24) - was) <= 6, `resize to ${size}: page ${page()}, top ${was} then ${top(24)}`);
+  }
+  evidence.differentWidths = "jumps, history, rest, zoom and resize";
   await press("c"); await open("first.pdf");
 
   // Home part way down page 1 goes to its top; Backspace returns.

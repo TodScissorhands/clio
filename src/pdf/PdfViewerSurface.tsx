@@ -204,6 +204,8 @@ export function PdfViewerSurface({
   // Pages PDF.js reported and React has not shown yet, and the page last shown.
   const reportedPagesRef = useRef<number[]>([]);
   const syncedPageRef = useRef<number | null>(null);
+  // PDF.js passes through other pages while it applies a scale; those are not the reader's.
+  const scalingRef = useRef(false);
   const layoutScrollRef = useRef(onLayoutScroll);
   layoutScrollRef.current = onLayoutScroll;
   activeMatchRef.current = onActiveMatchElement;
@@ -640,6 +642,7 @@ export function PdfViewerSurface({
       highlightObserver.observe(container);
       highlightObserver.observe(viewerElement);
       const pageChanged = (event: { pageNumber?: number }) => {
+        if (scalingRef.current) return;
         if (event.pageNumber && event.pageNumber !== pageNumberRef.current) {
           reportedPagesRef.current.push(event.pageNumber);
           pageChangeRef.current(event.pageNumber);
@@ -804,7 +807,18 @@ export function PdfViewerSurface({
       }
     }
     if (Number.isFinite(targetScale) && targetScale > 0 && !isScaleEffectivelyEqual(viewer.currentScale, targetScale)) {
+      const before = viewer.currentPageNumber;
+      scalingRef.current = true;
+      // A new scale scrolls to the place PDF.js last recorded, a frame old: after a jump, the page left behind.
+      // Only for a new page: on a resize this could pick a neighbour and lose the place kept on this one.
+      if (pageNumber !== syncedPageRef.current) viewer.update();
       viewer.currentScale = targetScale;
+      scalingRef.current = false;
+      const after = viewer.currentPageNumber;
+      if (after !== before && after !== pageNumber) {
+        reportedPagesRef.current.push(after);
+        pageChangeRef.current(after);
+      }
     }
     // Setting the page scrolls to its top. In continuous scrolling only a page that was asked for
     // does: one PDF.js reported while scrolling, or one shown already, must not move the view.
