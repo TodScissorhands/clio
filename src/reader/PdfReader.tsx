@@ -455,14 +455,6 @@ function PdfReaderView({
     navigationHistory.clear();
     searchOriginRef.current = null;
   }, [document, navigationHistory.clear]);
-  /** The jump to a place that is being worked out, scrolled to or, once `landed`, laid out. */
-  const jumpUnderWayRef = useRef<{ pdf: PdfDocument; navigation: AbortSignal; at: number; landed?: PdfDestinationTarget; recheck?: number } | null>(null);
-  /** That jump, while nothing newer replaced it and it began or landed just now. */
-  const jumpSettling = useCallback(() => {
-    const jump = jumpUnderWayRef.current;
-    return jump && !jump.navigation.aborted && jump.pdf === documentRef.current && performance.now() - jump.at < JUMP_SETTLE_MS ? jump : null;
-  }, []);
-  const pageReportRef = useRef<(page: number) => void>(() => {});
   const pendingBookmarkRef = useRef<{pdf: PdfDocument; navigation: AbortSignal; position: ReadingPosition; fromMarks: boolean} | null>(null);
   const [bookmarkNotice, setBookmarkNotice] = useState("");
   const [bookmarkSession, setBookmarkSession] = useState<string | null>(null);
@@ -545,8 +537,6 @@ function PdfReaderView({
     const page = pageElementsRef.current[pending.position.page - 1];
     if (viewerRef.current && page && restorePdfBookmark(viewerRef.current, page, pending.position.offset)) {
       pendingBookmarkRef.current = null;
-      const jump = jumpUnderWayRef.current;
-      if (jump?.navigation === pending.navigation) { jump.at = performance.now(); jump.landed = pending.position; }
       // The Marks or Highlights list closes once its place shows; an editor or palette opened since a jump stays, with the focus.
       if (pending.fromMarks && overlayRef.current === "commands") flushSync(() => { highlights.discard(); highlights.say(""); setOverlay(null); });
       if (overlayRef.current === null) viewerRef.current.focus();
@@ -722,22 +712,6 @@ function PdfReaderView({
   const handlePageRenderError = useCallback((message: string) => setError(message), []);
   const handlePageChange = useCallback((nextPage: number) => {
     if (pendingSearchRevealRef.current && nextPage !== pendingSearchRevealRef.current.match.page) return;
-    // A page passed on the way to a jump's place, or named by a layout the jump caused, is not a newer navigation.
-    // Only briefly: what PDF.js says once the jump has settled is followed as ever.
-    const settling = jumpSettling();
-    if (settling) {
-      if (settling.recheck !== undefined) return;
-      const recheck = () => {
-        if (jumpUnderWayRef.current !== settling) return;
-        // Landing starts the time over.
-        if (jumpSettling()) { settling.recheck = window.setTimeout(recheck, JUMP_SETTLE_MS / 3); return; }
-        jumpUnderWayRef.current = null;
-        const viewer = pdfViewerRef.current;
-        if (viewer && documentRef.current === settling.pdf) pageReportRef.current(viewer.currentPageNumber);
-      };
-      settling.recheck = window.setTimeout(recheck, JUMP_SETTLE_MS);
-      return;
-    }
     if (!Number.isInteger(nextPage) || pageNumberRef.current === nextPage) return;
     const navigation = beginNavigation();
     const pdf = documentRef.current;
@@ -755,8 +729,7 @@ function PdfReaderView({
       pageNumberRef.current = nextPage;
       setPageNumber(nextPage);
     })();
-  }, [jumpSettling]);
-  pageReportRef.current = handlePageChange;
+  }, []);
   /** PDF.js moved the view while applying a layout: that is not the reader's scrolling since the anchor was taken. */
   const handleLayoutScroll = useCallback((distance: number) => {
     const anchor = scrollAnchorRef.current;
@@ -867,12 +840,6 @@ function PdfReaderView({
     }
     scrollAnchorRef.current = null;
   }, [zoomState, viewerSize, pageSizes, viewMode, continuousScrolling, pageElementsVersion, pageScale, pageNumber, applyZoomAnchor]);
-  // A page of another size changes the scale just after a jump lands on it, and PDF.js then goes back to
-  // the place it last noted, the one jumped from: the jump's place is kept through that layout.
-  useLayoutEffect(() => {
-    const landed = jumpSettling()?.landed, viewer = viewerRef.current, page = landed && pageElementsRef.current[landed.page - 1];
-    if (landed && viewer && page) restorePdfBookmark(viewer, page, landed.offset);
-  }, [viewerSize, pageSizes, pageElementsVersion, pageScale, pageNumber, jumpSettling]);
   useLayoutEffect(() => {
     const pending = pendingSearchRevealRef.current;
     if (!pending) return;
@@ -1219,7 +1186,6 @@ function PdfReaderView({
     const pdf = documentRef.current;
     if (!pdf || !Number.isInteger(position.page) || position.page < 1 || position.page > pdf.numPages) return;
     const navigation = beginNavigation();
-    jumpUnderWayRef.current = { pdf, navigation, at: performance.now() };
     cancelSearchReveal(); scrollAnchorRef.current = null; zoomAnchorRef.current = null;
     void (async () => {
       if (!await ensurePageGeometry(position.page) || navigation.aborted || pdf !== documentRef.current) return;
@@ -1937,7 +1903,6 @@ function PdfReaderView({
   function jumpToHighlight(anchor: PdfTextAnchor) {
     const pdf = documentRef.current, navigation = beginNavigation();
     if (!pdf || !highlightOwner) return;
-    jumpUnderWayRef.current = { pdf, navigation, at: performance.now() };
     void highlightOwner.locate(anchor).then(place => {
       if (navigation.aborted || pdf !== documentRef.current) return;
       if (!place || place.page > pdf.numPages) { highlights.say("Highlight not found"); return; }
