@@ -66,6 +66,18 @@ const evidence: Record<string, unknown> = {};
 async function run() {
   for (const name of ["navigation.pdf", "plain.pdf", "words.pdf", "mixed.pdf"]) files.set(name, new Uint8Array(await (await fetch(`/${name}`)).arrayBuffer()));
 
+  const filter = () => document.querySelector<HTMLInputElement>(".command-filter");
+  const rows = () => [...document.querySelectorAll<HTMLElement>(".command-palette [role=option]")];
+  const typed = async (text: string) => {
+    if (!filter()) { await press(":"); await until(filter, "the palette did not open"); }
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(filter()!, text);
+    filter()!.dispatchEvent(new Event("input", { bubbles: true })); await sleep(100);
+  };
+  // With no book open a percent is ordinary text.
+  await typed("40%");
+  check(!rows().length, `40% with no book open: ${rows().map(row => row.textContent)}`);
+  await press("Escape"); await until(() => !filter(), "the palette did not close");
+
   // A PDF opened for the first time starts at fit page, single and paged, and opening saves nothing.
   await open("first.pdf");
   check(layout() === "paged single" && window.__oneSaves === 0, `first open: ${layout()}, ${window.__oneSaves} saves`);
@@ -75,6 +87,23 @@ async function run() {
   await press("g");
   check(slot().querySelector(".status-range")?.textContent === "1–6" && slot().querySelector(".status-prefix")?.textContent === "Go to", `go to editor: ${slot().querySelector(".status-bar")?.textContent}`);
   await press("Escape");
+
+  // A percent in the palette is a page (40 % of 6 is 2), and one Back step.
+  await goTo(5);
+  for (const text of ["40%", "40 %"]) {
+    await typed(text);
+    check(rows().length === 1 && rows()[0]!.querySelector(".command-shortcut")?.textContent === "40 % of 6" && rows()[0]!.textContent!.startsWith("Page 2"), `:${text}: ${rows().map(row => row.textContent)}`);
+    await press("Enter"); await until(() => page() === 2 && !filter(), `:${text} did not go to page 2`);
+    await press("Backspace"); await until(() => page() === 5, `Backspace after :${text}`);
+  }
+  await typed("101%");
+  check(rows().length === 1 && rows()[0]!.getAttribute("aria-disabled") === "true", ":101% can be run");
+  await typed("40");
+  check(rows()[0]?.getAttribute("aria-disabled") === "true" && rows()[0]!.textContent!.startsWith("Page 40"), "a bare number is no longer a page");
+  await typed("?perc"); await press("Enter");
+  check(filter()?.value === "" && document.querySelector(".command-feedback")?.textContent === "Type a percent, like 40%", `? Percent: ${filter()?.value} ${document.querySelector(".command-feedback")?.textContent}`);
+  await press("Escape"); await until(() => !filter(), "the palette did not close"); viewport().focus();
+  evidence.percent = "40% of 6 pages";
 
   // From page 4 the first match is page 4's, with its true number; Backspace returns; past the last it wraps.
   await goTo(4);

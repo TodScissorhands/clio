@@ -15,6 +15,7 @@ The root has 14 commands, the key to use next time dim on the right: Open (Ctrl+
 | `#` text | Contents (EPUB: chapters), title left, page right |
 | `'` text | Bookmarks |
 | a number | PDF: Go to page *n*; EPUB: Go to *n* % |
+| a number and `%` (`40%`, `40 %`) | Go to that percent: in a PDF the page it stands for (`Page 254`, `40 % of 635`), in an EPUB the same as the bare number. Whole numbers, 0–100 |
 | `@` text | The tab switcher, filtered by title or number |
 
 | Keys | Palette behavior |
@@ -97,7 +98,7 @@ Click a link in a PDF to follow it. Links inside the document jump there and kee
 | Backspace | Back to where you were before the last jump |
 | Shift+Backspace | Forward again |
 
-Jumps are: following a link, a contents entry, a bookmark, a search (one entry for the whole search, the place you searched from), go to page (`g`), and Home/End, Ctrl+Home/End and Go to beginning/end. Page turns, scrolling, zoom and chapter turns (`]`/`[`) are not jumps. A new jump clears Forward. Each tab remembers up to 50 places each way while it is awake; a sleeping tab forgets them, and opening, replacing or closing a document clears them. In the palette, `back` and `forward` do the same and are disabled when there is nowhere to go. Backspace deletes as usual in text fields and footer inputs (go to page, percent, search) and goes back a list in the palette; only while reading is it Back. Alt is the tab list (Alt+Left/Alt+Right were the history keys until EPUB tabs). Real Backspace/Shift+Backspace delivery is tested on X11 under Xvfb (PDF, and EPUB with focus in the publication); other platforms, compositors and physical keyboards are not.
+Jumps are: following a link, a contents entry, a bookmark, a search (one entry for the whole search, the place you searched from), go to page or percent (`g`, or a number in the palette), and Home/End, Ctrl+Home/End and Go to beginning/end. Page turns, scrolling, zoom and chapter turns (`]`/`[`) are not jumps. A new jump clears Forward. Each tab remembers up to 50 places each way while it is awake; a sleeping tab forgets them, and opening, replacing or closing a document clears them. In the palette, `back` and `forward` do the same and are disabled when there is nowhere to go. Backspace deletes as usual in text fields and footer inputs (go to page, percent, search) and goes back a list in the palette; only while reading is it Back. Alt is the tab list (Alt+Left/Alt+Right were the history keys until EPUB tabs). Real Backspace/Shift+Backspace delivery is tested on X11 under Xvfb (PDF, and EPUB with focus in the publication); other platforms, compositors and physical keyboards are not.
 
 ## PDF tabs
 

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import {
-  columnWidth, entryWidth, fitShape, firstEnabled, GRID_ROWS, hairline, idleRoot, isFiltering, matchText, moveFocus, nextTimeHint, paletteRoot, parsePaletteQuery,
+  columnWidth, entryWidth, fitShape, firstEnabled, GRID_ROWS, hairline, idleRoot, isFiltering, matchText, moveFocus, nextTimeHint, paletteRoot, parsePaletteQuery, percentPage,
   helpEntries, listDirection, shownAlias, numberHint, placeEntry, positionLine, rankEntries, ROOT_KEYS, rootPlaceholder, resetNextTimeHintsForTests, roomFor, rowViewStart, sheetShape, viewStart,
 } from "../src/reader/paletteModel";
 import { commandNames, rankPalette } from "../src/reader/paletteEntries";
@@ -83,18 +83,31 @@ describe("prefixes", () => {
     expect(isFiltering(parsePaletteQuery("#a"))).toBe(true);
     expect(isFiltering(parsePaletteQuery("7"))).toBe(true);
   });
+  test("a whole number with % is a percent; a bare number keeps its meaning", () => {
+    const percent = (raw: string, value: number) => expect(parsePaletteQuery(raw)).toEqual({ kind: "percent", value, text: raw.trim() });
+    percent("40%", 40); percent("40 %", 40); percent(" 40% ", 40); percent("0%", 0); percent("100%", 100); percent("101%", 101);
+    for (const raw of ["4.5%", "%", "-4%", "40%x"]) expect(parsePaletteQuery(raw)).toEqual({ kind: "text", text: raw });
+    expect(parsePaletteQuery("40")).toEqual({ kind: "number", value: 40, text: "40" });
+    expect(isFiltering(parsePaletteQuery("40%"))).toBe(true);
+  });
+  test("a percent of a PDF is a page: rounded, and at least 1", () => {
+    expect([0, 40, 50, 100].map(percent => percentPage(percent, 1))).toEqual([1, 1, 1, 1]);
+    expect([0, 16, 40, 50, 84, 100].map(percent => percentPage(percent, 3))).toEqual([1, 1, 1, 2, 3, 3]);
+    expect([0, 1, 40, 99, 100].map(percent => percentPage(percent, 635))).toEqual([1, 6, 254, 629, 635]);
+  });
   test("? lists the prefixes; text after it filters", () => {
     expect(parsePaletteQuery("?")).toEqual({ kind: "help", text: "" });
     expect(parsePaletteQuery(" ?pa")).toEqual({ kind: "help", text: "pa" });
     expect(isFiltering(parsePaletteQuery("?"))).toBe(false);
     expect(isFiltering(parsePaletteQuery("?c"))).toBe(true);
     expect(helpEntries("pdf").map(entry => [entry.label, entry.right, entry.prefix])).toEqual([
-      ["Contents", "#", "#"], ["Marks", "'", "'"], ["Tabs", "@", "@"], ["Page", "12", null], ["Commands", "a–z", ""],
+      ["Contents", "#", "#"], ["Marks", "'", "'"], ["Tabs", "@", "@"], ["Page", "12", null], ["Percent", "40%", null], ["Commands", "a–z", ""],
     ]);
     expect(helpEntries("epub").map(entry => [entry.label, entry.right, entry.prefix])).toEqual([
       ["Contents", "#", "#"], ["Marks", "'", "'"], ["Percent", "45", null], ["Commands", "a–z", ""],
     ]);
-    expect([numberHint("pdf"), numberHint("epub")]).toEqual(["Type a page number", "Type a percent"]);
+    expect([numberHint("pdf"), numberHint("pdf", "page"), numberHint("pdf", "percent"), numberHint("epub", "page")])
+      .toEqual(["Type a page number", "Type a page number", "Type a percent, like 40%", "Type a percent"]);
     expect(rootPlaceholder("pdf")).toBe("type to filter · ? for # ' @ and pages");
     expect(rootPlaceholder("epub")).toBe("type to filter · ? for # ' and percent");
     expect(rootPlaceholder("epub", true)).toBe("type to filter · ? for # ' @ and percent");

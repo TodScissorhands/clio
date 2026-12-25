@@ -22,6 +22,8 @@ declare module "foliate-js/view.js" {
       pages?: number;
       setStyles?(styles: string): void;
       render?(anchor?: Range): void;
+      /** A numeric anchor is a fraction of the section. */
+      goTo(target: { index: number; anchor?: number }): Promise<void>;
       getContents(): { doc: Document; index: number; overlayer?: import("foliate-js/overlayer.js").Overlayer }[];
       scrollBy?(x: number, y: number): void;
     };
@@ -30,6 +32,8 @@ declare module "foliate-js/view.js" {
     resolveNavigation(target: string | number): { index: number; anchor?: (doc: Document) => Range | Element | number | null | undefined } | null | undefined;
     goTo(target: string | number): Promise<{ index: number; anchor?: (doc: Document) => Range | Element } | undefined>;
     goToFraction(fraction: number): Promise<void>;
+    /** Where each section begins, as a fraction of the book, and then the book's end. */
+    getSectionFractions(): number[];
     getCFI(index: number, range?: Range): string;
     resolveCFI(cfi: string): { index: number; anchor: (doc: Document) => Range };
     getCFIProgress(cfi: string): Promise<{ fraction: number } | null>;

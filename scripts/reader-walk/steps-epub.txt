@@ -20,6 +20,8 @@ Esc closes it | key Escape | same=percent_40
 search | key slash
 Esc closes search | key Escape | same=percent_40
 percent editor right after Esc | key t ; key --delay 0 Escape g ; wait 0.3 ; type 45 ; key Return
+40% in the palette | key colon ; type 40% ; key Return | same=percent_40
+Backspace from 40% | key BackSpace | same=percent_editor_right_after_Esc
 back to 40 percent | key BackSpace | same=percent_40
 search starts here | key slash ; type whale ; key Return | slow=1000
 close search | key Escape | quiet
