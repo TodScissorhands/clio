@@ -42,6 +42,7 @@ export type ReaderCommandId =
   | "select_contents_entry"
   | "history_back"
   | "history_forward"
+  | "show_note"
   | "document_appearance"
   | "epub_reading_preferences"
   | "back_to_commands"
@@ -135,6 +136,7 @@ export const EPUB_READER_COMMANDS: ReaderCommand[] = [
   { id: "goto_end", shortcut: "End · G", scope: "epub", label: "Go to end" },
   { id: "history_back", shortcut: "Backspace", scope: "epub", label: "Back to previous location" },
   { id: "history_forward", shortcut: "Shift+Backspace", scope: "epub", label: "Forward to next location" },
+  { id: "show_note", shortcut: "f", scope: "epub", label: "Show note" },
   { id: "next_page", shortcut: "PageDown", scope: "epub", label: "Next page" },
   { id: "previous_page", shortcut: "PageUp", scope: "epub", label: "Previous page" },
   { id: "paged_layout", shortcut: "", scope: "epub", label: "Paged" },
@@ -200,6 +202,10 @@ type ReaderKeyboardState = {
 type ReaderKeyboardActions = {
   /** Sees each key while the palette is open (it handles its own keys). */
   paletteKey?: (event: KeyboardEvent) => void;
+  /** Escape with a text panel open (TextPanel): closes it. False when there is none, open or on its way. */
+  closePanel?: () => boolean;
+  /** Enter with a text panel open: its own action. False when none is open. */
+  enterPanel?: () => boolean;
   closeOverlay: () => void;
   moveMatch: (direction: number) => void;
   /** Escape while reading: takes the search marks and count away and stops a running search. False: there was nothing. */
@@ -412,6 +418,7 @@ export function resolveDirectReaderKey(
     if (key === "r") return "toggle_recolor";
     if (key === "g") return "goto_percent";
     if (key === "n") return "next_item";
+    if (key === "f") return "show_note";
     if (event.key === "Home") return "goto_beginning";
     if (event.key === "End") return "goto_end";
   }
@@ -609,6 +616,8 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
   const heldNavigationKeysRef = useRef(new Map<string, RepeatNavigationAction>());
   // A forwarded Ctrl+Tab is held: its Ctrl release (or Escape) is forwarded too.
   const forwardedSwitchRef = useRef(false);
+  // A held Enter that a text panel took: its repeats must not open a link with focus.
+  const panelEnterRef = useRef(false);
   const pendingNavigationRef = useRef<{ code: string; action: RepeatNavigationAction } | null>(null);
   const repeatFrameRef = useRef<number | null>(null);
   const cancelNavigationRef = useRef<() => void>(() => {});
@@ -750,11 +759,20 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
       if (overlay === "recolor-color") {
         return;
       }
+      // Only that: an error behind the panel stays, and a link with focus is not opened too.
+      if (!overlay && unmodified && !event.shiftKey && event.key === "Escape" && current.actions.closePanel?.()) {
+        event.preventDefault();
+        return;
+      }
       if (typing || overlay) return;
       // With Ctrl or Alt held it belongs to the tab lists; an error goes before the marks.
       if (event.key === "Escape" && unmodified && !event.defaultPrevented && !escapeDismisses()) {
         if (!isKeyRepeat(event) && current.actions.clearSearch?.()) event.preventDefault();
         return;
+      }
+      if (event.key === "Enter" && unmodified && !event.shiftKey) {
+        if (!isKeyRepeat(event)) panelEnterRef.current = current.actions.enterPanel?.() ?? false;
+        if (panelEnterRef.current) { event.preventDefault(); return; }
       }
       const historyCommand = resolveHistoryKey(event);
       if (historyCommand) {

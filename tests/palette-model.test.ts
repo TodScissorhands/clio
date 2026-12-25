@@ -351,6 +351,12 @@ describe("typed names", () => {
       expect(rankPalette("highlight", entries)[0]!.row.key).toBe("highlight_selection");
     }
   });
+  test("Show note is found by note, footnote and endnote, in an EPUB only", () => {
+    const entries = EPUB_READER_COMMANDS.map(command => ({ row: { key: command.id as string, label: command.label! }, run: () => {}, ...commandNames(command) }));
+    for (const typed of ["show note", "footnote", "endnote"]) expect(rankPalette(typed, entries)[0]!.row.key).toBe("show_note");
+    expect(READER_COMMANDS.some(command => command.id === "show_note")).toBe(false);
+    expect(paletteRoot("epub", false).some(entry => (entry.id as string) === "show_note")).toBe(false);
+  });
   test("reopen tab still finds Reopen", () => {
     const entries = paletteRoot("pdf", false).map(entry => ({ row: { key: entry.id, label: entry.label }, run: () => {}, aliases: entry.aliases }));
     expect(rankPalette("reopen tab", entries)[0]!.row.key).toBe("reopen_tab");

@@ -25,6 +25,10 @@ import { collapse, compare } from "foliate-js/epubcfi.js";
 import { syncSearchMarks } from "./searchMarks";
 import type { EpubMatch, SearchMarks } from "./searchMarks";
 import { textBefore } from "./textBefore";
+import { isNoteMark, markBox, noteMarksWithin, readNote } from "./footnotes";
+import type { Note } from "./footnotes";
+import { TextPanel } from "../reader/TextPanel";
+import type { PanelRect } from "../reader/TextPanel";
 import { startsWord } from "../reader/wordStart";
 import { DEFAULT_EPUB_PREFERENCES, loadEpubPreferences, normalizeEpubPreferences, saveEpubPreferences } from "./preferences";
 import type { EpubPreferences } from "./preferences";
@@ -84,6 +88,14 @@ async function textAtFraction(view: View, fraction: number): Promise<string | nu
   range.setStart(place.node, place.offset);
   range.collapse(true);
   return view.getCFI(index, range);
+}
+/** What the reader's one text panel shows: a note, the link that asked for it and where that is on screen. */
+type OpenPanel = { id: number; link: Element; href: string; avoid: PanelRect | null; note: Note };
+/** Where a link of a section goes, as Foliate works it out for a click. */
+function linkTarget(view: View, index: number, link: Element): string {
+  const raw = link.getAttribute("href") ?? "", section = view.book.sections[index];
+  const href = section?.resolveHref?.(raw) ?? raw;
+  return view.book.resolveHref?.(href) ? href : section?.resolveHref?.(raw.slice(raw.indexOf("#"))) ?? href;
 }
 type Going = { view: View; next: number | null; done: Promise<void> };
 /** The longest a reader about to be shown waits for its percent, which the shell's footer shows with it. */
@@ -192,6 +204,8 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
         .then(() => forwardTab({ kind: "ready", shown: token }), () => undefined);
     }
     if (shown) {
+      // No panel from before may show, not for one frame.
+      dropNote();
       locationSent.current = null; setShownCount(count => count + 1); // Sent again: the shell may not have known this reader.
       messages.endShort(); quietSearch();
     }
@@ -373,6 +387,106 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     }
     return viewRef.current === view ? { view, resolved } : null;
   };
+
+  // The one text panel. `noteAt`: the mark last asked for, shown or on its way; `notePlace`: the page it was asked on.
+  const [panel, setPanel] = useState<OpenPanel | null>(null);
+  const panelRef = useRef<OpenPanel | null>(null);
+  const noteAt = useRef<Element | null>(null);
+  const notePlace = useRef<string | null>(null);
+  const showPanel = (next: OpenPanel | null) => { panelRef.current = next; setPanel(next); };
+  /** Closes the panel, and forgets a note on its way; `f` waiting for a go to land (`keepWaiting`) goes on. */
+  const dropNote = (keepWaiting = false) => {
+    if (!keepWaiting) sessionRef.current?.cancelOperation("note");
+    noteAt.current = null;
+    if (panelRef.current) showPanel(null);
+  };
+  /** Another key was pressed: a note on its way is not wanted any more; one that shows stays. */
+  const cancelWaitingNote = () => {
+    sessionRef.current?.cancelOperation("note");
+    noteAt.current = panelRef.current?.link ?? null;
+  };
+  // The last notes file parsed: a large one takes longer than a click may. Never more than one, and gone with the book.
+  const notesFile = useRef<{ view: View; index: number; doc: Document } | null>(null);
+  const noteFor = async (view: View, link: Element, href: string): Promise<Note | null> => {
+    try {
+      const at = view.resolveNavigation(href);
+      if (!at?.anchor) return null;
+      // A huge section is on screen in parts, with the rest of it left out: a note is read from the whole file.
+      let doc = view.renderer.getContents().find(({ doc, index }) => index === at.index && !doc.querySelector("[data-foliate-chunk]"))?.doc;
+      if (!doc && notesFile.current?.view === view && notesFile.current.index === at.index) doc = notesFile.current.doc;
+      if (!doc) {
+        doc = await view.book.sections[at.index]!.createDocument();
+        if (viewRef.current === view) notesFile.current = { view, index: at.index, doc };
+      }
+      const target = at.anchor(doc);
+      return target && typeof target === "object" && "nodeType" in target ? readNote(target, link.textContent ?? "") : null;
+    } catch { return null; }
+  };
+  const presentNote = (link: Element, href: string, note: Note) =>
+    showPanel({ id: (panelRef.current?.id ?? 0) + 1, link, href, avoid: markBox(link), note });
+  /** A click on a mark: its note, or the jump when the note cannot be shown. */
+  const openNote = async (link: Element, href: string) => {
+    const view = viewRef.current, session = sessionRef.current;
+    if (!view || !session) return;
+    const signal = session.operation("note");
+    noteAt.current = link;
+    notePlace.current = view.lastLocation?.cfi ?? null;
+    const note = await noteFor(view, link, href);
+    if (signal.aborted || viewRef.current !== view) return;
+    if (note) { presentNote(link, href, note); return; }
+    dropNote();
+    void navigate(href, true);
+  };
+  /** `f`: the first note on the page, then the next one, then none. Notes that cannot be shown are passed over. */
+  const nextNote = async () => {
+    const view = viewRef.current, session = sessionRef.current;
+    if (!view || !session) return;
+    const signal = session.operation("note");
+    if (going.current) await going.current.done;
+    if (signal.aborted || viewRef.current !== view) return;
+    const from = noteAt.current;
+    notePlace.current = view.lastLocation?.cfi ?? null;
+    const area = (view.renderer.shadowRoot?.querySelector("#container") ?? view).getBoundingClientRect();
+    // Reading order; the parts of a huge section have one index, and stand one after the other on screen.
+    const contents = view.renderer.getContents().map(({ doc, index }) => ({ doc, index, box: doc.defaultView?.frameElement?.getBoundingClientRect() }))
+      .sort((a, b) => a.index - b.index || (a.box?.top ?? 0) - (b.box?.top ?? 0) || (a.box?.left ?? 0) - (b.box?.left ?? 0));
+    const marks = contents.flatMap(({ doc, index }, part) => noteMarksWithin(doc, area).map(link => ({ link, part, href: linkTarget(view, index, link) })));
+    const fromPart = contents.findIndex(({ doc }) => doc === from?.ownerDocument);
+    const left = !from || fromPart < 0 ? marks : marks.filter(({ link, part }) =>
+      part === fromPart ? !!(from.compareDocumentPosition(link) & Node.DOCUMENT_POSITION_FOLLOWING) : part > fromPart);
+    for (const { link, href } of left) {
+      noteAt.current = link;
+      const note = await noteFor(view, link, href);
+      if (signal.aborted || viewRef.current !== view) return;
+      if (note) { presentNote(link, href, note); return; }
+    }
+    dropNote();
+    if (from) return;
+    // None could be shown: the first one is followed, as a click on it would be.
+    if (marks.length) void navigate(marks[0]!.href, true);
+    else messages.post("hint", "No notes on this page");
+  };
+  /** Escape. */
+  const closePanel = () => {
+    const had = !!panelRef.current || !!noteAt.current;
+    dropNote();
+    return had;
+  };
+  /** Enter: to the note in the book, as a jump. */
+  const enterPanel = () => {
+    const open = panelRef.current;
+    if (!open) return false;
+    dropNote();
+    void navigate(open.href, true);
+    return true;
+  };
+  useLayoutEffect(() => { if (overlay !== null) dropNote(); }, [overlay]);
+  useLayoutEffect(() => dropNote(), [book, mode, preferences.fontScale, preferences.fontFamily, preferences.lineHeight, preferences.alignment, preferences.margins, preferences.columnWidth]);
+  useEffect(() => {
+    const hidden = () => { if (document.hidden) dropNote(); };
+    document.addEventListener("visibilitychange", hidden);
+    return () => document.removeEventListener("visibilitychange", hidden);
+  }, []);
   // Jumps belong to one Book: opening another forgets them.
   useEffect(() => { navigationHistory.clear(); }, [book, navigationHistory.clear]);
   const moveThroughHistory = async (direction: "back" | "forward") => {
@@ -575,6 +689,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   const runCommand = (id: ReaderCommandId) => {
     if (id !== "highlight_selection") highlights.invalidateInvocation();
     if (id !== "show_tabs") noteRead();
+    if (id !== "show_note") cancelWaitingNote();
     const view = viewRef.current;
     switch (id) {
       case "highlight_selection": void highlights.highlightSelection(); break;
@@ -613,6 +728,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
         if (updated) setPreferences(updated);
         break;
       }
+      case "show_note": void nextNote(); break;
       case "history_back": void moveThroughHistory("back"); break;
       case "history_forward": void moveThroughHistory("forward"); break;
       case "document_appearance": void openMenu("theme"); break;
@@ -889,8 +1005,8 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     if (menu === "root" && query.trimStart().startsWith("'") && !marksListed.current) { marksListed.current = true; void bookmarkAction("list"); }
   }, [overlay, menu, query]);
   const register = useReaderKeyboard({ readerKind: "epub", documentIdentity: book, overlay, searchReady: searchedQuery === typedQuery(searchQuery), matchCount: matches.length, jumpInput, pageCount: 100, epubLayoutMode: mode }, {
-    closeOverlay, moveMatch, clearSearch, runSearch: () => void runSearch(), goToPage: percent => void goToPercent(percent), reportInvalidPage: setJumpError,
-    runCommand, scrollContinuous: (direction, amount, repeat) => { void scrollContinuous(direction, amount, repeat); },
+    closePanel, enterPanel, closeOverlay, moveMatch, clearSearch, runSearch: () => void runSearch(), goToPage: percent => void goToPercent(percent), reportInvalidPage: setJumpError,
+    runCommand, scrollContinuous: (direction, amount, repeat) => { cancelWaitingNote(); void scrollContinuous(direction, amount, repeat); },
     setOverlay: next => { if (next === "commands") { void openMenu("root");return; } highlights.invalidateInvocation(); setOverlay(next); },
     forwardTab: tab ? forwardTab : undefined,
   });
@@ -960,6 +1076,11 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       };
       doc.addEventListener("wheel", noteScroll, { passive: true, signal: inputListeners.signal });
       doc.addEventListener("touchstart", noteScroll, { passive: true, signal: inputListeners.signal });
+      // A press on the page closes the panel; on another mark the click that follows replaces it.
+      doc.addEventListener("pointerdown", event => {
+        const link = (event.target as Element | null)?.closest?.("a[href]");
+        if (!link || !isNoteMark(link)) dropNote();
+      }, { capture: true, signal: inputListeners.signal });
       // Fail-safe after Foliate's link routing: a link click nobody handled must
       // never navigate the section frame. Selection, highlights and focus are untouched.
       doc.defaultView?.addEventListener("click", event => {
@@ -1016,7 +1137,9 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       for (const { doc } of view.renderer.getContents()) registerDocument(doc);
       view.addEventListener("link", event => {
         event.preventDefault();
-        void navigate((event as CustomEvent<{ href: string }>).detail.href, true);
+        const { a, href } = (event as CustomEvent<{ a: Element; href: string }>).detail;
+        if (isNoteMark(a)) void openNote(a, href);
+        else void navigate(href, true);
       }, { signal: alive });
       const statusLabel = createFoliateStatusLabeler(view);
       statusLabelRef.current = statusLabel;
@@ -1035,6 +1158,9 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
           markProgressKnown();
         });
         const reason = (event as CustomEvent<{ reason: string | null }> | undefined)?.detail.reason;
+        // The panel goes when the page moves, not when a late picture or font lays the same page out again.
+        if (event && reason !== "anchor" && current.cfi !== notePlace.current) dropNote(!!going.current);
+        else notePlace.current = current.cfi;
         const navigated = event && !restoring && (reason === "navigation" || reason === "page" || reason === "snap"
           || reason === "scroll" || reason === null || (scrollStart.current && current.cfi !== scrollStart.current));
         if (navigated) {
@@ -1173,6 +1299,8 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       highlightOwner?.retire();
       if (highlightSessionRef.current === highlightOwner) highlightSessionRef.current = null;
       bookmarks.retire();
+      dropNote();
+      notesFile.current = null;
       for (const unregister of registrations.values()) unregister();
       viewRef.current = null;
       if (!prepared) owned?.dispose();
@@ -1272,6 +1400,10 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
         label: "Percent of the book", range: "0–100 %", error: jumpError }}
       message={messages.shown} said={messages.said} note={messages.besideInput} />
     {overlay === "search" && snippet && <div className="visually-hidden" role="status">{snippet}</div>}
+    <TextPanel contentKey={panel?.id} lastLine="↵ go to note · esc" maxShare={0.5} avoid={panel?.avoid} onClose={() => dropNote()}>
+      {panel && panel.note.paragraphs.map((text, index) => <p key={index} dir="auto">
+        {index === 0 && panel.note.mark !== null && <span className="text-panel-dim">{panel.note.mark} </span>}{text}</p>)}
+    </TextPanel>
     {palette && <ReaderCommandPalette
       rows={palette.entries.map(entry => entry.row)} listKey={palette.listKey} initialFocus={palette.initialFocus}
       query={query} onQueryChange={value => { setSelectedMarks(new Set()); setQuery(value); }}

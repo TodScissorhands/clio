@@ -18,8 +18,9 @@ type NativeBridge = {
 };
 // internal: routed to its target. inert: href stripped by the sanitizer.
 // guarded: href kept but not routed by Foliate, so only Clio's fallback guard stops it.
+// note: a footnote mark; its note shows in a panel and the page stays, until Enter.
 // `hit` names the element to position and click when the link has no box (an <area>).
-type Case = { id: string; kind: "internal" | "inert" | "guarded"; section: number; target?: string; hit?: string };
+type Case = { id: string; kind: "internal" | "inert" | "guarded" | "note"; section: number; target?: string; hit?: string; note?: string };
 const w = window as unknown as NativeBridge;
 const cases: string[] = [];
 const errors: string[] = [];
@@ -149,13 +150,40 @@ async function command(id: ReaderCommandId) {
 
 const CASES: Case[] = [
   { id: "link-cross", kind: "internal", section: 1, target: "target2" },
-  { id: "link-footnote", kind: "internal", section: 0, target: "fn1" },
+  { id: "link-footnote", kind: "note", section: 0, target: "fn1", note: "1 FOOTNOTE-1 The footnote text." },
+  { id: "link-endnote", kind: "note", section: 2, target: "en1", note: "2. ENDNOTE-1 The endnote text." },
   { id: "link-svg", kind: "internal", section: 2, target: "target3" },
   { id: "link-external", kind: "inert", section: 0 },
   { id: "link-badfragment", kind: "internal", section: 1, target: "h2" },
   { id: "link-area", kind: "guarded", section: 0, hit: "map-image" },
 ];
 const routed: string[] = [];
+const noteText = () => document.querySelector(".text-panel-text")?.textContent ?? null;
+/** The note shows, the page stays; then real f, Escape and Enter, the focus inside the book, and Backspace. */
+async function noteCase(mode: string, test: Case, before: string, arrived: () => unknown) {
+  const view = reader(), name = `${mode} ${test.id}`;
+  const detail = () => JSON.stringify({ before, after: position(view), note: noteText(), routed, focus: document.activeElement?.localName });
+  await until(() => noteText() === test.note, `${name}: its note did not show ${detail()}`);
+  await ready();
+  check(noteText() === test.note && position(view) === before, `${name}: the page moved under the note ${detail()}`);
+  // The clicked page has the keyboard: these keys go through its frame.
+  check(frames().some(frame => frame.contentDocument?.hasFocus()), `${name}: the focus is not in the book ${detail()}`);
+  await nativeKeys("Escape");
+  await until(() => noteText() === null, `${name}: Escape left the note ${detail()}`);
+  for (const other of CASES.filter(({ kind }) => kind === "note")) {
+    await nativeKeys("f");
+    await until(() => noteText() === other.note, `${name}: f did not show the note of ${other.id} ${detail()}`);
+    if (other.id === test.id) break;
+  }
+  check(position(view) === before, `${name}: f moved the page ${detail()}`);
+  await nativeKeys("Return");
+  await until(() => arrived() && noteText() === null, `${name}: Enter did not go to #${test.target} ${detail()}`);
+  await ready();
+  await nativeKeys("BackSpace");
+  await until(() => view.renderer.primaryIndex === 0 && visibleInReader(findElement(test.id) ?? document.body), `${name}: Backspace did not return to the mark ${detail()}`);
+  await ready();
+  check(noteText() === null && hijackedFrames().length === 0, `${name}: after Backspace ${detail()}`);
+}
 const observedViews = new WeakSet<FoliateView>();
 async function linkCase(mode: string, test: Case) {
   const view = reader();
@@ -187,7 +215,8 @@ async function linkCase(mode: string, test: Case) {
   const detail = () => JSON.stringify({ before, after: position(view), routed, hijacked: hijackedFrames(), visibleText: visibleText() });
   check(hijackedFrames().length === 0, `${mode} ${test.id}: the link navigated a section frame ${detail()}`);
   check(visibleText() > 0, `${mode} ${test.id}: reader is blank after the click ${detail()}`);
-  if (test.kind === "internal") {
+  if (test.kind === "note") await noteCase(mode, test, before, arrived);
+  else if (test.kind === "internal") {
     check(arrived(), `${mode} ${test.id}: the reader did not move to #${test.target} ${detail()}`);
     if (test.id === "link-cross") {
       // A followed link is a jump: real Backspace returns to the link, Shift+Backspace to its target.
