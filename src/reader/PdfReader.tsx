@@ -3,7 +3,8 @@ import { mountPdfHighlights } from "./highlightRendering";
 import { createHighlightSession } from "./highlightSession";
 import type { ReaderHighlightSession } from "./highlightSession";
 import { capturePdfSelection, resolvePdfAnchor } from "../pdf/selectionAnchors";
-import { isHighlightRecord, unavailable } from "./highlightAnchors";
+import { unavailable } from "./highlightAnchors";
+import { filterHighlights, highlightLabel, openingFocus, pdfHighlightList } from "./highlightList";
 import { flushBookmarkRetirements, retireBookmarkSession } from "./pdfBookmarkSessions";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { useBookmarks, bookmarkListKey } from "./useBookmarks";
@@ -465,6 +466,7 @@ function PdfReaderView({
     return viewerRef.current ? mountPdfHighlights(viewerRef.current,highlights.records,highlightOwner) : undefined;
   },[highlightOwner,highlights.records]);
 
+  const highlightItems = useMemo(() => pdfHighlightList(highlights.records), [highlights.records]);
   const committedAcquisitionRef = useRef<number | null>(null);
   useEffect(() => {
     const pdf = document;
@@ -1884,8 +1886,9 @@ function PdfReaderView({
     if (page === undefined) setPaletteHint(direction > 0 ? "Last chapter" : "First chapter");
     else goToPage(page);
   }
+  const highlightsList = paletteScreen === "highlights";
   const palette = overlay === "commands" ? buildPalette() : null;
-  // The Marks list, opened from the root or by `'`: it has its own keys.
+  // The Marks list, opened from the root, `M` or `'`, and Highlights (the root or `a`): they have their own keys.
   const markList = paletteScreen === "marks" || paletteScreen === "root" && parsePaletteQuery(commandQuery).kind === "marks";
   function buildPalette() {
     const hasDocument = document !== null && !loading;
@@ -1943,12 +1946,10 @@ function PdfReaderView({
         jumpToLocation(JSON.parse(command.value) as ReadingPosition, true);
       },
     }));
-    const highlightEntries: PaletteEntry[] = highlights.records.filter(isHighlightRecord).flatMap(record => {
-      if (record.anchor.model !== "pdf-text-offset-v1") return [];
-      const page = record.anchor.segments[0]!.page;
-      return [{ row: { key: record.id, label: record.excerpt.replace(/\s+/g, " ").trim() || "Highlight", right: `p. ${page}` },
-        run: () => { closeOverlay(); jumpToLocation({ page, offset: 0 }); } }];
-    });
+    const highlightRight = (item: typeof highlightItems[number]) => `p. ${item.record.anchor.segments[0]!.page}`;
+    const highlightEntries = (filter: string): PaletteEntry[] => filterHighlights(filter, highlightItems).map(({ item, label, ranges }) => ({
+      row: { key: item.record.id, label, ranges, right: highlightRight(item) }, run: () => { closeOverlay(); jumpToLocation({ page: item.record.anchor.segments[0]!.page, offset: 0 }); },
+    }));
     const themeEntries = themes.filter(command => command.id !== "back_to_commands").map(command => leaf(command));
     const advancedEntries = advancedAppearance.filter(command => command.id !== "back_to_commands")
       .map(command => command.id === "recolor_set_lightcolor" || command.id === "recolor_set_darkcolor" ? closing(command) : leaf(command));
@@ -2063,17 +2064,22 @@ function PdfReaderView({
           run: () => { closeAndFocus(); jumpToPage(page); } }];
       } else entries = query.text.trim() ? rankPalette(query.text, [...rootEntries, ...catalogEntries]) : rootEntries;
     } else {
-      const lists: Record<Exclude<PdfPaletteScreen, "root">, PaletteEntry[]> = {
+      const lists: Record<Exclude<PdfPaletteScreen, "root" | "highlights">, PaletteEntry[]> = {
         theme: themeEntries, size: sizeEntries, view: viewEntries, advanced: advancedEntries,
-        contents: contentsEntries, marks: markEntries, highlights: highlightEntries,
+        contents: contentsEntries, marks: markEntries,
         idle: idleScreenList, idle_colors: idleColorList, epub_window: epubWindowList,
       };
-      entries = rankPalette(commandQuery, lists[paletteScreen]);
+      entries = paletteScreen === "highlights" ? highlightEntries(commandQuery) : rankPalette(commandQuery, lists[paletteScreen]);
       if (paletteScreen === "contents") {
         emptyMessage = contentsEmpty; listKey += `|${loadedContents ? "loaded" : "loading"}`;
         if (!commandQuery.trim()) initialFocus = Math.max(0, currentContents);
       } else if (paletteScreen === "marks" && !markEntries.length) emptyMessage = "No bookmarks";
-      else if (paletteScreen === "highlights" && !highlightEntries.length) emptyMessage = "No highlights";
+      else if (paletteScreen === "highlights") {
+        if (!highlightItems.length) emptyMessage = "No highlights";
+        listKey += `|${highlights.loaded ? "loaded" : "loading"}`;
+        const here = commandQuery.trim() ? null : captureLocation();
+        if (here) initialFocus = openingFocus(highlightItems, ({ record }) => record.anchor.segments[0]!.page >= here.page);
+      }
     }
     const names: Record<PdfPaletteScreen, string> = {
       root: "Reader commands", theme: "Document themes", size: "Size", view: "View", advanced: "Advanced PDF appearance",
@@ -2102,7 +2108,8 @@ function PdfReaderView({
     // Lists of text are one column as wide as the whole list's longest entry.
     const textList = paletteScreen === "root" ? (hasDocument && query.kind === "contents" ? "contents" : hasDocument && query.kind === "marks" ? "marks" : null)
       : paletteScreen === "contents" || paletteScreen === "marks" || paletteScreen === "highlights" ? paletteScreen : null;
-    const measureRows = textList ? { contents: contentsEntries, marks: markEntries, highlights: highlightEntries }[textList].map(entry => entry.row) : undefined;
+    const measureRows = textList ? textList === "highlights" ? highlightItems.map(item => ({ key: item.record.id, label: highlightLabel(item.text).label, right: highlightRight(item) }))
+      : { contents: contentsEntries, marks: markEntries }[textList].map(entry => entry.row) : undefined;
     // The root with a book open names `?` in its placeholder and keys; the idle palette keeps its own.
     const bookRoot = paletteScreen === "root" && hasDocument;
     return { entries, filtered, emptyMessage, initialFocus, listKey, listName, compact, kind: textList ? "column" as const : "grid" as const, measureRows, bookRoot,
@@ -2236,8 +2243,8 @@ function PdfReaderView({
             inputLabel={`Filter ${palette.listName.toLowerCase()}`}
             emptyMessage={palette.emptyMessage}
             feedback={highlights.feedback || bookmarks.feedback || paletteHint || undefined}
-            onListKey={(event, row) => markList && bookmarkListKey(event.nativeEvent, row?.key, bookmarks.action)}
-            keys={markList ? MARK_LIST_KEYS : palette.bookRoot && !commandQuery ? ROOT_KEYS : undefined}
+            onListKey={(event, row) => (markList || highlightsList) && bookmarkListKey(event.nativeEvent, row?.key, highlightsList ? highlights.action : bookmarks.action)}
+            keys={markList || highlightsList ? MARK_LIST_KEYS : palette.bookRoot && !commandQuery ? ROOT_KEYS : undefined}
             placeholder={palette.bookRoot ? rootPlaceholder("pdf") : undefined}
             switcher={palette.switcher}
             switcherFilter={palette.switcherFilter}

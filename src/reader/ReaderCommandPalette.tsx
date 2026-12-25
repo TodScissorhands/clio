@@ -62,7 +62,7 @@ type ReaderCommandPaletteProps = {
   inputLabel?: string;
   emptyMessage?: string;
   feedback?: string;
-  /** List-specific keys (bookmark removal); true when consumed. */
+  /** List-specific keys (removal and its undo); true when consumed. */
   onListKey?: (event: ReactKeyboardEvent, row: PaletteRow | undefined) => boolean;
   /** The footer's key hint; a list with extra keys names them. */
   keys?: string;
@@ -76,7 +76,7 @@ type ReaderCommandPaletteProps = {
   switcherFilter?: string;
 };
 
-/** The footer key hint for a bookmark list (Delete removes, Ctrl+Z undoes). */
+/** The footer key hint for the Marks and Highlights lists (Delete removes, Ctrl+Z undoes). */
 export const MARK_LIST_KEYS = "↵ go · del remove · ^z undo";
 
 const ARROWS: Record<string, Direction> = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right" };

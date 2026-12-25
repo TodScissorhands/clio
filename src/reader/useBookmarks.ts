@@ -1,4 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { isKeyRepeat } from "./interactions";
 
 export type BookmarkResult = { records: unknown[]; changed: boolean; warning?: string | null };
 
@@ -70,17 +71,18 @@ export function useBookmarks({ identity, transact, onMessage }: {
 }
 
 /**
- * Bookmark keys in the palette's Marks list, where plain letters filter:
- * Delete removes the focused mark, Ctrl+Z undoes the last removal. True when
- * the key was consumed.
+ * The keys of the palette's Marks and Highlights lists, where plain letters
+ * filter: Delete removes the focused row, Ctrl+Z undoes the last removal.
+ * Held, each acts once: undo brings back only one removal. True when the key
+ * was consumed.
  */
-export function bookmarkListKey(event: Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey">, focusedKey: string | undefined,
+export function bookmarkListKey(event: KeyboardEvent, focusedKey: string | undefined,
   action: (action: string, ids?: readonly string[]) => Promise<void>): boolean {
   if (event.altKey || event.metaKey) return false;
   if (event.key === "Delete" && !event.ctrlKey && !event.shiftKey) {
-    if (focusedKey && !focusedKey.startsWith("unavailable:")) void action("delete", [focusedKey]);
+    if (focusedKey && !isKeyRepeat(event) && !focusedKey.startsWith("unavailable:")) void action("delete", [focusedKey]);
     return true;
   }
-  if (event.ctrlKey && !event.shiftKey && event.key.toLowerCase() === "z") { void action("undo"); return true; }
+  if (event.ctrlKey && !event.shiftKey && event.key.toLowerCase() === "z") { if (!isKeyRepeat(event)) void action("undo"); return true; }
   return false;
 }
