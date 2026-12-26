@@ -8,7 +8,7 @@ import { useChromeVariables } from "../../src/workspace/bookTint";
 import { useReaderKeyboard } from "../../src/reader/interactions";
 import type { ReaderKind, ReaderOverlay } from "../../src/reader/interactions";
 import { helpEntries, idleRoot, NO_CONTENTS_MESSAGE, numberHint, paletteRoot, parsePaletteQuery, ROOT_KEYS, rootPlaceholder } from "../../src/reader/paletteModel";
-import { rankPalette } from "../../src/reader/paletteEntries";
+import { rankPalette, rankRoot } from "../../src/reader/paletteEntries";
 import type { PaletteEntry } from "../../src/reader/paletteEntries";
 import { applyChromeSize, currentChromeSize, currentIdleSettings, currentPaletteSettings, persistIdleSettings, setTabPreview, subscribeChromeSize } from "../../src/settings/globalSettings";
 import type { TabSwitcherSource } from "../../src/reader/TabSwitcher";
@@ -145,7 +145,7 @@ function TestReader() {
     : parsed.kind === "contents" ? rankPalette(parsed.text, contents)
     : parsed.kind === "tabs" ? []
     : parsed.kind === "help" && !idle ? rankPalette(parsed.text, help)
-    : query.trim() ? rankPalette(query, [...root, ...extra]) : root;
+    : query.trim() ? rankRoot(query, [...root, ...extra]) : root;
   const filtered = screen === "root" ? parsed.kind === "contents" || parsed.kind === "help" ? parsed.text.trim().length > 0 : query.trim().length > 0 : query.trim().length > 0;
   const bookRoot = screen === "root" && !idle;
   return <main className="clio-app" style={ramp as CSSProperties}>
@@ -519,8 +519,12 @@ async function run() {
   check(focused() === "Marks", `up focused ${focused()}`);
   // A moving pointer takes focus; a click runs.
   const searchRow = rows()[1]!;
-  searchRow.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, movementX: 2, movementY: 1, clientX: 20, clientY: 20 }));
-  await settle();
+  const pointer = async (x: number) => { searchRow.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, movementX: 40, movementY: 9, clientX: x, clientY: 20, screenX: x, screenY: 20 })); await settle(); };
+  // The list came under a resting pointer, which then shakes: the best match keeps the focus.
+  const best = focused();
+  await pointer(20); await pointer(22);
+  check(best !== "Search" && focused() === best, `a resting pointer focused ${focused()}`);
+  await pointer(24);
   check(focused() === "Search", `hover focused ${focused()}`);
   searchRow.click(); await settle();
   check(!document.querySelector(".command-palette") && ran.at(-1) === "search", `click did not run Search: ${ran}`);

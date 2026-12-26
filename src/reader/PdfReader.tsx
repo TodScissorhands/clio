@@ -78,7 +78,7 @@ import type { SwitcherInput } from "./tabSwitcherModel";
 import { helpEntries, IDLE_SCREEN_ALIASES, idleRoot, isFiltering, nextTimeHint, NO_CONTENTS_MESSAGE, numberHint, paletteRoot, parsePaletteQuery, percentPage, ROOT_KEYS, rootPlaceholder } from "./paletteModel";
 import type { CompactShape } from "./paletteModel";
 import type { RootEntry, RootId } from "./paletteModel";
-import { commandNames, firstKey, rankPalette } from "./paletteEntries";
+import { commandNames, firstKey, rankPalette, rankRoot, themeChoice } from "./paletteEntries";
 import type { PaletteEntry } from "./paletteEntries";
 import { getPdfCommandStates } from "./commandState";
 import { deferPdfOpen } from "./deferPdfOpen";
@@ -2011,7 +2011,9 @@ function PdfReaderView({
       ...leaf(command), show: () => showTheme(applyPdfTheme(recolorSettings, commandTheme(command.id)!)),
     }));
     const advancedEntries = advancedAppearance.filter(command => command.id !== "back_to_commands")
-      .map(command => command.id === "recolor_set_lightcolor" || command.id === "recolor_set_darkcolor" ? closing(command) : leaf(command));
+      .map(command => command.id === "recolor_set_lightcolor" || command.id === "recolor_set_darkcolor" ? closing(command)
+        // Names that fit a column; the full ones still find them.
+        : leaf(command, command.id === "recolor_toggle_adjust_lightness" ? "Adjust lightness" : command.id === "toggle_recolor" ? "Toggle theme" : undefined));
     const chromeEntries: PaletteEntry[] = CHROME_SIZES.map(size => ({
       row: { key: `chrome:${size}`, label: `Chrome ${size} px`, current: size === chromeSize, description: size === chromeSize ? "Current" : undefined },
       run: () => { persistChromeSize(size); }, aliases: ["chrome size", `chrome size ${size}`],
@@ -2093,7 +2095,7 @@ function PdfReaderView({
           : ["single_page_view", "two_page_spread", "toggle_continuous_scrolling", "zoom_in", "zoom_out", "fit_to_page_width", "fit_to_page", "fit_to_spread"].includes(command.id)
             ? leaf(command) : closing(command)),
       { row: { key: "pdf_advanced_appearance", label: "Advanced colors" }, run: () => openList("advanced"), ...commandNames(catalogCommand("pdf_advanced_appearance")) },
-      ...themes.filter(command => command.id !== "back_to_commands").map(command => { const entry = leaf(command, `Theme: ${command.label}`); return { ...entry, aliases: [...entry.aliases ?? [], `Document theme: ${command.label}`] }; }),
+      ...themes.filter(command => command.id !== "back_to_commands").map(command => themeChoice(leaf(command, `Theme: ${command.label}`), command.label!)),
       ...advancedEntries.filter(entry => entry.row.key !== "back_to_commands"),
       ...chromeEntries,
       // Found by typing only, like the chrome sizes; changes show the next time the idle screen does.
@@ -2112,7 +2114,7 @@ function PdfReaderView({
     const onCurrent = (list: readonly PaletteEntry[]) => previewing !== null && !commandQuery.trim() ? Math.max(0, list.findIndex(entry => entry.row.current)) : 0;
     if (paletteScreen === "root") {
       filtered = isFiltering(query);
-      if (!hasDocument) entries = rankPalette(commandQuery, commandQuery.trim() ? [...rootEntries, epubWindowEntry] : rootEntries);
+      if (!hasDocument) entries = rankRoot(commandQuery, commandQuery.trim() ? [...rootEntries, epubWindowEntry] : rootEntries);
       else if (query.kind === "contents") {
         entries = rankPalette(query.text, contentsEntries); emptyMessage = contentsEmpty;
         if (!query.text.trim()) initialFocus = Math.max(0, currentContents);
@@ -2132,7 +2134,7 @@ function PdfReaderView({
         const page = percentPage(query.value, totalPages);
         entries = [{ row: { key: `percent:${query.value}`, label: `Page ${page}`, right: `${query.value} % of ${totalPages}`, disabled: query.value > 100 },
           run: () => { closeAndFocus(); jumpToPage(page); } }];
-      } else entries = query.text.trim() ? rankPalette(query.text, [...rootEntries, ...catalogEntries]) : rootEntries;
+      } else entries = query.text.trim() ? rankRoot(query.text, [...rootEntries, ...catalogEntries]) : rootEntries;
     } else {
       const lists: Record<Exclude<PdfPaletteScreen, "root" | "highlights">, PaletteEntry[]> = {
         theme: themeEntries, size: sizeEntries, view: viewEntries, advanced: advancedEntries,

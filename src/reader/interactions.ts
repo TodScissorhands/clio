@@ -142,7 +142,7 @@ export const EPUB_READER_COMMANDS: ReaderCommand[] = [
   { id: "paged_layout", shortcut: "", scope: "epub", label: "Paged" },
   { id: "continuous_layout", shortcut: "", scope: "epub", label: "Continuous" },
   { id: "toggle_continuous_scrolling", shortcut: "c", scope: "epub", label: "Toggle paged and continuous" },
-  { id: "toggle_recolor", shortcut: "r", scope: "epub", label: "Toggle document theme" },
+  { id: "toggle_recolor", shortcut: "r", scope: "epub", label: "Toggle theme" },
   { id: "toggle_night_mode", shortcut: "i", scope: "epub", label: "Toggle application appearance" },
   { id: "document_appearance", shortcut: "", scope: "epub", label: "Document theme…" },
   { id: "epub_reading_preferences", shortcut: "", scope: "epub", label: "Reading preferences…" },

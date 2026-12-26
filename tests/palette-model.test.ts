@@ -3,7 +3,7 @@ import {
   columnWidth, entryWidth, fitShape, firstEnabled, GRID_ROWS, hairline, idleRoot, isFiltering, matchText, moveFocus, nextTimeHint, paletteRoot, parsePaletteQuery, percentPage,
   helpEntries, listDirection, shownAlias, numberHint, placeEntry, positionLine, rankEntries, ROOT_KEYS, rootPlaceholder, resetNextTimeHintsForTests, roomFor, rowViewStart, sheetShape, viewStart,
 } from "../src/reader/paletteModel";
-import { commandNames, rankPalette } from "../src/reader/paletteEntries";
+import { commandNames, rankPalette, rankRoot, themeChoice } from "../src/reader/paletteEntries";
 import { EPUB_READER_COMMANDS, READER_COMMANDS } from "../src/reader/interactions";
 
 const label = (text: string) => ({ label: text });
@@ -66,6 +66,20 @@ describe("ranking", () => {
     expect(found("theme_l")).toEqual([["Theme: Light", 1, null]]);
     expect(found("pdf adv")).toEqual([["Advanced colors", 1, null]]);
     expect(found("pdf_advanced_appearance")).toEqual([["Advanced colors", 0, null]]);
+  });
+  test("the root shows only the nearest matches: words before the inside of words, before letters in order", () => {
+    const row = (label: string, more: object = {}) => ({ row: { key: label, label }, run: () => {}, ...more });
+    const entries = [row("Page", { matchOnly: ["goto_page_with_page_number"] }), row("Theme", { aliases: ["themes", "document theme"] }), row("Toggle theme"), row("Fit width"), row("Adjust lightness", { aliases: ["Toggle lightness adjustment"] }),
+      ...["Dark", "Gruvbox Dark", "Sepia"].map(theme => themeChoice(row(`Theme: ${theme}`, { matchOnly: [`theme_${theme.toLowerCase().replace(" ", "_")}`] }), theme))];
+    const found = (query: string) => rankRoot(query, entries).map(entry => entry.row.label);
+    for (const query of ["th", "the", "them", "theme", "Theme "]) expect(found(query)).toEqual(["Theme", "Toggle theme"]);
+    expect(found("doc")).toEqual(["Theme"]);
+    expect(found("gruv")).toEqual(["Theme: Gruvbox Dark"]);
+    expect(found("theme d")[0]).toBe("Theme: Dark");
+    expect(found("theme_sepia")).toEqual(["Theme: Sepia"]);
+    // Nothing nearer: inside a word, then letters in order.
+    expect(found("idth")).toEqual(["Fit width"]);
+    expect(found("grvx")).toEqual(["Theme: Gruvbox Dark"]);
   });
   test("an empty query keeps everything in order", () => {
     expect(rankEntries(" ", ["b", "a"], label).map(r => r.item)).toEqual(["b", "a"]);

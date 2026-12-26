@@ -16,15 +16,28 @@ export type PaletteEntry = {
   aliases?: readonly string[];
   /** Names the filter matches and ranks by but never shows (command ids). */
   matchOnly?: readonly string[];
+  /** Names of the list this entry is a choice in: typing no more than one of them finds the list, not its choices (rankRoot). */
+  under?: readonly string[];
   /** The direct key behind this command, for the one-time "Next time" hint. */
   hint?: { id: string; key: string };
 };
 
 /** Filters and ranks entries, marking the matched letters of each label and the alias an entry was found by. */
-export function rankPalette(query: string, entries: readonly PaletteEntry[]): PaletteEntry[] {
+export function rankPalette(query: string, entries: readonly PaletteEntry[], nearest = false): PaletteEntry[] {
   if (!query.trim()) return [...entries];
-  return rankEntries(query, entries, entry => ({ label: entry.row.label, aliases: entry.aliases, matchOnly: entry.matchOnly }))
+  return rankEntries(query, entries, entry => ({ label: entry.row.label, aliases: entry.aliases, matchOnly: entry.matchOnly }), nearest)
     .map(({ item, ranges, alias, aliasRanges }) => ({ ...item, row: { ...item.row, ranges, ...(alias ? { alias, aliasRanges } : {}) } }));
+}
+
+/** The root's filter: commands and single choices, only the nearest matches (rankEntries). */
+export function rankRoot(query: string, entries: readonly PaletteEntry[]): PaletteEntry[] {
+  const typed = query.trim().toLocaleLowerCase().replace(/\s+/g, " ");
+  return rankPalette(query, entries.filter(entry => !entry.under?.some(name => name.startsWith(typed))), true);
+}
+
+/** A theme as the root finds it: by its own name, or by `theme` and more. Theme's list has them all. */
+export function themeChoice(entry: PaletteEntry, theme: string): PaletteEntry {
+  return { ...entry, aliases: [...entry.aliases ?? [], `Document theme: ${theme}`], under: ["themes", "document theme"] };
 }
 
 /**

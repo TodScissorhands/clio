@@ -46,7 +46,7 @@ import { MARK_LIST_KEYS, ReaderCommandPalette, useChromeSize } from "../reader/R
 import { endLivePreviews, PREVIEW_LIST_KEYS, previewList, useLivePreview } from "../reader/livePreview";
 import { helpEntries, isFiltering, nextTimeHint, numberHint, paletteRoot, parsePaletteQuery, ROOT_KEYS, rootPlaceholder } from "../reader/paletteModel";
 import type { RootEntry, RootId } from "../reader/paletteModel";
-import { commandNames, firstKey, rankPalette } from "../reader/paletteEntries";
+import { commandNames, firstKey, rankPalette, rankRoot, themeChoice } from "../reader/paletteEntries";
 import type { PaletteEntry } from "../reader/paletteEntries";
 import { adoptChromeSettings, applyChromeSize, CHROME_SIZES, currentChromeSize, currentHints, currentIdleSettings, DEFAULT_CHROME_SIZE, normalizeHints, normalizeIdleSettings, persistChromeSize, setChromeSessionSaver, subscribeChromeSize, type Appearance, type ChromeSize } from "../settings/globalSettings";
 import { useNightMode } from "../settings/useNightMode";
@@ -929,7 +929,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
             : commandEntry(command, hint => runAndClose(command.id, hint))),
       commandEntry({ id: "highlight_selection", scope: "epub", label: "Highlight selection", shortcut: "", disabled: !highlights.ready || highlights.pending },
         () => { void highlights.create(closeOverlay); }),
-      ...themes.filter(command => command.id !== "back_to_commands").map(command => { const entry = leaf(command, `Theme: ${command.label}`); return { ...entry, aliases: [...entry.aliases ?? [], `Document theme: ${command.label}`] }; }),
+      ...themes.filter(command => command.id !== "back_to_commands").map(command => themeChoice(leaf(command, `Theme: ${command.label}`), command.label!)),
       ...preferenceChoices.map(command => leaf(command)),
       ...chromeEntries,
     ];
@@ -951,7 +951,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
         run: () => { setQuery(entry.prefix ?? ""); if (entry.prefix === null) messages.post("hint", numberHint("epub")); },
       })));
       else if (parsed.kind === "number" || parsed.kind === "percent") entries = [percentEntry(parsed.value)];
-      else entries = parsed.text.trim() ? rankPalette(parsed.text, [...rootEntries, ...catalogEntries]) : rootEntries;
+      else entries = parsed.text.trim() ? rankRoot(parsed.text, [...rootEntries, ...catalogEntries]) : rootEntries;
     } else {
       const lists: Record<Exclude<EpubPaletteScreen, "root" | "highlights">, PaletteEntry[]> = {
         contents: contentsEntries, marks: markEntries, theme: themeEntries, size: sizeEntries,
