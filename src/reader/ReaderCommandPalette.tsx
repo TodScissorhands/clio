@@ -83,6 +83,9 @@ type ReaderCommandPaletteProps = {
 /** The footer key hint for the Marks and Highlights lists (Delete removes, Ctrl+Z undoes). */
 export const MARK_LIST_KEYS = "↵ go · del remove · ^z undo";
 
+/** How far a pointer goes over a list, in px, before it takes the focus. */
+const POINTER_MOVE = 4;
+
 const ARROWS: Record<string, Direction> = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right" };
 
 /** The chrome size in px, current on every change. */
@@ -191,6 +194,7 @@ export function ReaderCommandPalette({
   const current = view.key === listKey ? view : { key: listKey, focus: firstEnabled(initialFocus, rows.length, disabled), start: 0 };
   const focus = Math.max(0, Math.min(current.focus, rows.length - 1));
   const start = slide(focus, current.start);
+  const pointer = useRef<{ key: string; x: number; y: number; moved: boolean } | null>(null);
   // Repeated keys can arrive before a render: moves read the latest focus, not this render's.
   const latest = useRef({ key: listKey, focus, start });
   if (latest.current.key !== listKey || latest.current.focus !== focus) latest.current = { key: listKey, focus, start };
@@ -311,8 +315,12 @@ export function ReaderCommandPalette({
               style={{ gridColumn: place.col + 1, gridRow: place.row + 1,
                 ...(row.depth ? { paddingInlineStart: `calc(var(--palette-side) + var(--palette-inset) * ${1 + Math.min(row.depth, 4)})` } : {}) }}
               onMouseMove={event => {
-                // Only a moving pointer takes focus from the keyboard.
-                if ((event.movementX || event.movementY) && index !== focus && !row.disabled) setFocus(index);
+                // Only a moving pointer takes focus from the keyboard: one that has gone a few pixels over this list.
+                // A list that opens under a resting pointer sends a move too, and a touch of the desk is a pixel or two.
+                if (pointer.current?.key !== listKey) pointer.current = { key: listKey, x: event.screenX, y: event.screenY, moved: false };
+                const seen = pointer.current;
+                seen.moved ||= Math.hypot(event.screenX - seen.x, event.screenY - seen.y) >= POINTER_MOVE;
+                if (seen.moved && index !== focus && !row.disabled) setFocus(index);
               }}
               onMouseDown={event => event.preventDefault()}
               onClick={() => { if (!row.disabled) { setFocus(index); onRun(row, index); } }}

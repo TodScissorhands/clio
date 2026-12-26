@@ -10,7 +10,7 @@ The root has 14 commands, the key to use next time dim on the right: Open (Ctrl+
 
 | Input | Shows |
 | --- | --- |
-| text | Commands, ranked: exact name, then prefix, then contains, then letters in order; an entry found by an alias shows it after its name (`Contents · toc`) |
+| text | Commands, ranked: exact name, then prefix, then contains; matches inside a word show only when no word starts with the text, and letters in order only when nothing else matches. `theme` finds the Theme list, and `gruv` the theme itself. An entry found by an alias shows it after its name (`Contents · toc`) |
 | `?` text | The prefixes, each with what to type; Enter on one types it |
 | `#` text | Contents (EPUB: chapters), title left, page right |
 | `'` text | Bookmarks |
