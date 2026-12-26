@@ -890,6 +890,8 @@ export function PdfViewerSurface({
   useEffect(() => {
     if (background) {
       wasBackgroundRef.current = true;
+      // Left during a theme preview: a page kept in the colour shown must not come back in it.
+      if (viewerRef.current?.querySelector("canvas[data-held]")) refreshRecolorRef.current(true);
       cancelRecolorRef.current();
       scheduleTrimRef.current();
       return;
@@ -900,7 +902,7 @@ export function PdfViewerSurface({
     if (trimmedRef.current) viewerHandle.current?.update();
     trimmedRef.current = false;
     refreshRecolorRef.current();
-  }, [background, releaseDocument, viewerHandle]);
+  }, [background, releaseDocument, viewerRef, viewerHandle]);
 
   return null;
 }

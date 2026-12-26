@@ -78,11 +78,11 @@
   flex: 0 1 auto;
 }
 
-/* Position (`n:`), flags (`*` active, `-` previous) and folded ranges are a step darker. */
+/* Position (`n:`), flags (`*` active, `-` previous) and folded ranges: the quiet tone too, which stays readable on a book's ground. */
 .tab-index,
 .tab-flag,
 .tab-range {
-  color: var(--tab-s3, currentColor);
+  color: var(--tab-quiet, currentColor);
 }
 
 .tab-range {
