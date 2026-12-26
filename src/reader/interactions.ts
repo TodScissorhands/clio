@@ -464,7 +464,9 @@ export type ForwardedTabEvent =
   // The book's title, and its cover (base64 RGBA) or none, for the shell's tab name and tile.
   | { kind: "title"; title: string }
   | { kind: "cover"; width: number; height: number; pixels: string }
-  | { kind: "no_cover" };
+  | { kind: "no_cover" }
+  // The book's hue from its cover (0 to 359) or none, for the shell's footer and palette.
+  | { kind: "tint"; hue: number | null };
 
 /**
  * Workspace tab keys: Ctrl+T, Ctrl+Shift+T, Ctrl+Tab, Ctrl+Shift+Tab,

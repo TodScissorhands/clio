@@ -46,6 +46,7 @@ import type { TitleCardStyle } from "./tabPicture";
 import type { TabThumb } from "./tabPicture";
 import { currentChromeSize, DEFAULT_CHROME_SIZE } from "../settings/globalSettings";
 import type { TabPicture } from "./tabPicture";
+import { endLivePreviews } from "../reader/livePreview";
 
 /** After the cover goes, a little margin before its picture is freed. */
 export const PICTURE_RELEASE_MARGIN_MS = 80;
@@ -90,6 +91,8 @@ export type SlotCallbacks = {
   openFailed: () => void;
   /** The reader's empty footer title element, which the shell's tab footer covers (null while a footer input is open). */
   titleSlot: (element: HTMLElement | null) => void;
+  /** The reader's document has this hue, or none (firstPageHue.ts). */
+  hue: (hue: number | null) => void;
 };
 
 /**
@@ -139,6 +142,8 @@ export type WorkspaceTabsOptions = {
   tabKeysEnabled: () => boolean;
   /** The shown reader painted the first page of a document. */
   onShownFirstPaint: () => void;
+  /** Tab `id`'s book has this hue, or none. */
+  onHue: (id: TabId, hue: number | null) => void;
   /** The slot element and its reader viewport, for the tab picture. */
   slotElements: (key: number) => { slot: HTMLElement; viewport: HTMLElement } | null;
   /** The appearance key (recolorAppearanceKey) a reader woken now would show, or null if unknown. */
@@ -726,6 +731,10 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
         if (element) next.set(key, element); else next.delete(key);
         return next;
       }),
+      hue: hue => {
+        const slot = modelRef.current.slots.find(other => other.key === key);
+        if (slot?.tabId != null) optionsRef.current.onHue(slot.tabId, hue);
+      },
       busyChange: busy => {
         const slot = modelRef.current.slots.find(other => other.key === key);
         if (slot?.tabId != null) apply(setTabBusy(modelRef.current.tabs, slot.tabId, busy));
@@ -737,6 +746,7 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
 
   /** A tab key switch: applies `tabs` and starts its dev timing. */
   const switchTo = (tabs: TabsState) => {
+    endLivePreviews();
     const current = modelRef.current;
     const id = tabs.activeId;
     if (id !== null && id !== current.tabs.activeId) {
@@ -809,7 +819,8 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
     const { tabs, activeId } = modelRef.current.tabs;
     const order = tabs.map(tab => tab.id);
     if (order.length < 2) return;
-    // Fresh thumbnails of every live tab, the shown one at its current page.
+    // Fresh thumbnails of every live tab, the shown one at its current page, in its saved colours.
+    endLivePreviews();
     for (const slot of modelRef.current.slots) if (slot.role === "tab" && slot.tabId !== null) captureThumb(slot.tabId);
     const active = Math.max(0, order.indexOf(activeId ?? -1));
     setSwitcher({ order, index: (active + direction + order.length) % order.length, visible: false });

@@ -454,6 +454,9 @@ pub enum TabEvent {
     Cover { width: u32, height: u32, pixels: String },
     /// The book has no usable cover: the tile shows its page instead.
     NoCover,
+    /// The book's hue (OKLCH degrees, 0 to 359) from its cover, or none: the
+    /// shell's footer and palette take the colour the reader's have.
+    Tint { hue: Option<u16> },
 }
 
 /// The largest cover a reader may send, in image pixels.
@@ -477,6 +480,7 @@ impl TabEvent {
             TabEvent::Relative { direction } | TabEvent::Move { direction } => *direction == 1 || *direction == -1,
             TabEvent::Number { digit } => (1..=9).contains(digit),
             TabEvent::Location { progress, .. } => progress.is_none_or(|progress| progress <= 100),
+            TabEvent::Tint { hue } => hue.is_none_or(|hue| hue <= 359),
             TabEvent::Title { title } =>
                 (1..=MAX_TITLE_CHARS).contains(&title.chars().count()) && !title.chars().any(char::is_control),
             TabEvent::Cover { width, height, pixels } =>
@@ -1130,6 +1134,21 @@ mod tests {
     }
 
     #[test]
+    fn a_tint_is_a_hue_or_nothing() {
+        let parse = |hue: serde_json::Value| serde_json::from_value::<TabEvent>(serde_json::json!({ "kind": "tint", "hue": hue }));
+        for hue in [Some(0), Some(359), None] {
+            let event = parse(serde_json::json!(hue)).unwrap();
+            assert_eq!(event, TabEvent::Tint { hue });
+            assert!(event.valid(), "{hue:?}");
+        }
+        assert!(!parse(serde_json::json!(360)).unwrap().valid());
+        for junk in [serde_json::json!(-1), serde_json::json!("12"), serde_json::json!(12.5), serde_json::json!(70_000), serde_json::json!([12])] {
+            assert!(parse(junk.clone()).is_err(), "{junk}");
+        }
+        assert!(serde_json::from_value::<TabEvent>(serde_json::json!({ "kind": "tint", "hue": 12, "color": "red" })).is_err());
+    }
+
+    #[test]
     fn queued_keys_are_short_named_keys_only() {
         let key = |key: &str, code: &str| super::QueuedKey { key: key.into(), code: code.into(), shift_key: false, ctrl_key: false, alt_key: false, meta_key: false };
         assert!(key("PageDown", "PageDown").valid());
@@ -1220,7 +1239,7 @@ mod tests {
             assert!(send(true, "epub-8", key).is_err(), "another reader");
         }
         assert!(send(true, "epub-7", TabEvent::Number { digit: 0 }).is_err());
-        for other in [TabEvent::Busy { busy: true }, TabEvent::Switcher, TabEvent::Read, TabEvent::NoCover, TabEvent::Title { title: "x".into() },
+        for other in [TabEvent::Busy { busy: true }, TabEvent::Switcher, TabEvent::Read, TabEvent::NoCover, TabEvent::Tint { hue: Some(12) }, TabEvent::Title { title: "x".into() },
             TabEvent::Ready { shown: 1 }, TabEvent::Location { progress: None, own_footer: false, input: false }] {
             assert!(send(true, "epub-7", other.clone()).is_err(), "{other:?}");
         }

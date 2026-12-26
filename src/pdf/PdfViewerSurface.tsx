@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useRef } from "react";
 import type { RefObject } from "react";
 import type { EventBus, PDFViewer as PDFViewerInstance } from "pdfjs-dist/web/pdf_viewer.mjs";
 import type { PdfDocument } from "./engine";
+import { canvasHue, firstPageHue } from "./firstPageHue";
 import type { SearchMatch } from "./search";
 import { loadPdfJsViewer } from "./viewer";
 import type { PdfJsViewerModule } from "./viewer";
@@ -143,6 +144,8 @@ export function PdfViewerSurface({
   onPageShown,
   onRenderError,
   recolorSettings,
+  previewing = false,
+  onHue,
   background = false,
   releaseDocument = false,
   links,
@@ -171,6 +174,13 @@ export function PdfViewerSurface({
   onPageShown?: (pageNumber: number) => void;
   onRenderError: (message: string) => void;
   recolorSettings?: PdfRecolorSettings;
+  /**
+   * `recolorSettings` are only being shown (live preview): to them and back,
+   * a page keeps its last picture until the new one is ready, never empty.
+   */
+  previewing?: boolean;
+  /** The document's hue from its first page (firstPageHue.ts), once, with its first drawn page or soon after. */
+  onHue?: (hue: number | null) => void;
   /**
    * A live background tab: every page canvas except the visible pages is
    * released (width and height 0), with its recolor copies.
@@ -229,7 +239,11 @@ export function PdfViewerSurface({
   const scheduleTrimRef = useRef<() => void>(() => {});
   // A background trim released page canvases that showing the tab must redraw.
   const trimmedRef = useRef(false);
-  const refreshRecolorRef = useRef<(appearanceChanged?: boolean) => void>(() => {});
+  const refreshRecolorRef = useRef<(appearanceChanged?: boolean, hold?: boolean) => void>(() => {});
+  const drawnColorsRef = useRef({ settings: recolorSettings, previewing });
+  const hueRef = useRef(onHue);
+  hueRef.current = onHue;
+  const huedPdfRef = useRef<PdfDocument | null>(null);
 
   useEffect(() => {
     let disposed = false;
@@ -365,11 +379,14 @@ export function PdfViewerSurface({
           completed.set(request.canvas, {
             pristine: request.pristine, settings: request.settings, width: request.width, height: request.height,
           });
+          delete request.canvas.dataset.held;
           showCanvas(request.canvas);
           if (request.renderView === request.pageView) pageShownRef.current?.(request.pageNumber);
-        } else if (!applied && wasCurrent && request.renderView === request.pageView) {
+        } else if (!applied && wasCurrent) {
+          delete request.canvas.dataset.held;
+          hideCanvas(request.canvas);
           // The canvas stays hidden and the error banner reports it; a cover over it must not stay forever.
-          pageShownRef.current?.(request.pageNumber);
+          if (request.renderView === request.pageView) pageShownRef.current?.(request.pageNumber);
         }
         requests.delete(request.canvas);
       }
@@ -450,6 +467,7 @@ export function PdfViewerSurface({
       const applied = completed.get(canvas);
       if (applied?.pristine === pristine && applied.settings === settings &&
         applied.width === canvas.width && applied.height === canvas.height) {
+        delete canvas.dataset.held;
         showCanvas(canvas);
         return;
       }
@@ -460,19 +478,24 @@ export function PdfViewerSurface({
       };
       requests.set(canvas, request);
       // Only a complete current image may become visible, including cached pages.
-      hideCanvas(canvas);
+      if (!canvas.dataset.held) hideCanvas(canvas);
     };
     const cancelStaleRequests = () => {
       for (const request of requests.values()) {
         if (!current(request)) cancelCanvas(request.canvas);
       }
     };
-    const refreshRecolor = (appearanceChanged = false) => {
+    const refreshRecolor = (appearanceChanged = false, hold = false) => {
       if (!viewer || viewer.pdfDocument !== pdfRef.current) return;
       if (appearanceChanged) {
         // Include PDF.js's previous canvases and off-DOM render targets. Old
         // outputs must not flash when settings change during a replacement.
+        // For a preview a finished page keeps its old picture instead, marked so no tab picture is taken of it.
         const hideStale = (canvas?: HTMLCanvasElement) => {
+          if (hold && canvas && !hiddenVisibility.has(canvas)) {
+            if (completed.has(canvas)) canvas.dataset.held = "true";
+            return;
+          }
           if (canvas && (pixelMode() || completed.has(canvas) || hiddenVisibility.has(canvas))) hideCanvas(canvas);
         };
         viewerRef.current?.querySelectorAll<HTMLCanvasElement>(".canvasWrapper canvas").forEach(hideStale);
@@ -703,11 +726,22 @@ export function PdfViewerSurface({
           }
           prunePristineCanvases(pristineCanvasesRef.current, viewer, pageNum);
           refreshRecolor();
+          if (event.source === pageView && canvas) reportHue(pageNum);
           pageRenderedRef.current?.(pageNum);
           // Hidden for a recolour: finish reports it once it shows.
           if (event.source === pageView && canvas && !hiddenVisibility.has(canvas)) pageShownRef.current?.(pageNum);
           if (backgroundRef.current) scheduleTrimRef.current();
         }
+      };
+      /** The first drawn page: the document's hue, from it if it is page 1, else from page 1 drawn small behind it. */
+      const reportHue = (pageNum: number) => {
+        const pdf = pdfRef.current;
+        if (!pdf || !hueRef.current || huedPdfRef.current === pdf) return;
+        huedPdfRef.current = pdf;
+        const pristine = pageNum === 1 ? pristineCanvasesRef.current.get(1) : undefined;
+        if (pristine) { hueRef.current(canvasHue(pristine)); return; }
+        void firstPageHue(pdf, () => !!(viewer?.getPageView(0) as PageViewLayers | undefined)?.renderingState)
+          .then(hue => { if (!disposed && pdfRef.current === pdf) hueRef.current?.(hue); });
       };
       const pagesInitialized = () => {
         if (!viewer) return;
@@ -844,9 +878,13 @@ export function PdfViewerSurface({
   }, [matchesByPage, activeMatch, viewerHandle]);
 
   useLayoutEffect(() => {
+    const last = drawnColorsRef.current;
+    drawnColorsRef.current = { settings: recolorSettings, previewing };
+    // A choice kept as it was shown: nothing to draw.
+    if (last.settings === recolorSettings && last.previewing !== previewing) return;
     cancelRecolorRef.current();
-    refreshRecolorRef.current(true);
-  }, [recolorSettings, viewerHandle]);
+    refreshRecolorRef.current(true, previewing || last.previewing);
+  }, [recolorSettings, previewing, viewerHandle]);
 
   const wasBackgroundRef = useRef(background);
   useEffect(() => {

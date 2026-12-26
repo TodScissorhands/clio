@@ -43,7 +43,9 @@ The root has 14 commands, the key to use next time dim on the right: Open (Ctrl+
 | Escape | Close |
 | Backspace over `@` | Back to the commands |
 
-Theme, Size, View, typography and colour choices apply at once and keep their list open, the current value marked `*` after its name (its key, page or value stays at the right). Every list is at most seven rows: commands and short choices are a grid (2 × 7 past seven entries), lists of text one wide column; a filter shrinks the sheet to its results. A thin line at the top of a grid, or along the right edge of a column, shows where you are in a list longer than the sheet. After a command with a key runs from the palette, the footer shows "Next time: *key*" once per session.
+In the Theme, Idle screen and Colors lists the arrow keys show each choice without saving it: Enter or a click keeps it, and Escape, typing or leaving the list in any other way puts the old one back (`↵ keep · esc put back`). The pointer only highlights.
+
+Theme, Size, View, typography and colour choices apply at once when picked and keep their list open, the current value marked `*` after its name (its key, page or value stays at the right). Every list is at most seven rows: commands and short choices are a grid (2 × 7 past seven entries), lists of text one wide column; a filter shrinks the sheet to its results. A thin line at the top of a grid, or along the right edge of a column, shows where you are in a list longer than the sheet. After a command with a key runs from the palette, the footer shows "Next time: *key*" once per session.
 
 ## Shared reader controls
 

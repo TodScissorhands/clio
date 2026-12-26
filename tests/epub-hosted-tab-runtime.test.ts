@@ -40,6 +40,7 @@ test("a reader hosted in the main window forwards tab keys and names its book li
     }
     // The reader fetches its publication from its own origin (item 9B).
     assets.set("/publication",new Uint8Array(await readFile(join(directory,"acquisition-a.epub"))));
+    assets.set("/tinted",new Uint8Array(await readFile(join(directory,"tinted.epub"))));
     server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
       const path = new URL(request.url).pathname;
       if (path === "/") return new Response(html, { headers: { "content-type": "text/html" } });

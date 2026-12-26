@@ -51,6 +51,8 @@ type ReaderCommandPaletteProps = {
   onBack?: () => void;
   onClose: () => void;
   onRun: (row: PaletteRow, index: number) => void;
+  /** An arrow key moved to this entry (never the pointer): the lists that preview show it. */
+  onArrow?: (index: number) => void;
   /** The query narrows the list: the sheet shrinks to the results. */
   filtered: boolean;
   /** The idle lists' 3-row sheets: one column (the idle-screen root) or two (Idle screen, Colors). */
@@ -161,7 +163,7 @@ function marked(label: string, ranges: readonly MatchRange[] | undefined): React
 }
 
 export function ReaderCommandPalette({
-  rows, listKey, initialFocus = 0, query, onQueryChange, crumb, onBack, onClose, onRun,
+  rows, listKey, initialFocus = 0, query, onQueryChange, crumb, onBack, onClose, onRun, onArrow,
   filtered, compact, kind = "grid", measureRows, ariaLabel = "Reader commands", inputLabel = "Filter commands",
   emptyMessage = "No match", feedback, onListKey, keys = "↵ run · esc", placeholder = "type to filter", switcher = null, switcherFilter = "",
 }: ReaderCommandPaletteProps) {
@@ -247,7 +249,11 @@ export function ReaderCommandPalette({
       event.preventDefault();
       const from = latest.current.key === listKey ? latest.current.focus : focus;
       // A column list has no columns to jump: ← → stay.
-      if (!(column && (direction === "left" || direction === "right"))) setFocus(moveFocus(from, listDirection(direction, reversed), rows.length, shape.rows, disabled));
+      if (!(column && (direction === "left" || direction === "right"))) {
+        const next = moveFocus(from, listDirection(direction, reversed), rows.length, shape.rows, disabled);
+        setFocus(next);
+        if (rows[next]) onArrow?.(next);
+      }
     } else if (event.key === "Enter" && plain) {
       event.preventDefault();
       if (focusedRow && !focusedRow.disabled) onRun(focusedRow, focus);

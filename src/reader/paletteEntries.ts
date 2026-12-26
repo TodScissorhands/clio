@@ -10,6 +10,8 @@ import type { PaletteRow } from "./ReaderCommandPalette";
 export type PaletteEntry = {
   row: PaletteRow;
   run: () => void;
+  /** Shows the choice without keeping it, in a list that previews (livePreview.ts); without it what is saved shows. */
+  show?: () => void;
   /** Names the filter matches besides the label (command names, older labels); a matched one shows dim after the name. */
   aliases?: readonly string[];
   /** Names the filter matches and ranks by but never shows (command ids). */

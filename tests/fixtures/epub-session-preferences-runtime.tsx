@@ -53,6 +53,44 @@ const sepiaSurface=()=>[...document.querySelectorAll<HTMLElement>('*')].some(e=>
  const last=saves.at(-1);
  check(last.fontScale===150&&last.theme==="sepia"&&last.fontFamily==="serif",`saved ${JSON.stringify(last)}`);
  check(!("unknown" in last),"unvalidated fields sent back");
+ // The Theme list: arrows show, Escape puts back, Enter keeps; only Enter saves, once, and the place stays.
+ {
+  const surface=()=>[...document.querySelectorAll<HTMLElement>('*')].map(e=>e.style.background).find(colour=>colour.startsWith("rgb"))!;
+  const place=()=>document.querySelector('.epub-status')!.textContent;
+  const marked=()=>document.querySelector('.command-row:has(.command-current) .command-label')?.textContent;
+  const focused=()=>document.querySelector('.command-row[data-focused="true"] .command-label')?.textContent;
+  const open=async()=>{document.querySelector<HTMLElement>('[aria-label="EPUB reading area"]')!.focus();await key(':');
+   const input=document.querySelector<HTMLInputElement>('.command-filter')!;
+   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(input,"theme");input.dispatchEvent(new Event('input',{bubbles:true}));await sleep();await key('Enter');
+   await until(()=>document.querySelector('.command-keys')?.textContent==="↵ keep · esc put back","the Theme list's keys")};
+  const before=surface(),at=place(),count=saves.length;
+  await open();
+  check(focused()===marked()&&!!marked(),`opened on ${focused()}, current ${marked()}`);
+  const mark=marked(),seen=new Set<string>();
+  for(let step=0;step<4;step++){await key('ArrowDown');seen.add(surface())}
+  check(seen.size>=3&&marked()===mark,`arrows showed ${[...seen]}, * on ${marked()}`);
+  await settledSessionPreferenceSaves();
+  check(saves.length===count,`arrows saved ${JSON.stringify(saves.slice(count))}`);
+  await key('Escape');
+  check(surface()===before,`Escape left ${surface()}, not ${before}`);
+  await key('Escape');await key('Escape');await sleep(300);
+  check(saves.length===count&&place()===at,`after Escape: ${saves.length-count} saves, ${place()} not ${at}`);
+  // Over r's Original: the preview wins, Escape brings Original back.
+  document.querySelector<HTMLElement>('[aria-label="EPUB reading area"]')!.focus();await key('r');await until(()=>surface()!==before,"r");
+  const original=surface();
+  await open();await key("ArrowDown");await key("ArrowDown");check(surface()!==original,"no preview over Original");
+  await key('Escape');check(surface()===original,`Escape left ${surface()}, not Original`);
+  await key('Escape');await key('Escape');
+  document.querySelector<HTMLElement>('[aria-label="EPUB reading area"]')!.focus();await key('r');await until(()=>surface()===before,"r back");
+  // Typing puts it back; the next arrow shows again; Enter keeps, the list stays, * moves.
+  await open();await key('ArrowUp');check(surface()!==before,"no preview");
+  const kept=surface();
+  await key('Enter');await settledSessionPreferenceSaves();
+  check(saves.length===count+1&&surface()===kept&&!!document.querySelector('.command-palette')&&marked()===focused()&&marked()!==mark,`Enter: ${saves.length-count} saves, * on ${marked()}`);
+  await key('ArrowDown');await key('ArrowDown');await key('Escape');
+  check(surface()===kept,"Escape after a keep did not go back to the kept theme");
+  await key('Escape');await key('Escape');await settledSessionPreferenceSaves();check(saves.length===count+1,"more than one save");
+ }
  // Light/dark: the stored dark wins over the light desktop; i stores light and keeps the size.
  const night=()=>document.querySelector<HTMLElement>('[data-night-mode]')?.dataset.nightMode;
  check(night()==="true",`stored dark did not open dark: ${night()}`);
@@ -64,5 +102,5 @@ const sepiaSurface=()=>[...document.querySelectorAll<HTMLElement>('*')].some(e=>
  check(chrome.size===13&&chrome.appearance==="light",`stored chrome ${JSON.stringify(chrome)}`);
  check(getComputedStyle(document.documentElement).getPropertyValue('--clio-chrome-size').trim()==="13px","the stored chrome size was not kept");
  check(storageTouches===0,`session reader touched localStorage ${storageTouches} times`);
- bridge({passed:true,cases:['opening-preferences-before-preparation','stored-theme-applied','no-save-on-open','save-through-session','stored-dark-over-light-desktop','i-saves-light-keeps-size','no-localStorage'],errors:[]});
+ bridge({passed:true,cases:['opening-preferences-before-preparation','stored-theme-applied','no-save-on-open','save-through-session','theme-preview-saves-once','stored-dark-over-light-desktop','i-saves-light-keeps-size','no-localStorage'],errors:[]});
 })().catch(e=>bridge({passed:false,error:String(e),storageTouches,order:order.slice(0,30)}));

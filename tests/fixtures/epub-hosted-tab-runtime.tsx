@@ -6,7 +6,10 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import type { Root } from "react-dom/client";
+import { hexToOklch } from "../../src/ambient/core/themes";
 import { FoliateReader } from "../../src/epub/FoliateReader";
+import { ReaderFooter } from "../../src/reader/ReaderFooter";
+import { useChromeVariables } from "../../src/workspace/bookTint";
 import "../../src/index.css";
 const w=window as any;
 const bridge=(v:object)=>w.webkit.messageHandlers.test.postMessage(JSON.stringify(v));
@@ -138,8 +141,8 @@ async function mount(){
  // Reading: one read per showing, reset when it is shown again.
  forwarded.length=0;
  lifecycle!("shown:7");await sleep();
- // Its title and location again (the shell may not have known this reader yet), then ready.
- check(JSON.stringify(kinds())==='["title","location","ready"]'&&forwarded[0].title==="Acquisition A"&&forwarded[2].shown===7,`ready ${JSON.stringify(forwarded)}`);
+ // Its title, colour and location again (the shell may not have known this reader yet), then ready. A white cover has no colour.
+ check(JSON.stringify(kinds())==='["title","tint","location","ready"]'&&forwarded[0].title==="Acquisition A"&&forwarded[1].hue===null&&forwarded[3].shown===7,`ready ${JSON.stringify(forwarded)}`);
  // Once shown, it reads its cover (Foliate takes this book's only image, a white 1 × 1 PNG):
  // drawn on white, sent as base64 RGBA of exactly its size.
  await until(()=>kinds().includes("no_cover")||kinds().includes("cover"),"no cover answer after it was shown");
@@ -157,6 +160,24 @@ async function mount(){
  lifecycle!("whisper");
  await until(()=>title()==="Acquisition A","full title whispered");
  await until(()=>title()==="Acquisition A","short title back after the whisper");
+ // A book with a blue cover: its hue goes to the shell, and the two footers have the same colours.
+ {
+  const nativeFetch=window.fetch.bind(window);
+  w.fetch=(input:RequestInfo|URL,init?:RequestInit)=>nativeFetch(String(input)==="/publication"?"/tinted":input,init);
+  await mount();lifecycle!("shown:8");
+  await until(()=>kinds().includes("ready"),"the tinted book is not ready");
+  const tints=forwarded.filter(event=>event.kind==="tint");
+  const hue=tints[0]?.hue,blue=(hexToOklch("#2846be")[2]*180/Math.PI+360)%360;
+  check(tints.length>0&&tints.every(event=>event.hue===hue)&&Math.abs(hue-blue)<=1,`tint ${JSON.stringify(tints)}, not ${blue}`);
+  check(kinds().indexOf("tint")<kinds().indexOf("ready"),`its colour came after it was ready ${kinds()}`);
+  const other=document.body.appendChild(document.createElement("div"));
+  const Shell=()=><main className="clio-app" style={useChromeVariables({id:1,drawn:true},new Map([[1,hue]]))}><ReaderFooter label="Shell" className="shell-footer" title={{ text: "Tinted" }} place="0 %"/></main>;
+  const shell=createRoot(other);shell.render(<Shell/>);
+  await until(()=>document.querySelector('.shell-footer'),"the shell's footer");
+  const colours=(selector:string)=>{const footer=document.querySelector<HTMLElement>(selector)!;return [getComputedStyle(footer).backgroundColor,...["","[class*=title]",".status-commands"].map(part=>getComputedStyle(part?footer.querySelector(part)??footer:footer).color)].join(" | ")};
+  check(colours('.shell-footer')===colours('.epub-status')&&!colours('.epub-status').startsWith("rgb(0, 0, 0)"),`footers differ: ${colours('.shell-footer')} / ${colours('.epub-status')}`);
+  shell.unmount();other.remove();w.fetch=nativeFetch;
+ }
  // In its own window: nothing is forwarded, b says there are no tabs, no title.
  hosted=false;
  await mount();
@@ -166,5 +187,5 @@ async function mount(){
  await press({key:"b",code:"KeyB"});
  await until(()=>document.body.textContent?.includes("No tabs in this window"),"b in an EPUB window lost its message");
  check(forwarded.length===0,`an EPUB window forwarded ${JSON.stringify(forwarded)}`);
- bridge({passed:true,cases:['short-title','ctrl-tab-hold-release','escape-cancels','tab-keys-once','alt-at-once','alt-held-five-times','location-to-shell','own-footer-for-search','ready-with-token','b-and-at-to-shell','ctrl-o-own','read-once-per-showing','footer-hover','whisper','own-window-forwards-nothing'],errors:[]});
+ bridge({passed:true,cases:['short-title','ctrl-tab-hold-release','escape-cancels','tab-keys-once','alt-at-once','alt-held-five-times','location-to-shell','own-footer-for-search','ready-with-token','b-and-at-to-shell','ctrl-o-own','read-once-per-showing','footer-hover','whisper','tint-and-same-footer','own-window-forwards-nothing'],errors:[]});
 })().catch(e=>bridge({passed:false,error:String(e),forwarded:forwarded.slice(0,30)}));

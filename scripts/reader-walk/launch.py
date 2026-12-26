@@ -13,7 +13,7 @@ Books of your own are copied; the PDF walk searches "rabbit", the EPUB walk "wha
 The binary must have the frontend embedded (default: the release build):
   bun run tauri build --no-bundle
 """
-import argparse, os, shutil, signal, subprocess, sys, tempfile, time, zipfile
+import argparse, os, shutil, signal, struct, subprocess, sys, tempfile, time, zipfile, zlib
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -84,14 +84,20 @@ def accept():
 TEXT = "Reading should feel like nothing at all: the page turns, the eye goes on, and the tool stays out of the way."
 
 
-def make_pdf(path, title, pages=80, drawing=0):
-    """`drawing`: strokes on page 1, to make its first paint slow."""
+# The first two books of each kind have a cover of their own colour: the footer and the palette take it.
+COLOURS = [(0.72, 0.16, 0.14), (0.13, 0.3, 0.68)]
+
+
+def make_pdf(path, title, pages=80, drawing=0, colour=None):
+    """`drawing`: strokes on page 1, to make its first paint slow. `colour`: a band over the top of page 1."""
     objects = [None, None, "<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman >>"]
     for page in range(1, pages + 1):
         lines = [f"BT /F1 24 Tf 60 720 Td ({title}, page {page}) Tj ET"]
         for row in range(30):
             words = f"{page}.{row + 1} " + (TEXT if row % 9 != 4 or page % 7 else "The white rabbit looked at its watch, and hurried on.")
             lines.append(f"BT /F1 11 Tf 60 {680 - row * 20} Td ({words}) Tj ET")
+        if page == 1 and colour:
+            lines.insert(0, f"{' '.join(map(str, colour))} rg 0 710 612 82 re f 0 g")
         if page == 1 and drawing:
             lines.append(f"0.92 G 0.2 w {' '.join(f'{index * 37 % 612} 0 m {index * 91 % 612} 40 l' for index in range(drawing))} S")
         stream = "\n".join(lines)
@@ -113,7 +119,14 @@ def make_pdf(path, title, pages=80, drawing=0):
     path.write_bytes(data)
 
 
-def make_epub(path, title, chapters=20):
+def cover_png(colour):
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    rows = (b"\0" + bytes(round(part * 255) for part in colour) * 200) * 300
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">2I5B", 200, 300, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
+
+
+def make_epub(path, title, chapters=20, colour=None):
     page = '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>{0}</title></head><body>{1}</body></html>'
     numbers = range(1, chapters + 1)
     def body(n):
@@ -126,7 +139,10 @@ def make_epub(path, title, chapters=20):
         book.writestr("mimetype", "application/epub+zip")
         book.writestr("META-INF/container.xml", '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>')
         book.writestr("book.opf", f'<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="id">walk-{path.stem}</dc:identifier><dc:title>{title}</dc:title><dc:language>en</dc:language><meta property="dcterms:modified">2026-01-01T00:00:00Z</meta></metadata><manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>'
+            + ('<item id="cover" href="cover.png" media-type="image/png" properties="cover-image"/>' if colour else "")
             + "".join(f'<item id="c{n}" href="c{n}.xhtml" media-type="application/xhtml+xml"/>' for n in numbers) + "</manifest><spine>" + "".join(f'<itemref idref="c{n}"/>' for n in numbers) + "</spine></package>")
+        if colour:
+            book.writestr("cover.png", cover_png(colour))
         book.writestr("nav.xhtml", page.format("Contents", '<nav epub:type="toc"><ol>' + "".join(f'<li><a href="c{n}.xhtml">Chapter {n}</a></li>' for n in numbers) + "</ol></nav>"))
         for n in numbers:
             book.writestr(f"c{n}.xhtml", page.format(f"Chapter {n}", body(n)))
@@ -227,7 +243,7 @@ def main():
             if args.books:
                 shutil.copy(args.books[index], work / name)
             else:
-                (make_pdf if name.endswith("pdf") else make_epub)(work / name, ["First book", "Second book"][index % 2])
+                (make_pdf if name.endswith("pdf") else make_epub)(work / name, ["First book", "Second book"][index % 2], colour=COLOURS[index % 2])
         (work / "broken.pdf").write_bytes(b"%PDF-1.7\nnot really a PDF\n")
         try:
             for kind, books in (("pdf", names[:2]), ("epub", names[2:])):

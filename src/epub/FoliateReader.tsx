@@ -20,7 +20,7 @@ import type { ReaderSnapshot } from "../reader/snapshot";
 import { SearchFrom, searchMessage, searchStatus, stepMatch } from "../reader/searchFrom";
 import { MESSAGE_MS, messageText, useFooterMessages, useSearchMessage } from "../reader/footerMessages";
 import { percentPlace, ReaderFooter } from "../reader/ReaderFooter";
-import { rampVariables } from "../ambient/core/themes";
+import { chromeVariables } from "../ambient/core/coverHue";
 import { collapse, compare } from "foliate-js/epubcfi.js";
 import { syncSearchMarks } from "./searchMarks";
 import type { EpubMatch, SearchMarks } from "./searchMarks";
@@ -41,8 +41,9 @@ import { EPUB_READER_COMMANDS, useReaderKeyboard } from "../reader/interactions"
 import type { ForwardedTabEvent, ReaderCommand, ReaderCommandId, ReaderOverlay } from "../reader/interactions";
 import { tabFullTitle, tabShortTitle, WHISPER_MS } from "../workspace/tabTitles";
 import { thumbSize } from "../workspace/tabPicture";
-import { bookTitle, readCover } from "./bookCover";
+import { bookTitle, coverHue, readCover } from "./bookCover";
 import { MARK_LIST_KEYS, ReaderCommandPalette, useChromeSize } from "../reader/ReaderCommandPalette";
+import { endLivePreviews, PREVIEW_LIST_KEYS, previewList, useLivePreview } from "../reader/livePreview";
 import { helpEntries, isFiltering, nextTimeHint, numberHint, paletteRoot, parsePaletteQuery, ROOT_KEYS, rootPlaceholder } from "../reader/paletteModel";
 import type { RootEntry, RootId } from "../reader/paletteModel";
 import { commandNames, firstKey, rankPalette } from "../reader/paletteEntries";
@@ -167,6 +168,8 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   const [jumpError, setJumpError] = useState("");
   // The footer as the shell draws it: the title's colour, and whether the palette was ever opened.
   const [idleTheme, setIdleTheme] = useState(() => currentIdleSettings().theme);
+  // The book's hue from its cover (null: none, undefined: not known yet), for this chrome and the shell's.
+  const [hue, setHue] = useState<number | null | undefined>(undefined);
   const [commandsSeen, setCommandsSeen] = useState(() => currentHints().commandsSeen);
   // Hosted in the main window among the shell's tabs (from the opening): tab
   // keys, b and @ go to the shell, and the footer names the book like a tab.
@@ -208,6 +211,11 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       dropNote();
       locationSent.current = null; setShownCount(count => count + 1); // Sent again: the shell may not have known this reader.
       messages.endShort(); quietSearch();
+      // Without a colour of its own the chrome has the idle metal, which may have changed while this tab was away.
+      if (hue === null && shownCount > 0) {
+        void invoke<{ idle?: unknown } | null>("load_epub_session_position", { sessionId })
+          .then(stored => { if (stored?.idle != null) setIdleTheme(normalizeIdleSettings(stored.idle).theme); }, () => undefined);
+      }
     }
     if (message === "whisper" && shownTitle) messages.post("whisper", tabFullTitle(shownTitle), WHISPER_MS);
     // Keys pressed while the shell showed this tab's picture (it was waking), now that it is on screen.
@@ -769,6 +777,9 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   if (currentToc < 0 && readingTocItem?.href) currentToc = tocItems.findIndex(item => item.href === readingTocItem.href);
   if (currentToc >= 0) tocCommands[currentToc] = { ...tocCommands[currentToc]!, current: true, state: { active: true, text: "Current section" } };
   const retained = viewRef.current ? foliatePreferenceRetention(viewRef.current) : "";
+  // The Theme list shows a choice while the arrows move (livePreview.ts), over `r`'s Original too; only what is drawn follows it.
+  const previewing = previewList(overlay === "commands", menu, query);
+  const [themeShown, showTheme] = useLivePreview<EpubPreferences["theme"]>(previewing);
   const shownPreferences = originalShown ? { ...preferences, theme: "original" as const } : preferences;
   const applied = retained ? DEFAULT_EPUB_PREFERENCES : shownPreferences;
   const themes = themeCommands("epub", applied.theme, preferences.theme, retained ? `Saved — ${retained.toLowerCase()} retained` : undefined);
@@ -817,7 +828,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     const apply = (command: ReaderCommand) => {
       highlights.invalidateInvocation();
       const theme = commandTheme(command.id);
-      if (theme) { setOriginalShown(false); setPreferences({ ...preferences, theme }); return; }
+      if (theme) { setOriginalShown(false); setPreferences({ ...preferences, theme }); showTheme(null); return; }
       const updated = applyEpubPreferenceCommand(preferences, command);
       if (updated) setPreferences(updated);
     };
@@ -866,7 +877,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     ];
     const layout = (id: "paged_layout" | "continuous_layout") => commandEntry(EPUB_READER_COMMANDS.find(command => command.id === id)!, () => { highlights.invalidateInvocation(); runCommand(id); });
     const viewEntries = [layout("paged_layout"), layout("continuous_layout")];
-    const themeEntries = themes.filter(command => command.id !== "back_to_commands").map(command => leaf(command));
+    const themeEntries = themes.filter(command => command.id !== "back_to_commands").map((command): PaletteEntry => ({ ...leaf(command), show: () => showTheme(commandTheme(command.id)) }));
     const preferenceEntries = epubPreferenceMenuCommands(preferences, applied, retained).filter(command => command.id !== "back_to_commands").map(command =>
       command.id === "epub_preference_field"
         ? commandEntry(command, () => { setPreferenceField(command.value as EpubPreferenceField); void openMenu("preference-field"); })
@@ -948,6 +959,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       };
       entries = menu === "highlights" ? highlightEntries(query) : rankPalette(query, lists[menu]);
       if (menu === "contents" && !query.trim()) initialFocus = Math.max(0, currentToc);
+      if (menu === "theme" && !query.trim()) initialFocus = Math.max(0, entries.findIndex(entry => entry.row.current));
       if (menu === "marks" && !markEntries.length) emptyMessage = "No bookmarks";
       if (menu === "highlights") {
         if (!highlightItems.length) emptyMessage = "No highlights";
@@ -1008,7 +1020,8 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     closePanel, enterPanel, closeOverlay, moveMatch, clearSearch, runSearch: () => void runSearch(), goToPage: percent => void goToPercent(percent), reportInvalidPage: setJumpError,
     runCommand, scrollContinuous: (direction, amount, repeat) => { cancelWaitingNote(); void scrollContinuous(direction, amount, repeat); },
     setOverlay: next => { if (next === "commands") { void openMenu("root");return; } highlights.invalidateInvocation(); setOverlay(next); },
-    forwardTab: tab ? forwardTab : undefined,
+    // A tab key takes pictures of this page: what is saved is back on it first.
+    forwardTab: tab ? event => { if (!event.kind.startsWith("alt")) endLivePreviews(); forwardTab(event); } : undefined,
   });
   // As a tab, `@` typed in the palette is the shell's tab switcher.
   useEffect(() => {
@@ -1130,6 +1143,8 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       owned.root.style.opacity = "";
       owned.root.style.pointerEvents = "";
       setMounted(owned);
+      const { book: opened } = owned;
+      void coverHue(() => opened.getCover?.() ?? Promise.resolve(null)).then(found => { if (!alive.aborted) setHue(found); });
       view.addEventListener("external-link", event => event.preventDefault(), { signal: alive });
       view.addEventListener("load", event => {
         if (!alive.aborted) registerDocument((event as CustomEvent<{ doc: Document }>).detail.doc);
@@ -1317,13 +1332,18 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       loadedPreferences.current = preferences;
       persistSessionPreferences(sessionId, preferences);
     }
-    applyFoliatePreferences(view, originalShown ? { ...preferences, theme: "original" } : preferences, mode);
   }, [preferences, mode, book, sessionId, originalShown]);
+  // Drawn apart from the save above, so a theme that is only shown never reaches it.
+  const drawnTheme = themeShown ?? (originalShown ? "original" : preferences.theme);
+  useEffect(() => {
+    const view = viewRef.current;
+    if (book && view) applyFoliatePreferences(view, { ...preferences, theme: drawnTheme }, mode);
+  }, [preferences, mode, book, drawnTheme]);
   // After the preferences: the marks fit the colour now under the text.
   const marks: SearchMarks | null = (overlay === "search" || stepped) && matches.length ? { matches, active: activeMatch } : null;
   syncMarksRef.current = () => { if (viewRef.current) syncSearchMarks(viewRef.current, marks, backdrop); };
   useLayoutEffect(() => syncMarksRef.current(), [found, overlay, stepped, book]);
-  useEffect(() => syncMarksRef.current(), [preferences, mode, originalShown]);
+  useEffect(() => syncMarksRef.current(), [preferences, mode, drawnTheme]);
   // Paged or Continuous is kept for this book, once changed: queued with the
   // position saves, so retirement waits for it too.
   useEffect(() => {
@@ -1341,7 +1361,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
 
   const excerpt = matches[activeMatch]?.excerpt;
   const snippet = excerpt ? `${excerpt.pre}${excerpt.match}${excerpt.post}` : "";
-  const backdrop = DOCUMENT_THEMES.find(theme => theme.id === applied.theme)?.background ?? "#fff";
+  const backdrop = DOCUMENT_THEMES.find(theme => theme.id === (retained ? applied.theme : drawnTheme))?.background ?? "#fff";
   // As a tab, the shell draws the footer over this reader, as over a PDF, from
   // the location sent here; this footer shows only while it has something of
   // its own (search, a message, the palette).
@@ -1352,6 +1372,10 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   useEffect(() => {
     if (tab && title && shownCount > 0) forwardTab({ kind: "title", title });
   }, [tab, title, shownCount, forwardTab]);
+  // Its colour, before it says it is ready, so the shell's footer changes with the page.
+  useEffect(() => {
+    if (tab && hue !== undefined && shownCount > 0) forwardTab({ kind: "tint", hue });
+  }, [tab, hue, shownCount, forwardTab]);
   // Its cover for the Ctrl+Tab tile, read once after it was first shown, when idle.
   const coverSent = useRef(false);
   useEffect(() => {
@@ -1380,11 +1404,16 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     mounted.surface.style.background = backdrop;
     mounted.surface.setAttribute("aria-busy", String(!book));
   }, [mounted, effectiveNightMode, backdrop, book]);
+  // The footer and the palette: the book's colour, or the idle metal, as the shell has it (chromeVariables).
+  useLayoutEffect(() => {
+    if (!mounted) return;
+    for (const [name, value] of Object.entries(chromeVariables(hue ?? null, idleTheme))) mounted.chrome.style.setProperty(name, value);
+  }, [mounted, hue, idleTheme]);
   if (!mounted) return <main className="clio-app foliate-reader" aria-label="EPUB reader"><p role="status">{messages.shown && messageText(messages.shown.message)}</p></main>;
   return createPortal(<>
     {/* As a tab with nothing of its own here, the shell's same footer lies over this one, which is
         always drawn: whichever of the two webviews draws first, the footer is never empty. */}
-    <ReaderFooter className="epub-status" label="EPUB reading status" live="off" style={rampVariables(idleTheme) as React.CSSProperties}
+    <ReaderFooter className="epub-status" label="EPUB reading status" live="off"
       overlay={overlay} commandsHint={!commandsSeen} onCommands={() => void openMenu("root")}
       onPointerEnter={tab ? () => forwardTab({ kind: "footer_hover", inside: true }) : undefined}
       onPointerLeave={tab ? () => forwardTab({ kind: "footer_hover", inside: false }) : undefined}
@@ -1408,14 +1437,15 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       rows={palette.entries.map(entry => entry.row)} listKey={palette.listKey} initialFocus={palette.initialFocus}
       query={query} onQueryChange={value => { setSelectedMarks(new Set()); setQuery(value); }}
       crumb={palette.crumb} onBack={menu === "root" ? undefined : menuBack} onClose={closeOverlay}
-      onRun={(_row, index) => palette.entries[index]?.run()} filtered={palette.filtered}
+      onRun={(_row, index) => palette.entries[index]?.run()}
+      onArrow={previewing === null ? undefined : index => { const show = palette.entries[index]?.show; if (show) show(); else showTheme(null); }} filtered={palette.filtered}
       kind={palette.kind} measureRows={palette.measureRows}
       ariaLabel={palette.listName} inputLabel={`Filter ${palette.listName.toLowerCase()}`} emptyMessage={palette.emptyMessage}
       feedback={messages.inPalette}
       onListKey={(event, row) => {
         return (markList || highlightsList) && bookmarkListKey(event.nativeEvent, row?.key, highlightsList ? highlights.action : bookmarkAction);
       }}
-      keys={markList || highlightsList ? MARK_LIST_KEYS : menu === "root" && !query ? ROOT_KEYS : undefined}
+      keys={markList || highlightsList ? MARK_LIST_KEYS : previewing !== null ? PREVIEW_LIST_KEYS : menu === "root" && !query ? ROOT_KEYS : undefined}
       placeholder={menu === "root" ? rootPlaceholder("epub", !!tab) : undefined} />}
   </>, mounted.chrome);
 }
