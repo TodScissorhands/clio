@@ -85,8 +85,9 @@ export function useFooterMessages(paletteOpen: boolean, first?: { source: Messag
   const clear = useCallback((source: MessageSource) => setPosts(current => clearPost(current, source)), []);
   /** Shows a message for `ms`, or until solved (null); an empty one takes the source's message away. */
   const post = useCallback((source: MessageSource, message: FooterMessage | string | null, ms: number | null = MESSAGE_MS) => {
-    if (!message) { clear(source); return; }
-    const entry = { id: ++lastId, source, message: typeof message === "string" ? { text: message } : message, until: ms === null ? null : performance.now() + ms };
+    const said = typeof message === "string" ? { text: message } : message;
+    if (!said?.text) { clear(source); return; }
+    const entry = { id: ++lastId, source, message: said, until: ms === null ? null : performance.now() + ms };
     setPosts(current => addPost(current, entry));
   }, []);
   const update = useCallback((source: MessageSource, message: FooterMessage) => setPosts(current => updatePost(current, source, message)), []);

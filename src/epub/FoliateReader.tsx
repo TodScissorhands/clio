@@ -1298,7 +1298,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
         // Opened without its start laid out (a place was expected, then none was usable).
         if (!view.lastLocation) { await view.init({ showTextStart: true }); if (alive.aborted) return; }
         messages.clear("opening");
-        messages.post("position", failure(positionWarning), null);
+        messages.post("position", positionWarning ? failure(positionWarning) : null, null);
       }
       if (!alive.aborted) {
         restoring = false;
