@@ -59,6 +59,10 @@
   color: var(--tab-s1, #f5f5f5);
 }
 
+.message-text.message-error {
+  color: var(--clio-error);
+}
+
 .message-detail {
   color: var(--tab-s2, currentColor);
 }

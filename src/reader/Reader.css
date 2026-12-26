@@ -240,6 +240,10 @@
   color: var(--tab-s1, #f5f5f5);
 }
 
+.status-editor .status-feedback.message-error {
+  color: var(--clio-error);
+}
+
 /*
  * The palette (ReaderCommandPalette.tsx; docs/DESIGN.md, Commands and focus):
  * a sheet flush bottom-left above the footer and its input bar over the
@@ -260,6 +264,8 @@
   --palette-key: var(--tab-key, var(--palette-s2));
   /* The one ground, shared with the footer and any panel over the page (sheetGround). */
   --palette-ground: var(--tab-ground, #000);
+  /* The focused row, as the footer's lit tab (focusFill). */
+  --palette-fill: var(--tab-fill, #2a333d);
   --palette-row: calc(22px * var(--clio-chrome-scale));
   --palette-column: calc(177px * var(--clio-chrome-scale));
   --palette-gap: calc(8px * var(--clio-chrome-scale));
@@ -366,7 +372,7 @@
 }
 
 .command-row[data-focused="true"] {
-  background: color-mix(in srgb, var(--palette-s3) 45%, transparent);
+  background: var(--palette-fill);
 }
 
 .command-row[aria-disabled="true"] {
@@ -717,7 +723,7 @@
 }
 
 .switcher-recent-item[data-focused="true"] {
-  background: color-mix(in srgb, var(--palette-s3) 45%, transparent);
+  background: var(--palette-fill);
 }
 
 .switcher-number {
@@ -802,8 +808,8 @@
   max-width: calc(100vw - 24px);
   transform: translateX(-50%);
   padding: 8px 12px;
-  background: var(--danger-bg);
-  color: var(--danger-text);
+  background: var(--tab-ground, #000);
+  color: var(--clio-error);
   font-size: var(--clio-chrome-size);
 }
 

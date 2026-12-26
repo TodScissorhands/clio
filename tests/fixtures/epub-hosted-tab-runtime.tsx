@@ -47,6 +47,8 @@ async function mount(){
  await mount();
  // The footer names the book like a tab, by its own title (its metadata), not its file name.
  await until(()=>title()==="Acquisition A","the book's title on the left");
+ // Opened for the first time, with no saved place: nothing to say, so no message, not even an empty one, takes the title's place.
+ check(!document.querySelector('.epub-status [class*="message"]')&&!document.querySelector<HTMLElement>('.epub-status')!.dataset.message,`a message on a first open: ${document.querySelector('.epub-status')?.outerHTML}`);
  // Its location goes to the shell, whose footer lies over this one: drawn all the same, so it is there the moment the shell's goes.
  await until(()=>forwarded.some(event=>event.kind==="location"),"the location was not sent");
  const sent=forwarded.filter(event=>event.kind==="location").at(-1);

@@ -6,8 +6,11 @@
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
-/** `text` is bright: what changed. `detail` is dim, after it, or before it with `detailFirst` ("Next time: g"). */
-export type FooterMessage = { text: string; detail?: string; detailFirst?: boolean };
+/** `text` is bright: what changed. `detail` is dim, after it, or before it with `detailFirst` ("Next time: g"). `error`: something failed, and the text has the error colour. */
+export type FooterMessage = { text: string; detail?: string; detailFirst?: boolean; error?: boolean };
+
+/** What failed, as a message in the error colour. */
+export const failure = (text: string): FooterMessage => ({ text, error: true });
 
 /** Who says it: a source's new message replaces its old one. */
 export type MessageSource = "search" | "search-error" | "whisper" | "hint" | "highlights" | "bookmarks" | "mark" | "position" | "opening";
@@ -27,7 +30,7 @@ export type FooterPosts = {
 
 export const NO_POSTS: FooterPosts = { short: null, lasting: [], said: null };
 
-const same = (a: FooterMessage, b: FooterMessage) => a.text === b.text && a.detail === b.detail && a.detailFirst === b.detailFirst;
+const same = (a: FooterMessage, b: FooterMessage) => a.text === b.text && a.detail === b.detail && a.detailFirst === b.detailFirst && !a.error === !b.error;
 
 /** Takes a source's message away. */
 export function clearPost(posts: FooterPosts, source: MessageSource): FooterPosts {
@@ -82,8 +85,9 @@ export function useFooterMessages(paletteOpen: boolean, first?: { source: Messag
   const clear = useCallback((source: MessageSource) => setPosts(current => clearPost(current, source)), []);
   /** Shows a message for `ms`, or until solved (null); an empty one takes the source's message away. */
   const post = useCallback((source: MessageSource, message: FooterMessage | string | null, ms: number | null = MESSAGE_MS) => {
-    if (!message) { clear(source); return; }
-    const entry = { id: ++lastId, source, message: typeof message === "string" ? { text: message } : message, until: ms === null ? null : performance.now() + ms };
+    const said = typeof message === "string" ? { text: message } : message;
+    if (!said?.text) { clear(source); return; }
+    const entry = { id: ++lastId, source, message: said, until: ms === null ? null : performance.now() + ms };
     setPosts(current => addPost(current, entry));
   }, []);
   const update = useCallback((source: MessageSource, message: FooterMessage) => setPosts(current => updatePost(current, source, message)), []);

@@ -7,8 +7,8 @@ export type BookmarkResult = { records: unknown[]; changed: boolean; warning?: s
 export function useBookmarks({ identity, transact, onMessage }: {
   identity: unknown;
   transact: (action: string, ids: string[]) => Promise<BookmarkResult | null>;
-  /** `previous`: only that text goes; `lasting`: it stays until the next action (a warning or an error). */
-  onMessage: (message: string, previous?: string, lasting?: boolean) => void;
+  /** `previous`: only that text goes; `lasting`: it stays until the next action (a warning or an error); `failed`: an error. */
+  onMessage: (message: string, previous?: string, lasting?: boolean, failed?: boolean) => void;
 }) {
   const [records, setRecords] = useState<unknown[]>([]);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -62,7 +62,7 @@ export function useBookmarks({ identity, transact, onMessage }: {
       if (generation.current === owner) {
         cancelFeedbackTimer();
         const text = String(error);
-        setFeedback(text); latest.current.onMessage(text, undefined, true); displayedMessage.current = text;
+        setFeedback(text); latest.current.onMessage(text, undefined, true, true); displayedMessage.current = text;
       }
     } finally {
       if (generation.current === owner) busy.current = false;

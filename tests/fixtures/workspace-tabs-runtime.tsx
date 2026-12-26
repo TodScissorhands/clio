@@ -77,6 +77,26 @@ function footerVisibility(): string | null {
   if (text.top < box.top - 0.5 || text.bottom > box.bottom + 0.5) return `lit name ${text.top}–${text.bottom} clipped by footer ${box.top}–${box.bottom}`;
   return null;
 }
+/**
+ * The lit tab's fill in the list: the palette's, the footer's whole height,
+ * a character past its number and name, and on that tab only.
+ */
+function litFill(): string | null {
+  const node = footer()!, lit = node.querySelector<HTMLElement>(".tab-list .is-lit")!;
+  const probe = document.createElement("i");
+  probe.style.background = "var(--tab-fill)";
+  node.append(probe);
+  const want = getComputedStyle(probe).backgroundColor;
+  probe.remove();
+  const filled = [...node.querySelectorAll<HTMLElement>(".tab-list > *")].filter(item => getComputedStyle(item).backgroundColor !== "rgba(0, 0, 0, 0)");
+  if (filled.length !== 1 || filled[0] !== lit || getComputedStyle(lit).backgroundColor !== want) return `${filled.map(item => item.textContent).join()} filled ${getComputedStyle(lit).backgroundColor}, want ${want}`;
+  const box = lit.getBoundingClientRect(), bar = node.getBoundingClientRect();
+  if (Math.abs(box.top - bar.top) > 0.5 || Math.abs(box.bottom - bar.bottom) > 0.5) return `${box.top} to ${box.bottom} in ${bar.top} to ${bar.bottom}`;
+  const left = lit.querySelector(".tab-index")!.getBoundingClientRect().left - box.left, name = lit.querySelector(".tab-label")!.getBoundingClientRect();
+  const flag = lit.querySelector<HTMLElement>(".tab-flag"), right = box.right - (flag?.textContent ? flag.getBoundingClientRect().right : name.right);
+  if (left < 4 || Math.abs(left - right) > 0.5 || box.left < bar.left - 0.5) return `padding ${left} and ${right}, from ${box.left} in ${bar.left}`;
+  return null;
+}
 /** The footer list's tab names (without their `n:` and flags), its numbers and its flags. */
 const footerNames = () => [...footer()?.querySelectorAll(".tab-list .tab-name") ?? []].map(name => name.querySelector(".tab-label")?.textContent ?? "");
 const footerNumbers = () => [...footer()?.querySelectorAll(".tab-list .tab-index") ?? []].map(n => n.textContent).join();
@@ -377,7 +397,7 @@ async function run() {
   await shown("A.pdf", 3);
 
   // At rest the footer shows the short title; holding Alt lists every tab as
-  // n:name in tab order, * on the active tab and - on the previous one, in
+  // n:name in tab order, the active tab filled and - on the previous one, in
   // the system monospace; releasing it settles back.
   await until(() => footer()?.dataset.mode === "rest" && litName() === "A", () => `footer not at rest on A: ${footer()?.outerHTML}`);
   check(footerVisibility() === null, `the footer cannot be seen at rest: ${footerVisibility()}`);
@@ -387,12 +407,13 @@ async function run() {
   evidence.footerBox = JSON.stringify(footer()!.getBoundingClientRect());
   check(footerNames().join() === "a,b,c,d,e" && litName() === "a", `Alt list: ${footerNames().join()} lit ${litName()}`);
   check(footerNumbers() === "1:,2:,3:,4:,5:", `Alt list numbers: ${footerNumbers()}`);
-  check(footerFlags() === "*,,,-,", `Alt list flags (A active, D previous): ${footerFlags()}`);
+  check(footerFlags() === ",,,-,", `Alt list flags (A active, D previous): ${footerFlags()}`);
   check(!footer()!.querySelector(".tab-range, sup"), "five tabs folded or used superscript numbers");
   {
     const family = getComputedStyle(footer()!.querySelector(".tab-list .tab-label")!).fontFamily;
     check(/monospace/.test(family) && getComputedStyle(footer()!.querySelector(".tab-title")!).fontFamily === family, `footer font: ${family}`);
   }
+  check(litFill() === null, `the lit tab's fill: ${litFill()}`);
   const litStyle = getComputedStyle(footer()!.querySelector(".tab-list .is-lit")!);
   check(litStyle.transitionDuration.split(",").every(duration => parseFloat(duration) === 0), `the lit name has a transition: ${litStyle.transitionProperty} ${litStyle.transitionDuration}`);
   await press({ key: "Alt", code: "AltLeft" });
@@ -520,13 +541,17 @@ async function run() {
   check(footerNames().join() === "a,b,c,d,e", `switcher footer order: ${footerNames().join()}`);
   check(footerNumbers() === "1:,2:,3:,4:,5:", `switcher footer numbers: ${footerNumbers()}`);
   together("b", 1);
-  // * stays on the active tab while the lit colour moves to the selection.
-  check(footerFlags() === "*,-,,,", `switcher flags (A active, B previous and selected): ${footerFlags()}`);
+  check(litFill() === null, `the selected tab's fill: ${litFill()}`);
+  const places = () => [...footer()!.querySelectorAll(".tab-list .tab-label")].map(label => label.getBoundingClientRect().left.toFixed(1)).join();
+  const atB = places();
+  // The fill moves to the selection, and moves nothing else.
+  check(footerFlags() === ",-,,,", `switcher flags (A active, B previous and selected): ${footerFlags()}`);
   await holdCtrlTab([1]);
   await until(() => document.querySelector('.tab-tiles[data-visible="true"]'), () => "the previews did not show");
   const tiles = [...document.querySelectorAll<HTMLElement>(".tab-tile")];
   check(tiles.length === 5, `previews: ${tiles.length}`);
   together("c", 2);
+  check(places() === atB && litFill() === null, `a step moved the names (${atB} to ${places()}) or lost the fill: ${litFill()}`);
   const box = tiles[0].getBoundingClientRect();
   check(Math.round(box.width) === THUMB_WIDTH && Math.round(box.height) === THUMB_HEIGHT, `tile size ${box.width}×${box.height}`);
   check(Math.round(tiles[1].getBoundingClientRect().left - box.right) === 18, "tile gap");

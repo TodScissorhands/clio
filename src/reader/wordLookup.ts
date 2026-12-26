@@ -8,6 +8,8 @@ import type { DictionaryWord } from "../platform/dictionary";
 import { isLookupLength, MEANING_WAIT_MS, paletteMeanings } from "./dictionary";
 import type { WordEntry } from "./dictionary";
 import type { PaletteEntry } from "./paletteEntries";
+import { failure } from "./footerMessages";
+import type { FooterMessage } from "./footerMessages";
 import { guard } from "./session";
 import type { ReaderSession } from "./session";
 
@@ -15,14 +17,14 @@ import type { ReaderSession } from "./session";
 export type AskDictionary = (text: string) => Promise<DictionaryWord[] | null>;
 
 /** Looks up what `d` was pressed on. Null when there is nothing to show: superseded, or said in the footer. */
-export async function lookUpEntry(session: ReaderSession, ask: AskDictionary, text: string, say: (message: string) => void): Promise<WordEntry | null> {
+export async function lookUpEntry(session: ReaderSession, ask: AskDictionary, text: string, say: (message: string | FooterMessage) => void): Promise<WordEntry | null> {
   if (!isLookupLength(text)) { say("Select one word"); return null; }
   const signal = session.operation("word");
   try {
     const words = await guard(signal, ask(text));
     if (words) return { words, text };
   } catch { /* Superseded, or refused: said below. */ }
-  if (!signal.aborted) say("Dictionary unavailable");
+  if (!signal.aborted) say(failure("Dictionary unavailable"));
   return null;
 }
 

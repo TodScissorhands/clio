@@ -115,6 +115,9 @@ Backspace from the highlight | key BackSpace | same=page_at_rest slow=600
 Delete in highlights | key a ; key Delete
 Ctrl+Z in highlights | key ctrl+z
 Esc after undo | key Escape | same=page_at_rest
+# What failed has the error colour, in the footer as in the banner.
+a place that does not exist | key g ; type 999 ; key Return
+Esc after the error | key Escape | same=page_at_rest
 # The dictionary: a double-clicked word, and one typed in the palette. The page, the selection and the footer stay.
 a word selected | sh xdotool mousemove 240 380 click --repeat 2 1
 d shows its meaning | key d

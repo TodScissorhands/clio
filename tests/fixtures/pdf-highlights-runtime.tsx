@@ -43,6 +43,14 @@ const saved = () => store.get("/books/lines.pdf") ?? [];
 const viewer = () => document.querySelector<HTMLElement>(".document-viewport")!;
 const pageElement = (number: number) => document.querySelector<HTMLElement>(`.page[data-page-number="${number}"]`)!;
 const page = () => Number(document.querySelector(".status-page")?.textContent?.match(/Page (\d+)/)?.[1] ?? 0);
+/** Whether the text is in the chrome's one error colour (--clio-error). */
+const errorColoured = (selector: string) => {
+  const probe = document.body.appendChild(document.createElement("i"));
+  probe.style.color = "var(--clio-error)";
+  const want = getComputedStyle(probe).color;
+  probe.remove();
+  return want !== getComputedStyle(document.body).color && getComputedStyle(document.querySelector(selector)!).color === want;
+};
 const footer = () => [...document.querySelectorAll(".status-bar .status-feedback")].map(item => item.textContent).join("|");
 const describe = () => `page=${page()} footer="${footer()}" saved=${JSON.stringify(saved().map(r => [r.id, r.excerpt]))} actions=${actions} palette=${document.querySelector(".command-palette")?.textContent}`;
 async function until(predicate: () => unknown, message: string) {
@@ -124,6 +132,7 @@ async function run() {
   failing = "add";
   await press("H", { shiftKey: true });
   await until(() => footer() === "Could not save highlight", "failed save");
+  check(errorColoured(".status-bar .message-text"), "a failed save is not in the error colour");
   // The same from the palette: the palette stays and says it itself, the footer behind it does not.
   await press(":", { code: "Semicolon", shiftKey: true });
   await until(palette, "palette");
@@ -201,6 +210,7 @@ async function run() {
   failing = "delete";
   await press("Delete");
   await until(() => bar() === "Could not remove highlight", "failed delete");
+  check(errorColoured(".command-feedback .message-text"), "a failed delete is not in the error colour");
   check(keysOf().join() === all.join() && painted(target) && !footer(), "failed delete lost something");
   failing = "";
   await press("Delete", {}, 4);

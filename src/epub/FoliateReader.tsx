@@ -18,7 +18,7 @@ import { createFoliateStatusLabeler } from "./foliateStatus";
 import { clampSearchActive, parseReaderSnapshot, parseReaderView } from "../reader/snapshot";
 import type { ReaderSnapshot } from "../reader/snapshot";
 import { SearchFrom, searchMessage, searchStatus, stepMatch } from "../reader/searchFrom";
-import { MESSAGE_MS, messageText, useFooterMessages, useSearchMessage } from "../reader/footerMessages";
+import { MESSAGE_MS, failure, messageText, useFooterMessages, useSearchMessage } from "../reader/footerMessages";
 import { percentPlace, ReaderFooter } from "../reader/ReaderFooter";
 import { chromeVariables } from "../ambient/core/coverHue";
 import { collapse, compare } from "foliate-js/epubcfi.js";
@@ -141,7 +141,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   const [overlay, setOverlay] = useState<ReaderOverlay>(null);
   // Everything the footer says, one at a time in the title's place.
   const messages = useFooterMessages(overlay === "commands", OPENING);
-  useLayoutEffect(() => messages.post("highlights", highlights.notice.text), [highlights.notice, messages.post]);
+  useLayoutEffect(() => messages.post("highlights", highlights.notice.text ? highlights.notice : null), [highlights.notice, messages.post]);
   useEffect(()=>{
     if(!highlightOwner)return;
     return viewRef.current ? mountEpubHighlights(viewRef.current,highlights.records,highlightOwner) : undefined;
@@ -262,7 +262,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   const statusLabelRef = useRef<(cfi: string) => string>(() => "EPUB");
   const bookmarks = useBookmarks({
     identity: sessionId ?? prepared ?? canonicalPath,
-    onMessage: (text, _previous, lasting) => messages.post("bookmarks", text, lasting ? null : MESSAGE_MS),
+    onMessage: (text, _previous, lasting, failed) => messages.post("bookmarks", failed ? failure(text) : text, lasting ? null : MESSAGE_MS),
     transact: async (action, ids) => {
       if (!sessionId) return null;
       // A bookmark made before the shell commits the session waits for it.
@@ -326,7 +326,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       // Saved: whatever was wrong with the position before is solved.
       if (viewRef.current === view) messages.clear("position");
     }, error => {
-      if (viewRef.current === view) messages.post("position", `Position not saved: ${error}`, null);
+      if (viewRef.current === view) messages.post("position", failure(`Position not saved: ${error}`), null);
     });
   };
   /** The go to a percent under way: the one to run next, and when it has landed. */
@@ -648,7 +648,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       searchRunning.current = false;
       if (restore) { const all = plan.matches(); showFound(all, all.length ? clampSearchActive(restore.active, all.length) : -1, true); }
       else if (pendingStep.current) moveMatch(pendingStep.current);
-    } catch (error) { if (!signal.aborted) messages.post("search-error", String(error), null); }
+    } catch (error) { if (!signal.aborted) messages.post("search-error", failure(String(error)), null); }
     finally { if (!signal.aborted) { searchRunning.current = false; setSearching(false); } }
   };
   runSearchRef.current = runSearch;
@@ -848,7 +848,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     const result = await navigate(cfi, true);
     if (listJump.current !== jump || !result) return;
     if (arrived(result.view, result.resolved)) closeOverlay();
-    else { listJump.current = null; highlights.say("Highlight not found"); }
+    else { listJump.current = null; highlights.say(failure("Highlight not found")); }
   };
   const meanings = usePaletteMeanings(overlay === "commands" && menu === "root" ? paletteWord(query) : null, () => sessionRef.current, askDictionary);
   const palette = meanings.hold(overlay === "commands" ? buildPalette() : null);
@@ -896,7 +896,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       row: { key: row.key, label: row.label, right: row.cfi ? undefined : "Unavailable" },
       run: async () => {
         const view = viewRef.current;
-        if (!view || !row.cfi) { messages.post("mark", "Bookmark location unavailable; record retained", null); return; }
+        if (!view || !row.cfi) { messages.post("mark", failure("Bookmark location unavailable; record retained"), null); return; }
         // As in `navigate`.
         if (going.current) await going.current.done;
         if (view !== viewRef.current) return;
@@ -907,7 +907,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
           if (!arrived(view, resolved)) throw Error("Bookmark passage unavailable");
           if (before && view.lastLocation?.cfi !== before) navigationHistory.record(before);
           permitSave.current = true; queuePosition(view); closeOverlay();
-        }).catch(error => { if (view === viewRef.current) messages.post("mark", String(error), null); });
+        }).catch(error => { if (view === viewRef.current) messages.post("mark", failure(String(error)), null); });
       },
     }));
     const highlightEntries = (filter: string): PaletteEntry[] => filterHighlights(filter, highlightItems).map(({ item: { record }, label, ranges }) => ({
@@ -1292,13 +1292,13 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
           await view.init({ showTextStart: true });
           if (alive.aborted) return;
           messages.clear("opening");
-          messages.post("position", "Saved EPUB position could not be restored. Original retained until you navigate.", null);
+          messages.post("position", failure("Saved EPUB position could not be restored. Original retained until you navigate."), null);
         }
       } else {
         // Opened without its start laid out (a place was expected, then none was usable).
         if (!view.lastLocation) { await view.init({ showTextStart: true }); if (alive.aborted) return; }
         messages.clear("opening");
-        messages.post("position", positionWarning, null);
+        messages.post("position", positionWarning ? failure(positionWarning) : null, null);
       }
       if (!alive.aborted) {
         restoring = false;
@@ -1359,7 +1359,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     void open().catch(error => {
       if (!alive.aborted) {
         session.transition("fail");
-        messages.post("opening", `Cannot open publication: ${error}`, null);
+        messages.post("opening", failure(`Cannot open publication: ${error}`), null);
         if (sessionId) void invoke("ready_epub_session", { sessionId, error: String(error) });
       }
     });
