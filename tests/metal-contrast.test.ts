@@ -50,6 +50,9 @@ describe("palette and footer text over every metal theme and every book's hue", 
     for (const path of ["reader/Reader.css", "reader/ReaderStatus.css", "workspace/TabChrome.css"]) expect(source(path)).not.toMatch(/color-mix\([^;]*#000/);
     expect(source("reader/ReaderStatus.css")).toContain("background: var(--tab-ground, #000)");
     expect(source("workspace/TabChrome.css").match(/var\(--tab-ground, #000\)/g)).toHaveLength(2);
+    // Every quiet text in the footer: sleeping names, and tab numbers, flags and ranges.
+    expect(source("workspace/TabChrome.css")).toMatch(/\.tab-name\.is-asleep \{\s*color: var\(--tab-quiet, currentColor\)/);
+    expect(source("workspace/TabChrome.css")).toMatch(/\.tab-index,\s*\.tab-flag,\s*\.tab-range \{\s*color: var\(--tab-quiet, currentColor\)/);
     expect(css).toMatch(/\.command-row\[data-focused="true"\] \{\s*background: color-mix\(in srgb, var\(--palette-s3\) 45%, transparent\)/);
     expect(css).toMatch(/\.command-row\[data-focused="true"\] \.command-shortcut \{\s*color: var\(--palette-key\)/);
     expect(css).toMatch(/\.command-shortcut \{[^}]*color: var\(--palette-quiet\)/);
