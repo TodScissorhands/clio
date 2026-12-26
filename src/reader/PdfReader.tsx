@@ -32,7 +32,7 @@ import type { ReadingPosition } from "../platform/readingPosition";
 import { loadReadingView, saveReadingView } from "../platform/readingView";
 import { createViewSaver } from "./viewSaver";
 import { searchMessage, searchStatus } from "./searchFrom";
-import { MESSAGE_MS, useFooterMessages, useSearchMessage } from "./footerMessages";
+import { MESSAGE_MS, failure, useFooterMessages, useSearchMessage } from "./footerMessages";
 import {
   computeSvgColorMatrix,
   isValidHexColor,
@@ -490,7 +490,7 @@ function PdfReaderView({
   const highlightSessionRef = useRef<ReaderHighlightSession | null>(null);
   const [highlightOwner,setHighlightOwner]=useState<ReaderHighlightSession|null>(null);
   const highlights=useHighlights(highlightOwner);
-  useLayoutEffect(() => messages.post("highlights", highlights.notice.text), [highlights.notice, messages.post]);
+  useLayoutEffect(() => messages.post("highlights", highlights.notice.text ? highlights.notice : null), [highlights.notice, messages.post]);
   useEffect(()=>{
     if(!highlightOwner)return;
     return viewerRef.current ? mountPdfHighlights(viewerRef.current,highlights.records,highlightOwner) : undefined;
@@ -548,7 +548,7 @@ function PdfReaderView({
       if (action === "add" && !position) throw Error("Bookmark location unavailable");
       return invoke("pdf_bookmarks", { sessionId, action, ids, page: position?.page ?? null,
         offset: position?.offset ?? null, label: position ? `Page ${position.page}` : null });
-    }, onMessage: (text, _previous, lasting) => messages.post("bookmarks", text, lasting ? null : MESSAGE_MS),
+    }, onMessage: (text, _previous, lasting, failed) => messages.post("bookmarks", failed ? failure(text) : text, lasting ? null : MESSAGE_MS),
   });
   useEffect(() => () => {
     const sessionId = bookmarkSessionRef.current;
@@ -1940,7 +1940,7 @@ function PdfReaderView({
     if (!pdf || !highlightOwner) return;
     void highlightOwner.locate(anchor).then(place => {
       if (navigation.aborted || pdf !== documentRef.current) return;
-      if (!place || place.page > pdf.numPages) { highlights.say("Highlight not found"); return; }
+      if (!place || place.page > pdf.numPages) { highlights.say(failure("Highlight not found")); return; }
       jumpToLocation({ page: place.page, offset: place.offset }, true);
     });
   }
@@ -1999,7 +1999,7 @@ function PdfReaderView({
     const markEntries: PaletteEntry[] = bookmarkCommands.map(command => ({
       row: { key: command.key!, label: command.label ?? "", right: command.shortcut || undefined },
       run: () => {
-        if (!command.value) { messages.post("mark", "Bookmark location unavailable; record retained", null); return; }
+        if (!command.value) { messages.post("mark", failure("Bookmark location unavailable; record retained"), null); return; }
         jumpToLocation(JSON.parse(command.value) as ReadingPosition, true);
       },
     }));

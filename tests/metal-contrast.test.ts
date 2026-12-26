@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { hueStops } from "../src/ambient/core/coverHue";
-import { METAL_RAMPS, contrast, focusFill, keyTone, mixOklch, quietTone, rampVariables, sheetGround } from "../src/ambient/core/themes";
+import { METAL_RAMPS, contrast, focusFill, hexToOklch, keyTone, mixOklch, quietTone, rampVariables, sheetGround } from "../src/ambient/core/themes";
 import { parseHex } from "../src/ambient/core/palette";
 
 const source = (path: string) => readFileSync(join(import.meta.dir, "../src", path), "utf8");
@@ -26,6 +26,25 @@ function reads(stops: readonly string[]) {
   // The focused row's key, and the lit tab's number and flag.
   expect(contrast(keyTone(stops), focused)).toBeGreaterThanOrEqual(4.5);
 }
+
+describe("the error colour", () => {
+  const error = source("index.css").match(/--clio-error: (#[0-9a-f]{6});/)![1]!;
+  const ramps = [...Object.values(METAL_RAMPS).map(({ stops }) => stops), ...Array.from({ length: 360 }, (_, hue) => hueStops(hue))];
+  test("reads on every metal's and every book's ground", () => {
+    for (const stops of ramps) expect(contrast(error, sheetGround(stops))).toBeGreaterThanOrEqual(4.5);
+  });
+  test("is far stronger than any text of a metal or a book", () => {
+    for (const stops of ramps) for (const text of [stops[0]!, stops[1]!, quietTone(stops), keyTone(stops)]) {
+      expect(hexToOklch(error)[1] / hexToOklch(text)[1]).toBeGreaterThan(1.6);
+    }
+  });
+  test("is one token, wherever an error shows", () => {
+    expect(css).toMatch(/\.error-banner \{[^}]*background: var\(--tab-ground, #000\);\s*color: var\(--clio-error\)/);
+    expect(css).toMatch(/\.status-editor \.status-feedback\.message-error \{\s*color: var\(--clio-error\)/);
+    expect(source("reader/ReaderStatus.css")).toMatch(/\.message-text\.message-error \{\s*color: var\(--clio-error\)/);
+    for (const path of ["App.css", "reader/Reader.css", "reader/ReaderStatus.css", "epub/FoliateReader.css"]) expect(source(path)).not.toMatch(/--danger|--error/);
+  });
+});
 
 describe("palette and footer text over every metal theme and every book's hue", () => {
   for (const [id, { stops }] of Object.entries(METAL_RAMPS)) test(`${id} reads`, () => reads(stops));

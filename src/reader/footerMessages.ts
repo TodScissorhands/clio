@@ -6,8 +6,11 @@
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
-/** `text` is bright: what changed. `detail` is dim, after it, or before it with `detailFirst` ("Next time: g"). */
-export type FooterMessage = { text: string; detail?: string; detailFirst?: boolean };
+/** `text` is bright: what changed. `detail` is dim, after it, or before it with `detailFirst` ("Next time: g"). `error`: something failed, and the text has the error colour. */
+export type FooterMessage = { text: string; detail?: string; detailFirst?: boolean; error?: boolean };
+
+/** What failed, as a message in the error colour. */
+export const failure = (text: string): FooterMessage => ({ text, error: true });
 
 /** Who says it: a source's new message replaces its old one. */
 export type MessageSource = "search" | "search-error" | "whisper" | "hint" | "highlights" | "bookmarks" | "mark" | "position" | "opening";
@@ -27,7 +30,7 @@ export type FooterPosts = {
 
 export const NO_POSTS: FooterPosts = { short: null, lasting: [], said: null };
 
-const same = (a: FooterMessage, b: FooterMessage) => a.text === b.text && a.detail === b.detail && a.detailFirst === b.detailFirst;
+const same = (a: FooterMessage, b: FooterMessage) => a.text === b.text && a.detail === b.detail && a.detailFirst === b.detailFirst && !a.error === !b.error;
 
 /** Takes a source's message away. */
 export function clearPost(posts: FooterPosts, source: MessageSource): FooterPosts {

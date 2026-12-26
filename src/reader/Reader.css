@@ -240,6 +240,10 @@
   color: var(--tab-s1, #f5f5f5);
 }
 
+.status-editor .status-feedback.message-error {
+  color: var(--clio-error);
+}
+
 /*
  * The palette (ReaderCommandPalette.tsx; docs/DESIGN.md, Commands and focus):
  * a sheet flush bottom-left above the footer and its input bar over the
@@ -753,8 +757,8 @@
   max-width: calc(100vw - 24px);
   transform: translateX(-50%);
   padding: 8px 12px;
-  background: var(--danger-bg);
-  color: var(--danger-text);
+  background: var(--tab-ground, #000);
+  color: var(--clio-error);
   font-size: var(--clio-chrome-size);
 }
 

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { addPost, clearPost, expirePosts, MESSAGE_MS, messageText, NO_POSTS, shownPost, updatePost } from "../src/reader/footerMessages";
+import { addPost, clearPost, expirePosts, failure, MESSAGE_MS, messageText, NO_POSTS, shownPost, updatePost } from "../src/reader/footerMessages";
 import type { FooterPosts, MessageSource } from "../src/reader/footerMessages";
 
 let id = 0;
@@ -76,4 +76,13 @@ test("a message reads in one order, whichever part is bright", () => {
   expect(messageText({ text: "3 / 54", detail: "matches for “whale” · n next" })).toBe("3 / 54 matches for “whale” · n next");
   expect(messageText({ text: "g", detail: "Next time:", detailFirst: true })).toBe("Next time: g");
   expect(messageText({ text: "Bookmark saved" })).toBe("Bookmark saved");
+});
+
+test("a failure is marked as one, also when it says what a normal message said", () => {
+  expect(failure("Could not save highlight")).toEqual({ text: "Could not save highlight", error: true });
+  const posts = post(NO_POSTS, "bookmarks", "Storage unavailable", 0, null);
+  const failed = addPost(posts, { id: ++id, source: "bookmarks", message: failure("Storage unavailable"), until: null });
+  expect(shownPost(failed)?.message.error).toBe(true);
+  // The same failure again is not news.
+  expect(addPost(failed, { id: ++id, source: "bookmarks", message: failure("Storage unavailable"), until: null })).toBe(failed);
 });

@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import type { ReaderHighlightSession } from "./highlightSession";
 import { createHighlightInvocations } from "./highlightInvocation";
+import { failure } from "./footerMessages";
+import type { FooterMessage } from "./footerMessages";
 import { isHighlightRecord, sameHighlightAnchor } from "./highlightAnchors";
 
 const emptyRecords: unknown[] = [];
@@ -18,8 +20,8 @@ export function useHighlights(owner: ReaderHighlightSession | null) {
   const [ready, setReady] = useState(false);
   const [pending, setPending] = useState(false);
   // A new object each time, so the same message again starts its three seconds over.
-  const [notice, setNotice] = useState({ text: "" });
-  const say = (text: string) => setNotice({ text });
+  const [notice, setNotice] = useState<FooterMessage>({ text: "" });
+  const say = (message: string | FooterMessage) => setNotice(typeof message === "string" ? { text: message } : { ...message });
 
   useEffect(() => {
     const epoch = ++ownerEpoch.current, initialRevision = revision.current;
@@ -40,7 +42,7 @@ export function useHighlights(owner: ReaderHighlightSession | null) {
         if (!current()) return;
         // EPUB transactions wait for the shell's commit signal, so a listing
         // never reaches an uncommitted session.
-        say("Highlights unavailable");
+        say(failure("Highlights unavailable"));
       }
     };
     void load();
@@ -98,7 +100,7 @@ export function useHighlights(owner: ReaderHighlightSession | null) {
       recordOwner.current = captured.owner; setRecords(result.records);
       return finish(result.warning ?? "Highlight saved");
     } catch {
-      if (current() && invocation === invocations.invocation) say("Could not save highlight");
+      if (current() && invocation === invocations.invocation) say(failure("Could not save highlight"));
       return false;
     } finally {
       if (current()) { saving.current = false; setPending(false); }
@@ -130,7 +132,7 @@ export function useHighlights(owner: ReaderHighlightSession | null) {
       recordOwner.current = session; setRecords(result.records);
       say(result.warning ?? (request === "undo" ? result.changed ? "Highlight restored" : "Nothing to undo" : result.changed ? "Highlight removed" : ""));
     } catch {
-      if (current()) say(request === "undo" ? "Could not restore highlight" : "Could not remove highlight");
+      if (current()) say(failure(request === "undo" ? "Could not restore highlight" : "Could not remove highlight"));
     } finally {
       if (epoch === ownerEpoch.current) { saving.current = false; setPending(false); }
     }
