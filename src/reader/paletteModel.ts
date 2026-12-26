@@ -297,7 +297,7 @@ export function columnWidth({ longest, window, scale, panel = 0 }: { longest: nu
 }
 
 /** What a row shows, for measuring its width. */
-export type EntryText = { label: string; number?: string; right?: string; current?: boolean; flag?: string; depth?: number; alias?: string };
+export type EntryText = { label: string; number?: string; right?: string; current?: boolean; flag?: string; depth?: number; alias?: string; meaning?: { part: string; definition: string } };
 
 /**
  * A row's natural width in px: its padding (side + inset each end), the
@@ -312,6 +312,7 @@ export function entryWidth(entry: EntryText, measure: (text: string) => number, 
   if (entry.number) width += measure(entry.number) + inset;
   width += measure(entry.label);
   if (entry.alias) width += inset + measure(`· ${entry.alias}`);
+  if (entry.meaning) width += 2 * inset + measure(`${entry.meaning.part} ${entry.meaning.definition}`);
   const mark = entry.current ? "*" : entry.flag;
   if (mark) width += inset - 3 * scale + measure(mark);
   if (entry.right) width += 2 * inset + measure(entry.right);

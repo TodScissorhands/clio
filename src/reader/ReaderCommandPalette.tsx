@@ -18,6 +18,7 @@ import type { TabSwitcherSource } from "./TabSwitcher";
 import { PositionLine } from "./PositionLine";
 import { MessageParts } from "./ReaderFooter";
 import type { FooterMessage } from "./footerMessages";
+import { MEANING_KEYS } from "./dictionary";
 
 export type PaletteRow = {
   key: string;
@@ -36,6 +37,8 @@ export type PaletteRow = {
   aliasRanges?: readonly MatchRange[];
   /** Read to assistive technology only. */
   description?: string;
+  /** A meaning of the typed word, after the word itself (`spleen  noun  a feeling…`). */
+  meaning?: { part: string; definition: string };
 };
 
 type ReaderCommandPaletteProps = {
@@ -132,7 +135,7 @@ export function useTextMeasure(layerRef: RefObject<HTMLElement | null>, size: nu
 
 /** A row as measured for a column's width. */
 export function rowText(row: PaletteRow): EntryText {
-  return { label: row.label, right: row.right, current: row.current, depth: row.depth, alias: row.alias };
+  return { label: row.label, right: row.right, current: row.current, depth: row.depth, alias: row.alias, meaning: row.meaning };
 }
 
 /** The window size and chrome size, current on every resize and chrome change. */
@@ -182,7 +185,7 @@ export function ReaderCommandPalette({
   // A column is as wide as the longest entry of its whole list, so it never jumps while filtering or sliding.
   const measure = useTextMeasure(layerRef, room.size);
   const measured = measureRows ?? rows;
-  const measureKey = column ? measured.map(row => `${row.label}\u0000${row.right ?? ""}\u0000${row.current ? 1 : 0}\u0000${row.depth ?? 0}`).join("\u0001") : "";
+  const measureKey = column ? measured.map(row => `${row.label}\u0000${row.right ?? ""}\u0000${row.current ? 1 : 0}\u0000${row.depth ?? 0}\u0000${row.meaning ? `${row.meaning.part}\u0000${row.meaning.definition}` : ""}`).join("\u0001") : "";
   const longest = useMemo(() => !column || !measure ? 0 : Math.max(0, ...measured.map(row => entryWidth(rowText(row), measure, scale))),
     // measureKey stands for `measured`, which is a new array on every render.
     [column, measure, measureKey, scale]);
@@ -190,17 +193,19 @@ export function ReaderCommandPalette({
   // The view's start: a column index in a grid, a row index in a column list.
   const slide = (focusAt: number, from: number) => column ? rowViewStart(focusAt, from, rows.length, shape.rows) : viewStart(focusAt, from, rows.length, shape);
   // Focus and view belong to one list; a new list (or filter) starts them over.
-  const [view, setView] = useState({ key: listKey, focus: firstEnabled(initialFocus, rows.length, disabled), start: 0 });
+  const [view, setView] = useState<{ key: string; focus: number; start: number; row?: string }>({ key: listKey, focus: firstEnabled(initialFocus, rows.length, disabled), start: 0 });
   const current = view.key === listKey ? view : { key: listKey, focus: firstEnabled(initialFocus, rows.length, disabled), start: 0 };
-  const focus = Math.max(0, Math.min(current.focus, rows.length - 1));
+  // Meanings can join before the row the person moved to: the highlight stays on that row.
+  const joined = current.row !== undefined && rows[current.focus]?.key !== current.row && rows.some(row => row.meaning) ? rows.findIndex(row => row.key === current.row) : -1;
+  const focus = Math.max(0, Math.min(joined < 0 ? current.focus : joined, rows.length - 1));
   const start = slide(focus, current.start);
   const pointer = useRef<{ key: string; x: number; y: number; moved: boolean } | null>(null);
   // Repeated keys can arrive before a render: moves read the latest focus, not this render's.
-  const latest = useRef({ key: listKey, focus, start });
+  const latest = useRef<typeof view>({ key: listKey, focus, start });
   if (latest.current.key !== listKey || latest.current.focus !== focus) latest.current = { key: listKey, focus, start };
   const setFocus = (next: number) => {
     const from = latest.current.key === listKey ? latest.current.start : start;
-    latest.current = { key: listKey, focus: next, start: slide(next, from) };
+    latest.current = { key: listKey, focus: next, start: slide(next, from), row: rows[next]?.key };
     setView(latest.current);
   };
   // While filtering the best match sits right above the input and later ones stack upwards.
@@ -309,7 +314,7 @@ export function ReaderCommandPalette({
               aria-disabled={row.disabled || undefined}
               aria-current={row.current || undefined}
               aria-labelledby={`${rowId}-label`}
-              aria-describedby={[row.description && `${rowId}-state`, row.alias && `${rowId}-alias`].filter(Boolean).join(" ") || undefined}
+              aria-describedby={[row.description && `${rowId}-state`, row.alias && `${rowId}-alias`, row.meaning && `${rowId}-meaning`].filter(Boolean).join(" ") || undefined}
               data-focused={focused || undefined}
               data-applied={row.current || undefined}
               style={{ gridColumn: place.col + 1, gridRow: place.row + 1,
@@ -325,7 +330,9 @@ export function ReaderCommandPalette({
               onMouseDown={event => event.preventDefault()}
               onClick={() => { if (!row.disabled) { setFocus(index); onRun(row, index); } }}
             >
-              <span id={`${rowId}-label`} className="command-label">{marked(row.label, row.ranges)}</span>
+              <span id={`${rowId}-label`} className={row.meaning ? "command-word" : "command-label"}>{marked(row.label, row.ranges)}</span>
+              {row.meaning && <span id={`${rowId}-meaning`} className="command-meaning">
+                <span className="command-part">{row.meaning.part}</span> {row.meaning.definition}</span>}
               {row.current && <span className="command-current" aria-hidden="true">*</span>}
               {row.alias && <span className="command-alias" aria-hidden="true">· {marked(row.alias, row.aliasRanges)}</span>}
               {row.description && <span id={`${rowId}-state`} className="command-state visually-hidden">{row.description}</span>}
@@ -358,7 +365,7 @@ export function ReaderCommandPalette({
         />
         {feedback && <span className="command-feedback" role="status"><MessageParts message={typeof feedback === "string" ? { text: feedback } : feedback} /></span>}
         {tabs.active && <span className="command-keys command-keys-extra" aria-hidden="true">{PREVIEW_KEY_HINT}</span>}
-        <span className="command-keys" aria-hidden="true">{tabs.active ? SWITCHER_KEYS : keys}</span>
+        <span className="command-keys" aria-hidden="true">{tabs.active ? SWITCHER_KEYS : focusedRow?.meaning ? MEANING_KEYS : keys}</span>
       </div>
     </div>
   );

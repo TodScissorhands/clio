@@ -413,6 +413,27 @@
   color: var(--palette-s2);
 }
 
+/* A meaning (`spleen  noun  a feeling…`): the word whole, then what is left of the row. */
+.command-word {
+  flex: none;
+  max-width: 50%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--palette-s1);
+}
+
+.command-meaning {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.command-part {
+  margin-right: var(--palette-inset);
+  color: var(--palette-s2);
+}
+
 /* The current marker: `*` right after the label, like the tab switcher's flag (.switcher-flag). */
 .command-current {
   flex: none;
@@ -525,6 +546,36 @@
 
 .text-panel-text p + p {
   margin-top: var(--palette-inset);
+}
+
+/* A dictionary entry (DictionaryEntry.tsx): the number stands in a column of its own, so the lines under it align. */
+.word-part + .word-part {
+  margin-top: calc(2 * var(--palette-inset));
+}
+
+.text-panel-text .word-part p {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.word-meaning {
+  display: flex;
+}
+
+.word-meaning > span {
+  flex: none;
+  white-space: pre;
+}
+
+.word-meaning > div {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.word-none {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .text-panel-dim {
