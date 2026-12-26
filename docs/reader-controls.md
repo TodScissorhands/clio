@@ -11,6 +11,7 @@ The root has 14 commands, the key to use next time dim on the right: Open (Ctrl+
 | Input | Shows |
 | --- | --- |
 | text | Commands, ranked: exact name, then prefix, then contains; matches inside a word show only when no word starts with the text, and letters in order only when nothing else matches. `theme` finds the Theme list, and `gruv` the theme itself. An entry found by an alias shows it after its name (`Contents · toc`) |
+| a word | Also its [meanings](#looking-up-a-word), after the commands it finds; Enter on one shows the whole entry |
 | `?` text | The prefixes, each with what to type; Enter on one types it |
 | `#` text | Contents (EPUB: chapters), title left, page right |
 | `'` text | Bookmarks |
@@ -65,6 +66,7 @@ Theme, Size, View, typography and colour choices apply at once when picked and k
 | `M` (Shift+M) | Open the bookmarks list |
 | `H` (Shift+H) | Highlight the selection (same as `:highlight`); with nothing selected the footer says "Select text first" |
 | `a` | Open the highlights list (native PDF/EPUB) |
+| `d` | Show the [meaning](#looking-up-a-word) of the selected word; again on the same selection, close it. With nothing selected the footer says "Select a word first" |
 | `b` | Open the tab switcher. An EPUB in its own window has no tabs: there `b` and `@` show "No tabs in this window" |
 | `t` | Open the contents (PDF outline, EPUB chapters) |
 | `c` | Toggle continuous: PDF continuous scrolling, EPUB Paged/Continuous |
@@ -74,6 +76,22 @@ Theme, Size, View, typography and colour choices apply at once when picked and k
 | `G` (Shift+G) | Go to the end |
 | `g`, then `g` | In the empty page (PDF) or percent (EPUB) editor, `g` goes to the beginning |
 | Backspace / Shift+Backspace | Back to where you were before a jump / forward again ([back/forward](#contents-links-and-backforward)); in a text field or the palette Backspace keeps its own meaning |
+
+### Looking up a word
+
+Double-click a word in a PDF or an EPUB and press `d`: its meanings show in a small panel at the bottom left, over the page, or at the top left when the word is where the panel would be. The page, the selection and the footer stay as they are. A few words can be selected too, up to 200 bytes of text (`ice cream`); more than that says "Select one word". For an inflected word the entry is its base word's, and says so (`run  verb · from “ran”`). Text the dictionary does not have shows "No entry for “…”".
+
+| Keys | With a meaning showing |
+| --- | --- |
+| `d` | Close it; with another selection, show that one's meaning instead |
+| Escape | Close it, and nothing else |
+| wheel | Scroll a long entry |
+
+It also closes when the page moves, on a click outside it, when a list, search or an editor opens, on a resize or a change of zoom or text size, and on leaving the tab. In an EPUB a footnote replaces it, and it replaces a footnote. Its text can be selected and copied.
+
+In the palette, `Look up word` (type `define`, `dictionary` or `meaning`) does the same as `d` for what was selected when the palette opened. Typing any word of three letters or more there lists up to three of its meanings too, and Enter on one shows the whole entry.
+
+The dictionary is offline and English only, without names, pronunciation or word history. What is looked up is never kept.
 
 ## Moving through a book
 
