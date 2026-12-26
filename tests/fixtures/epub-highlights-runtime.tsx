@@ -36,6 +36,14 @@ w.__TAURI_INTERNALS__ = {
 
 const palette = () => document.querySelector(".command-palette");
 const bar = () => document.querySelector(".command-feedback")?.textContent ?? "";
+/** Whether the text is in the chrome's one error colour (--clio-error). */
+const errorColoured = (selector: string) => {
+  const probe = document.body.appendChild(document.createElement("i"));
+  probe.style.color = "var(--clio-error)";
+  const want = getComputedStyle(probe).color;
+  probe.remove();
+  return want !== getComputedStyle(document.body).color && getComputedStyle(document.querySelector(selector)!).color === want;
+};
 const footer = () => [...document.querySelectorAll(".status-bar .status-feedback")].map(item => item.textContent).join("|");
 const rows = () => [...document.querySelectorAll<HTMLElement>('.command-list [role="option"]')];
 const keysOf = () => rows().map(row => row.dataset.key!);
@@ -112,6 +120,7 @@ async function type(text: string) {
   failing = "add";
   await press("H", { shiftKey: true });
   await until(() => footer() === "Could not save highlight", "failed save");
+  check(errorColoured(".status-bar .message-text"), "a failed save is not in the error colour");
   failing = "";
   await press("H", { shiftKey: true });
   await until(() => records.length === 2, "retry");
@@ -180,6 +189,7 @@ async function type(text: string) {
   failing = "delete";
   await press("Delete");
   await until(() => bar() === "Could not remove highlight", "failed delete");
+  check(errorColoured(".command-feedback .message-text"), "a failed delete is not in the error colour");
   check(keysOf().join() === order.join() && painted(2) === marks, "failed delete lost something");
   failing = "";
   await press("Delete", {}, 4);

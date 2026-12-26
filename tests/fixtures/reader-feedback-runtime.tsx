@@ -155,6 +155,14 @@ function searchPresentation(foreground?: string) {
   }
   return { ratio, underline: selected.backgroundColor, fill: marker.backgroundColor, inactiveFill };
 }
+/** The chrome's one error colour, as computed. */
+function errorColour() {
+  const probe = document.body.appendChild(document.createElement("i"));
+  probe.style.color = "var(--clio-error)";
+  const { color } = getComputedStyle(probe);
+  probe.remove();
+  return color;
+}
 function errorPresentation() {
   const banner = document.querySelector<HTMLElement>(".error-banner")!;
   const style = getComputedStyle(banner);
@@ -162,6 +170,7 @@ function errorPresentation() {
   check(channels.length === 3 || channels[3] === 1, "error background must be opaque over the retained document");
   const ratio = contrast(style.color, style.backgroundColor);
   check(ratio >= 4.5, `error text contrast is insufficient: ${ratio}`);
+  check(style.color === errorColour(), `the banner has its own error colour: ${style.color}`);
   const dismiss = banner.querySelector<HTMLButtonElement>("button")!;
   const rect = dismiss.getBoundingClientRect();
   check(rect.left >= 0 && rect.right <= innerWidth && rect.top >= 0 && rect.bottom < innerHeight - 24,
@@ -313,6 +322,7 @@ async function run() {
         check(jump.getAttribute("aria-invalid") === "true", `invalid page was not identified: ${invalid}`);
         const feedback = document.getElementById(jump.getAttribute("aria-describedby")!)!;
         check(feedback.getAttribute("role") === "alert" && /1\D+120/.test(feedback.textContent!), "page rejection lacks accessible valid-range feedback");
+        check(getComputedStyle(feedback).color === errorColour(), `page rejection is not in the error colour: ${getComputedStyle(feedback).color}`);
         check(page() === original, "invalid explicit input silently navigated to another page");
         statusLayout(jump);
         check(feedback.scrollWidth <= feedback.clientWidth + 1, "page feedback truncates its range in an audited viewport");

@@ -59,9 +59,14 @@ export function quietTone(stops: readonly string[]): string {
   return raised(stops[2]!, stops[1]!, sheetGround(stops), 3.05);
 }
 
+/** The fill of the palette's focused row and the footer's lit tab: stop 3 at 45 % on the ground. */
+export function focusFill(stops: readonly string[]): string {
+  return over(stops[2]!, sheetGround(stops), 0.45);
+}
+
 /** The focused row's key: stop 2, raised towards stop 1 only as far as it takes to read at 4.5:1 on that row (stop 3 at 45% on the ground). */
 export function keyTone(stops: readonly string[]): string {
-  return raised(stops[1]!, stops[0]!, over(stops[2]!, sheetGround(stops), 0.45), 4.55);
+  return raised(stops[1]!, stops[0]!, focusFill(stops), 4.55);
 }
 
 /** `from`, moved towards `to` in 50 steps until it reads at `limit` on `ground`. */
@@ -194,5 +199,5 @@ export function rampVariables(theme: string): Record<string, string> {
 /** A ramp's four stops, and the tones measured from them, as the chrome's CSS variables (footer and palette). */
 export function stopVariables(stops: readonly string[]): Record<string, string> {
   return { "--tab-s1": stops[0]!, "--tab-s2": stops[1]!, "--tab-s3": stops[2]!, "--tab-s4": stops[3]!,
-    "--tab-quiet": quietTone(stops), "--tab-key": keyTone(stops), "--tab-ground": sheetGround(stops) };
+    "--tab-quiet": quietTone(stops), "--tab-key": keyTone(stops), "--tab-ground": sheetGround(stops), "--tab-fill": focusFill(stops) };
 }
