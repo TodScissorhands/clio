@@ -1,6 +1,7 @@
 import { makeBook, View } from "foliate-js/view.js";
 import type { Book } from "foliate-js/view.js";
 import { restrictPublicationBackgrounds, sanitizePublicationDocument, secureFoliateBook } from "./foliateSecurity";
+import { DOCUMENT_THEMES } from "../reader/appearance";
 import { loadEpubPreferences } from "./preferences";
 import type { EpubPreferences } from "./preferences";
 import { epubPreferenceCss } from "./preferenceCss";
@@ -64,6 +65,8 @@ export function applyFoliatePreferences(view: View, preferences: EpubPreferences
   if (view.isFixedLayout || view.book.sections.some(section => section.spineProperties?.includes("rendition:layout-pre-paginated"))) {
     retainedPreferences.set(view, "Fixed-layout publication");
   }
+  // Before the styles: Foliate reads each chapter's own page colour as they are set.
+  view.toggleAttribute("data-book-colours", retainedPreferences.has(view) || !DOCUMENT_THEMES.find(entry => entry.id === preferences.theme)?.background);
   if (retainedPreferences.has(view)) {
     for (const { doc } of renderer.getContents()) restoreFoliateTypography(doc);
     if (!view.isFixedLayout) renderer.setStyles!("");
@@ -167,6 +170,18 @@ export async function prepareFoliateSession(file: File, signal?: AbortSignal, pr
     }
     if (preferences && !retainedPreferences.has(view)) applyDocumentTypography(doc, preferences);
     restrictPublicationBackgrounds(doc);
+    // Its rules for a dark desktop come and go with the theme (FoliateReader.css). This runs before the next frame is drawn.
+    doc.defaultView?.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
+      // WebKit tells the page, but keeps the rules it chose at first until a stylesheet with a rule comes or goes.
+      const fresh = doc.createElement("style");
+      fresh.textContent = "clio-none{color:inherit}";
+      doc.documentElement.append(fresh);
+      void doc.defaultView?.getComputedStyle(doc.documentElement).color;
+      fresh.remove();
+      // Foliate reads the page's own colour again.
+      const current = requested.get(view);
+      if (current && !view.isFixedLayout) view.renderer.setStyles!(retainedPreferences.has(view) ? "" : epubPreferenceCss(current));
+    });
   });
   // Never reparent live publication iframes: WebKit reloads them on DOM moves.
   // Preparation and committed reading share this attached, session-owned shell.
