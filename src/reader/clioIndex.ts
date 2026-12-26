@@ -15,7 +15,7 @@ export function commandAlias(command: ReaderCommand): string {
 }
 /** Every authored alias, the first being `commandAlias`. */
 export function commandAliases(command: ReaderCommand): string[] {
-  const more: Partial<Record<ReaderCommand["id"], string[]>> = { show_note: ["endnote"] };
+  const more: Partial<Record<ReaderCommand["id"], string[]>> = { show_note: ["endnote"], toggle_recolor: ["toggle document theme"] };
   return [commandAlias(command), ...more[command.id] ?? []];
 }
 export function commandLineMatches(query: string, catalog: ReaderCommand[]): ReaderCommand[] {

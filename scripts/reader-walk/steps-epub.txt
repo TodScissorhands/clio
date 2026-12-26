@@ -21,6 +21,12 @@ arrows show a theme | key Down Down
 and the next | key Down
 Esc puts the page back | key Escape
 clean up | key Escape Escape | quiet same=percent_40
+# A place opened in Dark, then the book's own colours: text and page change together.
+a place opened in Dark | key colon ; type theme: dark ; key Return Escape ; key g ; type 80 ; key Return | slow=600
+Original from Dark | key colon ; type theme ; key Return ; key Up Up
+Esc puts Dark back | key Escape Escape | same=a_place_opened_in_Dark
+Original kept | key colon ; type theme: original ; key Return Escape
+Backspace from there | key BackSpace | same=percent_40 slow=600
 # The footer and the palette have the book's colour: they change with the page, and back.
 the other book and its footer | key ctrl+1 | secs=3 slow=1200
 its palette | key colon

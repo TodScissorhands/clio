@@ -576,6 +576,12 @@ Preferences are global to EPUBs, stored in `clio:epub-reading-preferences`, sepa
 
 Text-size percentages use each section's original body size. An explicit size sets ordinary paragraphs to that reading size, including pixel/em/rem declarations; Publisher restores their original differences. Foliate owns layout and styles; Clio keeps one bounded prose stylesheet and restores the body font properties it owns. Code, tables, media, declared verse and manual-break/preserved-whitespace blocks are excluded from the paragraph rule. The real WebKit preference regression exercises reflow, repeated choices and exact Publisher reset. Arbitrary publisher CSS is not universally normalized.
 
+## The page colour after a change of theme
+
+Foliate takes a section's background off its body when it loads (`docBackground` in `paginator.js`) and paints it behind the page. It read that once, with the theme of that moment, so a book opened in Dark and then set to Original had the book's black text on Dark's page: Original leaves the page transparent, and what was behind it was still Dark's. The other themes paint their own page and hid it.
+
+The patch reads it again whenever the host's styles change (`refreshBackground`), with the body's own inline background put back for the reading, and paints it in the same turn, so text and page change together. `tests/epub-theme-colours-runtime.test.ts` checks both colours for every change from one theme to another, in both layouts, with books that set their own.
+
 ## Blocks sized to the window in continuous flow
 
 Continuous flow makes a section's iframe as tall as its content, and in the iframe `vh` is a share of that height: every `expand()` made such a block taller, up to WebKit's limit of 2^25 px (33,554,432). Sections after it were laid out past that limit, so a jump to them stopped at the furthest scroll position there is. One `98vh` block with little text settled instead, thousands of pixels too tall.
