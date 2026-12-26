@@ -1,0 +1,497 @@
+use super::*;
+use crate::tests::TestDirectory;
+use serde_json::json;
+
+// ---- the rules, without files --------------------------------------------------------------
+
+const A: &str = "aaaa";
+const B: &str = "bbbb";
+
+/// Books by id and key, and files as (path, book, size, hash).
+fn registry(books: &[(&str, &str)], files: &[(&str, &str, u64, Option<&str>)]) -> Registry {
+    let mut registry = Registry::new();
+    for (id, key) in books { registry.books.insert((*id).into(), Book { key: (*key).into(), other: Map::new() }); }
+    for (path, book, size, sha256) in files {
+        registry.place(path, book, Stat { size: *size, mtime: "1".into() }, sha256.map(str::to_owned));
+    }
+    registry
+}
+
+fn choose(registry: &Registry, path: &str, sha256: &str, stored: bool, known: &[(&str, Now)]) -> Decision {
+    let known = known.iter().map(|(path, now)| ((*path).to_owned(), *now)).collect();
+    decide(registry, &Facts { path, size: 9, sha256: Some(sha256), stored, known: &known })
+}
+
+fn moved(book: &str, gone: &[&str]) -> Decision {
+    Decision::Moved { book: book.into(), gone: gone.iter().map(|path| (*path).to_owned()).collect() }
+}
+
+#[test]
+fn a_known_path_is_its_book_whatever_is_in_it() {
+    let registry = registry(&[("1", "/a.pdf"), ("2", "/b.pdf")], &[("/a.pdf", "1", 9, Some(A)), ("/b.pdf", "2", 9, Some(B))]);
+    assert_eq!(choose(&registry, "/a.pdf", B, true, &[("/b.pdf", Now::Gone)]), Decision::Known("1".into()));
+}
+
+#[test]
+fn data_under_the_path_stays_that_books_even_when_another_file_has_the_same_contents() {
+    let registry = registry(&[("1", "/a.pdf")], &[("/a.pdf", "1", 9, Some(A))]);
+    for now in [Now::Gone, Now::Same] { assert_eq!(choose(&registry, "/old.pdf", A, true, &[("/a.pdf", now)]), Decision::New { path_key: true }); }
+}
+
+#[test]
+fn the_same_contents_are_the_moved_book_or_a_copy() {
+    let one = registry(&[("1", "/a.pdf")], &[("/a.pdf", "1", 9, Some(A))]);
+    assert_eq!(choose(&one, "/n.pdf", A, false, &[("/a.pdf", Now::Gone)]), moved("1", &["/a.pdf"]));
+    assert_eq!(choose(&one, "/n.pdf", A, false, &[("/a.pdf", Now::Same)]), Decision::Copy("1".into()));
+    // Changed, no permission, unreadable, or not looked at: not that book.
+    assert_eq!(choose(&one, "/n.pdf", A, false, &[("/a.pdf", Now::Other)]), Decision::New { path_key: true });
+    assert_eq!(choose(&one, "/n.pdf", A, false, &[]), Decision::New { path_key: true });
+    // Other contents of the same size, and another format with the same bytes.
+    assert_eq!(choose(&one, "/n.pdf", B, false, &[("/a.pdf", Now::Gone)]), Decision::New { path_key: true });
+    assert_eq!(choose(&one, "/n.epub", A, false, &[("/a.pdf", Now::Gone)]), Decision::New { path_key: true });
+    assert_eq!(choose(&one, "/n.PDF", A, false, &[("/a.pdf", Now::Gone)]), moved("1", &["/a.pdf"]));
+}
+
+#[test]
+fn moved_is_preferred_and_several_books_are_no_match() {
+    let two = registry(&[("1", "/a.pdf"), ("2", "/b.pdf")], &[("/a.pdf", "1", 9, Some(A)), ("/b.pdf", "2", 9, Some(A))]);
+    let with = |a, b| choose(&two, "/n.pdf", A, false, &[("/a.pdf", a), ("/b.pdf", b)]);
+    assert_eq!(with(Now::Gone, Now::Same), moved("1", &["/a.pdf"]));
+    assert_eq!(with(Now::Other, Now::Gone), moved("2", &["/b.pdf"]));
+    assert_eq!(with(Now::Gone, Now::Gone), Decision::New { path_key: true });
+    assert_eq!(with(Now::Same, Now::Same), Decision::New { path_key: true });
+    // Two places of one book are one book.
+    let copies = registry(&[("1", "/a.pdf")], &[("/a.pdf", "1", 9, Some(A)), ("/b.pdf", "1", 9, Some(A))]);
+    assert_eq!(choose(&copies, "/n.pdf", A, false, &[("/a.pdf", Now::Gone), ("/b.pdf", Now::Gone)]), moved("1", &["/a.pdf", "/b.pdf"]));
+    assert_eq!(choose(&copies, "/n.pdf", A, false, &[("/a.pdf", Now::Gone), ("/b.pdf", Now::Same)]), moved("1", &["/a.pdf"]));
+}
+
+#[test]
+fn a_path_that_is_another_books_key_gets_a_key_of_its_own() {
+    let away = registry(&[("1", "/a.pdf")], &[("/n.pdf", "1", 9, Some(A))]);
+    for stored in [true, false] { assert_eq!(choose(&away, "/a.pdf", B, stored, &[]), Decision::New { path_key: false }); }
+    // Moved back.
+    assert_eq!(choose(&away, "/a.pdf", A, true, &[("/n.pdf", Now::Gone)]), moved("1", &["/n.pdf"]));
+}
+
+// ---- with real files -----------------------------------------------------------------------
+
+/// A data folder and a library, on disk.
+struct World { root: TestDirectory, data: PathBuf, library: PathBuf }
+
+impl World {
+    fn new() -> Self {
+        let root = TestDirectory::new();
+        let top = fs::canonicalize(&root.0).unwrap();
+        let (data, library) = (top.join("data"), top.join("library"));
+        fs::create_dir(&data).unwrap();
+        fs::create_dir(&library).unwrap();
+        World { root, data, library }
+    }
+
+    fn file(&self, name: &str, contents: &str) -> String {
+        let path = self.library.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, contents).unwrap();
+        text(&path)
+    }
+
+    fn at(&self, name: &str) -> String { text(&self.library.join(name)) }
+
+    fn rename(&self, from: &str, to: &str) { fs::rename(self.library.join(from), self.library.join(to)).unwrap(); }
+
+    /// The app as after a start.
+    fn start(&self) -> Books { Books::quiet(&self.data) }
+
+    fn registry(&self) -> Value { serde_json::from_slice(&fs::read(self.data.join("books.json")).unwrap()).unwrap() }
+
+    fn stores(&self) -> Vec<Option<Vec<u8>>> { STORES.iter().map(|(name, _)| fs::read(self.data.join(name)).ok()).collect() }
+
+    fn store_position(&self, key: &str, page: u32) {
+        crate::write_position(&self.data.join("reading-positions.json"), key.into(), crate::StoredPosition::Pdf(crate::ReadingPosition { page, offset: 0.0 })).unwrap();
+    }
+}
+
+fn text(path: &Path) -> String { path.to_str().unwrap().to_owned() }
+
+/// Opens the book and lets the worker finish.
+fn open(books: &Books, path: &str) -> String {
+    let key = books.read(path).unwrap().1;
+    assert_eq!(books.key(path), key, "one key for every store");
+    books.work();
+    key
+}
+
+/// All four stores' records for one book.
+struct Data<'a> { data: &'a Path, epub: bool }
+
+impl Data<'_> {
+    fn place(&self) -> crate::StoredPosition {
+        if self.epub { crate::StoredPosition::Epub(crate::EpubReadingPosition { cfi: "epubcfi(/6/2!/4/2/1:7)".into(), cfi_model: None }) }
+        else { crate::StoredPosition::Pdf(crate::ReadingPosition { page: 7, offset: 0.5 }) }
+    }
+
+    fn marks(&self, key: &str, action: &str) -> Value {
+        let location = if self.epub { crate::bookmarks::Location::Epub("epubcfi(/6/4!/4/2/1:0)".into()) } else { crate::bookmarks::Location::Pdf { page: 3, offset: 0.25 } };
+        crate::bookmarks::transaction_location(&Default::default(), &self.data.join("bookmarks.json"), key, "s", action, Some(location), Some("Here".into()), vec![]).unwrap()["records"].clone()
+    }
+
+    fn highlights(&self, key: &str, action: &str) -> Value {
+        let digest = "0".repeat(64);
+        let (format, anchor) = if self.epub {
+            ("epub", json!({"model":"epub-cfi-range-v1","cfiModel":"foliate-html-v1","cfi":"epubcfi(/6/4!/4/2,/1:0,/1:4)","exact":"word","digest":digest}))
+        } else {
+            ("pdf", json!({"model":"pdf-text-offset-v1","segments":[{"page":2,"start":0,"end":4,"exact":"word","prefix":"","suffix":"","digest":digest}]}))
+        };
+        crate::highlights::transaction(&Default::default(), &self.data.join("highlights.json"), key, "s", format, action, Some(json!({"excerpt":"word","anchor":anchor})), &[]).unwrap()["records"].clone()
+    }
+
+    fn view(&self) -> crate::reading_views::ReadingView {
+        serde_json::from_value(if self.epub { json!({"kind":"epub","flow":"continuous"}) }
+            else { json!({"kind":"pdf","zoom":{"mode":"fit-width"},"viewMode":"spread","continuous":true}) }).unwrap()
+    }
+
+    fn save(&self, key: &str) {
+        crate::write_position(&self.data.join("reading-positions.json"), key.into(), self.place()).unwrap();
+        crate::reading_views::write(&self.data.join("reading-views.json"), key.into(), &self.view()).unwrap();
+        self.marks(key, "add");
+        self.highlights(key, "add");
+    }
+
+    fn check(&self, key: &str) {
+        let position = crate::read_positions(&self.data.join("reading-positions.json")).unwrap().remove(key).expect("a position");
+        assert_eq!(serde_json::to_value(position).unwrap(), serde_json::to_value(self.place()).unwrap());
+        assert_eq!(crate::reading_views::load(&self.data.join("reading-views.json"), key, &Mutex::new(())), Some(self.view()));
+        assert_eq!(self.marks(key, "list").as_array().unwrap().len(), 1);
+        assert_eq!(self.highlights(key, "list").as_array().unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn everything_is_there_after_a_rename_a_folder_move_and_a_move_back() {
+    for name in ["book.pdf", "book.epub"] {
+        let world = World::new();
+        let data = Data { data: &world.data, epub: name.ends_with("epub") };
+        let path = world.file(&format!("old/{name}"), "the book");
+        let key = open(&world.start(), &path);
+        assert_eq!(key, path, "a new book's key is its path");
+        data.save(&key);
+        let before = world.stores();
+
+        world.rename("old", "new");
+        assert_eq!(open(&world.start(), &world.at(&format!("new/{name}"))), key, "its folder was renamed");
+        world.rename(&format!("new/{name}"), &format!("new/other-{name}"));
+        // In the same run too.
+        let books = world.start();
+        assert_eq!(open(&books, &world.at(&format!("new/other-{name}"))), key, "it was renamed");
+        data.check(&key);
+        world.rename("new", "old");
+        world.rename(&format!("old/other-{name}"), &format!("old/{name}"));
+        assert_eq!(open(&books, &path), key, "it was moved back");
+        assert_eq!(open(&world.start(), &path), key);
+        data.check(&key);
+        assert_eq!(world.stores(), before, "the stores are never changed");
+        // One book, in one place.
+        let registry = world.registry();
+        assert_eq!(registry["books"].as_object().unwrap().len(), 1);
+        assert_eq!(registry["files"].as_object().unwrap().keys().collect::<Vec<_>>(), [&path]);
+        assert_eq!(registry["version"], 1);
+        assert_eq!(registry["files"][&path]["sha256"], hex(Sha256::digest("the book")));
+        assert!(registry["files"][&path]["mtime"].is_string());
+    }
+}
+
+#[test]
+fn copies_share_their_data_unless_both_already_had_their_own() {
+    let world = World::new();
+    let first = world.file("a.pdf", "the book");
+    let books = world.start();
+    let key = open(&books, &first);
+    let second = world.file("b.pdf", "the book");
+    assert_eq!(open(&books, &second), key);
+    // The original goes: the copy still has everything, and so has a copy of the copy.
+    fs::remove_file(&first).unwrap();
+    let books = world.start();
+    assert_eq!(open(&books, &second), key);
+    assert_eq!(open(&books, &world.file("c.pdf", "the book")), key);
+
+    // Both had data before books.json: each keeps its own, in either order.
+    let world = World::new();
+    let paths = [world.file("a.pdf", "the book"), world.file("b.pdf", "the book")];
+    for (page, path) in [(1, &paths[0]), (2, &paths[1])] { world.store_position(path, page); }
+    let books = world.start();
+    for path in [&paths[1], &paths[0], &paths[1]] { assert_eq!(open(&books, path), *path); }
+}
+
+#[test]
+fn an_edited_file_keeps_its_data_and_one_edited_and_moved_does_not_match() {
+    let world = World::new();
+    let path = world.file("a.pdf", "first");
+    let key = open(&world.start(), &path);
+    world.file("a.pdf", "second, longer");
+    assert_eq!(open(&world.start(), &path), key);
+    assert_eq!(world.registry()["files"][&path]["sha256"], hex(Sha256::digest("second, longer")), "its new contents are known");
+    world.rename("a.pdf", "b.pdf");
+    assert_eq!(open(&world.start(), &world.at("b.pdf")), key, "moved later, with the new contents");
+    world.file("b.pdf", "third, edited");
+    world.rename("b.pdf", "c.pdf");
+    assert_eq!(open(&world.start(), &world.at("c.pdf")), world.at("c.pdf"), "edited and moved before it was opened");
+}
+
+#[test]
+fn another_book_at_the_old_name_has_its_own_data() {
+    // The moved book was opened first: the other one gets a key of its own.
+    let world = World::new();
+    let old = world.file("a.pdf", "the book");
+    let key = open(&world.start(), &old);
+    world.store_position(&key, 7);
+    world.rename("a.pdf", "b.pdf");
+    assert_eq!(open(&world.start(), &world.at("b.pdf")), key);
+    world.file("a.pdf", "another");
+    let other = open(&world.start(), &old);
+    assert!(other.starts_with("book:") && other != key, "{other}");
+    assert_eq!(open(&world.start(), &old), other, "the same after a start");
+    assert_eq!(open(&world.start(), &world.at("b.pdf")), key);
+    // And it can move too.
+    world.rename("a.pdf", "d.pdf");
+    assert_eq!(open(&world.start(), &world.at("d.pdf")), other);
+
+    // The other book was opened first: as before, it has what the path had.
+    let world = World::new();
+    let old = world.file("a.pdf", "the book");
+    let key = open(&world.start(), &old);
+    world.rename("a.pdf", "b.pdf");
+    world.file("a.pdf", "another");
+    assert_eq!(open(&world.start(), &old), key);
+    assert_eq!(open(&world.start(), &world.at("b.pdf")), world.at("b.pdf"));
+}
+
+#[test]
+fn a_drive_that_was_away_and_comes_back_shares_the_data() {
+    let world = World::new();
+    let first = world.file("drive/a.epub", "the book");
+    let key = open(&world.start(), &first);
+    let copy = world.file("copy.epub", "the book");
+    world.rename("drive", "unplugged");
+    assert_eq!(open(&world.start(), &copy), key);
+    world.rename("unplugged", "drive");
+    let books = world.start();
+    assert_eq!(open(&books, &first), key);
+    assert_eq!(open(&books, &copy), key);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_book_whose_target_moved_and_a_folder_with_no_permission() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let world = World::new();
+    world.file("shelf/a.pdf", "the book");
+    let link = world.library.join("link.pdf");
+    symlink(world.library.join("shelf/a.pdf"), &link).unwrap();
+    let canonical = |path: &Path| crate::canonicalize_pdf_path_sync(text(path)).unwrap();
+    let key = open(&world.start(), &canonical(&link));
+    world.rename("shelf", "moved");
+    fs::remove_file(&link).unwrap();
+    symlink(world.library.join("moved/a.pdf"), &link).unwrap();
+    assert_eq!(open(&world.start(), &canonical(&link)), key);
+
+    // Its old folder cannot be looked into: not known to be gone, so no match. (Root sees everything: a copy then.)
+    let locked = world.library.join("moved");
+    let copy = world.file("copy.pdf", "the book");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    let root = fs::metadata(locked.join("a.pdf")).is_ok();
+    let found = world.start().read(&copy).unwrap().1;
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(found, if root { key } else { copy });
+}
+
+#[test]
+fn threads_that_open_one_new_path_at_once_get_one_book() {
+    for matching in [false, true] {
+        let world = World::new();
+        let old = world.file("a.pdf", "the book");
+        let books = world.start();
+        if matching {
+            open(&books, &old);
+            world.rename("a.pdf", "b.pdf");
+        }
+        let path = if matching { world.at("b.pdf") } else { old.clone() };
+        let barrier = std::sync::Barrier::new(16);
+        let keys: HashSet<String> = std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..16).map(|index| {
+                let (books, path, barrier) = (&books, &path, &barrier);
+                scope.spawn(move || {
+                    barrier.wait();
+                    if index % 2 == 0 { books.key(path) } else { books.read(path).unwrap().1 }
+                })
+            }).collect();
+            threads.into_iter().map(|thread| thread.join().unwrap()).collect()
+        });
+        assert_eq!(keys, HashSet::from([old]));
+        books.work();
+        assert_eq!(world.registry()["books"].as_object().unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn two_copies_that_appear_at_once_are_one_book() {
+    let world = World::new();
+    let key = open(&world.start(), &world.file("a.pdf", "the book"));
+    world.rename("a.pdf", "b.pdf");
+    let paths = [world.at("b.pdf"), world.file("c.pdf", "the book")];
+    let books = world.start();
+    let barrier = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| for path in &paths {
+        let (books, key, barrier) = (&books, &key, &barrier);
+        scope.spawn(move || { barrier.wait(); assert_eq!(books.read(path).unwrap().1, *key); });
+    });
+}
+
+#[test]
+fn books_from_before_this_file_are_fingerprinted_and_then_found() {
+    let world = World::new();
+    let (pdf, epub, gone) = (world.file("a.pdf", "a pdf"), world.file("b.epub", "an epub"), world.at("gone.pdf"));
+    for (page, key) in [(1, &pdf), (3, &gone)] { world.store_position(key, page); }
+    Data { data: &world.data, epub: true }.save(&epub);
+    crate::reading_views::write(&world.data.join("reading-views.json"), "book:x".into(), &Data { data: &world.data, epub: true }.view()).unwrap();
+    fs::create_dir(world.library.join("folder.pdf")).unwrap();
+    world.store_position(&world.at("folder.pdf"), 1);
+    let before = world.stores();
+    let books = world.start();
+    books.queue_stored();
+    books.work();
+    assert_eq!(world.stores(), before);
+    let registry = world.registry();
+    assert_eq!(registry["files"].as_object().unwrap().keys().collect::<Vec<_>>(), [&pdf, &epub], "only files that are there");
+    world.rename("a.pdf", "c.pdf");
+    world.rename("b.epub", "d.epub");
+    let books = world.start();
+    assert_eq!(open(&books, &world.at("c.pdf")), pdf);
+    assert_eq!(open(&books, &world.at("d.epub")), epub);
+    // A second pass finds nothing to do.
+    let before = fs::read(world.data.join("books.json")).unwrap();
+    let books = world.start();
+    books.queue_stored();
+    books.work();
+    assert_eq!(fs::read(world.data.join("books.json")).unwrap(), before);
+}
+
+#[test]
+fn the_pass_leaves_a_path_that_is_a_moved_books_key_alone() {
+    let world = World::new();
+    let old = world.file("a.pdf", "the book");
+    world.store_position(&open(&world.start(), &old), 1);
+    world.rename("a.pdf", "b.pdf");
+    let books = world.start();
+    open(&books, &world.at("b.pdf"));
+    world.file("a.pdf", "another");
+    books.queue_stored();
+    books.work();
+    assert!(world.registry()["files"].get(&old).is_none());
+    assert!(open(&books, &old).starts_with("book:"));
+}
+
+#[test]
+fn a_file_that_changes_while_it_is_hashed_is_not_recorded() {
+    let world = World::new();
+    let path = world.file("a.pdf", "first");
+    let mut steps = 0;
+    assert!(fingerprint(Path::new(&path), || {
+        steps += 1;
+        if steps == 2 { fs::write(&path, "first and more").unwrap(); }
+        true
+    }).is_none());
+    assert_eq!(fingerprint(Path::new(&path), || true).unwrap().1, hex(Sha256::digest("first and more")));
+    assert!(fingerprint(Path::new(&path), || false).is_none(), "the app is closing");
+    // Closing stops the worker, and nothing is written.
+    let books = world.start();
+    books.read(&path).unwrap();
+    books.shutdown();
+    books.work();
+    assert!(!world.data.join("books.json").exists());
+}
+
+#[test]
+fn a_store_that_cannot_be_read_may_have_the_data() {
+    let world = World::new();
+    open(&world.start(), &world.file("a.pdf", "the book"));
+    world.rename("a.pdf", "b.pdf");
+    fs::write(world.data.join("highlights.json"), "{broken").unwrap();
+    assert_eq!(open(&world.start(), &world.at("b.pdf")), world.at("b.pdf"));
+    assert_eq!(fs::read(world.data.join("highlights.json")).unwrap(), b"{broken");
+}
+
+#[test]
+fn a_damaged_file_is_kept_aside_and_another_version_is_left_alone() {
+    for damaged in ["{broken", "", "[]", r#"{"version":1}"#, r#"{"books":{},"files":{}}"#] {
+        let world = World::new();
+        let path = world.file("a.pdf", "the book");
+        fs::write(world.data.join("books.json"), damaged).unwrap();
+        assert_eq!(open(&world.start(), &path), path);
+        assert_eq!(world.registry()["files"].as_object().unwrap().len(), 1);
+        let kept = fs::read_dir(&world.data).unwrap().map(|entry| entry.unwrap().path())
+            .find(|path| text(path).contains("books.json.corrupt.")).expect("the damaged file is kept");
+        assert_eq!(fs::read_to_string(kept).unwrap(), damaged);
+    }
+    for newer in [r#"{"version":2,"books":[]}"#, r#"{"version":1.5}"#] {
+        let world = World::new();
+        let path = world.file("a.pdf", "the book");
+        fs::write(world.data.join("books.json"), newer).unwrap();
+        let books = world.start();
+        assert_eq!(open(&books, &path), path);
+        books.queue_stored();
+        books.work();
+        assert_eq!(fs::read_to_string(world.data.join("books.json")).unwrap(), newer);
+        assert_eq!(fs::read_dir(&world.data).unwrap().count(), 1);
+    }
+}
+
+#[test]
+fn unknown_fields_survive_a_save() {
+    let world = World::new();
+    let path = world.file("a.pdf", "the book");
+    let now = stat(Path::new(&path)).unwrap();
+    fs::write(world.data.join("books.json"), json!({"version":1,"later":[1],
+        "books":{"1":{"key":"/k.pdf","title":"T"}}, "files":{&path:{"book":"1","size":now.size,"mtime":now.mtime,"seen":true}}}).to_string()).unwrap();
+    assert_eq!(open(&world.start(), &path), "/k.pdf");
+    let registry = world.registry();
+    assert_eq!((&registry["later"], &registry["books"]["1"]["title"], &registry["files"][&path]["seen"]), (&json!([1]), &json!("T"), &json!(true)));
+    assert_eq!(registry["files"][&path]["sha256"], hex(Sha256::digest("the book")));
+}
+
+/// Makes every save of books.json fail: a folder is in its place. (Loaded before.)
+fn block(world: &World, books: &Books) {
+    let _ = books.state().registry(&world.data);
+    let file = world.data.join("books.json");
+    let _ = fs::rename(&file, world.data.join("aside"));
+    fs::create_dir(&file).unwrap();
+    fs::write(file.join("full"), "").unwrap();
+}
+
+fn unblock(world: &World) {
+    fs::remove_dir_all(world.data.join("books.json")).unwrap();
+    let _ = fs::rename(world.data.join("aside"), world.data.join("books.json"));
+}
+
+#[test]
+fn a_failed_save_keeps_a_match_for_the_run_and_never_uses_a_new_key() {
+    let world = World::new();
+    let old = world.file("a.pdf", "the book");
+    let key = open(&world.start(), &old);
+    world.rename("a.pdf", "b.pdf");
+    let books = world.start();
+    block(&world, &books);
+    assert_eq!(open(&books, &world.at("b.pdf")), key, "kept in memory");
+    // Another book at the old name: its own key could not be found again, so the path, for the whole run.
+    world.file("a.pdf", "another");
+    assert_eq!(open(&books, &old), old);
+    unblock(&world);
+    assert_eq!(open(&books, &old), old, "one key for one run");
+    // The next change saves the match.
+    open(&books, &world.file("c.pdf", "third"));
+    assert!(world.registry()["files"].get(world.at("b.pdf")).is_some());
+    let books = world.start();
+    assert_eq!(open(&books, &world.at("b.pdf")), key);
+    assert!(open(&books, &old).starts_with("book:"));
+    drop(world.root);
+}

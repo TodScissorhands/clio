@@ -7,18 +7,21 @@ use super::highlights::Highlights;
 
 #[derive(Default)]
 pub struct PdfBookmarkSessions(Arc<Mutex<HashMap<String, Session>>>);
-struct Session { path: String }
+/// `key`: what the stores have this book's data under (books.rs).
+struct Session { key: String }
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
-fn activate(sessions: &PdfBookmarkSessions, _marks: &Bookmarks, caller: &str, path: String, generation: u64) -> Result<String, String> {
+fn activate(sessions: &PdfBookmarkSessions, _marks: &Bookmarks, caller: &str, key: impl FnOnce(&str) -> String, path: String, generation: u64) -> Result<String, String> {
     super::caller::require_shell(caller, "activate PDF bookmarks")?;
     let canonical = super::canonicalize_pdf_path_sync(path)?;
+    // Before the lock: a path that is not known yet may have to be read.
+    let key = key(&canonical);
     let mut live = sessions.0.lock().map_err(|e| e.to_string())?;
     if generation != super::epub_session::OPEN_GENERATION.load(Ordering::SeqCst) {
         return Err("Superseded PDF acquisition".into());
     }
     let id = format!("pdf:{}", NEXT.fetch_add(1, Ordering::Relaxed));
-    live.insert(id.clone(), Session { path: canonical });
+    live.insert(id.clone(), Session { key });
     Ok(id)
 }
 
@@ -26,7 +29,7 @@ fn activate(sessions: &PdfBookmarkSessions, _marks: &Bookmarks, caller: &str, pa
 pub async fn activate_pdf_bookmarks(app: AppHandle, webview: Webview, sessions: State<'_, PdfBookmarkSessions>, path: String, generation: u64) -> Result<String, String> {
     let caller = super::caller::webview_label(&webview).to_owned();
     let state = PdfBookmarkSessions(Arc::clone(&sessions.0));
-    super::blocking_io(move || activate(&state, &app.state::<Bookmarks>(), &caller, path, generation)).await
+    super::blocking_io(move || activate(&state, &app.state::<Bookmarks>(), &caller, |path| app.state::<super::books::Books>().key(path), path, generation)).await
 }
 
 fn retire(sessions: &PdfBookmarkSessions, marks: &Bookmarks, highlights: &Highlights, caller: &str, id: &str) -> Result<(), String> {
@@ -52,7 +55,7 @@ fn session_transaction(sessions: &PdfBookmarkSessions, marks: &Bookmarks, caller
     // and replacement cannot overtake an accepted operation on the old document.
     let live = sessions.0.lock().map_err(|e| e.to_string())?;
     let session = live.get(id).ok_or("Closed PDF bookmark session")?;
-    super::bookmarks::transaction_location(marks, store, &session.path, id, action, location, label, ids)
+    super::bookmarks::transaction_location(marks, store, &session.key, id, action, location, label, ids)
 }
 
 #[tauri::command]
@@ -119,14 +122,14 @@ mod tests {
         let sessions = PdfBookmarkSessions::default();
         let marks = Bookmarks::default();
         let generation = super::super::epub_session::OPEN_GENERATION.load(Ordering::SeqCst);
-        let token = activate(&sessions, &marks, "main", pdf.to_string_lossy().into(), generation).unwrap();
+        let token = activate(&sessions, &marks, "main", str::to_owned, pdf.to_string_lossy().into(), generation).unwrap();
         let canonical = std::fs::canonicalize(&pdf).unwrap().to_string_lossy().into_owned();
-        assert_eq!(sessions.0.lock().unwrap()[&token].path, canonical);
-        assert!(activate(&sessions, &marks, "epub-1", pdf.to_string_lossy().into(), generation).is_err());
-        assert!(activate(&sessions, &marks, "main", pdf.to_string_lossy().into(), generation+1).is_err());
-        assert!(activate(&sessions, &marks, "main", dir.join("missing.pdf").to_string_lossy().into(), generation).is_err());
+        assert_eq!(sessions.0.lock().unwrap()[&token].key, canonical);
+        assert!(activate(&sessions, &marks, "epub-1", str::to_owned, pdf.to_string_lossy().into(), generation).is_err());
+        assert!(activate(&sessions, &marks, "main", str::to_owned, pdf.to_string_lossy().into(), generation+1).is_err());
+        assert!(activate(&sessions, &marks, "main", str::to_owned, dir.join("missing.pdf").to_string_lossy().into(), generation).is_err());
         assert!(sessions.0.lock().unwrap().contains_key(&token));
-        let candidate = activate(&sessions, &marks, "main", pdf.to_string_lossy().into(), generation).unwrap();
+        let candidate = activate(&sessions, &marks, "main", str::to_owned, pdf.to_string_lossy().into(), generation).unwrap();
         retire(&sessions, &marks, &Highlights::default(), "main", &candidate).unwrap();
         assert!(sessions.0.lock().unwrap().contains_key(&token));
         retire(&sessions, &marks, &Highlights::default(), "main", &token).unwrap();
@@ -135,11 +138,42 @@ mod tests {
     }
 
     #[test]
+    fn sessions_of_two_copies_both_save_their_highlights() {
+        let root = super::super::tests::TestDirectory::new();
+        let books = super::super::books::Books::quiet(&root.0);
+        let (sessions, marks, highlights) = (PdfBookmarkSessions::default(), Bookmarks::default(), Highlights::default());
+        let paths = ["a.pdf", "b.pdf"].map(|name| {
+            let path = root.0.join(name);
+            std::fs::write(&path, b"%PDF-1.7").unwrap();
+            let path = std::fs::canonicalize(path).unwrap().to_str().unwrap().to_owned();
+            books.read(&path).unwrap();
+            books.work();
+            path
+        });
+        let generation = super::super::epub_session::OPEN_GENERATION.load(Ordering::SeqCst);
+        let ids = paths.clone().map(|path| activate(&sessions, &marks, "main", |path| books.key(path), path, generation).unwrap());
+        let store = root.0.join("highlights.json");
+        std::thread::scope(|scope| for (page, id) in ids.iter().enumerate() {
+            let (sessions, highlights, store) = (&sessions, &highlights, &store);
+            scope.spawn(move || {
+                let anchor = json!({"model":"pdf-text-offset-v1","segments":[{"page":page + 1,"start":0,"end":4,"exact":"word","prefix":"","suffix":"","digest":"0".repeat(64)}]});
+                session_highlights(sessions, "main", id, highlights, store, "add", Some(json!({"excerpt":"word","anchor":anchor})), &[]).unwrap();
+            });
+        });
+        for id in &ids {
+            let list = session_highlights(&sessions, "main", id, &highlights, &store, "list", None, &[]).unwrap();
+            assert_eq!(list["records"].as_array().unwrap().len(), 2);
+        }
+        let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&store).unwrap()).unwrap();
+        assert_eq!(saved["documents"].as_object().unwrap().keys().collect::<Vec<_>>(), [&paths[0]]);
+    }
+
+    #[test]
     fn retirement_waits_for_transaction_authorization_before_reopening() {
         let sessions = PdfBookmarkSessions::default();
         let marks = Bookmarks::default();
         let path = std::env::temp_dir().join(format!("clio-pdf-retirement-{}.json", std::process::id()));
-        sessions.0.lock().unwrap().insert("pdf:old".into(), Session {path:"same.pdf".into()});
+        sessions.0.lock().unwrap().insert("pdf:old".into(), Session { key: "same.pdf".into() });
         let authorization = sessions.0.lock().unwrap();
         let (started, observed) = std::sync::mpsc::channel();
         std::thread::scope(|scope| {
@@ -153,7 +187,7 @@ mod tests {
             drop(authorization);
             pending.join().unwrap();
         });
-        sessions.0.lock().unwrap().insert("pdf:new".into(), Session {path:"same.pdf".into()});
+        sessions.0.lock().unwrap().insert("pdf:new".into(), Session { key: "same.pdf".into() });
         session_transaction(&sessions, &marks, "main", "pdf:new", &path, "add", Some(Location::Pdf {page:1,offset:0.5}), None, vec![]).unwrap();
         let before = std::fs::read(&path).unwrap();
         assert!(session_transaction(&sessions, &marks, "main", "pdf:old", &path, "delete", None, None, vec![]).is_err());
@@ -165,7 +199,7 @@ mod tests {
     fn wrong_and_retired_sessions_cannot_touch_storage() {
         let sessions = PdfBookmarkSessions::default();
         let marks = Bookmarks::default();
-        sessions.0.lock().unwrap().insert("pdf:live".into(), Session { path:"canonical.pdf".into() });
+        sessions.0.lock().unwrap().insert("pdf:live".into(), Session { key: "canonical.pdf".into() });
         let path = std::env::temp_dir().join(format!("clio-pdf-security-{}.json", std::process::id()));
         let run = |caller, id| session_transaction(&sessions, &marks, caller, id, &path, "add", Some(Location::Pdf{page:1,offset:0.0}), None, vec![]);
         assert!(run("epub-1", "pdf:live").is_err());
@@ -195,7 +229,7 @@ fn session_highlights(sessions: &PdfBookmarkSessions, caller: &str, id: &str, hi
     let live = sessions.0.lock().map_err(|e|e.to_string())?;
     let session = live.get(id).ok_or("Closed PDF session")?;
     if action == "authorize" { return Ok(serde_json::json!({"authorized":true})); }
-    super::highlights::transaction(highlights, store, &session.path, id, "pdf", action, draft, ids)
+    super::highlights::transaction(highlights, store, &session.key, id, "pdf", action, draft, ids)
 }
 
 #[cfg(test)]
@@ -204,7 +238,7 @@ mod highlight_security_tests {
  #[test] fn rejects_wrong_and_retired_sessions() {
  let sessions=PdfBookmarkSessions::default();let highlights=super::super::highlights::Highlights::default();
  let path=std::env::temp_dir().join(format!("clio-pdf-highlight-auth-{}.json",std::process::id()));
- sessions.0.lock().unwrap().insert("pdf:test".into(), Session {path:"canonical.pdf".into()});
+ sessions.0.lock().unwrap().insert("pdf:test".into(), Session { key: "canonical.pdf".into() });
  assert!(session_highlights(&sessions,"epub-test","pdf:test",&highlights,&path,"list",None,&[]).is_err());
 
  assert!(session_highlights(&sessions,"main","pdf:test",&highlights,&path,"list",None,&[]).is_ok());
@@ -220,7 +254,7 @@ mod highlight_security_tests {
     let (sessions, highlights) = (PdfBookmarkSessions::default(), Highlights::default());
     let path = std::env::temp_dir().join(format!("clio-pdf-highlight-delete-{}.json", std::process::id()));
     std::fs::write(&path, serde_json::to_vec(&serde_json::json!({"version":1,"documents":{"book.pdf":[{"version":1,"id":"a"},{"version":1,"id":"b"}]}})).unwrap()).unwrap();
-    let open = |id: &str| sessions.0.lock().unwrap().insert(id.into(), Session {path:"book.pdf".into()});
+    let open = |id: &str| sessions.0.lock().unwrap().insert(id.into(), Session { key: "book.pdf".into() });
     let run = |caller: &str, id: &str, action: &str| session_highlights(&sessions, caller, id, &highlights, &path, action, None, &["a".into()]);
     open("pdf:1");
     let before = std::fs::read(&path).unwrap();

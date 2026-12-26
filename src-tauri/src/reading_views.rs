@@ -1,7 +1,7 @@
 //! How each book was last shown, so it reopens that way: a PDF's zoom, page
 //! layout and continuous scrolling, an EPUB's Paged or Continuous.
 //!
-//! `reading-views.json` in the app data folder, by canonical path, written as
+//! `reading-views.json` in the app data folder, by the book's key (books.rs), written as
 //! the reading positions are (temporary file, sync, rename) but apart from
 //! them: it never says where in the book reading was. Only a valid view is
 //! ever written or handed out: a missing, damaged or unknown one is `None`,
@@ -69,43 +69,45 @@ pub(crate) fn views_file(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(directory.join("reading-views.json"))
 }
 
-/// Book `canonical`'s view, or `None` for any reason: it never blocks an open.
-pub(crate) fn load(path: &Path, canonical: &str, lock: &Mutex<()>) -> Option<ReadingView> {
+/// Book `key`'s view, or `None` for any reason: it never blocks an open.
+pub(crate) fn load(path: &Path, key: &str, lock: &Mutex<()>) -> Option<ReadingView> {
     let bytes = super::with_position_lock(lock, || match std::fs::read(path) {
         Ok(bytes) => Ok(bytes),
         Err(error) => Err(error.to_string()),
     }).ok()?;
     let mut views: HashMap<String, serde_json::Value> = serde_json::from_slice(&bytes).ok()?;
-    serde_json::from_value::<ReadingView>(views.remove(canonical)?).ok().filter(ReadingView::valid)
+    serde_json::from_value::<ReadingView>(views.remove(key)?).ok().filter(ReadingView::valid)
 }
 
-/// Sets book `canonical`'s view; the other books' records are kept as they are,
+/// Sets book `key`'s view; the other books' records are kept as they are,
 /// even ones this version does not know.
-pub(crate) fn write(destination: &Path, canonical: String, view: &ReadingView) -> Result<(), String> {
+pub(crate) fn write(destination: &Path, key: String, view: &ReadingView) -> Result<(), String> {
     if !view.valid() { return Err("Invalid reading view.".into()); }
     let record = serde_json::to_value(view).map_err(|error| error.to_string())?;
-    super::write_record_with_hook(destination, canonical, record, &mut |_, _| Ok(()))
+    super::write_record_with_hook(destination, key, record, &mut |_, _| Ok(()))
 }
 
 /// The view a PDF was last shown in, for the shell's reader.
 #[tauri::command]
-pub async fn load_reading_view(app: AppHandle, webview: Webview, lock: State<'_, ViewsLock>, path: String) -> Result<Option<ReadingView>, String> {
+pub async fn load_reading_view(app: AppHandle, webview: Webview, lock: State<'_, ViewsLock>, books: State<'_, super::books::Books>, path: String) -> Result<Option<ReadingView>, String> {
     super::caller::require_shell(super::caller::webview_label(&webview), "load reading views")?;
     let lock = lock.inner().clone();
+    let books = books.inner().clone();
     super::blocking_io(move || {
-        let canonical = super::canonicalize_pdf_path_sync(path)?;
-        Ok(load(&views_file(&app)?, &canonical, &lock.0).filter(|view| !view.is_epub()))
+        let key = books.key(&super::canonicalize_pdf_path_sync(path)?);
+        Ok(load(&views_file(&app)?, &key, &lock.0).filter(|view| !view.is_epub()))
     }).await
 }
 
 #[tauri::command]
-pub async fn save_reading_view(app: AppHandle, webview: Webview, lock: State<'_, ViewsLock>, path: String, view: ReadingView) -> Result<(), String> {
+pub async fn save_reading_view(app: AppHandle, webview: Webview, lock: State<'_, ViewsLock>, books: State<'_, super::books::Books>, path: String, view: ReadingView) -> Result<(), String> {
     super::caller::require_shell(super::caller::webview_label(&webview), "save reading views")?;
     let lock = lock.inner().clone();
+    let books = books.inner().clone();
     super::blocking_io(move || {
         if view.is_epub() { return Err("Invalid PDF view.".into()); }
-        let canonical = super::canonicalize_pdf_path_sync(path)?;
-        super::with_position_lock(&lock.0, || write(&views_file(&app)?, canonical, &view))
+        let key = books.key(&super::canonicalize_pdf_path_sync(path)?);
+        super::with_position_lock(&lock.0, || write(&views_file(&app)?, key, &view))
     }).await
 }
 

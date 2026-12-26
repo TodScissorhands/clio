@@ -9,6 +9,8 @@ use super::spare_reader::{self, Destination};
 pub struct Sessions(pub Arc<Mutex<HashMap<String, Session>>>);
 pub(crate) struct Session {
     path: String,
+    /// What the stores have this book's data under (books.rs): never sent to a webview.
+    key: String,
     bytes: Arc<[u8]>,
     ready: Option<std::sync::mpsc::Sender<Result<(), String>>>,
     generation: u64,
@@ -37,7 +39,7 @@ impl Session {
     /// A committed session of `host` holding `bytes`, for the protocol tests.
     #[cfg(test)]
     pub(crate) fn served_from(host: &str, bytes: &[u8]) -> Self {
-        Session { path: "/book.epub".into(), bytes: Arc::from(bytes), ready: None, generation: 1, committed: true, lifecycle: None, snapshot: None, host: host.into() }
+        Session { path: "/book.epub".into(), key: "/book.epub".into(), bytes: Arc::from(bytes), ready: None, generation: 1, committed: true, lifecycle: None, snapshot: None, host: host.into() }
     }
 }
 
@@ -705,7 +707,7 @@ fn save_session_position(sessions: &Sessions, caller: &str, id: &str, cfi: Strin
     // A draining older reader must not overwrite the position a newer
     // committed reader of the same publication owns.
     if superseded(&state, session) { return Err("Superseded EPUB session".into()); }
-    super::with_position_lock(lock, || super::write_position(destination, session.path.clone(),
+    super::with_position_lock(lock, || super::write_position(destination, session.key.clone(),
         super::StoredPosition::Epub(super::EpubReadingPosition { cfi, cfi_model: Some(super::EpubCfiModel::FoliateHtmlV1) })))
 }
 
@@ -716,7 +718,7 @@ fn save_session_view(sessions: &Sessions, caller: &str, id: &str, view: super::r
     let state = authorized_sessions(sessions, caller, id)?;
     let session = state.get(id).ok_or("Closed EPUB session")?;
     if superseded(&state, session) { return Err("Superseded EPUB session".into()); }
-    super::with_position_lock(lock, || super::reading_views::write(destination, session.path.clone(), &view))
+    super::with_position_lock(lock, || super::reading_views::write(destination, session.key.clone(), &view))
 }
 
 #[tauri::command]
@@ -736,12 +738,13 @@ pub async fn create_epub_session(app: AppHandle, webview: Webview, sessions: Sta
     if generation != OPEN_GENERATION.load(Ordering::SeqCst) { return Err("Superseded EPUB acquisition".into()); }
     let settings_lock = settings_lock.inner().clone();
     let store = app.clone();
-    let (path, bytes, backdrop) = super::blocking_io(move || {
+    let (path, key, bytes, backdrop) = super::blocking_io(move || {
         let path = super::canonicalize_epub_path_sync(canonical_path)?;
-        let bytes: Arc<[u8]> = std::fs::read(&path).map_err(|e| e.to_string())?.into();
+        let (bytes, key) = store.state::<super::books::Books>().read(&path)?;
+        let bytes: Arc<[u8]> = bytes.into();
         // Read now, not from the shell: a reader may have changed the theme since.
         let backdrop = reader_backdrop(&opening_preferences(&super::settings::settings_file(&store)?, &settings_lock.0));
-        Ok((path, bytes, backdrop))
+        Ok((path, key, bytes, backdrop))
     }).await?;
     // The picker's spare reader, if any: this book's from here on.
     let spare = if placement == Placement::Main { spare_reader::take(&app).await } else { None };
@@ -755,7 +758,7 @@ pub async fn create_epub_session(app: AppHandle, webview: Webview, sessions: Sta
     let reader_url = super::epub_origin::reader_url(&host, &id);
     let navigated_url = super::epub_origin::navigated_reader_url(&host, &id);
     let (ready, receiver) = std::sync::mpsc::channel();
-    sessions.0.lock().map_err(|e| e.to_string())?.insert(id.clone(), Session { path, bytes, ready: Some(ready), generation, committed: false, lifecycle: None, snapshot, host });
+    sessions.0.lock().map_err(|e| e.to_string())?.insert(id.clone(), Session { path, key, bytes, ready: Some(ready), generation, committed: false, lifecycle: None, snapshot, host });
     let label = format!("epub-{id}");
     if let Ok(mut readers) = app.state::<Readers>().0.lock() { readers.insert(id.clone(), placement); }
     let built = match (spare, ReaderGuards::new(Destination::known(navigated_url.clone()))) {
@@ -963,9 +966,9 @@ pub async fn load_epub_session_position(app: AppHandle, webview: Webview, sessio
         let name = std::path::Path::new(&session.path).file_name().and_then(|name| name.to_str()).unwrap_or("EPUB").to_owned();
         let position = super::with_position_lock(&lock, || {
             let mut positions = super::read_positions(&super::positions_file(&app)?)?;
-            Ok(positions.remove(&session.path).and_then(super::StoredPosition::into_epub))
+            Ok(positions.remove(&session.key).and_then(super::StoredPosition::into_epub))
         })?;
-        let view = super::reading_views::load(&super::reading_views::views_file(&app)?, &session.path, &views_lock.0).filter(|view| view.is_epub());
+        let view = super::reading_views::load(&super::reading_views::views_file(&app)?, &session.key, &views_lock.0).filter(|view| view.is_epub());
         drop(state);
         let store = super::settings::settings_file(&app)?;
         let preferences = opening_preferences(&store, &settings_lock.0);
@@ -1283,7 +1286,7 @@ mod tests {
     #[test]
     fn a_reader_saves_only_its_own_sessions_epub_preferences() {
         let sessions = Sessions::default();
-        sessions.0.lock().unwrap().insert("7".into(), Session { path: "/book.epub".into(), bytes: Arc::from([]), ready: None, generation: 1, committed: true, lifecycle: None, snapshot: None, host: String::new() });
+        sessions.0.lock().unwrap().insert("7".into(), Session { path: "/book.epub".into(), key: "/book.epub".into(), bytes: Arc::from([]), ready: None, generation: 1, committed: true, lifecycle: None, snapshot: None, host: String::new() });
         let directory = std::env::temp_dir().join(format!("clio-epub-preferences-{}-{}", std::process::id(), NEXT_SESSION.fetch_add(1, Ordering::Relaxed)));
         std::fs::create_dir_all(&directory).unwrap();
         let destination = directory.join("settings.json");
@@ -1311,7 +1314,7 @@ mod tests {
     #[test]
     fn a_reader_saves_and_reads_only_its_own_sessions_chrome() {
         let sessions = Sessions::default();
-        sessions.0.lock().unwrap().insert("7".into(), Session { path: "/book.epub".into(), bytes: Arc::from([]), ready: None, generation: 1, committed: true, lifecycle: None, snapshot: None, host: String::new() });
+        sessions.0.lock().unwrap().insert("7".into(), Session { path: "/book.epub".into(), key: "/book.epub".into(), bytes: Arc::from([]), ready: None, generation: 1, committed: true, lifecycle: None, snapshot: None, host: String::new() });
         let directory = std::env::temp_dir().join(format!("clio-epub-chrome-{}-{}", std::process::id(), NEXT_SESSION.fetch_add(1, Ordering::Relaxed)));
         std::fs::create_dir_all(&directory).unwrap();
         let destination = directory.join("settings.json");
@@ -1341,7 +1344,7 @@ mod tests {
     #[test]
     fn a_reader_cannot_change_where_epubs_open() {
         let sessions = Sessions::default();
-        sessions.0.lock().unwrap().insert("7".into(), Session { path: "/book.epub".into(), bytes: Arc::from([]), ready: None, generation: 1, committed: true, lifecycle: None, snapshot: None, host: String::new() });
+        sessions.0.lock().unwrap().insert("7".into(), Session { path: "/book.epub".into(), key: "/book.epub".into(), bytes: Arc::from([]), ready: None, generation: 1, committed: true, lifecycle: None, snapshot: None, host: String::new() });
         let directory = std::env::temp_dir().join(format!("clio-epub-placement-{}-{}", std::process::id(), NEXT_SESSION.fetch_add(1, Ordering::Relaxed)));
         std::fs::create_dir_all(&directory).unwrap();
         let destination = directory.join("settings.json");
@@ -1365,7 +1368,7 @@ mod tests {
         {
             let mut state = sessions.0.lock().unwrap();
             for (id, generation) in [("old", 1), ("new", 2)] {
-                state.insert(id.into(), Session { path: "/selected/book.epub".into(), bytes: Arc::from([]), ready: None, generation, committed: true, lifecycle: None, snapshot: None, host: String::new() });
+                state.insert(id.into(), Session { path: "/selected/book.epub".into(), key: "/selected/book.epub".into(), bytes: Arc::from([]), ready: None, generation, committed: true, lifecycle: None, snapshot: None, host: String::new() });
             }
         }
         let destination = std::env::temp_dir().join(format!("clio-epub-superseded-{}-{}.json", std::process::id(), NEXT_SESSION.fetch_add(1, Ordering::Relaxed)));
@@ -1444,10 +1447,10 @@ mod tests {
             if let tauri::ipc::InvokeResponseBody::Json(json) = body { sink.lock().unwrap().push(json); }
             Ok(())
         });
-        let mut pending = Session { path: "/selected/book.epub".into(), bytes: Arc::from([]), ready: None, generation: 1, committed: false, lifecycle: None, snapshot: None, host: String::new() };
+        let mut pending = Session { path: "/selected/book.epub".into(), key: "/selected/book.epub".into(), bytes: Arc::from([]), ready: None, generation: 1, committed: false, lifecycle: None, snapshot: None, host: String::new() };
         register_lifecycle(&mut pending, channel(Arc::clone(&messages)));
         assert!(messages.lock().unwrap().is_empty());
-        let mut committed = Session { path: "/selected/book.epub".into(), bytes: Arc::from([]), ready: None, generation: 1, committed: true, lifecycle: None, snapshot: None, host: String::new() };
+        let mut committed = Session { path: "/selected/book.epub".into(), key: "/selected/book.epub".into(), bytes: Arc::from([]), ready: None, generation: 1, committed: true, lifecycle: None, snapshot: None, host: String::new() };
         register_lifecycle(&mut committed, channel(Arc::clone(&messages)));
         assert_eq!(*messages.lock().unwrap(), vec!["\"committed\"".to_string()]);
         assert!(committed.lifecycle.is_some());
@@ -1461,12 +1464,12 @@ mod tests {
             if let tauri::ipc::InvokeResponseBody::Json(json) = body { sink.lock().unwrap().push(json); }
             Ok(())
         });
-        let mut session = Session { path: "/selected/book.epub".into(), bytes: Arc::from([]), ready: None, generation: 1, committed: false, lifecycle: Some(channel), snapshot: None, host: String::new() };
+        let mut session = Session { path: "/selected/book.epub".into(), key: "/selected/book.epub".into(), bytes: Arc::from([]), ready: None, generation: 1, committed: false, lifecycle: Some(channel), snapshot: None, host: String::new() };
         commit_session(&mut session);
         commit_session(&mut session);
         assert!(session.committed);
         assert_eq!(*messages.lock().unwrap(), vec!["\"committed\"".to_string()]);
-        let mut legacy = Session { path: "/selected/book.epub".into(), bytes: Arc::from([]), ready: None, generation: 1, committed: false, lifecycle: None, snapshot: None, host: String::new() };
+        let mut legacy = Session { path: "/selected/book.epub".into(), key: "/selected/book.epub".into(), bytes: Arc::from([]), ready: None, generation: 1, committed: false, lifecycle: None, snapshot: None, host: String::new() };
         commit_session(&mut legacy);
         assert!(legacy.committed);
     }
@@ -1477,7 +1480,7 @@ mod tests {
         let counter = Arc::clone(&sent);
         let channel = Channel::new(move |_| { counter.fetch_add(1, Ordering::SeqCst); Ok(()) });
         let mut state = HashMap::new();
-        let session = |committed, lifecycle: Option<Channel<String>>| Session { path: "/selected/book.epub".into(), bytes: Arc::from([]), ready: None, generation: 1, committed, lifecycle, snapshot: None, host: String::new() };
+        let session = |committed, lifecycle: Option<Channel<String>>| Session { path: "/selected/book.epub".into(), key: "/selected/book.epub".into(), bytes: Arc::from([]), ready: None, generation: 1, committed, lifecycle, snapshot: None, host: String::new() };
         state.insert("committed".to_string(), session(true, Some(channel.clone())));
         state.insert("candidate".to_string(), session(false, Some(channel)));
         state.insert("legacy".to_string(), session(true, None));
@@ -1492,7 +1495,7 @@ mod tests {
     #[test]
     fn session_access_requires_exact_live_reader() {
         let sessions = Sessions::default();
-        sessions.0.lock().unwrap().insert("1".into(), Session { path: "/selected/book.epub".into(), bytes: Arc::from([]), ready: None, generation: 0, committed: true, lifecycle: None, snapshot: None, host: String::new() });
+        sessions.0.lock().unwrap().insert("1".into(), Session { path: "/selected/book.epub".into(), key: "/selected/book.epub".into(), bytes: Arc::from([]), ready: None, generation: 0, committed: true, lifecycle: None, snapshot: None, host: String::new() });
         assert!(authorized_sessions(&sessions, "main", "1").is_err());
         assert!(authorized_sessions(&sessions, "epub-2", "1").is_err());
         assert_eq!(authorized_sessions(&sessions, "epub-1", "1").unwrap().get("1").unwrap().path, "/selected/book.epub");
@@ -1503,7 +1506,7 @@ mod tests {
     #[test]
     fn retired_session_cannot_overwrite_a_newer_saved_position() {
         let sessions = Sessions::default();
-        sessions.0.lock().unwrap().insert("1".into(), Session { path: "/selected/book.epub".into(), bytes: Arc::from([]), ready: None, generation: 0, committed: true, lifecycle: None, snapshot: None, host: String::new() });
+        sessions.0.lock().unwrap().insert("1".into(), Session { path: "/selected/book.epub".into(), key: "/selected/book.epub".into(), bytes: Arc::from([]), ready: None, generation: 0, committed: true, lifecycle: None, snapshot: None, host: String::new() });
         let destination = std::env::temp_dir().join(format!("clio-foliate-stale-{}-{}.json", std::process::id(), NEXT_SESSION.fetch_add(1, Ordering::Relaxed)));
         let lock = Mutex::new(());
         let newer = "epubcfi(/6/4!/4/2/1:20)";
@@ -1525,7 +1528,7 @@ mod tests {
 
         let sessions = Sessions::default();
         sessions.0.lock().unwrap().insert("old".into(), Session {
-            path: "/selected/book.epub".into(), bytes: Arc::from([]),
+            path: "/selected/book.epub".into(), key: "/selected/book.epub".into(), bytes: Arc::from([]),
             ready: None, generation: 0, committed: true, lifecycle: None, snapshot: None, host: String::new(),
         });
         let directory = super::super::tests::TestDirectory::new();
@@ -1561,7 +1564,7 @@ mod tests {
                     let mut state = sessions.0.lock().unwrap();
                     state.remove("old").unwrap();
                     state.insert("new".into(), Session {
-                        path: "/selected/book.epub".into(), bytes: Arc::from([]),
+                        path: "/selected/book.epub".into(), key: "/selected/book.epub".into(), bytes: Arc::from([]),
                         ready: None, generation: 1, committed: true, lifecycle: None, snapshot: None, host: String::new(),
                     });
                 }
@@ -1588,8 +1591,8 @@ mod tests {
         let sessions = Sessions::default();
         let (sender, receiver) = std::sync::mpsc::channel();
         let mut state = sessions.0.lock().unwrap();
-        state.insert("current".into(), Session { path: "a.epub".into(), bytes: Arc::from([1, 2, 3]), ready: None, generation: 1, committed: true, lifecycle: None, snapshot: None, host: String::new() });
-        state.insert("candidate".into(), Session { path: "b.epub".into(), bytes: Arc::from([4, 5, 6]), ready: Some(sender), generation: 2, committed: false, lifecycle: None, snapshot: None, host: String::new() });
+        state.insert("current".into(), Session { path: "a.epub".into(), key: "a.epub".into(), bytes: Arc::from([1, 2, 3]), ready: None, generation: 1, committed: true, lifecycle: None, snapshot: None, host: String::new() });
+        state.insert("candidate".into(), Session { path: "b.epub".into(), key: "b.epub".into(), bytes: Arc::from([4, 5, 6]), ready: Some(sender), generation: 2, committed: false, lifecycle: None, snapshot: None, host: String::new() });
         assert_eq!(cancel_pending(&mut state), vec!["candidate"]);
         assert_eq!(&*state.get("current").unwrap().bytes, &[1, 2, 3]);
         assert!(matches!(receiver.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected)));
@@ -1613,7 +1616,7 @@ fn session_bookmarks(sessions: &Sessions, caller: &str, id: &str, bookmarks: &su
     let session = live.get(id).ok_or("Closed EPUB session")?;
     if !session.committed { return Err("Uncommitted EPUB session".into()); }
     bookmarks.0.lock().map_err(|e|e.to_string())?.retain(|id, _| id.starts_with("pdf:") || live.contains_key(id));
-    super::bookmarks::transaction(bookmarks, path, &session.path, id, action, cfi, label, ids)
+    super::bookmarks::transaction(bookmarks, path, &session.key, id, action, cfi, label, ids)
 }
 
 #[cfg(test)]
@@ -1626,7 +1629,7 @@ mod bookmark_security_tests {
         let directory = std::env::temp_dir().join(format!("clio-bookmark-session-{}", std::process::id()));
         std::fs::create_dir_all(&directory).unwrap();
         let path = directory.join("bookmarks.json");
-        sessions.0.lock().unwrap().insert("1".into(), Session { path: "/canonical/book.epub".into(), bytes: Arc::from([]), ready: None, generation: 1, committed: false, lifecycle: None, snapshot: None, host: String::new() });
+        sessions.0.lock().unwrap().insert("1".into(), Session { path: "/canonical/book.epub".into(), key: "/canonical/book.epub".into(), bytes: Arc::from([]), ready: None, generation: 1, committed: false, lifecycle: None, snapshot: None, host: String::new() });
         let run = |caller: &str| session_bookmarks(&sessions, caller, "1", &marks, &path, "add", Some("epubcfi(/6/2!/4/1:0)".into()), Some("Chapter".into()), vec![]);
         assert!(run("main").is_err());
         assert!(run("epub-2").is_err());
@@ -1660,7 +1663,7 @@ fn session_highlights(sessions: &Sessions, caller: &str, id: &str, highlights: &
     if !session.committed { return Err("Uncommitted EPUB session".into()); }
     if action == "authorize" { return Ok(serde_json::json!({"authorized":true})); }
     highlights.retain_undo(|id| id.starts_with("pdf:") || live.contains_key(id))?;
-    super::highlights::transaction(highlights, store, &session.path, id, "epub", action, draft, ids)
+    super::highlights::transaction(highlights, store, &session.key, id, "epub", action, draft, ids)
 }
 
 #[cfg(test)]
@@ -1669,7 +1672,7 @@ mod highlight_security_tests {
  #[test] fn rejects_wrong_and_retired_sessions() {
  let sessions=Sessions::default();let highlights=super::super::highlights::Highlights::default();
  let path=std::env::temp_dir().join(format!("clio-epub-highlight-auth-{}.json",std::process::id()));
- sessions.0.lock().unwrap().insert("test".into(), Session {path:"canonical.epub".into(),bytes:Arc::from([]),ready:None,generation:1,committed:false, lifecycle: None, snapshot: None, host: String::new()});
+ sessions.0.lock().unwrap().insert("test".into(), Session {path: "canonical.epub".into(), key: "canonical.epub".into(), bytes:Arc::from([]),ready:None,generation:1,committed:false, lifecycle: None, snapshot: None, host: String::new()});
  assert!(session_highlights(&sessions,"main","test",&highlights,&path,"list",None,&[]).is_err());
  assert!(session_highlights(&sessions,"epub-test","test",&highlights,&path,"list",None,&[]).is_err());
  sessions.0.lock().unwrap().get_mut("test").unwrap().committed=true;
@@ -1682,11 +1685,33 @@ mod highlight_security_tests {
  }
 
  #[test]
+ fn sessions_of_two_copies_both_save_their_highlights() {
+    let root = super::super::tests::TestDirectory::new();
+    let books = super::super::books::Books::quiet(&root.0);
+    let (sessions, highlights) = (Sessions::default(), super::super::highlights::Highlights::default());
+    let store = root.0.join("highlights.json");
+    for (id, name) in [("1", "a.epub"), ("2", "b.epub")] {
+        let path = root.0.join(name);
+        std::fs::write(&path, b"a book").unwrap();
+        let path = std::fs::canonicalize(path).unwrap().to_str().unwrap().to_owned();
+        let (bytes, key) = books.read(&path).unwrap();
+        books.work();
+        sessions.0.lock().unwrap().insert(id.into(), Session { path, key, bytes: bytes.into(), ready: None, generation: 1, committed: true, lifecycle: None, snapshot: None, host: String::new() });
+    }
+    let run = |id: &str, action: &str, draft| session_highlights(&sessions, &format!("epub-{id}"), id, &highlights, &store, action, draft, &[]).unwrap();
+    for (id, section) in [("1", 4), ("2", 6)] {
+        let anchor = serde_json::json!({"model":"epub-cfi-range-v1","cfiModel":"foliate-html-v1","cfi":format!("epubcfi(/6/{section}!/4/2,/1:0,/1:4)"),"exact":"word","digest":"0".repeat(64)});
+        run(id, "add", Some(serde_json::json!({"excerpt":"word","anchor":anchor})));
+    }
+    for id in ["1", "2"] { assert_eq!(run(id, "list", None)["records"].as_array().unwrap().len(), 2); }
+ }
+
+ #[test]
  fn only_a_committed_live_session_deletes_and_undoes_and_a_gone_ones_undo_goes() {
     let (sessions, highlights) = (Sessions::default(), super::super::highlights::Highlights::default());
     let path = std::env::temp_dir().join(format!("clio-epub-highlight-delete-{}.json", std::process::id()));
     std::fs::write(&path, serde_json::to_vec(&serde_json::json!({"version":1,"documents":{"book.epub":[{"version":1,"id":"a"},{"version":1,"id":"b"}]}})).unwrap()).unwrap();
-    let open = |id: &str, committed| sessions.0.lock().unwrap().insert(id.into(), Session {path:"book.epub".into(),bytes:Arc::from([]),ready:None,generation:1,committed, lifecycle: None, snapshot: None, host: String::new()});
+    let open = |id: &str, committed| sessions.0.lock().unwrap().insert(id.into(), Session {path: "book.epub".into(), key: "book.epub".into(), bytes:Arc::from([]),ready:None,generation:1,committed, lifecycle: None, snapshot: None, host: String::new()});
     let run = |caller: &str, id: &str, action: &str| session_highlights(&sessions, caller, id, &highlights, &path, action, None, &["a".into()]);
     open("1", false);
     let before = std::fs::read(&path).unwrap();
