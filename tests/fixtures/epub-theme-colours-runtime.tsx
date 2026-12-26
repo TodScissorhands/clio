@@ -95,10 +95,21 @@ async function shows(theme: string, when: string) {
   await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   check(!wrong(theme), `${when}: ${wrong(theme)}`);
 }
+/** The page on the screen from the left edge over the text (the right page can be another chapter): what the browser puts behind a chapter is in no computed style. */
+async function drawn(colour: string, when: string) {
+  const area = document.querySelector("foliate-view")!.getBoundingClientRect(), target = window as unknown as { __pixels?: string[] };
+  const points = [2, 20, area.width / 4, area.width * 0.45].map(x => [area.left + x, area.top + 3]);
+  await sleep(100);
+  delete target.__pixels; bridge({ pixels: points }); await until(() => target.__pixels, `${when}: no picture`);
+  const off = target.__pixels!.findIndex(seen => seen !== colour);
+  check(off < 0, `${when}: the page drawn at ${points[off]?.map(Math.round)} is ${target.__pixels![off]}, not ${colour}`);
+}
 const cases: string[] = [];
 const ids = DOCUMENT_THEMES.map(theme => theme.id);
 
 (async () => {
+  // In a real window: what is drawn is read from the screen.
+  bridge({ nativeHost: true }); await until(() => (window as unknown as { __snapshotDone?: boolean }).__snapshotDone, "no window"); await sleep(200);
   // A chapter keeps something of the theme it was loaded with, so each round is for a book opened light and one opened dark.
   for (const [at, theme] of ["original", "dark"].entries()) {
   lifecycle = null; opening = theme;
@@ -109,6 +120,17 @@ const ids = DOCUMENT_THEMES.map(theme => theme.id);
   reader().focus();
   let kept: string = theme;
   await shows(kept, "opened");
+  // The chapter as it was loaded: Original has a light page in a dark Clio too, where the page it was loaded with once stayed behind the text.
+  const night = () => document.querySelector<HTMLElement>(".clio-app")!.dataset.nightMode;
+  const pick = async (id: string) => { reader().focus(); await press(":"); await type(`theme: ${DOCUMENT_THEMES.find(entry => entry.id === id)!.label}`); await press("Enter"); await press("Escape"); reader().focus(); };
+  for (let turn = 0; turn < 2; turn++) {
+    for (const id of ["dark", "original", "gruvbox-dark", "original"]) {
+      await pick(id);
+      await drawn(id === "original" ? "rgb(255, 255, 255)" : rgb(DOCUMENT_THEMES.find(entry => entry.id === id)!.background!), `opened with ${theme}, ${id}, night ${night()}`);
+    }
+    await press("i"); await drawn("rgb(255, 255, 255)", `opened with ${theme}, Original after i, night ${night()}`);
+  }
+  await pick(theme);
 
   // "theme" finds the list alone, and a theme's own name still finds the theme.
   await press(":");
