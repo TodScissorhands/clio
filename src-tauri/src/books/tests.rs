@@ -9,7 +9,7 @@ const B: &str = "bbbb";
 
 /// Books by id and key, and files as (path, book, size, hash).
 fn registry(books: &[(&str, &str)], files: &[(&str, &str, u64, Option<&str>)]) -> Registry {
-    let mut registry = Registry::new();
+    let mut registry = Registry::default();
     for (id, key) in books { registry.books.insert((*id).into(), Book { key: (*key).into(), other: Map::new() }); }
     for (path, book, size, sha256) in files {
         registry.place(path, book, Stat { size: *size, mtime: "1".into() }, sha256.map(str::to_owned));
@@ -412,13 +412,186 @@ fn a_file_that_changes_while_it_is_hashed_is_not_recorded() {
 }
 
 #[test]
-fn a_store_that_cannot_be_read_may_have_the_data() {
+fn a_store_that_cannot_be_read_separates_a_moved_book_only_for_that_run() {
     let world = World::new();
-    open(&world.start(), &world.file("a.pdf", "the book"));
+    let key = open(&world.start(), &world.file("a.pdf", "the book"));
     world.rename("a.pdf", "b.pdf");
+    let before = world.registry();
+    let highlights = world.data.join("highlights.json");
+    fs::write(&highlights, "{broken").unwrap();
+    let books = world.start();
+    assert_eq!(open(&books, &world.at("b.pdf")), world.at("b.pdf"), "its data may be in there");
+    assert_eq!(fs::read(&highlights).unwrap(), b"{broken");
+    assert_eq!(world.registry(), before, "nothing is recorded");
+    fs::remove_file(&highlights).unwrap();
+    assert_eq!(open(&books, &world.at("b.pdf")), world.at("b.pdf"), "one key for one run");
+    assert_eq!(open(&world.start(), &world.at("b.pdf")), key);
+    // A store that is read and has data under the path is enough.
+    let world = World::new();
+    let path = world.file("a.pdf", "the book");
+    world.store_position(&path, 1);
     fs::write(world.data.join("highlights.json"), "{broken").unwrap();
-    assert_eq!(open(&world.start(), &world.at("b.pdf")), world.at("b.pdf"));
-    assert_eq!(fs::read(world.data.join("highlights.json")).unwrap(), b"{broken");
+    assert_eq!(open(&world.start(), &path), path);
+    assert!(world.registry()["files"].get(&path).is_some());
+}
+
+#[test]
+fn empty_files_are_never_one_book() {
+    let world = World::new();
+    let paths = [world.file("e.pdf", ""), world.file("f.pdf", "")];
+    let books = world.start();
+    for path in &paths { assert_eq!(open(&books, path), *path); }
+    assert!(!world.data.join("books.json").exists(), "nothing is recorded");
+    // The downloads finish.
+    for (name, contents) in [("e.pdf", "one book"), ("f.pdf", "two book")] { world.file(name, contents); }
+    for books in [books, world.start()] { for path in &paths { assert_eq!(open(&books, path), *path); } }
+    // A known book that is empty for a while stays what it was, and is not known by that.
+    let before = world.registry();
+    world.file("e.pdf", "");
+    let books = world.start();
+    assert_eq!(open(&books, &paths[0]), paths[0]);
+    books.queue_stored();
+    books.work();
+    assert_eq!(world.registry(), before);
+    // One that a store has data for is not recorded by the pass either.
+    let new = world.file("g.pdf", "");
+    world.store_position(&new, 1);
+    books.queue_stored();
+    books.work();
+    assert_eq!(world.registry(), before);
+}
+
+// ---- two running Clios on one data folder ----------------------------------------------------
+
+#[test]
+fn a_save_keeps_what_another_process_recorded() {
+    let world = World::new();
+    let old = world.file("a.pdf", "the book");
+    let key = open(&world.start(), &old);
+    world.store_position(&key, 7);
+    let second = world.start();
+    assert_eq!(second.key(&old), key);
+    let first = world.start();
+    world.rename("a.pdf", "b.pdf");
+    let moved = world.at("b.pdf");
+    assert_eq!(open(&first, &moved), key);
+    world.file("a.pdf", "another");
+    let other = open(&first, &old);
+    assert!(other.starts_with("book:"));
+    world.store_position(&other, 3);
+
+    // It has the old file open: that one is still the first book here, also after a save.
+    let new = world.file("new.pdf", "new");
+    assert_eq!(open(&second, &new), new);
+    assert_eq!(second.key(&old), key);
+    // Opened again, it is what is there now.
+    assert_eq!(open(&second, &old), other);
+    let third = world.start();
+    for (path, key) in [(&old, &other), (&moved, &key), (&new, &new)] { assert_eq!(open(&third, path), *key); }
+    assert_eq!(open(&first, &new), new);
+    assert_eq!(world.registry()["books"].as_object().unwrap().len(), 3);
+}
+
+#[test]
+fn an_open_sees_what_another_process_saved() {
+    let world = World::new();
+    let old = world.file("a.pdf", "the book");
+    let (first, second) = (world.start(), world.start());
+    assert_eq!(second.key(&world.file("x.pdf", "x")), world.at("x.pdf"));
+    let key = open(&first, &old);
+    world.rename("a.pdf", "b.pdf");
+    assert_eq!(open(&second, &world.at("b.pdf")), key, "its hash is known only from the other");
+    // Both ways: the first one knew the old place.
+    world.file("a.pdf", "another");
+    assert!(open(&first, &old).starts_with("book:"));
+}
+
+#[test]
+fn two_processes_that_record_new_keys_at_once_both_keep_them() {
+    for _ in 0..10 {
+        let world = World::new();
+        let names = ["a.pdf", "b.pdf"];
+        let books = world.start();
+        for name in names {
+            open(&books, &world.file(name, name));
+            world.rename(name, &format!("moved-{name}"));
+            open(&books, &world.at(&format!("moved-{name}")));
+            world.file(name, &format!("another {name}"));
+        }
+        let barrier = std::sync::Barrier::new(2);
+        let keys: Vec<String> = std::thread::scope(|scope| {
+            let threads = names.map(|name| {
+                let (books, path, barrier) = (world.start(), world.at(name), &barrier);
+                books.key(&world.at("moved-a.pdf"));
+                scope.spawn(move || { barrier.wait(); open(&books, &path) })
+            });
+            threads.into_iter().map(|thread| thread.join().unwrap()).collect()
+        });
+        assert!(keys.iter().all(|key| key.starts_with("book:")) && keys[0] != keys[1], "{keys:?}");
+        let books = world.start();
+        for (name, key) in names.iter().zip(&keys) { assert_eq!(open(&books, &world.at(name)), *key); }
+    }
+}
+
+#[test]
+fn merging_applies_only_this_processes_changes() {
+    let base = registry(&[("1", "/a.pdf"), ("2", "/b.pdf")], &[("/a.pdf", "1", 9, Some(A)), ("/b.pdf", "2", 9, Some(B))]);
+    // The other moved 1 and gave its old place to a new book, and has a book at /c.pdf.
+    let disk = registry(&[("1", "/a.pdf"), ("2", "/b.pdf"), ("3", "book:3"), ("4", "/c.pdf")],
+        &[("/n.pdf", "1", 9, Some(A)), ("/a.pdf", "3", 5, None), ("/b.pdf", "2", 9, Some(B)), ("/c.pdf", "4", 7, None)]);
+    assert_eq!(merge(&disk, &base, &base), disk);
+    // This one looked at /a.pdf again, moved 2, and has /c.pdf and /d.pdf as new books.
+    let mine = registry(&[("1", "/a.pdf"), ("2", "/b.pdf"), ("5", "/c.pdf"), ("6", "/d.pdf")],
+        &[("/a.pdf", "1", 8, None), ("/m.pdf", "2", 9, Some(B)), ("/c.pdf", "5", 7, None), ("/copy.pdf", "5", 7, None), ("/d.pdf", "6", 7, None)]);
+    let merged = merge(&disk, &base, &mine);
+    assert_eq!(merged, registry(&[("1", "/a.pdf"), ("2", "/b.pdf"), ("3", "book:3"), ("4", "/c.pdf"), ("6", "/d.pdf")],
+        &[("/n.pdf", "1", 9, Some(A)), ("/a.pdf", "3", 5, None), ("/m.pdf", "2", 9, Some(B)), ("/c.pdf", "4", 7, None), ("/d.pdf", "6", 7, None)]));
+}
+
+#[test]
+fn a_save_waits_for_the_lock_only_so_long() {
+    let world = World::new();
+    let old = world.file("a.pdf", "the book");
+    let books = world.start();
+    let key = open(&books, &old);
+    world.rename("a.pdf", "b.pdf");
+    assert_eq!(open(&books, &world.at("b.pdf")), key);
+    world.file("a.pdf", "another");
+    let lock = lock(&world.data).unwrap().unwrap();
+    assert!(super::lock(&world.data).unwrap().is_none());
+    // A new key that cannot be on disk is not used; other opens do not wait at all.
+    assert_eq!(books.read(&old).unwrap().1, old);
+    let start = Instant::now();
+    assert_eq!(books.read(&world.file("c.pdf", "third")).unwrap().1, world.at("c.pdf"));
+    assert!(start.elapsed() < KEY_LIMIT);
+    std::thread::scope(|scope| {
+        let worker = scope.spawn(|| books.work());
+        std::thread::sleep(Duration::from_millis(100));
+        // Nor while the worker waits.
+        let start = Instant::now();
+        assert_eq!(books.key(&world.at("c.pdf")), world.at("c.pdf"));
+        assert!(start.elapsed() < KEY_LIMIT);
+        drop(lock);
+        worker.join().unwrap();
+    });
+    assert!(world.registry()["files"].get(world.at("c.pdf")).is_some());
+}
+
+#[test]
+fn a_file_damaged_or_replaced_during_a_run_is_kept_aside_or_left_alone() {
+    let world = World::new();
+    let books = world.start();
+    let path = world.file("a.pdf", "the book");
+    open(&books, &path);
+    fs::write(world.data.join("books.json"), "{broken").unwrap();
+    open(&books, &world.file("b.pdf", "second"));
+    assert_eq!(world.registry()["files"].as_object().unwrap().len(), 2, "what was known is written again");
+    assert!(fs::read_dir(&world.data).unwrap().any(|entry| text(&entry.unwrap().path()).contains("books.json.corrupt.")));
+    let newer = r#"{"version":2}"#;
+    fs::write(world.data.join("books.json"), newer).unwrap();
+    assert_eq!(open(&books, &path), path);
+    open(&books, &world.file("c.pdf", "third"));
+    assert_eq!(fs::read_to_string(world.data.join("books.json")).unwrap(), newer);
 }
 
 #[test]

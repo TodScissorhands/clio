@@ -12,8 +12,13 @@
 //! format and size is known. Everything else (missing hashes, the save) is done
 //! by one worker once no book has opened for a moment.
 //!
-//! The lock on the state is a leaf: no other lock is taken, no file hashed and
-//! no worker waited for while it is held.
+//! Several Clios can run on one data folder. A save holds a lock on
+//! `books.lock`, reads the file again and applies only what this process
+//! changed ([`merge`]); an open first reads what another process saved.
+//!
+//! The lock on the state is a leaf: no other lock in this process is taken, no
+//! book hashed and no worker waited for while it is held. The file lock is only
+//! tried under it, and waited for ([`KEY_LIMIT`]) only when a new key must be on disk.
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -30,6 +35,9 @@ const VERSION: u64 = 1;
 const QUIET: Duration = Duration::from_secs(2);
 /// Books from before this file are fingerprinted this long after the start.
 const FILL_AFTER: Duration = Duration::from_secs(10);
+/// How long a save waits for another process's: the worker's, and one an open waits for.
+const SAVE_LIMIT: Duration = Duration::from_secs(5);
+const KEY_LIMIT: Duration = Duration::from_millis(500);
 
 // ---- the file and the rules ----------------------------------------------------------------
 
@@ -108,11 +116,13 @@ fn format(path: &str) -> String {
     Path::new(path).extension().and_then(|extension| extension.to_str()).unwrap_or_default().to_ascii_lowercase()
 }
 
-impl Registry {
-    fn new() -> Self {
+impl Default for Registry {
+    fn default() -> Self {
         Registry { version: VERSION, books: BTreeMap::new(), files: BTreeMap::new(), other: Map::new() }
     }
+}
 
+impl Registry {
     fn owned(&self, key: &str) -> bool {
         self.books.values().any(|book| book.key == key)
     }
@@ -212,35 +222,63 @@ fn records(directory: &Path, (name, documents): (&str, bool)) -> Option<Map<Stri
     match records { Value::Object(records) => Some(records), _ => None }
 }
 
-/// Whether a store has data under `key`. One that cannot be read may have.
-fn stored(directory: &Path, key: &str) -> bool {
-    STORES.into_iter().any(|store| records(directory, store).is_none_or(|records| records.contains_key(key)))
+/// Whether a store has data under `key`; `None` if none is seen to, but one cannot be read.
+fn stored(directory: &Path, key: &str) -> Option<bool> {
+    let has = STORES.map(|store| records(directory, store).map(|records| records.contains_key(key)));
+    if has.contains(&Some(true)) { return Some(true); }
+    (!has.contains(&None)).then_some(false)
 }
 
-/// `books.json` as it is on disk, `None` when this run must not write it. A
-/// damaged one is kept aside first, as the other stores do.
-fn load(path: &Path) -> Option<Registry> {
+/// `books.json` as it is on disk.
+enum Disk {
+    Ready(Registry),
+    Missing,
+    /// Kept aside by the next save, which holds the lock.
+    Damaged(Vec<u8>),
+    /// Another version, or unreadable: not to be written.
+    Unavailable(String),
+}
+
+fn load(path: &Path) -> Disk {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Some(Registry::new()),
-        Err(error) => {
-            eprintln!("Book identities unavailable: {error}");
-            return None;
-        }
+        Err(error) if error.kind() == ErrorKind::NotFound => return Disk::Missing,
+        Err(error) => return Disk::Unavailable(error.to_string()),
     };
     let value = serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null);
     let version = &value["version"];
     if version.is_number() && version.as_u64() != Some(VERSION) {
-        eprintln!("Unsupported book identities (version {version}); original retained");
-        return None;
+        return Disk::Unavailable(format!("unsupported version {version}; original retained"));
     }
-    if let Ok(registry) = serde_json::from_value(value) { return Some(registry); }
-    match super::quarantine(path, &bytes, &mut |_, _| Ok(())) {
-        Ok(()) => Some(Registry::new()),
-        Err(error) => {
-            eprintln!("Damaged book identities could not be kept aside: {error}");
-            None
+    serde_json::from_value(value).map_or(Disk::Damaged(bytes), Disk::Ready)
+}
+
+/// `disk` with what this process changed: how `mine` differs from `base`, the
+/// file as this process last saw it. Where another process changed the same
+/// path, or has a new book's key, the disk wins. No book is ever removed.
+fn merge(disk: &Registry, base: &Registry, mine: &Registry) -> Registry {
+    let mut merged = disk.clone();
+    for path in base.files.keys().chain(mine.files.keys().filter(|path| !base.files.contains_key(*path))) {
+        let (was, is) = (base.files.get(path), mine.files.get(path));
+        if was == is || disk.files.get(path) != was { continue; }
+        let Some(file) = is else { merged.files.remove(path); continue };
+        if !merged.books.contains_key(&file.book) {
+            let Some(book) = mine.books.get(&file.book).filter(|book| !merged.owned(&book.key)) else { continue };
+            merged.books.insert(file.book.clone(), book.clone());
         }
+        merged.files.insert(path.clone(), file.clone());
+    }
+    merged
+}
+
+/// The lock on `books.json` for all processes, until it is dropped; `None` while another has it.
+fn lock(directory: &Path) -> Result<Option<fs::File>, String> {
+    fs::create_dir_all(directory).map_err(|error| error.to_string())?;
+    let file = fs::File::options().create(true).append(true).open(directory.join("books.lock")).map_err(|error| error.to_string())?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(fs::TryLockError::WouldBlock) => Ok(None),
+        Err(fs::TryLockError::Error(error)) => Err(error.to_string()),
     }
 }
 
@@ -265,6 +303,11 @@ struct Inner {
 #[derive(Default)]
 struct State {
     registry: Loaded,
+    /// The file as last read or written, and its stat then.
+    base: Registry,
+    seen: Option<Stat>,
+    /// Paths another process gave another key since they were opened here: this one until the next open.
+    held: HashMap<String, String>,
     /// The registry has changes that are not on disk.
     unsaved: bool,
     /// Paths whose key could not be recorded: they keep this one until the app closes.
@@ -286,7 +329,14 @@ enum Loaded {
 impl State {
     fn registry(&mut self, directory: &Path) -> Option<&mut Registry> {
         if matches!(self.registry, Loaded::NotYet) {
-            self.registry = load(&directory.join("books.json")).map_or(Loaded::Off, Loaded::Ready);
+            let file = directory.join("books.json");
+            // Before the read: a change in between is read again.
+            self.seen = stat(&file).ok();
+            self.registry = match load(&file) {
+                Disk::Ready(registry) => { self.base = registry.clone(); Loaded::Ready(registry) }
+                Disk::Missing | Disk::Damaged(_) => Loaded::Ready(Registry::default()),
+                Disk::Unavailable(error) => { eprintln!("Book identities unavailable: {error}"); Loaded::Off }
+            };
         }
         match &mut self.registry { Loaded::Ready(registry) => Some(registry), _ => None }
     }
@@ -295,13 +345,60 @@ impl State {
         if !self.queue.iter().any(|queued| queued == path) { self.queue.push_back(path.to_owned()); }
     }
 
-    fn save(&mut self, directory: &Path) -> Result<(), String> {
-        let Loaded::Ready(registry) = &self.registry else { return Ok(()) };
-        let value = serde_json::to_value(registry).map_err(|error| error.to_string())?;
+    /// Reads the file again if another process saved it. One that is gone or
+    /// damaged now is the next save's business.
+    fn refresh(&mut self, directory: &Path) {
+        if self.registry(directory).is_none() { return; }
+        let file = directory.join("books.json");
+        let now = stat(&file).ok();
+        if now == self.seen { return; }
+        self.seen = now;
+        if let (Disk::Ready(disk), Loaded::Ready(mine)) = (load(&file), &self.registry) {
+            let merged = merge(&disk, &self.base, mine);
+            self.adopt(merged);
+            self.base = disk;
+        }
+    }
+
+    fn adopt(&mut self, merged: Registry) {
+        if let Loaded::Ready(mine) = &self.registry {
+            for path in mine.files.keys() {
+                if let Some(key) = mine.key(path) && merged.key(path) != Some(key) {
+                    self.held.entry(path.clone()).or_insert_with(|| key.to_owned());
+                }
+            }
+        }
+        self.registry = Loaded::Ready(merged);
+    }
+
+    /// Writes what this process changed into the file as it is now. `_lock`: held meanwhile.
+    fn save(&mut self, directory: &Path, _lock: &fs::File) -> Result<(), String> {
+        let Loaded::Ready(mine) = &self.registry else { return Ok(()) };
+        let file = directory.join("books.json");
+        let merged = match load(&file) {
+            Disk::Ready(disk) => merge(&disk, &self.base, mine),
+            Disk::Missing => mine.clone(),
+            Disk::Damaged(bytes) => { super::quarantine(&file, &bytes, &mut |_, _| Ok(()))?; mine.clone() }
+            Disk::Unavailable(error) => return Err(error),
+        };
+        let value = serde_json::to_value(&merged).map_err(|error| error.to_string())?;
         // On a failed folder sync the complete new file is there all the same.
-        if let Some(warning) = super::bookmarks::write(&directory.join("books.json"), &value)? { eprintln!("Book identities: {warning}"); }
+        if let Some(warning) = super::bookmarks::write(&file, &value)? { eprintln!("Book identities: {warning}"); }
+        self.seen = stat(&file).ok();
+        self.base = merged.clone();
+        self.adopt(merged);
         self.unsaved = false;
         Ok(())
+    }
+
+    /// [`State::save`] for an open that needs its new key on disk: waits, but not long.
+    fn save_now(&mut self, directory: &Path) -> Result<(), String> {
+        let start = Instant::now();
+        loop {
+            if let Some(lock) = lock(directory)? { return self.save(directory, &lock); }
+            if start.elapsed() >= KEY_LIMIT { return Err("another Clio is saving them".into()); }
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 }
 
@@ -361,7 +458,7 @@ impl Books {
     pub(crate) fn key(&self, path: &str) -> String {
         let known = {
             let mut state = self.state();
-            match state.pinned.get(path) {
+            match state.pinned.get(path).or_else(|| state.held.get(path)) {
                 Some(key) => Some(key.clone()),
                 None => state.registry(&self.0.directory).map_or_else(|| Some(path.to_owned()), |registry| registry.key(path).map(str::to_owned)),
             }
@@ -378,7 +475,14 @@ impl Books {
     fn resolve(&self, path: &str, bytes: Option<(&[u8], Stat)>) -> String {
         let directory = &self.0.directory;
         let Ok(now) = stat(Path::new(path)) else { return self.state().registry(directory).and_then(|registry| registry.key(path)).unwrap_or(path).to_owned() };
-        let mut has_data = None;
+        {
+            // An open: what another process saved counts from here.
+            let mut state = self.state();
+            state.refresh(directory);
+            state.held.remove(path);
+        }
+        // Outside: asked yet; inside: the answer, if there is one.
+        let mut has_data: Option<Option<bool>> = None;
         let mut print: Option<(Stat, String)> = None;
         let mut hashed = false;
         let mut known = HashMap::new();
@@ -390,20 +494,29 @@ impl Books {
                 let Some(registry) = state.registry(directory) else { return path.to_owned() };
                 if let Some(key) = registry.key(path).map(str::to_owned) {
                     let file = registry.files.get_mut(path).unwrap();
-                    let changed = file.stat != now;
+                    // An empty one says nothing of the book: a download that has only begun, for one.
+                    let changed = file.stat != now && now.size > 0;
                     if changed { file.stat = now; file.sha256 = None; }
                     let unknown = file.sha256.is_none();
                     state.unsaved |= changed;
                     if unknown { state.enqueue(path); }
                     return key;
                 }
+                // All empty files are the same: never recorded, never a match.
+                if now.size == 0 { return path.to_owned(); }
                 let owned = registry.owned(path);
+                if has_data == Some(None) && !owned {
+                    // Its data may be in the store that cannot be read: nothing is decided for good.
+                    state.pinned.insert(path.to_owned(), path.to_owned());
+                    return path.to_owned();
+                }
+                let stored = has_data == Some(Some(true));
                 let alike: Vec<_> = registry.alike(path, now.size).map(|(path, file, sha256)| (path.clone(), file.stat.clone(), sha256.to_owned())).collect();
-                let ready = (owned || has_data.is_some()) && (has_data == Some(true) && !owned || alike.is_empty()
+                let ready = (owned || has_data.is_some()) && (stored && !owned || alike.is_empty()
                     || hashed && alike.iter().all(|(path, _, sha256)| known.contains_key(path) || print.as_ref().is_none_or(|print| print.1 != *sha256)));
                 if ready {
                     let sha256 = print.as_ref().filter(|print| print.0 == now).map(|print| print.1.clone());
-                    let facts = Facts { path, size: now.size, sha256: sha256.as_deref(), stored: has_data == Some(true), known: &known };
+                    let facts = Facts { path, size: now.size, sha256: sha256.as_deref(), stored, known: &known };
                     let decision = decide(registry, &facts);
                     return record(&mut state, directory, path, now, sha256, decision);
                 }
@@ -463,19 +576,33 @@ impl Books {
         }
     }
 
+    /// Saves what changed. While another process saves, no lock is held here.
+    fn save(&self) -> Result<(), String> {
+        let start = Instant::now();
+        loop {
+            {
+                let mut state = self.state();
+                if !state.unsaved { return Ok(()); }
+                if let Some(lock) = lock(&self.0.directory)? { return state.save(&self.0.directory, &lock); }
+            }
+            if start.elapsed() >= SAVE_LIMIT || self.0.stopping.load(Ordering::SeqCst) { return Err("another Clio is saving them".into()); }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     /// Computes the missing hashes, one file at a time, and saves.
     pub(crate) fn work(&self) {
         loop {
             if !self.yield_to_opens() { return; }
+            let saved = self.save();
+            // Kept in memory; the next change tries again.
+            if let Err(error) = &saved { eprintln!("Book identities not saved: {error}"); }
             let next = {
                 let mut state = self.state();
-                if state.unsaved && let Err(error) = state.save(&self.0.directory) {
-                    // Kept in memory; the next change tries again.
-                    eprintln!("Book identities not saved: {error}");
-                    if state.queue.is_empty() { state.working = false; return; }
-                }
                 match state.queue.pop_front() {
                     Some(path) => path,
+                    // Changed since that save.
+                    None if state.unsaved && saved.is_ok() => continue,
                     None => { state.working = false; return; }
                 }
             };
@@ -492,6 +619,7 @@ impl Books {
         };
         if !self.state().registry(&self.0.directory).is_some_and(|registry| wanted(registry)) { return; }
         let Some((now, sha256)) = fingerprint(Path::new(path), || self.yield_to_opens()) else { return };
+        if now.size == 0 { return; }
         let mut state = self.state();
         let Some(registry) = state.registry(&self.0.directory).filter(|registry| wanted(registry)) else { return };
         if let Some(file) = registry.files.get_mut(path) {
@@ -509,6 +637,7 @@ impl Books {
         let keys: HashSet<String> = STORES.into_iter().filter_map(|store| records(&self.0.directory, store))
             .flat_map(|records| records.into_iter().map(|(key, _)| key)).collect();
         let mut state = self.state();
+        state.refresh(&self.0.directory);
         let Some(registry) = state.registry(&self.0.directory) else { return };
         let mut paths: Vec<_> = keys.into_iter().chain(registry.files.keys().cloned())
             .filter(|path| Path::new(path).is_absolute() && matches!(format(path).as_str(), "pdf" | "epub"))
@@ -562,7 +691,7 @@ fn record(state: &mut State, directory: &Path, path: &str, stat: Stat, sha256: O
             let id = registry.add(path, String::new(), stat, sha256);
             registry.books.get_mut(&id).unwrap().key = format!("book:{id}");
             // Data under this key could not be found again without its record: on disk first.
-            if let Err(error) = state.save(directory) {
+            if let Err(error) = state.save_now(directory) {
                 eprintln!("Book identities not saved: {error}");
                 if let Some(registry) = state.registry(directory) {
                     registry.files.remove(path);
@@ -571,6 +700,8 @@ fn record(state: &mut State, directory: &Path, path: &str, stat: Stat, sha256: O
                 state.pinned.insert(path.to_owned(), path.to_owned());
                 return path.to_owned();
             }
+            // If another process recorded the path meanwhile, that record counts: this is still the open.
+            state.held.remove(path);
         }
     }
     let key = state.registry(directory).and_then(|registry| registry.key(path)).unwrap_or(path).to_owned();
