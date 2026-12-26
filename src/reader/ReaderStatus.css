@@ -67,12 +67,13 @@
   color: var(--tab-s2, currentColor);
 }
 
-/* The commands entry is a bare ":"; the word shows on hover or until the palette was first opened. */
+/* The commands entry is a bare ":"; the word shows on hover or until the palette was first opened.
+   Beside an open input hover does not bring it: there is nothing to press then. */
 .status-commands-word {
   display: none;
 }
 
-.status-bar:hover .status-commands-word,
+.status-bar:hover .status-commands .status-commands-word,
 .status-bar[data-commands-hint="true"] .status-commands-word {
   display: inline;
 }
