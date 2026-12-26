@@ -64,8 +64,18 @@ import "./FoliateReader.css";
 
 /** After it was first shown, the reader waits this long (its page settled) before it reads its cover. */
 const COVER_IDLE_MS = 400;
+/** A jump that takes longer says so in the footer. */
+const SLOW_JUMP_MS = 300;
+/** Laying out a chapter over this many bytes takes that long, and nothing is drawn meanwhile: a jump into one says so first. */
+const LONG_CHAPTER = 150_000;
+/** A place a jump left: its first visible passage, and how far past it the page was, which holds in that layout only. */
+type Place = { cfi: string; offset: number; layout: readonly unknown[] };
 type EpubPaletteScreen = "root" | "contents" | "marks" | "highlights" | "theme" | "size" | "view" | "preferences" | "preference-field";
 type Props = { sessionId?: string; canonicalPath?: string | null; prepared?: FoliateSession; onClose?: () => void; onOpenDocument?: () => void; nightMode?: boolean; onToggleNightMode?: () => void };
+function sectionAtFraction(view: View, fraction: number): number {
+  const starts = view.getSectionFractions();
+  return view.book.sections.findIndex((section, i) => section.linear !== "no" && starts[i + 1]! > starts[i]! && fraction < starts[i + 1]!);
+}
 /**
  * The place in an EPUB at a fraction of the book, counted as the footer counts
  * it: sections by size, then text within the section. Foliate's own
@@ -73,10 +83,9 @@ type Props = { sessionId?: string; canonicalPath?: string | null; prepared?: Fol
  * Null when the section has no text before that point.
  */
 async function textAtFraction(view: View, fraction: number): Promise<string | null> {
-  const starts = view.getSectionFractions(), { sections } = view.book;
-  const index = sections.findIndex((section, i) => section.linear !== "no" && starts[i + 1]! > starts[i]! && fraction < starts[i + 1]!);
+  const starts = view.getSectionFractions(), index = sectionAtFraction(view, fraction);
   if (index < 0) return null;
-  const doc = await sections[index]!.createDocument();
+  const doc = await view.book.sections[index]!.createDocument();
   const walker = doc.createTreeWalker(doc.body ?? doc.documentElement, NodeFilter.SHOW_TEXT);
   const nodes: Text[] = [];
   while (walker.nextNode()) nodes.push(walker.currentNode as Text);
@@ -331,11 +340,38 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   };
   /** The go to a percent under way: the one to run next, and when it has landed. */
   const going = useRef<Going | null>(null);
+  /** The jump under way, a go to a percent included: when it has landed. */
+  const jumping = useRef<Promise<unknown> | null>(null);
+  /** Runs a jump. A slow one shows `words` in the footer until it has landed; `index`: the section it goes to. */
+  const jump = async <T,>(view: View, index: number | undefined, words: string | null, run: () => Promise<T>): Promise<T> => {
+    const long = index !== undefined && (view.book.sections[index]?.size ?? 0) > LONG_CHAPTER && !document.hidden
+      && !view.renderer.getContents().some(({ doc, index: shown }) => shown === index && !doc.querySelector("[data-foliate-chunk]"));
+    const say = () => { if (words) messages.post("jump", words, null); };
+    const timer = long ? undefined : setTimeout(say, SLOW_JUMP_MS);
+    if (long) say();
+    const running = long && words ? new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve))).then(run) : run();
+    const done = jumping.current = running.catch(() => {});
+    try { return await running; } finally {
+      clearTimeout(timer);
+      queuedPages.current = 0;
+      if (jumping.current === done) {
+        jumping.current = null;
+        // The page it lands on is drawn two frames later.
+        setTimeout(() => { if (!jumping.current) messages.clear("jump"); }, 50);
+      }
+    }
+  };
+  /** Waits for the jumps under way, and for what each does once it has landed (its Back step). */
+  const jumpsLanded = async () => {
+    while (jumping.current) {
+      await jumping.current;
+      await new Promise(resolve => setTimeout(resolve));
+    }
+  };
   const turnPage = async (direction: number, distance?: number) => {
-    // A turn while a go is under way would make Foliate drop the go: it turns from where that lands.
-    if (going.current) await going.current.done;
     const view = viewRef.current;
-    if (!view) return;
+    // Pressed during a jump: it would turn from where that lands, or make Foliate drop it.
+    if (!view || jumping.current) return;
     const before = view.lastLocation?.cfi;
     if (direction > 0) await view.next(distance);
     else await view.prev(distance);
@@ -374,9 +410,18 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     }
   };
 
-  // Back/forward (Backspace, Shift+Backspace) over the places this reader jumped from:
-  // first-visible CFIs, for this Book only. Foliate's own view.history is unused.
-  const navigationHistory = useNavigationHistory<string>((a, b) => a === b);
+  // Back/forward (Backspace, Shift+Backspace) over the places this reader jumped from,
+  // for this Book only. Foliate's own view.history is unused.
+  const navigationHistory = useNavigationHistory<Place>((a, b) => a.cfi === b.cfi && Math.abs(a.offset - b.offset) < 1.5);
+  // A link in the book asks from the render that opened it.
+  const latestPreferences = useRef(preferences);
+  latestPreferences.current = preferences;
+  const layoutOf = ({ renderer }: View) => [renderer.getAttribute("flow"), renderer.clientWidth, renderer.clientHeight, latestPreferences.current];
+  const placeOf = (view: View): Place | null => {
+    if (!view.lastLocation) return null;
+    const { cfi, range } = view.lastLocation;
+    return { cfi, offset: range && view.renderer.offsetFrom?.(range) || 0, layout: layoutOf(view) };
+  };
   /** True when a target Foliate resolved is on screen: `goTo` can end without having moved. */
   const arrived = (view: View, resolved: Awaited<ReturnType<View["goTo"]>>) => {
     const doc = resolved && view.renderer.getContents().find(c => c.index === resolved.index)?.doc;
@@ -387,15 +432,23 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
    * Goes to a target. A jump (`record`) remembers the place just left.
    * Resolves to whether this reader is still the one that asked, and Foliate's answer.
    */
-  const navigate = async (target: string | number, record = false) => {
+  const navigate = async (target: string | number | Place, record = false, words: string | null = "Opening…") => {
     const view = viewRef.current;
     // Two loads of one chapter at once would leave the go waiting for good.
     if (going.current) await going.current.done;
     if (!view || viewRef.current !== view) return null;
     queuedPages.current = 0;
-    const before = view.lastLocation?.cfi;
-    const resolved = await view.goTo(target);
-    if (resolved && viewRef.current === view && view.lastLocation?.cfi !== before) {
+    const before = placeOf(view);
+    const place = typeof target === "object" ? target : null, to = typeof target === "object" ? target.cfi : target;
+    const at = view.resolveNavigation(to);
+    // Laid out as it was, the page goes back to the pixel; otherwise to its first passage.
+    const offset = place && before?.layout.every((value, i) => value === place.layout[i]) ? place.offset : 0;
+    const resolved = await jump(view, at?.index, words, async () => {
+      if (!offset || !at) return view.goTo(to);
+      await view.renderer.goTo({ ...at, offset });
+      return { index: at.index };
+    });
+    if (resolved && viewRef.current === view && view.lastLocation?.cfi !== before?.cfi) {
       if (record && before) navigationHistory.record(before);
       permitSave.current = true;
       queuePosition(view);
@@ -449,6 +502,9 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   const presentNote = (link: Element, href: string, note: Note) => {
     wordAt.current = null;
     showPanel({ id: ++panelId.current, kind: "note", link, href, avoid: markBox(link), note });
+    // Enter goes there next, perhaps: while the note is read, its chapter is made ready.
+    const view = viewRef.current, index = view?.resolveNavigation(href)?.index;
+    if (index !== undefined) setTimeout(() => { if (viewRef.current === view) void view?.renderer.prepare?.(index).catch(() => {}); }, 100);
   };
   const presentWord = (entry: WordEntry, selection: SelectedText | null) => {
     noteAt.current = null;
@@ -484,14 +540,15 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     if (signal.aborted || viewRef.current !== view) return;
     if (note) { presentNote(link, href, note); return; }
     dropPanel();
-    void navigate(href, true);
+    void navigate(href, true, "Opening note…");
   };
   /** `f`: the first note on the page, then the next one, then none. Notes that cannot be shown are passed over. */
   const nextNote = async () => {
     const view = viewRef.current, session = sessionRef.current;
     if (!view || !session) return;
     const signal = session.operation("note");
-    if (going.current) await going.current.done;
+    // Not a wait when there is none: a second `f` at once follows this one.
+    if (jumping.current) await jumpsLanded();
     if (signal.aborted || viewRef.current !== view) return;
     const from = noteAt.current;
     notePlace.current = view.lastLocation?.cfi ?? null;
@@ -512,7 +569,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     dropPanel();
     if (from) return;
     // None could be shown: the first one is followed, as a click on it would be.
-    if (marks.length) void navigate(marks[0]!.href, true);
+    if (marks.length) void navigate(marks[0]!.href, true, "Opening note…");
     else messages.post("hint", "No notes on this page");
   };
   /** Enter on a meaning in the palette: the whole entry, at the bottom left. */
@@ -532,7 +589,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     const open = panelRef.current;
     if (open?.kind !== "note") return false;
     dropPanel();
-    void navigate(open.href, true);
+    void navigate(open.href, true, "Opening note…");
     return true;
   };
   useLayoutEffect(() => { if (overlay !== null) dropPanel(); }, [overlay]);
@@ -545,8 +602,8 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   // Jumps belong to one Book: opening another forgets them.
   useEffect(() => { navigationHistory.clear(); }, [book, navigationHistory.clear]);
   const moveThroughHistory = async (direction: "back" | "forward") => {
-    if (going.current) await going.current.done;
-    const here = viewRef.current?.lastLocation?.cfi;
+    await jumpsLanded();
+    const here = viewRef.current && placeOf(viewRef.current);
     if (!here) return;
     const target = direction === "back" ? navigationHistory.back(here) : navigationHistory.forward(here);
     if (target) void navigate(target);
@@ -562,7 +619,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     if (next === null) return;
     showFound(matches, next, true);
     setStepped(true);
-    void navigate(matches[next]!.cfi);
+    void navigate(matches[next]!.cfi, false, null);
   };
   /**
    * Runs the search box's query from where reading is: goes to the first match
@@ -577,12 +634,12 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   const snapshotStateRef = useRef({ mode: "paged" as "paged" | "continuous", activeMatch: -1, matchCount: 0 });
   /** This reader's ReaderSnapshot; null when its position cannot be read (no guess). */
   const captureSnapshot = (view: View): ReaderSnapshot | null => {
-    const cfi = view.lastLocation?.cfi;
-    if (!cfi) return null;
+    const place = placeOf(view);
+    if (!place) return null;
     const state = snapshotStateRef.current;
     return parseReaderSnapshot({
       version: 1, format: "epub",
-      position: { kind: "epub", cfi, cfiModel: "foliate-html-v1" },
+      position: { kind: "epub", cfi: place.cfi, cfiModel: "foliate-html-v1", ...(place.offset ? { past: { offset: place.offset, layout: JSON.stringify(place.layout) } } : {}) },
       view: { kind: "epub", flow: state.mode },
       ...(searchedRef.current && state.matchCount ? { search: { query: searchedRef.current, active: Math.max(0, state.activeMatch) } } : {}),
     });
@@ -594,7 +651,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     const query = typedQuery(restore?.query ?? searchQuery);
     if (searchRunning.current && !restore && query === searchedRef.current) return;
     // One history entry per search: where reading was when it ran.
-    const origin = restore ? undefined : view.lastLocation?.cfi;
+    const origin = restore ? null : placeOf(view);
     // The latest search (or query edit) wins; a superseded search unwinds at
     // its next await instead of resetting or restarting the newer one (R4).
     const signal = session.operation("search");
@@ -611,7 +668,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       if (!searchRunning.current) return;
       if (resume) askSearch();
       const sections = view.book.sections.map((_, index) => index);
-      const after = resume?.after, from = after?.cfi ?? origin;
+      const after = resume?.after, from = after?.cfi ?? origin?.cfi;
       const here = from === undefined ? null : { index: after?.index ?? view.resolveCFI(from).index, start: collapse(from) };
       const plan = new SearchFrom<EpubMatch>(sections, here?.index ?? 0, match => !!here && compare(collapse(match.cfi), here.start) < 0);
       const iterator = view.search({ query, order: plan.order(),
@@ -635,7 +692,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
           if (origin && !after) navigationHistory.record(origin);
           // The step from the target is taken below, once the match there is known.
           if (resume && (after || resume.direction < 0)) pendingStep.current = resume.direction;
-          else await navigate(plan.target.cfi);
+          else await navigate(plan.target.cfi, false, null);
           if (signal.aborted || view !== viewRef.current) return;
         } else if (known.numbered) {
           // Counting on: a step may have left the target since it was numbered.
@@ -718,8 +775,10 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     queuedPages.current = 0;
     if (going.current?.view === view) { going.current.next = percent; return; }
     const go: Going = going.current = { view, next: percent, done: Promise.resolve() };
-    const before = view.lastLocation?.cfi;
+    const before = placeOf(view);
+    const earlier = jumping.current;
     const land = async () => {
+      await earlier;
       // Foliate's own end is the last section even when it is outside the reading order (linear="no").
       const last = view.book.sections.map(section => section.linear !== "no").lastIndexOf(true);
       while (go.next !== null && viewRef.current === view) {
@@ -735,9 +794,9 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
         }
       }
     };
-    const landed = land().finally(() => {
+    const landed = jump(view, sectionAtFraction(view, Math.min(percent, 99.99) / 100), "Opening…", land).finally(() => {
       if (going.current === go) going.current = null;
-      if (viewRef.current !== view || view.lastLocation?.cfi === before) return;
+      if (viewRef.current !== view || view.lastLocation?.cfi === before?.cfi) return;
       if (before) navigationHistory.record(before);
       permitSave.current = true;
       queuePosition(view);
@@ -759,7 +818,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
         else onOpenDocument?.();
         break;
       case "next_chapter": case "previous_chapter": {
-        if (!view?.lastLocation) break;
+        if (!view?.lastLocation || jumping.current) break;
         // Spread ownership can differ from the first-visible reading location.
         const current = view.resolveCFI(view.lastLocation.cfi).index;
         const direction = id === "next_chapter" ? 1 : -1;
@@ -900,12 +959,12 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
         // As in `navigate`.
         if (going.current) await going.current.done;
         if (view !== viewRef.current) return;
-        const before = view.lastLocation?.cfi;
-        void view.goTo(row.cfi).then(resolved => {
+        const before = placeOf(view), { cfi } = row;
+        void jump(view, view.resolveNavigation(cfi)?.index, "Opening…", () => view.goTo(cfi)).then(resolved => {
           if (view !== viewRef.current) return;
           if (!resolved) throw Error("Bookmark location could not be resolved");
           if (!arrived(view, resolved)) throw Error("Bookmark passage unavailable");
-          if (before && view.lastLocation?.cfi !== before) navigationHistory.record(before);
+          if (before && view.lastLocation?.cfi !== before.cfi) navigationHistory.record(before);
           permitSave.current = true; queuePosition(view); closeOverlay();
         }).catch(error => { if (view === viewRef.current) messages.post("mark", failure(String(error)), null); });
       },
@@ -1278,7 +1337,11 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
           if ("cfiModel" in saved && saved.cfiModel !== "foliate-html-v1") throw Error("Unsupported CFI model");
           if (!("cfiModel" in saved) && !await owned.isLegacyCfiCompatible(saved.cfi)) throw Error("Legacy document structure changed");
           if (alive.aborted) return;
-          const restored = await view.goTo(saved.cfi);
+          const past = snapshot?.position.kind === "epub" ? snapshot.position.past : undefined;
+          const at = past?.layout === JSON.stringify(layoutOf(view)) ? view.resolveCFI(saved.cfi) : null;
+          // A woken tab comes back to the pixel, a book opened again to its passage.
+          if (at) await view.renderer.goTo({ ...at, offset: past!.offset });
+          const restored = at ?? await view.goTo(saved.cfi);
           if (alive.aborted) return;
           if (!restored) throw Error("Unresolved location");
           const targetDocument = view.renderer.getContents().find(({ index }) => index === restored.index)?.doc;
