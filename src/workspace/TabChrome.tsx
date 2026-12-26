@@ -12,12 +12,10 @@
  *   the same list with the selection lit.
  * - TabSwitcherTiles floats the previews above the footer.
  *
- * Colours come from the active metal ramp (useMetalRamp, set on the app root).
+ * Colours are the shown book's, or the metal ramp (useChromeVariables, set on the app root).
  */
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { rampVariables } from "../ambient/core/themes";
-import { currentIdleSettings, subscribeIdleSettings } from "../settings/globalSettings";
 import type { TabId, WorkspaceTab } from "./tabs";
 import type { TabSwitcher } from "./useWorkspaceTabs";
 import type { TabThumb } from "./tabPicture";
@@ -49,13 +47,6 @@ function textMeasure(font: string): ((text: string) => number) | null {
     }
     return width;
   };
-}
-
-/** The active metal ramp's stops (light to dark) as CSS variables; "mono" uses Graphite. */
-export function useMetalRamp(): Record<string, string> {
-  const [theme, setTheme] = useState(() => currentIdleSettings().theme);
-  useEffect(() => subscribeIdleSettings(settings => setTheme(settings.theme)), []);
-  return useMemo(() => rampVariables(theme), [theme]);
 }
 
 type FooterProps = {

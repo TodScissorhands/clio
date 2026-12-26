@@ -5,6 +5,7 @@
  * Rust and in the shell. Only raster images become covers; anything else, a
  * failure or a slow decode means no cover, and the tile shows the page.
  */
+import { hueSize, strongestHue } from "../ambient/core/coverHue";
 import { shrinkSteps } from "../workspace/tabPicture";
 
 /** The cover image types drawn; XHTML and SVG covers are not. */
@@ -53,12 +54,18 @@ function base64(bytes: Uint8ClampedArray): string {
   return btoa(binary);
 }
 
-/**
- * Draws `blob` as the cover at `target` px high (see coverSize) on opaque
- * white, shrinking in halving steps, and returns its RGBA pixels, or null if
- * it is not a raster image within the limits. Everything it made is freed.
- */
+/** Draws `blob` as the cover at `target` px high (see coverSize): its RGBA pixels in base64, or null (see coverImage). */
 export async function drawCover(blob: Blob | null, target: number): Promise<CoverPixels | null> {
+  const image = await coverImage(blob, (width, height) => coverSize(width, height, target));
+  return image && { width: image.width, height: image.height, pixels: base64(image.data) };
+}
+
+/**
+ * Draws `blob` at `sizeOf` its own size on opaque white, shrinking in halving
+ * steps, and returns its pixels, or null if it is not a raster image within
+ * the limits. Everything it made is freed.
+ */
+async function coverImage(blob: Blob | null, sizeOf: (width: number, height: number) => { width: number; height: number }): Promise<ImageData | null> {
   if (!blob || blob.size === 0 || blob.size > MAX_COVER_BYTES || !(COVER_TYPES as readonly string[]).includes(blob.type.toLowerCase())) return null;
   const url = URL.createObjectURL(blob);
   const canvases: HTMLCanvasElement[] = [];
@@ -67,7 +74,7 @@ export async function drawCover(blob: Blob | null, target: number): Promise<Cove
     await new Promise<void>((resolve, reject) => { image.onload = () => resolve(); image.onerror = () => reject(new Error("not an image")); image.src = url; });
     const { naturalWidth: width, naturalHeight: height } = image;
     if (!width || !height || width * height > MAX_COVER_PIXELS) return null;
-    const size = coverSize(width, height, target);
+    const size = sizeOf(width, height);
     let source: CanvasImageSource = image;
     let from = { width, height };
     for (const [index, stepWidth] of shrinkSteps(width, size.width).entries()) {
@@ -86,8 +93,7 @@ export async function drawCover(blob: Blob | null, target: number): Promise<Cove
       from = { width: canvas.width, height: canvas.height };
     }
     const last = canvases[canvases.length - 1]!;
-    const data = last.getContext("2d")!.getImageData(0, 0, last.width, last.height).data;
-    return { width: last.width, height: last.height, pixels: base64(data) };
+    return last.getContext("2d")!.getImageData(0, 0, last.width, last.height);
   } catch {
     return null;
   } finally {
@@ -98,11 +104,20 @@ export async function drawCover(blob: Blob | null, target: number): Promise<Cove
 }
 
 /** drawCover of `getCover()`, or null after COVER_LIMIT_MS or on any failure. */
-export async function readCover(getCover: () => Promise<Blob | null>, target: number): Promise<CoverPixels | null> {
+export function readCover(getCover: () => Promise<Blob | null>, target: number): Promise<CoverPixels | null> {
+  return withinLimit(getCover().then(blob => drawCover(blob, target), () => null));
+}
+
+/** The hue of `getCover()`'s picture (coverHue.ts), or null for none, a grey one, a failure or after COVER_LIMIT_MS. */
+export function coverHue(getCover: () => Promise<Blob | null>): Promise<number | null> {
+  return withinLimit(getCover().then(blob => coverImage(blob, hueSize)).then(image => image && strongestHue(image), () => null));
+}
+
+async function withinLimit<T>(reading: Promise<T | null>): Promise<T | null> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const limit = new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), COVER_LIMIT_MS); });
   try {
-    return await Promise.race([getCover().then(blob => drawCover(blob, target), () => null), limit]);
+    return await Promise.race([reading, limit]);
   } finally {
     clearTimeout(timer);
   }

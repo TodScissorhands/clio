@@ -45,12 +45,14 @@ import { mountIdleScreen } from "../ambient/idle";
 import type { IdleScreen as IdleScreenHandle, IdleTheme } from "../ambient/idle";
 import { metalTheme } from "../ambient/core/themes";
 import { isTauriRuntime } from "../platform/tauriReaderFiles";
-import { currentIdleSettings, subscribeIdleSettings, subscribeRecolorSettings } from "../settings/globalSettings";
+import { currentIdlePreview, shownIdleSettings, subscribeRecolorSettings, subscribeShownIdleSettings } from "../settings/globalSettings";
 
 /** The art fades out while the first painted page shows through. */
 export const IDLE_CROSSFADE_MS = 250;
 /** After a commit, the longest the art waits for the first painted page. */
 export const IDLE_PAINT_CAP_MS = 3000;
+/** A previewed choice that needs a new layer is built once the highlight has rested this long. */
+export const PREVIEW_REST_MS = 150;
 const WAKE_EVENTS = ["pointermove", "pointerdown", "keydown", "wheel"] as const;
 
 type Rgb = [number, number, number];
@@ -109,7 +111,9 @@ export function IdleScreen({ bookOpen, ready, paintSignal, readerColor, readerKe
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const liveRef = useRef<Live | null>(null);
-  const [enabled, setEnabled] = useState(() => currentIdleSettings().enabled);
+  const [enabled, setEnabled] = useState(() => shownIdleSettings().enabled);
+  // The settings drawn now: a preview reaches them only after a rest.
+  const drawnRef = useRef(shownIdleSettings());
   const readerColorRef = useRef(readerColor);
   readerColorRef.current = readerColor;
   const transparentRef = useRef(transparent);
@@ -153,9 +157,12 @@ export function IdleScreen({ bookOpen, ready, paintSignal, readerColor, readerKe
   };
 
   // Settings changes: style and theme crossfade in place within 400 ms (settingsCrossfadeMs); `enabled` shows or removes it.
+  // A preview (the palette's idle lists) that needs a new layer waits until the
+  // highlight rests, so a held arrow builds none on its way; a colour the art can take in place shows at once.
   useEffect(() => {
-    setEnabled(currentIdleSettings().enabled);
-    return subscribeIdleSettings(settings => {
+    let resting: ReturnType<typeof setTimeout> | undefined;
+    const draw = () => {
+      const settings = drawnRef.current = shownIdleSettings();
       setEnabled(settings.enabled);
       const live = liveRef.current;
       if (live?.phase === "shown") {
@@ -164,7 +171,20 @@ export function IdleScreen({ bookOpen, ready, paintSignal, readerColor, readerKe
         setPageBackdrop(hostRef.current, idleBackdrop(settings.theme));
         setNativeBackdrop(idleBackdrop(settings.theme));
       }
-    });
+    };
+    const update = () => {
+      clearTimeout(resting);
+      const next = shownIdleSettings(), drawn = drawnRef.current;
+      const newLayer = next.style !== drawn.style || next.enabled !== drawn.enabled
+        // The still is one picture: another colour is another layer.
+        || next.theme !== drawn.theme && liveRef.current?.screen.getState().effective === "dense";
+      if (currentIdlePreview() && newLayer) resting = setTimeout(draw, PREVIEW_REST_MS);
+      else draw();
+    };
+    drawnRef.current = shownIdleSettings();
+    setEnabled(drawnRef.current.enabled);
+    const unsubscribe = subscribeShownIdleSettings(update);
+    return () => { clearTimeout(resting); unsubscribe(); };
   }, []);
 
   const visible = ready && enabled && !bookOpen;
@@ -176,7 +196,7 @@ export function IdleScreen({ bookOpen, ready, paintSignal, readerColor, readerKe
       // A screen still leaving from a book that has closed again is not reused.
       if (liveRef.current && liveRef.current.phase !== "shown") dispose(liveRef.current);
       if (!liveRef.current) {
-        const { style, theme } = currentIdleSettings();
+        const { style, theme } = drawnRef.current;
         try {
           liveRef.current = { screen: mountIdleScreen(host, { style, theme }), phase: "shown", timer: null };
         } catch (error) {

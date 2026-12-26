@@ -25,9 +25,19 @@ export const METAL_RAMPS = {
 } as const;
 export type MetalId = keyof typeof METAL_RAMPS;
 
-/** The palette sheet's ground (Reader.css): stop 4 at 30% over black. The footer is black. */
+/**
+ * The chrome's one ground, stop 4 at 60% over black: the palette's sheet and
+ * bar, the footer, the preview panel and the selected tile's dark ring
+ * (`--tab-ground`, rampVariables). Nothing else mixes it.
+ */
 export function sheetGround(stops: readonly string[]): string {
-  return `#${parseHex(stops[3]!).map(c => Math.round(c * 0.3).toString(16).padStart(2, "0")).join("")}`;
+  return over(stops[3]!, "#000000", 0.6);
+}
+
+/** `color` at `share` over `ground`, as CSS mixes it in sRGB. */
+function over(color: string, ground: string, share: number): string {
+  const under = parseHex(ground);
+  return `#${parseHex(color).map((c, i) => Math.round(c * share + under[i]! * (1 - share)).toString(16).padStart(2, "0")).join("")}`;
 }
 
 /** WCAG contrast of two opaque colours, 1 to 21. */
@@ -46,12 +56,21 @@ export function contrast(a: string, b: string): number {
  * 3:1 on the sheet, so it stays well below the labels.
  */
 export function quietTone(stops: readonly string[]): string {
-  const ground = sheetGround(stops);
+  return raised(stops[2]!, stops[1]!, sheetGround(stops), 3.05);
+}
+
+/** The focused row's key: stop 2, raised towards stop 1 only as far as it takes to read at 4.5:1 on that row (stop 3 at 45% on the ground). */
+export function keyTone(stops: readonly string[]): string {
+  return raised(stops[1]!, stops[0]!, over(stops[2]!, sheetGround(stops), 0.45), 4.55);
+}
+
+/** `from`, moved towards `to` in 50 steps until it reads at `limit` on `ground`. */
+function raised(from: string, to: string, ground: string, limit: number): string {
   for (let step = 0; step < 50; step++) {
-    const tone = step ? mixOklch(stops[2]!, stops[1]!, step / 50) : stops[2]!;
-    if (contrast(tone, ground) >= 3.05) return tone;
+    const tone = step ? mixOklch(from, to, step / 50) : from;
+    if (contrast(tone, ground) >= limit) return tone;
   }
-  return stops[1]!;
+  return to;
 }
 export type ThemeId = "mono" | MetalId;
 export const THEME_IDS: readonly ThemeId[] = ["mono", ...(Object.keys(METAL_RAMPS) as MetalId[])];
@@ -167,8 +186,13 @@ export function themeInks(theme: AmbientTheme, max: number): { colors: string[];
   return { colors: [...ramp, ...spots.map((s) => s.color)], weights: [...ramp.map(() => rest / ramp.length), ...spots.map((s) => s.weight)] };
 }
 
-/** The metal ramp's stops (light to dark) as the footer's CSS variables; "mono" uses Graphite. */
+/** The metal ramp (stops light to dark) as the chrome's CSS variables; "mono" uses Graphite. */
 export function rampVariables(theme: string): Record<string, string> {
-  const { stops } = METAL_RAMPS[(theme in METAL_RAMPS ? theme : "graphite") as MetalId];
-  return { "--tab-s1": stops[0], "--tab-s2": stops[1], "--tab-s3": stops[2], "--tab-s4": stops[3], "--tab-quiet": quietTone(stops) };
+  return stopVariables(METAL_RAMPS[(theme in METAL_RAMPS ? theme : "graphite") as MetalId].stops);
+}
+
+/** A ramp's four stops, and the tones measured from them, as the chrome's CSS variables (footer and palette). */
+export function stopVariables(stops: readonly string[]): Record<string, string> {
+  return { "--tab-s1": stops[0]!, "--tab-s2": stops[1]!, "--tab-s3": stops[2]!, "--tab-s4": stops[3]!,
+    "--tab-quiet": quietTone(stops), "--tab-key": keyTone(stops), "--tab-ground": sheetGround(stops) };
 }
