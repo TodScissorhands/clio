@@ -68,6 +68,10 @@ struct File {
     /// It was recorded as a copy of a book that is elsewhere too, and is not where the book's key is from.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     copy: bool,
+    /// Its book was at several places that went away together, not all of them copies: which one this file
+    /// was cannot be told, so no file of the book is marked as a copy from then on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    unsure: bool,
     #[serde(flatten)]
     other: Map<String, Value>,
 }
@@ -709,13 +713,16 @@ impl Registry {
     }
 
     fn place(&mut self, path: &str, book: &str, stat: Stat, sha256: Option<String>) {
-        self.files.insert(path.to_owned(), File { book: book.to_owned(), stat, sha256, copy: false, other: Map::new() });
+        self.files.insert(path.to_owned(), File { book: book.to_owned(), stat, sha256, copy: false, unsure: false, other: Map::new() });
     }
 
     /// Never where the book's key is from: that is the original, also when it was away for a while.
+    /// And never while a file of the book is `unsure`: this one could be the original.
     fn mark_copy(&mut self, path: &str, copy: bool) {
         let original = self.key(path) == Some(path);
-        if let Some(file) = self.files.get_mut(path) { file.copy = copy && !original; }
+        let Some(book) = self.files.get(path).map(|file| file.book.clone()) else { return };
+        let unsure = self.files.values().any(|file| file.book == book && file.unsure);
+        self.files.get_mut(path).unwrap().copy = copy && !original && !unsure;
     }
 }
 
@@ -726,9 +733,11 @@ fn record(state: &mut State, directory: &Path, path: &str, stat: Stat, sha256: O
     match decision {
         Decision::Known(_) => {}
         Decision::Moved { book, gone } => {
-            // A copy that moved is still one.
-            let copy = gone.iter().filter_map(|old| registry.files.remove(old)).all(|file| file.copy);
+            // All are forgotten before their marks are looked at. A copy that moved is still one.
+            let gone: Vec<File> = gone.iter().filter_map(|old| registry.files.remove(old)).collect();
+            let copy = gone.iter().all(|file| file.copy);
             registry.place(path, &book, stat, sha256);
+            registry.files.get_mut(path).unwrap().unsure = gone.iter().any(|file| file.unsure) || gone.len() > 1 && !copy;
             registry.mark_copy(path, copy);
         }
         Decision::Copy(book) => { registry.place(path, &book, stat, sha256); registry.mark_copy(path, true); }

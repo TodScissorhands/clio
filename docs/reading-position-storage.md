@@ -54,7 +54,13 @@ A book that was moved, renamed (or its folder was) or copied keeps its position,
 3. A known file has the same format, size and SHA-256. If nothing is at its path any more, the book moved and its old place is forgotten; if it is still there unchanged, this is a copy, and both share one set of data. A file that changed or cannot be looked at does not count, and several different books are no match.
 4. Otherwise a new book. Its key is the path, or `book:<id>` when that path is the key of a book that moved away.
 
-A file found as a copy has `"copy": true` in `files`, unless its path is the book's key. When a copy's contents are different at an open, and the book is still at another of its places, its path is forgotten and looked up again from step 2: usually a new book, with nothing of the original, which keeps everything. A copy with only a new modification time stays a copy, and one that moved is still one. If the book is at none of its other places, the changed file is all that is left of it: it keeps the data and is no copy any more. Copies recorded before this field existed are not marked and keep the data, as does every file that is not a copy.
+A file found as a copy has `"copy": true` in `files`, unless its path is the book's key. When a copy's contents are different at an open, and the book is still at another of its places, its path is forgotten and looked up again from step 2: usually a new book, with nothing of the original, which keeps everything. A copy with only a new modification time stays a copy, and one that moved is still one. If the book is at none of its other places, the changed file is all that is left of it: it keeps the data and is no copy any more. When several places went away together and not all were copies (the folder of a book and its copy was renamed), nobody can tell later which file is which: the file found first has `"unsure": true`, and no file of that book is marked from then on. Copies recorded before this field existed are not marked and keep the data, as does every file that is not a copy.
+
+Known limits:
+
+- An original that moved, was then away (an unplugged drive) while its copy was opened, and came back is marked as a copy: edited, it starts clean, and the data stays with the other file.
+- If the original's file is replaced by a different book and then the true copy is edited, the copy starts clean, and the data stays with the replaced file.
+- A copy opened while it is only half written becomes a book of its own, and stays one when the file is complete.
 
 Titles, file names and an EPUB's own identifier are never compared: a wrong match would mix two books' highlights. A file that was both edited and moved before it was opened again is a new book, and its old data stays where it was. So is a book that moved before Clio had recorded its fingerprint. An empty file, such as a download that has only begun, is never recorded or matched: the path is its key.
 

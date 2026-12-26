@@ -289,6 +289,49 @@ fn a_moved_copy_is_still_a_copy_and_a_moved_original_is_not() {
 }
 
 #[test]
+fn every_place_a_book_moved_from_is_forgotten() {
+    let world = World::new();
+    for name in ["L/a.pdf", "L/b.pdf"] { world.file(name, "the book"); }
+    let books = world.start();
+    let key = open(&books, &world.at("L/a.pdf"));
+    assert_eq!(open(&books, &world.at("L/b.pdf")), key);
+    // As recorded before copies were marked.
+    let file = world.data.join("books.json");
+    let mut old = world.registry();
+    old["files"][world.at("L/b.pdf")].as_object_mut().unwrap().remove("copy").unwrap();
+    fs::write(&file, old.to_string()).unwrap();
+    world.rename("L", "M");
+    assert_eq!(open(&world.start(), &world.at("M/a.pdf")), key);
+    assert_eq!(world.registry()["files"].as_object().unwrap().keys().collect::<Vec<_>>(), [&world.at("M/a.pdf")]);
+    let other = world.file("L/b.pdf", "a different book");
+    assert_eq!(open(&world.start(), &other), other, "not the first book's data");
+}
+
+#[test]
+fn an_original_that_moved_together_with_its_copy_keeps_its_data_when_edited() {
+    // The folder is renamed, or both files are; either one is opened first.
+    for (names, moves) in [(["M/a.pdf", "M/b.pdf"], &[("L", "M")][..]), (["L/c.pdf", "L/d.pdf"], &[("L/a.pdf", "L/c.pdf"), ("L/b.pdf", "L/d.pdf")])] {
+        for first in [0, 1] {
+            let world = World::new();
+            let key = open(&world.start(), &world.file("L/a.pdf", "the book"));
+            assert_eq!(open(&world.start(), &world.file("L/b.pdf", "the book")), key);
+            for (from, to) in moves { world.rename(from, to); }
+            let paths = names.map(|name| world.at(name));
+            assert_eq!(open(&world.start(), &paths[first]), key);
+            assert_eq!(open(&world.start(), &paths[1 - first]), key);
+            // Nor is a later copy or a later move sure of it.
+            assert_eq!(open(&world.start(), &world.file("later.pdf", "the book")), key);
+            world.rename(names[first], "again.pdf");
+            assert_eq!(open(&world.start(), &world.at("again.pdf")), key);
+            assert!(world.registry()["files"].as_object().unwrap().values().all(|file| file.get("copy").is_none()));
+            let original = if first == 0 { world.at("again.pdf") } else { paths[0].clone() };
+            fs::write(&original, "the book, edited").unwrap();
+            assert_eq!(open(&world.start(), &original), key, "{names:?}, {first} first");
+        }
+    }
+}
+
+#[test]
 fn an_original_that_comes_back_is_not_a_copy() {
     let world = World::new();
     let first = world.file("drive/a.pdf", "the book");
