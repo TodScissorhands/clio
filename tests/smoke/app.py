@@ -81,6 +81,13 @@ def position(book):
     return positions().get(str(book))
 
 
+def fingerprinted(book):
+    try:
+        return json.loads((STORE / "books.json").read_text())["files"][str(book)].get("sha256")
+    except (FileNotFoundError, KeyError):
+        return None
+
+
 def moves(book, what, press="Next"):
     """The key reaches the document on screen: its own saved position changes."""
     before = position(book)
@@ -281,8 +288,20 @@ try:
     moves(pdf, "PageDown moves the PDF after a restart")
     # From the start of the book this page turn would land on the first position again.
     assert saved != first and position(pdf) not in (first, saved), f"the PDF did not reopen at {saved}: PageDown went to {position(pdf)}"
+    until(lambda: fingerprinted(pdf), "the PDF's fingerprint is recorded")
+    left = position(pdf)
     close_window()
     step("Ctrl+T works at startup, and the saved position survives a restart")
+
+    # Its data stays under the path it had first (docs/reading-position-storage.md, Book identity).
+    renamed = pdf.rename(BOOKS / "renamed.pdf")
+    launch()
+    opened("ctrl+o", renamed)
+    moves(pdf, "PageDown moves the renamed PDF")
+    assert position(pdf)["page"] > left["page"], f"the renamed PDF did not reopen at {left}: PageDown went to {position(pdf)}"
+    assert position(renamed) is None, "the renamed PDF has a second position"
+    close_window()
+    step("a renamed PDF opens where it was left")
     print(f"App smoke test passed in {time.monotonic() - started:.0f} s.")
 except BaseException:
     print("FAILED; the app's own output:", LOG.read_text(errors="replace") if LOG.exists() else "", sep="\n", file=sys.stderr)

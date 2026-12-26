@@ -10,7 +10,7 @@ The exported PDF/EPUB adapters capture and resolve selections without painting, 
 
 ## Contract and identity
 
-`HighlightRecord` version 1 contains a stable native-generated ID, excerpt, anchor and creation time in Unix milliseconds. `highlights.json` has `{version:1, documents:{canonicalPath: records[]}}`. Native authorization derives the canonical path from the existing PDF bookmark lease or committed EPUB session. Browser-opened documents have no persistent identity. Validation digests detect source changes; they are not document identifiers.
+`HighlightRecord` version 1 contains a stable native-generated ID, excerpt, anchor and creation time in Unix milliseconds. `highlights.json` has `{version:1, documents:{key: records[]}}`, by the book's key ([Book identity](reading-position-storage.md#book-identity)). Native authorization derives the key from the existing PDF bookmark lease or committed EPUB session. Browser-opened documents have no persistent identity. Validation digests detect source changes; they are not document identifiers.
 
 PDF `pdf-text-offset-v1` segments store one-based page, half-open UTF-16 offsets into concatenated unnormalized extraction items, exact source text, 32-unit prefix/suffix context and SHA-256 of the page text. No geometry, DOM identity, bookmark offsets, inferred spaces or normalized search text is persisted. Empty extraction is unavailable. Contiguous multi-page ranges can be represented, but all intervening layers and text must be available and validated. Capture rejects an empty segment rather than silently dropping a selected page.
 

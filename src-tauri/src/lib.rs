@@ -2,6 +2,7 @@ mod caller;
 mod highlights;
 mod epub_session;
 mod bookmarks;
+mod books;
 mod reading_views;
 mod pdf_bookmarks;
 mod settings;
@@ -114,16 +115,17 @@ async fn canonicalize_pdf(path: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-async fn read_pdf_file(webview: Webview, path: String) -> Result<tauri::ipc::Response, String> {
+async fn read_pdf_file(webview: Webview, books: State<'_, books::Books>, path: String) -> Result<tauri::ipc::Response, String> {
     caller::require_shell(caller::webview_label(&webview), "read PDF files")?;
-    read_pdf(path).await
+    read_pdf(books.inner().clone(), path).await
 }
 
 /// [`read_pdf_file`] after its shell check; also used by the tests.
-async fn read_pdf(path: String) -> Result<tauri::ipc::Response, String> {
+async fn read_pdf(books: books::Books, path: String) -> Result<tauri::ipc::Response, String> {
     blocking_io(move || {
         let canonical = canonicalize_pdf_path_sync(path)?;
-        let bytes = fs::read(canonical).map_err(|error| error.to_string())?;
+        // The commands that follow look its key up by this path.
+        let (bytes, _) = books.read(&canonical)?;
         Ok(tauri::ipc::Response::new(bytes))
     })
     .await
@@ -245,6 +247,17 @@ fn records_for_write<T: serde::de::DeserializeOwned>(
     if let Ok(positions) = serde_json::from_slice(&bytes) {
         return Ok(positions);
     }
+    quarantine(destination, &bytes, hook)?;
+    Ok(HashMap::new())
+}
+
+/// Keeps the malformed store `destination`, whose contents are `bytes`, as a
+/// `.corrupt.` file beside it and takes it out of the way.
+fn quarantine(
+    destination: &Path,
+    bytes: &[u8],
+    hook: &mut impl FnMut(PositionWriteStage, &Path) -> Result<(), String>,
+) -> Result<(), String> {
     let directory = destination.parent().ok_or("Invalid app-data path.")?;
     let timestamp = SystemTime::now().duration_since(UNIX_EPOCH)
         .map_err(|error| error.to_string())?.as_millis();
@@ -252,7 +265,7 @@ fn records_for_write<T: serde::de::DeserializeOwned>(
         &format!("corrupt.{timestamp}"), PositionWriteStage::QuarantineCandidate, hook)?;
     let protection = (|| {
         hook(PositionWriteStage::QuarantineCreated, &quarantine)?;
-        file.write_all(&bytes).map_err(|error| error.to_string())?;
+        file.write_all(bytes).map_err(|error| error.to_string())?;
         hook(PositionWriteStage::QuarantineWritten, &quarantine)?;
         file.sync_all().map_err(|error| error.to_string())?;
         hook(PositionWriteStage::QuarantineSynced, &quarantine)?;
@@ -267,7 +280,7 @@ fn records_for_write<T: serde::de::DeserializeOwned>(
     hook(PositionWriteStage::BeforeQuarantineRemove, &quarantine)?;
     fs::remove_file(destination).map_err(|error| error.to_string())?;
     eprintln!("Quarantined a malformed reading store; original preserved at {}", quarantine.display());
-    Ok(HashMap::new())
+    Ok(())
 }
 
 #[cfg(not(windows))]
@@ -366,15 +379,17 @@ async fn load_reading_position(
     app: AppHandle,
     webview: Webview,
     lock: State<'_, Arc<Mutex<()>>>,
+    books: State<'_, books::Books>,
     path: String,
 ) -> Result<Option<ReadingPosition>, String> {
     caller::require_shell(caller::webview_label(&webview), "load reading positions")?;
     let lock = Arc::clone(lock.inner());
+    let books = books.inner().clone();
     blocking_io(move || {
-        let canonical = canonicalize_pdf_path_sync(path)?;
+        let key = books.key(&canonicalize_pdf_path_sync(path)?);
         with_position_lock(&lock, || {
             let mut positions = read_positions(&positions_file(&app)?)?;
-            Ok(positions.remove(&canonical).and_then(StoredPosition::into_pdf))
+            Ok(positions.remove(&key).and_then(StoredPosition::into_pdf))
         })
     })
     .await
@@ -385,21 +400,23 @@ async fn save_reading_position(
     app: AppHandle,
     webview: Webview,
     lock: State<'_, Arc<Mutex<()>>>,
+    books: State<'_, books::Books>,
     path: String,
     page: u32,
     offset: f64,
 ) -> Result<(), String> {
     caller::require_shell(caller::webview_label(&webview), "save reading positions")?;
     let lock = Arc::clone(lock.inner());
+    let books = books.inner().clone();
     blocking_io(move || {
         if page == 0 || !offset.is_finite() || !(0.0..=1.0).contains(&offset) {
             return Err("Invalid reading position.".into());
         }
-        let canonical = canonicalize_pdf_path_sync(path)?;
+        let key = books.key(&canonicalize_pdf_path_sync(path)?);
         with_position_lock(&lock, || {
             write_position(
                 &positions_file(&app)?,
-                canonical,
+                key,
                 StoredPosition::Pdf(ReadingPosition { page, offset }),
             )
         })
@@ -412,15 +429,17 @@ async fn load_epub_reading_position(
     app: AppHandle,
     webview: Webview,
     lock: State<'_, Arc<Mutex<()>>>,
+    books: State<'_, books::Books>,
     path: String,
 ) -> Result<Option<EpubReadingPosition>, String> {
     caller::require_shell(caller::webview_label(&webview), "load EPUB reading positions")?;
     let lock = Arc::clone(lock.inner());
+    let books = books.inner().clone();
     blocking_io(move || {
-        let canonical = canonicalize_epub_path_sync(path)?;
+        let key = books.key(&canonicalize_epub_path_sync(path)?);
         with_position_lock(&lock, || {
             let mut positions = read_positions(&positions_file(&app)?)?;
-            Ok(positions.remove(&canonical).and_then(StoredPosition::into_epub))
+            Ok(positions.remove(&key).and_then(StoredPosition::into_epub))
         })
     })
     .await
@@ -431,21 +450,23 @@ async fn save_epub_reading_position(
     app: AppHandle,
     webview: Webview,
     lock: State<'_, Arc<Mutex<()>>>,
+    books: State<'_, books::Books>,
     path: String,
     cfi: String,
     cfi_model: Option<EpubCfiModel>,
 ) -> Result<(), String> {
     caller::require_shell(caller::webview_label(&webview), "save EPUB reading positions")?;
     let lock = Arc::clone(lock.inner());
+    let books = books.inner().clone();
     blocking_io(move || {
         if !is_valid_epub_cfi(&cfi) {
             return Err("Invalid EPUB reading position.".into());
         }
-        let canonical = canonicalize_epub_path_sync(path)?;
+        let key = books.key(&canonicalize_epub_path_sync(path)?);
         with_position_lock(&lock, || {
             write_position(
                 &positions_file(&app)?,
-                canonical,
+                key,
                 StoredPosition::Epub(EpubReadingPosition { cfi, cfi_model }),
             )
         })
@@ -472,6 +493,9 @@ pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
             data_migration::run(app);
+            let books = books::Books::new(app.path().app_data_dir().ok());
+            books.fill_later();
+            app.manage(books);
             create_shell_window(app)?;
             // Before the window shows anything: its webviews become layers.
             main_view::install(app.handle())?;
@@ -505,6 +529,7 @@ pub fn run() {
             if window.label() == caller::SHELL && matches!(event, tauri::WindowEvent::Destroyed) {
                 pdf_bookmarks::shutdown(&window.app_handle().state::<pdf_bookmarks::PdfBookmarkSessions>());
                 epub_session::shutdown_sessions(window.app_handle());
+                window.state::<books::Books>().shutdown();
             }
         })
         .manage(spare_reader::SpareReader::default())
@@ -971,6 +996,7 @@ mod tests {
         use tauri::ipc::{InvokeResponseBody, IpcResponse};
 
         let directory = TestDirectory::new();
+        let books = books::Books::quiet(&directory.0);
         for extension in ["PDF", "EPUB"] {
             let path = directory.0.join(format!("book.{extension}"));
             let bytes = b"original document bytes\0\xff";
@@ -982,7 +1008,7 @@ mod tests {
             let (canonical, response) = tauri::async_runtime::block_on(async {
                 if extension == "PDF" {
                     (canonicalize_pdf(alias.clone()).await.unwrap(),
-                     read_pdf(alias).await.unwrap())
+                     read_pdf(books.clone(), alias).await.unwrap())
                 } else {
                     (canonicalize_epub(alias.clone()).await.unwrap(),
                      read_epub(alias).await.unwrap())
@@ -1002,14 +1028,14 @@ mod tests {
                 "Choose a file with a .pdf extension.");
             assert_eq!(canonicalize_epub(path.clone()).await.unwrap_err(),
                 "Choose a file with a .epub extension.");
-            assert!(read_pdf(path.clone()).await.is_err());
+            assert!(read_pdf(books.clone(), path.clone()).await.is_err());
             assert!(read_epub(path).await.is_err());
             for name in ["missing.pdf", "missing.epub"] {
                 let path = directory.0.join(name).to_string_lossy().into_owned();
                 let expected = fs::canonicalize(&path).unwrap_err().to_string();
                 assert_eq!(canonicalize_pdf(path.clone()).await.unwrap_err(), expected);
                 assert_eq!(canonicalize_epub(path.clone()).await.unwrap_err(), expected);
-                assert_eq!(read_pdf(path.clone()).await.err().unwrap(), expected);
+                assert_eq!(read_pdf(books.clone(), path.clone()).await.err().unwrap(), expected);
                 assert_eq!(read_epub(path).await.err().unwrap(), expected);
             }
         });
