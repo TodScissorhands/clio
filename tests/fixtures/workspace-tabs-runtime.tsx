@@ -460,7 +460,7 @@ async function run() {
     const layer = (name: string) => getComputedStyle(footer()!.querySelector(name)!).opacity;
     const covers = () => {
       const over = footer()!.getBoundingClientRect(), under = message()!.getBoundingClientRect();
-      return getComputedStyle(footer()!).backgroundColor === "rgb(0, 0, 0)" && over.left <= under.left && over.right >= under.right && over.top <= under.top && over.bottom >= under.bottom;
+      return getComputedStyle(footer()!).backgroundColor === getComputedStyle(shownSlot()!.querySelector(".status-bar")!).backgroundColor && over.left <= under.left && over.right >= under.right && over.top <= under.top && over.bottom >= under.bottom;
     };
     const dim = getComputedStyle(footer()!.querySelector(".tab-title")!).color;
     shownSlot()!.querySelector<HTMLElement>(".document-viewport")!.focus();

@@ -72,6 +72,7 @@ import { useEscapeDismiss } from "./useEscapeDismiss";
 import { MARK_LIST_KEYS, ReaderCommandPalette, useChromeSize, useIdleSettings } from "./ReaderCommandPalette";
 import { idleColorEntries, idleScreenEntries } from "./idlePaletteEntries";
 import type { IdlePaletteEntry } from "./idlePaletteEntries";
+import { PREVIEW_LIST_KEYS, previewList, useIdlePreview, useLivePreview } from "./livePreview";
 import type { ShellTabs, TabSwitcherSource } from "./TabSwitcher";
 import type { SwitcherInput } from "./tabSwitcherModel";
 import { helpEntries, IDLE_SCREEN_ALIASES, idleRoot, isFiltering, nextTimeHint, NO_CONTENTS_MESSAGE, numberHint, paletteRoot, parsePaletteQuery, percentPage, ROOT_KEYS, rootPlaceholder } from "./paletteModel";
@@ -133,6 +134,7 @@ function PdfReaderView({
   onFirstPagePainted,
   onOpenFailed,
   onTitleSlot,
+  onHue,
   tabbed = false,
   opening = null,
   keepDocumentCache = false,
@@ -172,6 +174,8 @@ function PdfReaderView({
    * empty: it only reserves the space.
    */
   onTitleSlot?: (element: HTMLElement | null) => void;
+  /** The document's colour for the chrome, from its first page (null: none); absent once the shell knows it. */
+  onHue?: (hue: number | null) => void;
   /** This reader is a tab's, even while it has no document yet (a waking tab): never the idle reader. */
   tabbed?: boolean;
   /** "Opening …", for the idle reader's footer: a slow first open (a tab's footer has it in its title). */
@@ -227,6 +231,14 @@ function PdfReaderView({
     persistRecolorSettings(recolorSettings);
     committedRecolorSettingsRef.current = recolorSettings;
   }, [recolorSettings]);
+  // The Theme and idle lists show a choice while the arrows move (livePreview.ts):
+  // the page is drawn in `shownRecolor`; everything saved or handed over keeps `recolorSettings`.
+  const previewing = previewList(active && overlay === "commands", paletteScreen, commandQuery);
+  const [themeShown, showTheme] = useLivePreview<PdfRecolorSettings>(previewing);
+  const showIdle = useIdlePreview(previewing);
+  const shownRecolor = themeShown ?? recolorSettings;
+  // The same object for the same colours: keeping what is shown draws nothing again.
+  const drawnRecolor = useMemo(() => shownRecolor, [recolorAppearanceKey(shownRecolor)]);
   const [customColorTarget, setCustomColorTarget] = useState<"light" | "dark" | null>(null);
   const [colorInput, setColorInput] = useState("");
   const colorInputRef = useRef<HTMLInputElement>(null);
@@ -243,8 +255,8 @@ function PdfReaderView({
   const jumpInputRef = useRef<HTMLInputElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const recolorMatrix = useMemo(() => {
-    return computeSvgColorMatrix(recolorSettings.recolorLightcolor, recolorSettings.recolorDarkcolor);
-  }, [recolorSettings.recolorLightcolor, recolorSettings.recolorDarkcolor]);
+    return computeSvgColorMatrix(shownRecolor.recolorLightcolor, shownRecolor.recolorDarkcolor);
+  }, [shownRecolor.recolorLightcolor, shownRecolor.recolorDarkcolor]);
   const viewerRef = useRef<HTMLDivElement>(null);
   const pdfViewerElementRef = useRef<HTMLDivElement>(null);
   const pdfViewerRef = useRef<PdfViewerHandle["current"]>(null);
@@ -439,7 +451,7 @@ function PdfReaderView({
     return stablePages;
   }, [matches, marksShown]);
   const appearance = getPdfThemeState(recolorSettings);
-  const searchAppearance = useMemo(() => getPdfSearchAppearance(recolorSettings), [recolorSettings]);
+  const searchAppearance = useMemo(() => getPdfSearchAppearance(shownRecolor), [shownRecolor]);
   const themeLabel = DOCUMENT_THEMES.find((theme) => theme.id === appearance.effective)?.label ?? "Custom";
   const themes = themeCommands("pdf", appearance.effective, appearance.saved, "Saved — recoloring off");
   const advancedAppearance = pdfAdvancedAppearanceCommands();
@@ -1661,6 +1673,7 @@ function PdfReaderView({
     const theme = commandTheme(command);
     if (theme) {
       setRecolorSettings((current) => applyPdfTheme(current, theme));
+      showTheme(null);
       return;
     }
     switch (command) {
@@ -1769,7 +1782,7 @@ function PdfReaderView({
         requestAnimationFrame(() => colorInputRef.current?.focus());
         break;
     }
-  }, [stepMatch, totalPages, goToPage, jumpToPage, jumpToBeginning, moveThroughHistory, effectiveViewMode, handleZoomChange, ensurePageGeometry, restoreFitWidth, changeViewMode, captureScrollAnchor, captureViewModeAnchor, onToggleNightMode, onOpenDocument, closeDocument, document, recolorSettings]);
+  }, [stepMatch, totalPages, goToPage, jumpToPage, jumpToBeginning, moveThroughHistory, effectiveViewMode, handleZoomChange, ensurePageGeometry, restoreFitWidth, changeViewMode, captureScrollAnchor, captureViewModeAnchor, onToggleNightMode, onOpenDocument, closeDocument, document, recolorSettings, showTheme]);
 
   const closeOverlay = useCallback(() => {
     highlights.discard();
@@ -1994,7 +2007,9 @@ function PdfReaderView({
     const highlightEntries = (filter: string): PaletteEntry[] => filterHighlights(filter, highlightItems).map(({ item, label, ranges }) => ({
       row: { key: item.record.id, label, ranges, right: highlightRight(item) }, run: () => jumpToHighlight(item.record.anchor),
     }));
-    const themeEntries = themes.filter(command => command.id !== "back_to_commands").map(command => leaf(command));
+    const themeEntries = themes.filter(command => command.id !== "back_to_commands").map((command): PaletteEntry => ({
+      ...leaf(command), show: () => showTheme(applyPdfTheme(recolorSettings, commandTheme(command.id)!)),
+    }));
     const advancedEntries = advancedAppearance.filter(command => command.id !== "back_to_commands")
       .map(command => command.id === "recolor_set_lightcolor" || command.id === "recolor_set_darkcolor" ? closing(command) : leaf(command));
     const chromeEntries: PaletteEntry[] = CHROME_SIZES.map(size => ({
@@ -2011,10 +2026,15 @@ function PdfReaderView({
       leaf(catalogCommand("toggle_continuous_scrolling"), "Continuous"),
     ];
     // The idle screen lists: rows run in place, so the art and the mark change behind the sheet.
-    const idleEntry = (entry: IdlePaletteEntry): PaletteEntry => ({
+    const idleEntry = (entry: IdlePaletteEntry): PaletteEntry => {
+      const settings = entry.settings;
+      const show = settings && (() => showIdle({ settings, metal: paletteScreen === "idle_colors" }));
+      return {
       row: { key: entry.key, label: entry.label, right: entry.right, current: entry.current, description: entry.current ? "Current" : undefined },
-      run: () => { if (entry.opens) openList(entry.opens); else if (entry.settings) persistIdleSettings(entry.settings); },
-    });
+      // A kept colour stays shown until the list is left: over a book the chrome else has the book's.
+      run: () => { if (entry.opens) openList(entry.opens); else if (settings) { persistIdleSettings(settings); show!(); } }, show,
+      };
+    };
     const idleScreenList = idleScreenEntries(idleSettings).map(idleEntry);
     const idleColorList = idleColorEntries(idleSettings).map(idleEntry);
     // The EPUB window list runs in place too; a book already open stays where it is.
@@ -2088,6 +2108,8 @@ function PdfReaderView({
     let emptyMessage = "No match";
     let initialFocus = 0;
     let listKey = `${paletteScreen}|${commandQuery}`;
+    // A list that previews opens on the current choice, so the first arrow starts from it.
+    const onCurrent = (list: readonly PaletteEntry[]) => previewing !== null && !commandQuery.trim() ? Math.max(0, list.findIndex(entry => entry.row.current)) : 0;
     if (paletteScreen === "root") {
       filtered = isFiltering(query);
       if (!hasDocument) entries = rankPalette(commandQuery, commandQuery.trim() ? [...rootEntries, epubWindowEntry] : rootEntries);
@@ -2118,6 +2140,7 @@ function PdfReaderView({
         idle: idleScreenList, idle_colors: idleColorList, epub_window: epubWindowList,
       };
       entries = paletteScreen === "highlights" ? highlightEntries(commandQuery) : rankPalette(commandQuery, lists[paletteScreen]);
+      initialFocus = onCurrent(entries);
       if (paletteScreen === "contents") {
         emptyMessage = contentsEmpty; listKey += `|${loadedContents ? "loaded" : "loading"}`;
         if (!commandQuery.trim()) initialFocus = Math.max(0, currentContents);
@@ -2178,11 +2201,12 @@ function PdfReaderView({
       </svg>
       <section
         className="reader-layout"
-        data-recolor={recolorSettings.recolor ? "true" : "false"}
-        data-recolor-mode={recolorSettings.recolorKeephue || recolorSettings.recolorReverseVideo ? "pixel" : "svg"}
-        data-appearance={recolorAppearanceKey(recolorSettings)}
+        data-recolor={shownRecolor.recolor ? "true" : "false"}
+        data-recolor-mode={shownRecolor.recolorKeephue || shownRecolor.recolorReverseVideo ? "pixel" : "svg"}
+        data-appearance={recolorAppearanceKey(shownRecolor)}
+        data-preview={themeShown ? "true" : undefined}
         style={{
-          "--recolor-light-color": recolorSettings.recolor ? recolorSettings.recolorLightcolor : undefined,
+          "--recolor-light-color": shownRecolor.recolor ? shownRecolor.recolorLightcolor : undefined,
           "--recolor-filter": `url(#${recolorFilterId})`,
           "--search-boundary": searchAppearance.boundary,
           "--search-blend": searchAppearance.blend,
@@ -2197,7 +2221,7 @@ function PdfReaderView({
           onTouchStartCapture={() => { cancelSearchReveal(); uncoverJump(); }}
           tabIndex={-1}
           aria-label="PDF reading area"
-          style={recolorSettings.recolor ? { background: recolorSettings.recolorLightcolor } : undefined}
+          style={shownRecolor.recolor ? { background: shownRecolor.recolorLightcolor } : undefined}
         >
           <div className={`pdfViewer ${continuousScrolling ? "continuous-presentation" : "paged-presentation"}`} ref={pdfViewerElementRef} />
           <PdfViewerSurface
@@ -2218,7 +2242,9 @@ function PdfReaderView({
             onRenderError={handlePageRenderError}
             onPageRendered={handlePageRendered}
             onPageShown={handlePageShown}
-            recolorSettings={recolorSettings}
+            recolorSettings={drawnRecolor}
+            previewing={themeShown !== null}
+            onHue={onHue}
             links={pdfLinks}
             background={!active}
             releaseDocument={!active && !busy && !loading && !keepDocumentCache}
@@ -2287,6 +2313,7 @@ function PdfReaderView({
             }}
             onClose={closeOverlay}
             onRun={(_row, index) => palette.entries[index]?.run()}
+            onArrow={previewing === null ? undefined : index => { const show = palette.entries[index]?.show; if (show) show(); else { showTheme(null); showIdle(null); } }}
             filtered={palette.filtered}
             compact={palette.compact}
             kind={palette.kind}
@@ -2296,7 +2323,7 @@ function PdfReaderView({
             emptyMessage={palette.emptyMessage}
             feedback={messages.inPalette}
             onListKey={(event, row) => (markList || highlightsList) && bookmarkListKey(event.nativeEvent, row?.key, highlightsList ? highlights.action : bookmarks.action)}
-            keys={markList || highlightsList ? MARK_LIST_KEYS : palette.bookRoot && !commandQuery ? ROOT_KEYS : undefined}
+            keys={markList || highlightsList ? MARK_LIST_KEYS : previewing !== null ? PREVIEW_LIST_KEYS : palette.bookRoot && !commandQuery ? ROOT_KEYS : undefined}
             placeholder={palette.bookRoot ? rootPlaceholder("pdf") : undefined}
             switcher={palette.switcher}
             switcherFilter={palette.switcherFilter}

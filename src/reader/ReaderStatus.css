@@ -9,8 +9,8 @@
   gap: 10px;
   height: var(--clio-footer-height);
   padding: 0 calc(12px * var(--clio-chrome-scale));
-  background: #000;
-  color: var(--muted);
+  background: var(--tab-ground, #000);
+  color: var(--tab-s2, var(--muted));
   font-size: var(--clio-chrome-size);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;

@@ -40,12 +40,14 @@ export function recolorAppearanceKey(settings: PdfRecolorSettings): string {
 /**
  * The appearance the reader in `slot` shows, and its SVG recolor matrix when
  * that is a CSS filter over the canvases (pixel recolor modes bake colours
- * into the pixels instead). Null without a reader.
+ * into the pixels instead). Null without a reader, and while it only previews a
+ * theme: no picture of a tab may keep a preview's colours.
  */
 export function readAppearance(slot: Element): { key: string; filterMatrix: string | null } | null {
   const layout = slot.querySelector<HTMLElement>(".reader-layout");
   const key = layout?.dataset.appearance;
-  if (!layout || !key) return null;
+  // Colours that are only shown (live preview), or a page still in them: no picture is taken.
+  if (!layout || !key || layout.dataset.preview || layout.querySelector("canvas[data-held]")) return null;
   const filtered = layout.dataset.recolor === "true" && layout.dataset.recolorMode === "svg";
   const matrix = filtered ? slot.querySelector("feColorMatrix")?.getAttribute("values") ?? null : null;
   return { key, filterMatrix: matrix };

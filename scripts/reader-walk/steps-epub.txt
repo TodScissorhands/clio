@@ -15,6 +15,17 @@ Right turns the page | key Right
 Left turns back | key Left | same=percent_40
 l turns the page | key l
 h turns back | key h | same=percent_40
+# Live preview: the arrows show each theme, Escape puts the page back as it was.
+themes | key colon ; type theme ; key Return
+arrows show a theme | key Down Down
+and the next | key Down
+Esc puts the page back | key Escape
+clean up | key Escape Escape | quiet same=percent_40
+# The footer and the palette have the book's colour: they change with the page, and back.
+the other book and its footer | key ctrl+1 | secs=3 slow=1200
+its palette | key colon
+clean up | key Escape Escape | quiet
+this book and its footer again | key ctrl+2 | secs=3 slow=1200 same=percent_40
 go to | key g
 Esc closes it | key Escape | same=percent_40
 search | key slash

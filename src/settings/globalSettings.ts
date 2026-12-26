@@ -156,6 +156,9 @@ let savingChrome: Promise<void> | null = null;
 const chromeListeners = new Set<(size: ChromeSize) => void>();
 const appearanceListeners = new Set<(appearance: Appearance) => void>();
 const idleListeners = new Set<(settings: IdleScreenSettings) => void>();
+// Shown, never saved (previewIdleSettings).
+let idlePreview: IdlePreview | null = null;
+const idlePreviewListeners = new Set<() => void>();
 const recolorListeners = new Set<() => void>();
 
 /** Called after each requested PDF recolor change (the reader has already rendered it). */
@@ -253,12 +256,39 @@ export function subscribeIdleSettings(listener: (settings: IdleScreenSettings) =
   return () => { idleListeners.delete(listener); };
 }
 
+/** What the idle lists show without saving: `metal` (a Colors choice) also shows in the chrome over a book, which else has the book's colour. */
+export type IdlePreview = { settings: IdleScreenSettings; metal: boolean };
+
+/** The idle settings on screen: the ones previewed, if any, else the requested ones. */
+export function shownIdleSettings(): IdleScreenSettings {
+  return idlePreview ? { ...idlePreview.settings } : currentIdleSettings();
+}
+
+/** The preview on screen, or null. */
+export function currentIdlePreview(): IdlePreview | null {
+  return idlePreview;
+}
+
+/** Shows idle settings without saving them, until null, another preview or a save. Only the shell's art and chrome follow it. */
+export function previewIdleSettings(preview: IdlePreview | null): void {
+  idlePreview = preview && { settings: normalizeIdleSettings(preview.settings), metal: preview.metal };
+  for (const listener of [...idlePreviewListeners]) listener();
+}
+
+/** Called whenever the idle settings on screen may have changed: previewed, put back or saved. */
+export function subscribeShownIdleSettings(listener: () => void): () => void {
+  const unsubscribe = subscribeIdleSettings(listener);
+  idlePreviewListeners.add(listener);
+  return () => { unsubscribe(); idlePreviewListeners.delete(listener); };
+}
+
 /**
- * Saves the requested idle screen settings (there is no picker yet; this is the
- * settings path one will use). The session keeps them even if the save fails.
+ * Saves the requested idle screen settings (the palette's idle lists), which
+ * ends a preview. The session keeps them even if the save fails.
  */
 export function persistIdleSettings(settings: unknown): void {
   const normalized = normalizeIdleSettings(settings);
+  idlePreview = null;
   if (backend) cache = { ...(cache ?? { pdfRecolor: DEFAULT_RECOLOR_SETTINGS, idle: normalized, hints: DEFAULT_HINTS, chrome: DEFAULT_CHROME_SETTINGS }), idle: normalized };
   else sessionIdle = normalized;
   for (const listener of [...idleListeners]) listener({ ...normalized });
@@ -474,7 +504,7 @@ export async function settledSettingsSavesForTests(): Promise<void> {
 /** Tests only: forget the initialized backend and cache. */
 export function resetGlobalSettingsForTests(): void {
   cache = null; initialization = null; backend = null; pendingRecolor = null; saving = null;
-  sessionIdle = DEFAULT_IDLE_SETTINGS; pendingIdle = null; savingIdle = null;
+  sessionIdle = DEFAULT_IDLE_SETTINGS; pendingIdle = null; savingIdle = null; idlePreview = null; idlePreviewListeners.clear();
   sessionHints = DEFAULT_HINTS; savingHints = null; idleListeners.clear(); recolorListeners.clear();
   sessionChrome = DEFAULT_CHROME_SETTINGS; pendingChrome = null; savingChrome = null; chromeListeners.clear(); appearanceListeners.clear(); chromeSessionSaver = null;
   sessionPalette = DEFAULT_PALETTE_SETTINGS; savingPalette = null; pendingPalette = null;

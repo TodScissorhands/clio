@@ -14,7 +14,7 @@ import { listen } from "@tauri-apps/api/event";
 import { useEscapeDismiss } from "./reader/useEscapeDismiss";
 import { closeWithin, createReaderSession } from "./reader/session";
 import type { ReaderSession } from "./reader/session";
-import { adoptChromeSettings, applyChromeSize, currentChromeSize, currentRecolorSettings, currentWorkspaceSettings, initGlobalSettings, subscribeChromeSize } from "./settings/globalSettings";
+import { adoptChromeSettings, applyChromeSize, currentChromeSize, currentIdleSettings, currentRecolorSettings, currentWorkspaceSettings, initGlobalSettings, subscribeChromeSize } from "./settings/globalSettings";
 import type { EpubPlacement } from "./settings/globalSettings";
 import { useNightMode } from "./settings/useNightMode";
 import { useWorkspaceTabs } from "./workspace/useWorkspaceTabs";
@@ -22,7 +22,9 @@ import { TabPictureCover } from "./workspace/TabPictureCover";
 import { pictureKey, recolorAppearanceKey } from "./workspace/tabPicture";
 import type { OpenMode } from "./workspace/useWorkspaceTabs";
 import { IdleScreen } from "./workspace/IdleScreen";
-import { TabFooter, TabSwitcherTiles, useMetalRamp } from "./workspace/TabChrome";
+import { useBookHues, useChromeVariables } from "./workspace/bookTint";
+import { rampVariables } from "./ambient/core/themes";
+import { TabFooter, TabSwitcherTiles } from "./workspace/TabChrome";
 import { EpubTabStandIn } from "./workspace/EpubTabStandIn";
 import { percentPlace, ReaderFooter } from "./reader/ReaderFooter";
 import { openingSlot, tabWaits, useSlowOpening } from "./workspace/slowOpening";
@@ -245,6 +247,7 @@ function App() {
   const handlePdfDocumentChange = useCallback((name: string | null) => {
     if (name === null) setOpenError("");
   }, []);
+  const [bookHues, setBookHue] = useBookHues();
   const workspace = useWorkspaceTabs({
     acquire: () => beginOpenRequest(),
     currentGeneration: () => openGenerationRef.current,
@@ -258,6 +261,7 @@ function App() {
     // No tab keys or background wakes while an EPUB owns this window (browser path).
     tabKeysEnabled: () => !activeEpubRef.current?.session,
     onShownFirstPaint: markFirstPaint,
+    onHue: setBookHue,
     slotElements: key => {
       const slot = mainRef.current?.querySelector<HTMLElement>(`.workspace-slot[data-slot-key="${key}"]`);
       const viewport = slot?.querySelector<HTMLElement>(".document-viewport");
@@ -271,8 +275,9 @@ function App() {
       const main = mainRef.current;
       if (!main) return null;
       const style = getComputedStyle(main);
-      const value = (name: string) => style.getPropertyValue(name).trim();
-      return { background: value("--tab-s4") || "#000", color: value("--tab-s2") || "#ccc", font: value("--clio-chrome-font") || "sans-serif" };
+      // The idle metal, not the colour of the book that is on screen.
+      const metal = rampVariables(currentIdleSettings().theme);
+      return { background: metal["--tab-s4"]!, color: metal["--tab-s2"]!, font: style.getPropertyValue("--clio-chrome-font").trim() || "sans-serif" };
     },
   });
   discardCandidatesRef.current = workspace.discardCandidates;
@@ -287,6 +292,7 @@ function App() {
     onError: setOpenError,
     error: openError !== "",
     onFirstPaint: markFirstPaint,
+    onHue: setBookHue,
     pageReady: workspace.screenReady,
     onSwapped: workspace.screenSwapped,
     lookKey: () => `${nightModeRef.current}|${currentChromeSize()}`,
@@ -480,7 +486,6 @@ function App() {
   // The palette's tab switcher reads the tabs when it opens; stable, so readers do not re-render.
   const tabSwitcherSource = useMemo(() => ({ read: workspace.switcherTabs, thumb: workspace.thumb, activate: workspace.activateId }),
     [workspace.switcherTabs, workspace.thumb, workspace.activateId]);
-  const metalRamp = useMetalRamp();
   // What the shell has on screen: its page (the slot of `workspace.screenKey`, or
   // the picture of one that went) or, over a reader, only its chrome.
   const shellPage = !epubInWindow && epubTabs.onScreen === "shell";
@@ -512,6 +517,12 @@ function App() {
   // until the next page is on screen it stays as it was, tabs included (the tab
   // on screen may have closed), then both change together.
   const screenTabId = epubTabs.onScreen === "epub" ? epubTabs.screenTab : epubPictureShown ? epubPictureShown.id : workspace.screenTab;
+  // The chrome's colour is that page's too: until it is drawn, the colour before it stays.
+  const screenSlot = workspace.slots.find(slot => slot.key === workspace.screenKey);
+  const chrome = useChromeVariables(epubInWindow ? { id: null, drawn: true } : {
+    id: screenTabId,
+    drawn: !shellPage || !!epubPictureShown || (screenSlot ? screenSlot.role === "idle" || screenSlot.painted || !!screenSlot.picture && !screenSlot.outgoing : !screenPicture),
+  }, bookHues);
   const current = { tabs: workspace.tabs.tabs, activeId: workspace.tabs.activeId, awake: workspace.tabs.awake };
   const lastFooter = useRef(current);
   const footerSettled = epubInWindow || screenTabId === workspace.tabs.activeId;
@@ -529,7 +540,7 @@ function App() {
   const standInTab = !epubInWindow && epubTabs.onScreen === "epub" ? footer.tabs.find(tab => tab.id === screenTabId) : undefined;
 
   return (
-    <main ref={mainRef} className="clio-app" data-night-mode={nightMode ? "true" : "false"} data-screen={epubTabs.onScreen} style={metalRamp}>
+    <main ref={mainRef} className="clio-app" data-night-mode={nightMode ? "true" : "false"} data-screen={epubTabs.onScreen} style={chrome}>
       <input
         ref={fileInputRef}
         className="visually-hidden"
@@ -616,6 +627,7 @@ function App() {
             onFirstPagePainted={slotCallbacks.firstPaint}
             onOpenFailed={slotCallbacks.openFailed}
             onTitleSlot={slotCallbacks.titleSlot}
+            onHue={slot.tabId !== null && bookHues.has(slot.tabId) ? undefined : slotCallbacks.hue}
             tabbed={slot.role !== "idle"}
             opening={slot.role === "idle" ? opening : null}
             keepDocumentCache={slot.tabId !== null && slot.tabId === recentBackground}

@@ -1,7 +1,7 @@
 /*
  * Tab interface (TabChrome.tsx): the footer title and list, and the Ctrl+Tab
- * previews. Colours are the active metal ramp, --tab-s1 (lightest) to
- * --tab-s4, set on the app root.
+ * previews. Colours are the shown book's or the metal ramp, --tab-s1 (lightest)
+ * to --tab-s4 and their ground, set on the app root (bookTint.ts).
  */
 
 /*
@@ -18,7 +18,7 @@
   overflow: hidden;
   pointer-events: none;
   /* The footer's ground: a list or a whisper covers a message under it. */
-  background: #000;
+  background: var(--tab-ground, #000);
   /* The chrome font (index.css), for the title and the list alike. */
   font-family: var(--clio-chrome-font);
   font-size: var(--clio-chrome-size);
@@ -166,7 +166,7 @@
   content: "";
   position: absolute;
   inset: -6px;
-  border: 2px solid color-mix(in srgb, var(--tab-s4, #18202A) 30%, #000);
+  border: 2px solid var(--tab-ground, #000);
 }
 
 .tab-tile.is-selected img,

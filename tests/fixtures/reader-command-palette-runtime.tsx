@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { ReaderCommandPalette, useIdleSettings } from "../../src/reader/ReaderCommandPalette";
 import { idleColorEntries, idleScreenEntries } from "../../src/reader/idlePaletteEntries";
 import type { IdlePaletteEntry } from "../../src/reader/idlePaletteEntries";
-import { useMetalRamp } from "../../src/workspace/TabChrome";
+import { useChromeVariables } from "../../src/workspace/bookTint";
 import { useReaderKeyboard } from "../../src/reader/interactions";
 import type { ReaderKind, ReaderOverlay } from "../../src/reader/interactions";
 import { helpEntries, idleRoot, NO_CONTENTS_MESSAGE, numberHint, paletteRoot, parsePaletteQuery, ROOT_KEYS, rootPlaceholder } from "../../src/reader/paletteModel";
@@ -98,7 +98,7 @@ function TestReader() {
   });
   // The idle lists, as PdfReader builds them: rows run in place with persistIdleSettings.
   const idleSettings = useIdleSettings();
-  const ramp = useMetalRamp();
+  const ramp = useChromeVariables({ id: null, drawn: true }, new Map());
   const idleEntry = (entry: IdlePaletteEntry): PaletteEntry => ({
     row: { key: entry.key, label: entry.label, right: entry.right, current: entry.current },
     run: () => { if (entry.opens) open(entry.opens); else if (entry.settings) persistIdleSettings(entry.settings); },

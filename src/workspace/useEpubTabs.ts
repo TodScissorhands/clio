@@ -110,6 +110,8 @@ type Options = {
   /** An error shows: the shell's banner needs the window. */
   error: boolean;
   onFirstPaint: () => void;
+  /** Tab `id`'s reader found its book's hue, or none (checked by the receiver). */
+  onHue: (id: TabId, hue: number | null) => void;
   /** The shell's own page (the PDF tab or idle screen on screen) is ready to be seen. */
   pageReady: boolean;
   /** An EPUB tab's reader is on screen: the shell's held page can go. */
@@ -759,6 +761,7 @@ export function useEpubTabs(options: Options) {
       return;
     }
     if (event.kind === "no_cover") { captureTile(id); return; }
+    if (event.kind === "tint") { optionsRef.current.onHue(id, event.hue); return; }
     if (event.kind === "commands_seen") { markCommandsSeen(); return; }
     if (event.kind === "location") {
       const { own_footer: ownFooter, input } = event;

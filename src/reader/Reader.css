@@ -209,7 +209,7 @@
   border: 0;
   outline: 0;
   background: transparent;
-  color: #f5f5f5;
+  color: var(--tab-s1, #f5f5f5);
   font-size: var(--clio-chrome-size);
 }
 
@@ -219,7 +219,7 @@
 }
 
 .status-input::placeholder {
-  color: #999;
+  color: var(--tab-s2, #999);
   opacity: 1;
 }
 
@@ -237,7 +237,7 @@
 }
 
 .status-editor .status-feedback {
-  color: #f5f5f5;
+  color: var(--tab-s1, #f5f5f5);
 }
 
 /*
@@ -255,7 +255,11 @@
   --palette-s3: var(--tab-s3, #4D5A68);
   --palette-s4: var(--tab-s4, #18202A);
   /* Keys and other quiet text: stop 3 raised to 3:1 on the sheet (themes.ts, quietTone). */
-  --palette-quiet: var(--tab-quiet, #53606e);
+  --palette-quiet: var(--tab-quiet, #576472);
+  /* The focused row's key: stop 2 raised to 4.5:1 on that row (keyTone). */
+  --palette-key: var(--tab-key, var(--palette-s2));
+  /* The one ground, shared with the footer and any panel over the page (sheetGround). */
+  --palette-ground: var(--tab-ground, #000);
   --palette-row: calc(22px * var(--clio-chrome-scale));
   --palette-column: calc(177px * var(--clio-chrome-scale));
   --palette-gap: calc(8px * var(--clio-chrome-scale));
@@ -309,7 +313,7 @@
 /* The ground, text and rules of a sheet, the palette's and the text panel's. */
 .command-sheet,
 .text-panel {
-  background: color-mix(in srgb, var(--palette-s4) 30%, #000);
+  background: var(--palette-ground);
   border-top: 1px solid color-mix(in srgb, var(--palette-s3) 55%, transparent);
   border-right: 1px solid color-mix(in srgb, var(--palette-s3) 55%, transparent);
   color: color-mix(in srgb, var(--palette-s1) 85%, transparent);
@@ -389,7 +393,7 @@
 }
 
 .command-row[data-focused="true"] .command-shortcut {
-  color: var(--palette-s2);
+  color: var(--palette-key);
 }
 
 /*
@@ -548,7 +552,7 @@
   gap: calc(2px * var(--clio-chrome-scale));
   height: var(--clio-footer-height);
   padding: 0 calc(12px * var(--clio-chrome-scale));
-  background: #000;
+  background: var(--palette-ground);
   color: var(--palette-s2);
 }
 
@@ -723,7 +727,7 @@
   flex: none;
   box-sizing: content-box;
   overflow: hidden;
-  background: color-mix(in srgb, var(--palette-s4) 30%, #000);
+  background: var(--palette-ground);
   border-top: 1px solid color-mix(in srgb, var(--palette-s3) 55%, transparent);
   border-right: 1px solid color-mix(in srgb, var(--palette-s3) 55%, transparent);
 }

@@ -2,15 +2,25 @@
 import base64
 from pathlib import Path
 import sys
+import struct
 import xml.etree.ElementTree as ET
 import zipfile
+import zlib
 
 folder = Path(sys.argv[1])
 folder.mkdir(parents=True, exist_ok=True)
 png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a2ioAAAAASUVORK5CYII=")
 
 
-def write_book(name, label, missing_nav=False):
+def plain_png(width, height, rgb):
+    """A PNG of one colour."""
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    rows = (b"\0" + bytes(rgb) * width) * height
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">2I5B", width, height, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
+
+
+def write_book(name, label, missing_nav=False, cover=None):
     resources = {
         "META-INF/container.xml": '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="EPUB/book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>',
         "EPUB/style.css": 'html { background: white; color: #222; } body { margin: 16px; font: 16px/1.5 serif; } h1 { font-size: 24px; } .asset { background-image: url("pixel.png"); } img { width: 8px; height: 8px; }',
@@ -19,6 +29,9 @@ def write_book(name, label, missing_nav=False):
         "EPUB/broken.json": "{invalid archive JSON",
     }
     manifest = ['<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>', '<item id="style" href="style.css" media-type="text/css"/>', '<item id="pixel" href="pixel.png" media-type="image/png"/>']
+    if cover:
+        resources["EPUB/cover.png"] = plain_png(200, 300, cover)
+        manifest.append('<item id="cover" href="cover.png" media-type="image/png" properties="cover-image"/>')
     spine = []
     links = []
     for index in range(3):
@@ -51,5 +64,6 @@ def write_book(name, label, missing_nav=False):
 
 write_book("acquisition-a.epub", "A")
 write_book("acquisition-b.epub", "B")
+write_book("tinted.epub", "Tinted", cover=(40, 70, 190))
 write_book("missing-nav.epub", "Missing navigation", missing_nav=True)
 (folder / "invalid.epub").write_bytes(b"Not a ZIP archive or an EPUB publication.")
