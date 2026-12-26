@@ -5,7 +5,7 @@
  *
  * Each named tab is `n:name` plus a flag: n is its position, name its short
  * title in lowercase hyphen form (cut at 12 characters), or its full title
- * when lit (cut at 30). Up to nine tabs every tab is named; past nine, or when
+ * when lit (cut at 30), which the component fills like the palette's row. Up to nine tabs every tab is named; past nine, or when
  * nine do not fit, the lit tab and its nearest neighbours are named and the
  * tabs beyond fold into one range at each edge (`‹1-31`, `40-64›`).
  */
@@ -45,10 +45,10 @@ export function listNumber(index: number): string {
   return `${index + 1}:`;
 }
 
-export type TabFlag = "*" | "-" | "";
+export type TabFlag = "-" | "";
 
-/** A named tab in the list. */
-export type ListTab = { index: number; number: string; name: string; flag: TabFlag; lit: boolean };
+/** A named tab in the list. `active`: the tab on screen, which keeps one character's room after its name, where the `-` comes when it is left. */
+export type ListTab = { index: number; number: string; name: string; flag: TabFlag; active: boolean; lit: boolean };
 /** Folded tabs `from` to `to` (indexes, inclusive) at one edge. */
 export type ListRange = { from: number; to: number; text: string };
 export type TabListPlan = { start: ListRange | null; tabs: ListTab[]; end: ListRange | null };
@@ -59,9 +59,9 @@ export function rangeText(from: number, to: number, side: "start" | "end"): stri
   return side === "start" ? `‹${span}` : `${span}›`;
 }
 
-/** The whole text of a named tab, as it is measured and shown. */
+/** The whole text of a named tab, as it is measured. */
 export function listTabText(tab: ListTab): string {
-  return tab.number + tab.name + tab.flag;
+  return tab.number + tab.name + (tab.active ? " " : tab.flag);
 }
 
 export type TabListInput = {
@@ -69,7 +69,7 @@ export type TabListInput = {
   names: readonly (string | Named)[];
   /** The lit tab: the active tab, or the selected tab while the switcher shows. */
   lit: number;
-  /** The active tab (flag `*`). */
+  /** The active tab. */
   active: number;
   /** The previously active tab (flag `-`), or -1. */
   previous: number;
@@ -91,7 +91,7 @@ export function planTabList(input: TabListInput, measure: (text: string) => numb
     const isLit = index === lit;
     return {
       index, number: listNumber(index), name: listName(names[index], isLit && litFull),
-      flag: index === active ? "*" : index === previous ? "-" : "", lit: isLit,
+      flag: index !== active && index === previous ? "-" : "", active: index === active, lit: isLit,
     };
   };
   const span = (lo: number, hi: number, litFull: boolean): TabListPlan => ({

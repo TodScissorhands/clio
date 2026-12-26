@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { hueStops } from "../src/ambient/core/coverHue";
-import { METAL_RAMPS, contrast, keyTone, mixOklch, quietTone, rampVariables, sheetGround } from "../src/ambient/core/themes";
+import { METAL_RAMPS, contrast, focusFill, keyTone, mixOklch, quietTone, rampVariables, sheetGround } from "../src/ambient/core/themes";
 import { parseHex } from "../src/ambient/core/palette";
 
 const source = (path: string) => readFileSync(join(import.meta.dir, "../src", path), "utf8");
@@ -14,14 +14,16 @@ const over = (color: string, ground: string, share: number) => hex(parseHex(colo
 /** What every ramp must hold, metal or book. */
 function reads(stops: readonly string[]) {
   const ground = sheetGround(stops), quiet = quietTone(stops);
-  const label = over(stops[0]!, ground, 0.85), focused = over(stops[2]!, ground, 0.45);
+  const label = over(stops[0]!, ground, 0.85), focused = focusFill(stops);
   // Keys and asleep names read at 3:1 and stay quieter than the labels.
   expect(contrast(quiet, ground)).toBeGreaterThanOrEqual(3);
   expect(contrast(label, ground) / contrast(quiet, ground)).toBeGreaterThan(1.8);
   // In the footer an awake name, the page number and `:` are stop 2.
   expect(contrast(stops[1]!, ground)).toBeGreaterThanOrEqual(4.5);
   expect(contrast(stops[1]!, ground) / contrast(quiet, ground)).toBeGreaterThan(1.7);
-  // The focused row's key.
+  // The lit tab in the footer: its name on the fill.
+  expect(contrast(stops[0]!, focused)).toBeGreaterThanOrEqual(4.5);
+  // The focused row's key, and the lit tab's number and flag.
   expect(contrast(keyTone(stops), focused)).toBeGreaterThanOrEqual(4.5);
 }
 
@@ -53,7 +55,11 @@ describe("palette and footer text over every metal theme and every book's hue", 
     // Every quiet text in the footer: sleeping names, and tab numbers, flags and ranges.
     expect(source("workspace/TabChrome.css")).toMatch(/\.tab-name\.is-asleep \{\s*color: var\(--tab-quiet, currentColor\)/);
     expect(source("workspace/TabChrome.css")).toMatch(/\.tab-index,\s*\.tab-flag,\s*\.tab-range \{\s*color: var\(--tab-quiet, currentColor\)/);
-    expect(css).toMatch(/\.command-row\[data-focused="true"\] \{\s*background: color-mix\(in srgb, var\(--palette-s3\) 45%, transparent\)/);
+    // One fill for the palette's focused row and the footer's lit tab.
+    expect(css).toContain(`--palette-fill: var(--tab-fill, ${focusFill(METAL_RAMPS.steel.stops)})`);
+    expect(css).toMatch(/\.command-row\[data-focused="true"\] \{\s*background: var\(--palette-fill\)/);
+    expect(source("workspace/TabChrome.css")).toMatch(/\.tab-list \.is-lit \{[^}]*background: var\(--tab-fill, /);
+    expect(source("workspace/TabChrome.css")).toMatch(/\.tab-list \.is-lit > \.tab-index,\s*\.tab-list \.is-lit > \.tab-flag \{\s*color: var\(--tab-key, currentColor\)/);
     expect(css).toMatch(/\.command-row\[data-focused="true"\] \.command-shortcut \{\s*color: var\(--palette-key\)/);
     expect(css).toMatch(/\.command-shortcut \{[^}]*color: var\(--palette-quiet\)/);
   });

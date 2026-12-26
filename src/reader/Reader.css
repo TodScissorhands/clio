@@ -260,6 +260,8 @@
   --palette-key: var(--tab-key, var(--palette-s2));
   /* The one ground, shared with the footer and any panel over the page (sheetGround). */
   --palette-ground: var(--tab-ground, #000);
+  /* The focused row, as the footer's lit tab (focusFill). */
+  --palette-fill: var(--tab-fill, #2a333d);
   --palette-row: calc(22px * var(--clio-chrome-scale));
   --palette-column: calc(177px * var(--clio-chrome-scale));
   --palette-gap: calc(8px * var(--clio-chrome-scale));
@@ -366,7 +368,7 @@
 }
 
 .command-row[data-focused="true"] {
-  background: color-mix(in srgb, var(--palette-s3) 45%, transparent);
+  background: var(--palette-fill);
 }
 
 .command-row[aria-disabled="true"] {
@@ -666,7 +668,7 @@
 }
 
 .switcher-recent-item[data-focused="true"] {
-  background: color-mix(in srgb, var(--palette-s3) 45%, transparent);
+  background: var(--palette-fill);
 }
 
 .switcher-number {
