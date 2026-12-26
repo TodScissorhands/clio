@@ -215,7 +215,7 @@
 
 .status-input:focus-visible {
   outline: 0;
-  border-bottom: 1px solid #86a9d2;
+  border-bottom: 1px solid var(--tab-s2, #8E9CAB);
 }
 
 .status-input::placeholder {

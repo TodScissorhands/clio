@@ -44,6 +44,8 @@ describe("palette and footer text over every metal theme and every book's hue", 
   });
   test("the stylesheet uses what is measured here", () => {
     expect(css).toContain(`--palette-quiet: var(--tab-quiet, ${quietTone(METAL_RAMPS.steel.stops)})`);
+    // The line under a footer input is the footer's own colour.
+    expect(css).toMatch(/\.status-input:focus-visible \{[^}]*border-bottom: 1px solid var\(--tab-s2, /);
     // One ground, from themes.ts: nothing mixes its own.
     expect(css).toContain("--palette-ground: var(--tab-ground, #000)");
     expect(css.match(/background: var\(--palette-ground\)/g)).toHaveLength(3);
