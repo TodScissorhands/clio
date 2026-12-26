@@ -43,6 +43,7 @@ export type ReaderCommandId =
   | "history_back"
   | "history_forward"
   | "show_note"
+  | "look_up_word"
   | "document_appearance"
   | "epub_reading_preferences"
   | "back_to_commands"
@@ -107,6 +108,7 @@ export const READER_COMMANDS: ReaderCommand[] = [
   { id: "previous_chapter", shortcut: "[", label: "Previous chapter" },
   { id: "history_back", shortcut: "Backspace", label: "Back to previous location" },
   { id: "history_forward", shortcut: "Shift+Backspace", label: "Forward to next location" },
+  { id: "look_up_word", shortcut: "d", label: "Look up word" },
   { id: "zoom_in", shortcut: "+", label: "Zoom in" },
   { id: "zoom_out", shortcut: "-", label: "Zoom out" },
   { id: "fit_to_page_width", shortcut: "=", label: "Fit width" },
@@ -137,6 +139,7 @@ export const EPUB_READER_COMMANDS: ReaderCommand[] = [
   { id: "history_back", shortcut: "Backspace", scope: "epub", label: "Back to previous location" },
   { id: "history_forward", shortcut: "Shift+Backspace", scope: "epub", label: "Forward to next location" },
   { id: "show_note", shortcut: "f", scope: "epub", label: "Show note" },
+  { id: "look_up_word", shortcut: "d", scope: "epub", label: "Look up word" },
   { id: "next_page", shortcut: "PageDown", scope: "epub", label: "Next page" },
   { id: "previous_page", shortcut: "PageUp", scope: "epub", label: "Previous page" },
   { id: "paged_layout", shortcut: "", scope: "epub", label: "Paged" },
@@ -412,6 +415,7 @@ export function resolveDirectReaderKey(
   if (key === "b") return "show_tabs";
   if (key === "t") return "go_to_contents";
   if (key === "c") return "toggle_continuous_scrolling";
+  if (key === "d") return "look_up_word";
   if (event.key === "]") return "next_chapter";
   if (event.key === "[") return "previous_chapter";
   if (kind === "epub") {

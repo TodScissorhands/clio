@@ -6,7 +6,7 @@ export function commandAlias(command: ReaderCommand): string {
   const aliases: Record<string, string> = {
     highlight_selection: "highlight", show_bookmarks: "marks", show_highlights: "highlights", show_tabs: "tabs", open_document: "open", close_document: "close", search: "search", go_to_chapter: "chapter",
     goto_page_with_page_number: "page", document_appearance: "theme", epub_reading_preferences: "typography",
-    show_note: "footnote", fit_to_page_width: "fit width", go_to_contents: "contents", history_back: "back", history_forward: "forward",
+    show_note: "footnote", look_up_word: "define", fit_to_page_width: "fit width", go_to_contents: "contents", history_back: "back", history_forward: "forward",
   };
   if (command.key === "index-layout") return "layout";
   if (command.key === "index-page-layout") return "page layout";
@@ -15,7 +15,7 @@ export function commandAlias(command: ReaderCommand): string {
 }
 /** Every authored alias, the first being `commandAlias`. */
 export function commandAliases(command: ReaderCommand): string[] {
-  const more: Partial<Record<ReaderCommand["id"], string[]>> = { show_note: ["endnote"], toggle_recolor: ["toggle document theme"] };
+  const more: Partial<Record<ReaderCommand["id"], string[]>> = { show_note: ["endnote"], look_up_word: ["dictionary", "meaning"], toggle_recolor: ["toggle document theme"] };
   return [commandAlias(command), ...more[command.id] ?? []];
 }
 export function commandLineMatches(query: string, catalog: ReaderCommand[]): ReaderCommand[] {

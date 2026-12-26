@@ -2,7 +2,8 @@ import { invoke } from "@tauri-apps/api/core";
 
 export type DictionaryMeaning = { definition: string; example?: string; synonyms: string[] };
 export type DictionaryPart = { part: string; meanings: DictionaryMeaning[] };
-export type DictionaryWord = { word: string; parts: DictionaryPart[] };
+/** `base`: the base word of the form looked up (`run` for `ran`), not the text itself or another spelling of it. */
+export type DictionaryWord = { word: string; base: boolean; parts: DictionaryPart[] };
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
@@ -38,7 +39,7 @@ function part(value: unknown): DictionaryPart | null {
 function word(value: unknown): DictionaryWord | null {
   if (!isRecord(value)) return null;
   const spelling = text(value.word), parts = list(value.parts, part);
-  return spelling === null || !parts?.length ? null : { word: spelling, parts };
+  return spelling === null || typeof value.base !== "boolean" || !parts?.length ? null : { word: spelling, base: value.base, parts };
 }
 
 /**

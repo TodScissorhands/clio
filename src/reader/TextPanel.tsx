@@ -22,11 +22,13 @@ type Props = {
   maxShare: number;
   /** What the panel must not cover. */
   avoid?: PanelRect | null;
+  /** What assistive technology hears in place of the whole text. */
+  announce?: string;
   /** A press outside it in this window, or a resize. Presses inside a frame are the reader's to report. */
   onClose: () => void;
 };
 
-export function TextPanel({ children, contentKey, lastLine, maxShare, avoid, onClose }: Props) {
+export function TextPanel({ children, contentKey, lastLine, maxShare, avoid, announce, onClose }: Props) {
   const layer = useRef<HTMLDivElement>(null), panel = useRef<HTMLDivElement>(null), text = useRef<HTMLDivElement>(null);
   const [top, setTop] = useState(false);
   const [line, setLine] = useState<{ top: number; height: number } | null>(null);
@@ -61,8 +63,8 @@ export function TextPanel({ children, contentKey, lastLine, maxShare, avoid, onC
     };
   }, [open]);
 
-  // The live region stays while the panel comes and goes, so its text is announced.
-  return <div ref={layer} className="text-panel-layer" role="status" aria-live="polite" aria-atomic="true">
+  // The live regions stay while the panel comes and goes, so what appears in them is announced: the text, or `announce` in its place.
+  return <><div ref={layer} className="text-panel-layer" role="status" aria-live={announce === undefined ? "polite" : "off"} aria-atomic="true">
     {open && <div ref={panel} className="text-panel" data-place={top ? "top" : "bottom"} style={{ "--panel-share": maxShare } as CSSProperties}>
       <div className="text-panel-body">
         <div key={contentKey} ref={text} className="text-panel-text" onScroll={measure}>{children}</div>
@@ -70,5 +72,5 @@ export function TextPanel({ children, contentKey, lastLine, maxShare, avoid, onC
       </div>
       <div className="text-panel-keys" aria-hidden="true">{lastLine}</div>
     </div>}
-  </div>;
+  </div><div className="visually-hidden" role="status" aria-live="polite" aria-atomic="true">{open && announce}</div></>;
 }

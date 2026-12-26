@@ -58,7 +58,7 @@ test("Ctrl+Shift+PageUp and Ctrl+Shift+PageDown move the active tab", () => {
 const letter = (l: string, shift: boolean, caps: boolean) => key(caps !== shift ? l.toUpperCase() : l, { shift }, `Key${l.toUpperCase()}`);
 
 test("plain direct keys work in both readers, with or without Caps Lock", () => {
-  const plain: [string, string][] = [["a", "show_highlights"], ["b", "show_tabs"], ["t", "go_to_contents"], ["c", "toggle_continuous_scrolling"]];
+  const plain: [string, string][] = [["a", "show_highlights"], ["b", "show_tabs"], ["t", "go_to_contents"], ["c", "toggle_continuous_scrolling"], ["d", "look_up_word"]];
   for (const kind of ["pdf", "epub"] as const) {
     for (const caps of [false, true]) {
       for (const [l, command] of plain) {
@@ -78,6 +78,8 @@ test("plain direct keys work in both readers, with or without Caps Lock", () => 
     // Ctrl+A stays Select all.
     expect(resolveDirectReaderKey(key("a", { ctrl: true }, "KeyA"), kind)).toBeNull();
     expect(resolveDirectReaderKey(key("b", { meta: true }, "KeyB"), kind)).toBeNull();
+    expect(resolveDirectReaderKey(key("d", { ctrl: true }, "KeyD"), kind)).toBeNull();
+    expect(resolveDirectReaderKey(key("d", { alt: true }, "KeyD"), kind)).toBeNull();
     expect(resolveDirectReaderKey(key("b", { ctrl: true }, "KeyB"), kind)).toBeNull();
   }
 });
