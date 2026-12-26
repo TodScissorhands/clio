@@ -11,7 +11,7 @@ Clio is a desktop reader for PDF and EPUB. It is local-first: no account, no clo
 - **PDF:** single pages, spreads and continuous scrolling, fit and zoom, recolouring, text search, contents, and links.
 - **EPUB:** paged and continuous layouts, themes and typography settings, whole-book search, contents, links inside the book, and footnotes read without leaving the page.
 - **Tabs:** PDFs and EPUBs share one window and one tab order. There is no tab bar; hold `Alt` to see the list.
-- **Your place in each book:** Clio remembers the reading position, bookmarks and highlights of every file by its path. Moving or renaming a file makes it a new document to Clio.
+- **Your place in each book:** Clio remembers the reading position, bookmarks and highlights of every book, also after you move or rename the file or its folder. Copies of one book share them. A file that was edited and moved at once is a new book to Clio.
 - **A command palette:** press `:` and type to find a command, setting, chapter, bookmark or tab.
 - **An idle screen:** generative line art while no book is open. You can change its style and colours, or turn it off.
 
