@@ -206,7 +206,7 @@ export function TabFooter({ target, tabs, activeId, awake, switcher, listed: ask
   const tone = (id: TabId, lit: boolean) => lit ? "tab-name is-lit" : awake.includes(id) ? "tab-name" : "tab-name is-asleep";
   const named = (id: TabId) => tabs.find(tab => tab.id === id) ?? { name: "" };
   const title = opening ?? (mode === "whisper" ? tabFullTitle(named(activeId)) : tabShortTitle(named(activeId)));
-  const style = box ? { left: box.left, top: box.top, width: box.width, height: box.height } : undefined;
+  const style = box ? { left: box.left, top: box.top, width: `calc(${box.width}px + 2ch)`, height: box.height } : undefined;
 
   return (
     <div className="tab-footer" data-mode={mode} style={style} hidden={!box || hidden} aria-hidden="true">
@@ -218,10 +218,10 @@ export function TabFooter({ target, tabs, activeId, awake, switcher, listed: ask
         {planned?.plan.tabs.map(tab => {
           const id = planned.ids[tab.index];
           return (
-            <span key={id} className={tone(id, tab.lit)}>
+            <span key={id} className={tab.lit && !tab.active ? `${tone(id, true)} is-elsewhere` : tone(id, tab.lit)}>
               <span className="tab-index">{tab.number}</span>
               <span className="tab-label">{tab.name}</span>
-              {tab.flag && <span className="tab-flag">{tab.flag}</span>}
+              {(tab.flag || tab.active) && <span className="tab-flag">{tab.flag}</span>}
             </span>
           );
         })}

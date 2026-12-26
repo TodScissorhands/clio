@@ -62,9 +62,9 @@ export function percentPlace(percent: number | null | undefined): string {
 }
 
 /** A message's bright and dim parts, in the footer and in the palette's bar. */
-export function MessageParts({ message: { text, detail, detailFirst } }: { message: FooterMessage }) {
+export function MessageParts({ message: { text, detail, detailFirst, error } }: { message: FooterMessage }) {
   const dim = detail && <span className="message-detail">{detail}</span>;
-  return <>{detailFirst && dim}{detailFirst && dim && " "}<span className="message-text">{text}</span>{!detailFirst && dim && " "}{!detailFirst && dim}</>;
+  return <>{detailFirst && dim}{detailFirst && dim && " "}<span className={error ? "message-text message-error" : "message-text"}>{text}</span>{!detailFirst && dim && " "}{!detailFirst && dim}</>;
 }
 
 export function ReaderFooter({ overlay = null, title, place, search, searchStatus, jump, children, message = null, said, note, commandsHint, onCommands, onCommandsClick,
@@ -101,7 +101,7 @@ export function ReaderFooter({ overlay = null, title, place, search, searchStatu
             aria-describedby={jump.error ? errorId : rangeId} inputMode="numeric" placeholder={jump.range}
             value={jump.value} disabled={jump.disabled} onChange={event => jump.onChange(event.currentTarget.value)} />
           <span id={rangeId} className="status-range" hidden={!!jump.error}>{jump.range}</span>
-          <span id={errorId} className={jump.error ? "status-feedback" : "visually-hidden"} role="alert" title={jump.error}>{jump.error}</span>
+          <span id={errorId} className={jump.error ? "status-feedback message-error" : "visually-hidden"} role="alert" title={jump.error}>{jump.error}</span>
         </>}
         {children}
         {note && <span className="status-feedback" aria-hidden="true"><MessageParts message={note} /></span>}
@@ -122,7 +122,7 @@ export function ReaderFooter({ overlay = null, title, place, search, searchStatu
             }}
             onClick={event => { if (!event.detail) onCommands(); }}>{words}</button>
           : <span className="status-commands">{words}</span>)
-        // Its room stays while an input is open, so the page number does.
+        // It stays drawn while an input is open: the page number does not move, and nothing is empty after it.
         : editing && <span className="status-commands-room" aria-hidden="true">{words}</span>}
     </footer>
   );

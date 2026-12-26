@@ -125,6 +125,18 @@ const cases: string[] = [];
   const name = document.querySelector(".status-title-text")?.textContent, titleLeft = box(".status-title-text").left, dim = colour(".status-title-text"), rest = edges();
   check(name && !message(), `no title at rest: ${describe()}`);
   const still = (when: string) => check(edges() === rest, `the page number moved ${when}: ${rest} then ${edges()}`);
+  // The ":" ends as far from the right edge as the title begins from the left, at every size, also beside an input.
+  const even = (when: string) => {
+    const bar = box(".epub-status"), text = document.createRange(), mark = [...document.querySelector(".epub-status")!.querySelectorAll(".status-commands, .status-commands-room")].pop()!;
+    text.selectNodeContents(mark.lastChild!);
+    const left = document.querySelector(".status-title-text, .status-prefix")!.getBoundingClientRect().left - bar.left, right = bar.right - text.getBoundingClientRect().right;
+    check(getComputedStyle(mark).visibility === "visible" && Math.abs(left - right) < 0.6, `${when}, the footer has ${left} px at the left and ${right} px at the right`);
+  };
+  for (const size of [16, 11]) {
+    document.documentElement.style.setProperty("--clio-chrome-size", `${size}px`); document.documentElement.style.setProperty("--clio-chrome-scale", String(size / 11)); await sleep(100);
+    const place = edges(); even(`at ${size} px`);
+    await press("g"); check(edges() === place, `the page number moved for an input at ${size} px`); even(`beside an input at ${size} px`); await press("Escape");
+  }
   await press("m"); await until(() => message() === "Already bookmarked", "m");
   still("with a message");
   check(box(".status-message").left === titleLeft && !document.querySelector(".status-title-text"), `the message is not in the title's place: ${box(".status-message").left}, title ${titleLeft}`);

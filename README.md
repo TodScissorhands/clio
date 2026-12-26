@@ -11,7 +11,8 @@ Clio is a desktop reader for PDF and EPUB. It is local-first: no account, no clo
 - **PDF:** single pages, spreads and continuous scrolling, fit and zoom, recolouring, text search, contents, and links.
 - **EPUB:** paged and continuous layouts, themes and typography settings, whole-book search, contents, links inside the book, and footnotes read without leaving the page.
 - **Tabs:** PDFs and EPUBs share one window and one tab order. There is no tab bar; hold `Alt` to see the list.
-- **Your place in each book:** Clio remembers the reading position, bookmarks and highlights of every file by its path. Moving or renaming a file makes it a new document to Clio.
+- **Your place in each book:** Clio remembers the reading position, bookmarks and highlights of every book, also after you move or rename the file or its folder. Copies of one book share them. A file that was edited and moved at once is a new book to Clio.
+- **An offline dictionary:** double-click a word and press `d` for its meanings, or type the word in the palette.
 - **A command palette:** press `:` and type to find a command, setting, chapter, bookmark or tab.
 - **An idle screen:** generative line art while no book is open. You can change its style and colours, or turn it off.
 
@@ -31,6 +32,7 @@ EPUB files are treated as untrusted: scripts in a book never run, and each book 
 | `]` / `[` | Next / previous chapter |
 | `g` | Go to a page (PDF) or percent (EPUB) |
 | `f` | Show the next footnote on the page (EPUB) |
+| `d` | Show the meaning of the selected word |
 | `Backspace` | Back to where you were before a jump |
 | `m` / `M` | Add a bookmark / list bookmarks |
 | `H` / `a` | Highlight the selected text / list highlights |
@@ -42,6 +44,7 @@ To highlight, select text and press `H`. In the list (`a`), `Enter` goes to a hi
 ## Known limits
 
 - Scanned PDFs have no searchable text; there is no OCR.
+- The dictionary is English only and has no names.
 - Highlights cannot be coloured, annotated or exported yet.
 - Web links inside EPUBs do not open.
 - Tabs are not restored after a restart.

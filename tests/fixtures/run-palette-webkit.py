@@ -6,9 +6,10 @@ import subprocess
 
 import gi
 
+gi.require_version("Gdk", "3.0")
 gi.require_version("Gtk", "3.0")
 gi.require_version("WebKit2", "4.1")
-from gi.repository import GLib, Gtk, WebKit2
+from gi.repository import Gdk, GLib, Gtk, WebKit2
 
 result = {"passed": False, "error": "WebKit runtime test timed out"}
 persistent = None
@@ -18,6 +19,11 @@ manager = WebKit2.UserContentManager()
 manager.register_script_message_handler("test")
 view = WebKit2.WebView(user_content_manager=manager)
 window.add(view)
+if len(sys.argv) > 3:
+    # A reader's webview has the page colour of the saved theme (epub_session.rs).
+    ground = Gdk.RGBA()
+    ground.parse(sys.argv[3])
+    view.set_background_color(ground)
 
 
 def receive(_manager, message):
@@ -112,12 +118,25 @@ def receive(_manager, message):
             return GLib.SOURCE_REMOVE
         def point_ready(widget, response, _data=None):
             x, y = (str(round(value)) for value in json.loads(widget.evaluate_javascript_finish(response).to_string()))
-            subprocess.run(["xdotool", "windowfocus", "--sync", xid(), "mousemove", "--window", xid(), x, y, "click", "1"], check=True)
+            subprocess.run(["xdotool", "windowfocus", "--sync", xid(), "mousemove", "--window", xid(), x, y,
+                "click", "--repeat", str(payload.get("clicks", 1)), "--delay", "60", "1"], check=True)
             poll_click()
         if payload.get("click", True):
             view.evaluate_javascript("JSON.stringify(window.__nativeClickPoint())", -1, None, None, None, point_ready, None)
         else:
             send_keys()
+    elif "pixels" in payload:
+        # The colours on the screen at these points of the page (after nativeHost), as window.__pixels.
+        # Neither a computed style nor a snapshot shows what the browser's own layers leave behind a frame.
+        host = view.get_window()
+        picture = Gdk.pixbuf_get_from_window(host, 0, 0, host.get_width(), host.get_height())
+        data, stride, step = picture.get_pixels(), picture.get_rowstride(), picture.get_n_channels()
+        share = picture.get_width() / view.get_allocated_width()
+        colours = []
+        for x, y in payload["pixels"]:
+            at = round(y * share) * stride + round(x * share) * step
+            colours.append("rgb(%d, %d, %d)" % tuple(data[at:at + 3]))
+        view.evaluate_javascript("window.__pixels=" + json.dumps(colours), -1, None, None, None, None, None)
     elif "snapshot" in payload:
         directory = "/tmp/clio-index-evidence"
         os.makedirs(directory, exist_ok=True)

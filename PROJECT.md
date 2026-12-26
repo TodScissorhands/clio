@@ -8,7 +8,7 @@ This page is the stable orientation. What works today and what is next lives in 
 
 - Read PDF and EPUB comfortably and quickly, entirely offline.
 - Keyboard-first operation through a single command router, with equivalent explicit controls.
-- Remember each document's position, bookmarks and highlights by canonical path.
+- Remember each document's position, bookmarks and highlights, also after its file is moved, renamed or copied.
 - Treat EPUB publications as untrusted content, isolated from the privileged application.
 - Stay small: prefer the existing renderers and lifecycle boundaries over new frameworks or rewrites.
 
@@ -36,7 +36,7 @@ This page is the stable orientation. What works today and what is next lives in 
 
 ## Architecture in brief
 
-`App.tsx` owns document acquisition and the committed document identity. Each reader (`src/reader/PdfReader.tsx`, `src/epub/FoliateReader.tsx`) owns its renderer lifecycle. `src/reader/interactions.ts` is the single keyboard-command router. Reading positions, bookmarks and highlights are persisted by the Rust side, keyed by canonical path. Details and invariants: [AGENTS.md](AGENTS.md).
+`App.tsx` owns document acquisition and the committed document identity. Each reader (`src/reader/PdfReader.tsx`, `src/epub/FoliateReader.tsx`) owns its renderer lifecycle. `src/reader/interactions.ts` is the single keyboard-command router. Reading positions, bookmarks and highlights are persisted by the Rust side under one key per book, which a moved or renamed file keeps ([Book identity](docs/reading-position-storage.md#book-identity)). Details and invariants: [AGENTS.md](AGENTS.md).
 
 ## Trust boundaries
 

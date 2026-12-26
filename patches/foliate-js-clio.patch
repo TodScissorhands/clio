@@ -179,17 +179,31 @@
 +// pagination that follows to lay it out again (up to 200 ms per open).
 +const yieldToFrame = unseen => unseen ? null : document.hidden ? wait(0)
      : new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)))
-@@ -563,3 +566,3 @@
+@@ -457,2 +460,7 @@
+ 
++// when the start of the range is immediately after a hyphen in the
++// previous column, there is an extra zero width rect in that column
++const firstRect = rects => rects && (Array.from(rects)
++    .find(r => r.width > 0 && r.height > 0 && r.x >= 0 && r.y >= 0) || rects[0])
++
+ const makeRange = (doc, node, start, end = start) => {
+@@ -563,3 +571,3 @@
  
 -    // find the offset at which visibility changes
 +    // Find intersecting characters, retaining lines clipped at viewport start.
      const startOffset = from.nodeType === 1 ? 0
-@@ -569,3 +572,3 @@
+@@ -569,3 +577,3 @@
              if (p.right < start && q.left > start) return 0
 -            return q.left > start ? -1 : 1
 +            return p.right > start ? -1 : 1
          })
-@@ -749,4 +752,42 @@
+@@ -662,2 +670,5 @@
+ 
++const BACKGROUND = ['background-color', 'background-image', 'background-repeat', 'background-position',
++    'background-size', 'background-attachment', 'background-origin', 'background-clip']
++
+ const getBackground = doc => {
+@@ -749,4 +760,42 @@
  
 +// `vh` and its kin are shares of the iframe, which scrolled flow makes as tall
 +// as its content: a block sized in them grows with every expand(), without end.
@@ -233,12 +247,30 @@
 +        })
 +    })
      #element = document.createElement('div')
-@@ -815,3 +856,3 @@
+@@ -771,2 +820,4 @@
+     #bgImageSize = null
++    // The body's own inline background, once load() has moved it to `docBackground`.
++    #ownBackground = null
+     fontReady = Promise.resolve()
+@@ -809,2 +860,12 @@
+     }
++    // The host's styles changed: what load() read has the background of the
++    // styles before, and shows wherever the new ones leave the page transparent.
++    refreshBackground() {
++        const { document: doc } = this
++        if (!this.#ownBackground || !doc?.body) return
++        // Set in place, never removed: the style attribute keeps its order.
++        for (const [name, value, priority] of this.#ownBackground) doc.body.style.setProperty(name, value || 'revert-layer', priority)
++        this.docBackground = getBackground(doc)
++        doc.body.style.background = 'none'
++    }
+     get document() {
+@@ -815,3 +876,3 @@
      }
 -    async load(src, data, afterLoad, beforeRender, waitForIdle) {
 +    async load(src, data, afterLoad, beforeRender, waitForIdle, unseen) {
          if (typeof src !== 'string') throw new Error(`${src} is not string`)
-@@ -825,5 +866,6 @@
+@@ -825,5 +886,6 @@
                  await afterLoad?.(doc)
 -                await yieldToFrame()
 +                await yieldToFrame(unseen)
@@ -246,11 +278,23 @@
  
 +                detachViewportUnits(doc)
                  this.#iframe.setAttribute('aria-label', doc.title)
-@@ -936,2 +978,3 @@
+@@ -832,2 +894,4 @@
+                 const { vertical, rtl } = getDirection(doc)
++                this.#ownBackground = BACKGROUND.map(name =>
++                    [name, doc.body.style.getPropertyValue(name), doc.body.style.getPropertyPriority(name)])
+                 this.docBackground = getBackground(doc)
+@@ -936,2 +1000,3 @@
              this.#column && !this.#vertical ? this.#rtl ? 'rtl' : 'ltr' : null)
 +        setViewportUnits(this.document, layout, this.#vertical)
          if (this.#column) this.columnize(layout)
-@@ -1277,2 +1320,7 @@
+@@ -1033,2 +1098,6 @@
+         })
++        // The width expand() settles on: changing it there would lay the whole
++        // section out a second time
++        doc.documentElement.style[vertical ? 'height' : 'width'] =
++            `${this.#size / this.#columnCount}px`
+         // Along the pagination axis every page is a tile of `size / columnCount`
+@@ -1277,4 +1346,11 @@
              const otherSide = this.#vertical ? 'height' : 'width'
 +            // Measure continuous content at its new cross-axis size, not the
 +            // retained paginated width. A later ResizeObserver expansion
@@ -258,19 +302,24 @@
 +            this.#iframe.style[otherSide] = '100%'
 +            this.#element.style[otherSide] = '100%'
              const contentSize = documentElement.getBoundingClientRect()[side]
-@@ -1294,4 +1342,2 @@
+-            let expandedSize = contentSize
++            // Whole pixels: the scroll position has no others, so a section put
++            // in above the page would move it by the part of one.
++            let expandedSize = Math.ceil(contentSize)
+             // If the section has a background image, ensure the view is
+@@ -1294,4 +1370,2 @@
              this.#element.style[side] = `${expandedSize}px`
 -            this.#iframe.style[otherSide] = '100%'
 -            this.#element.style[otherSide] = '100%'
              if (this.#overlayer) {
-@@ -1468,3 +1514,5 @@
+@@ -1468,3 +1542,5 @@
      destroy() {
 -        if (this.document?.body) this.#observer.unobserve(this.document.body)
 +        if (this.#resizeFrame !== null) cancelAnimationFrame(this.#resizeFrame)
 +        this.#resizeFrame = null
 +        this.#observer.disconnect()
          this.destroyLoupe()
-@@ -1534,3 +1582,10 @@
+@@ -1534,3 +1610,10 @@
      #root = this.attachShadow({ mode: 'open' })
 -    #observer = new ResizeObserver(() => this.render())
 +    #resizeFrame = null
@@ -282,12 +331,12 @@
 +        })
 +    })
      #top
-@@ -1554,3 +1609,3 @@
+@@ -1554,3 +1637,3 @@
      #anchor = 0 // anchor view to a fraction (0-1), Range, or Element
 -    #justAnchored = false
 +    #anchoredPosition = null
      #locked = false // while true, prevent any further navigation
-@@ -1678,2 +1733,11 @@
+@@ -1678,2 +1761,11 @@
          }
 +        /* An explicit jump: the page left behind stays until the new one is placed; see #holdPage(). */
 +        /* Not 0: an invisible page is not painted, and it must be before it shows. */
@@ -299,7 +348,7 @@
 +            pointer-events: none;
 +        }
          #container.vertical {
-@@ -1764,7 +1828,9 @@
+@@ -1764,7 +1856,9 @@
          const scrolledScrollRelocate = () => {
 -            // Skip entirely while stabilizing — preserve #justAnchored
 -            // so the first post-stabilization fire still sees it.
@@ -313,12 +362,20 @@
 +                && Math.abs(this.containerPosition - anchoredPosition) < 1) return
 +            this.#afterScroll('scroll')
          }
-@@ -1971,3 +2037,3 @@
+@@ -1971,3 +2065,3 @@
          const result = this.#getVisibleRange()
 -        if (result?.range && !result.range.collapsed) this.#anchor = result.range
 +        if (result?.range && !result.range.collapsed && !this.#anchorIsVisible(result.range)) this.#anchor = result.range
      }
-@@ -2154,2 +2220,88 @@
+@@ -2070,2 +2164,7 @@
+     }
++    // Cut a huge section ahead of a jump into it, by its index in the book
++    async prepare(index) {
++        const { count } = this.#units[this.#firstUnit[index]] ?? {}
++        if (count > 1) (await this.#splitSection(index))?.locate(doc => doc.body)
++    }
+     #spineOf(index) {
+@@ -2154,2 +2253,106 @@
      }
 +    #held = []
 +    #goToCount = 0
@@ -327,6 +384,7 @@
 +    // an extra time, before it has its columns.
 +    get #unseen() { return !this.#rendered || this.#held.length > 0 }
 +    #releaseFrame = null
++    #aim = null // where a jump in scrolled flow goes, while a page is held
 +    #pinFrame = null
 +    // The sections of the page a jump left, still loaded for the way back:
 +    // reading and cleaning a long chapter again is a third of that jump.
@@ -379,6 +437,11 @@
 +    }
 +    // The destination can end above the bottom of the screen: the section below it comes first.
 +    #releaseWhenFull() {
++        // Near the end of a section the page cannot scroll far enough until
++        // the next one is there.
++        if (this.#held.length && this.#aim !== null && this.#aim - this.containerPosition > 1)
++            this.#scrollTo(this.#aim, 'anchor')
++        if (this.#aim !== null && this.#aim - this.containerPosition > 1) return
 +        if (this.#held.length && this.#renderedViewSize >= this.#renderedEnd) this.#releaseSoon()
 +    }
 +    #releaseAfter(fill) {
@@ -393,11 +456,23 @@
 +            this.#releaseFrame = requestAnimationFrame(() => this.#releasePage())
 +        })
 +    }
++    // What is below the destination comes first, when the page needs it. Then a release under way, and its way to the screen: laying out a
++    // long chapter holds up both.
++    async #shown() {
++        if (this.#releaseFrame === null) await this.#fillVisibleArea({ reanchor: false })
++        while (this.#releaseFrame !== null) await new Promise(requestAnimationFrame)
++        await wait(100)
++    }
++    // Still not released: the book ends here, or its chapters are few and short.
++    async #settleHeld(anchor, select) {
++        if (this.scrolled && this.#held.length && this.#releaseFrame === null) await this.scrollToAnchor(anchor, select)
++    }
 +    #releasePage() {
 +        if (this.#releaseFrame !== null) cancelAnimationFrame(this.#releaseFrame)
 +        if (this.#pinFrame !== null) cancelAnimationFrame(this.#pinFrame)
 +        this.#releaseFrame = this.#pinFrame = null
 +        this.#container.classList.remove('holding')
++        this.#aim = null
 +        const held = this.#held.splice(0)
 +        if (held.length) this.#unloadLeft()
 +        for (const [index, view] of held) {
@@ -407,13 +482,13 @@
 +        }
 +    }
      #destroyAllViews() {
-@@ -2429,3 +2581,4 @@
+@@ -2429,3 +2632,4 @@
      }
 -    render() {
 +    #hasReflowAnchor = false
 +    render(anchor) {
          // Restore the real viewport before reflow anchors it at a new size.
-@@ -2435,2 +2588,8 @@
+@@ -2435,2 +2639,8 @@
          if (!primaryView) return
 +        // A preference transaction can replace the navigation target with the
 +        // first visible passage, without navigation selection/focus effects.
@@ -422,12 +497,12 @@
 +            this.#hasReflowAnchor = true
 +        }
          // a resize can land while a navigation is still stabilizing
-@@ -3508,3 +3667,3 @@
+@@ -3508,3 +3718,3 @@
                      ({ left: size - right - marginTop, right: size - left - marginBottom })
 -                : ({ top, bottom }) => ({ left: top - marginTop, right: bottom - marginBottom })
 +                : ({ top, bottom }) => ({ left: top, right: bottom })
          }
-@@ -3537,2 +3696,9 @@
+@@ -3537,2 +3747,9 @@
      async #scrollToRect(rect, reason) {
 +        // A shared spread's first-visible view need not own the anchor.
 +        // Map the rectangle in its own document's coordinate space.
@@ -437,14 +512,14 @@
 +            if (view.document === doc) { index = i; break }
 +        const view = this.#views.get(index)
          if (this.scrolled) {
-@@ -3540,4 +3706,4 @@
+@@ -3540,4 +3757,4 @@
              // to convert to container scroll coordinates
 -            const localOffset = this.#getRectMapper()(rect).left - 3
 -            const viewOffset = this.#getViewOffset(this.#primaryIndex)
 +            const localOffset = this.#getRectMapper(view)(rect).left - 3
 +            const viewOffset = this.#getViewOffset(index)
              return this.#scrollTo(viewOffset + localOffset, reason)
-@@ -3545,5 +3711,5 @@
+@@ -3545,5 +3762,5 @@
          // rect is in iframe-local coordinates. Convert to container
 -        // coordinates by adding the primary view's offset.
 -        const localOffset = this.#getRectMapper()(rect).left
@@ -453,11 +528,36 @@
 +        const localOffset = this.#getRectMapper(view)(rect).left
 +        const viewOffset = this.#getViewOffset(index)
          const containerOffset = viewOffset + localOffset
-@@ -3748,2 +3914,3 @@
+@@ -3553,2 +3770,7 @@
+         const { size } = this
++        // The held page makes the container taller than the book: at its end
++        // that would leave nothing in view, and no place to report.
++        if (this.scrolled && this.#held.length && this.#adjacentIndex(1, this.#sortedViews.at(-1)?.[0]) == null)
++            offset = Math.max(0, Math.min(offset, this.#renderedViewSize - size))
++        if (this.scrolled && !this.#vertical && this.#held.length) this.#aim = offset
+         // Near-equality, not exact: on fractional device-pixel-ratio screens
+@@ -3748,2 +3970,3 @@
      async #scrollToAnchor(anchor, reason = 'anchor', smooth = false) {
 +        if (reason !== 'anchor') this.#hasReflowAnchor = false
          this.#anchor = anchor
-@@ -3828,14 +3995,5 @@
+@@ -3752,6 +3975,3 @@
+         if (rects) {
+-            // when the start of the range is immediately after a hyphen in the
+-            // previous column, there is an extra zero width rect in that column
+-            const rect = Array.from(rects)
+-                .find(r => r.width > 0 && r.height > 0 && r.x >= 0 && r.y >= 0) || rects[0]
++            const rect = firstRect(rects)
+             // An anchor can have no client rects at all: a range over content
+@@ -3776,5 +3996,7 @@
+                 if (node && node.focus) {
++                    // In this order: focusing lays the page out, and in a
++                    // long list either style change costs all its columns.
+                     node.tabIndex = -1
+-                    node.style.outline = 'none'
+                     node.focus({ preventScroll: true })
++                    node.style.outline = 'none'
+                 }
+@@ -3828,14 +4050,5 @@
          if (this.scrolled) {
 -            // In scrolled mode several sections can share the viewport at a
 -            // section boundary, and the primary view may even be scrolled out
@@ -475,11 +575,11 @@
 +            // not the centre-preferred section used by Readest (readest#4436).
 +            // Sorted views preserve reading order at section boundaries.
              let collapsed
-@@ -3851,3 +4009,2 @@
+@@ -3851,3 +4064,2 @@
                  if (!range) continue
 -                const coversCenter = center >= off && center < off + vSize
                  // A section with no accepted node in view (an image-only cover
-@@ -3861,9 +4018,8 @@
+@@ -3861,9 +4073,8 @@
                  if (range.collapsed) {
 -                    if (!collapsed || coversCenter) collapsed = { range, index }
 +                    collapsed ??= { range, index }
@@ -492,7 +592,7 @@
 -            return fallback ?? collapsed
 +            return collapsed
          }
-@@ -3882,6 +4038,19 @@
+@@ -3882,6 +4093,19 @@
          const node = anchor.startContainer
 -        // comparePoint throws for a node rooted outside the range's document,
 -        // i.e. an anchor in another section or in a torn-down document.
@@ -516,12 +616,12 @@
 +                return false
 +        }
          try {
-@@ -3972,3 +4141,3 @@
+@@ -3972,3 +4196,3 @@
          if (reason === 'selection' || reason === 'navigation' || reason === 'anchor')
 -            this.#justAnchored = true
 +            this.#anchoredPosition = this.containerPosition
          // The scroll that re-anchoring itself performs (a resize re-render)
-@@ -3981,4 +4150,6 @@
+@@ -3981,4 +4205,6 @@
          // from it: keep the anchor.
 -        else if (reason !== 'container-scroll' || !this.#anchorIsVisible(range))
 +        else if ((reason !== 'container-scroll' && reason !== 'scroll') || !this.#anchorIsVisible(range)) {
@@ -529,7 +629,7 @@
 +            this.#hasReflowAnchor = false
 +        }
  
-@@ -3988,5 +4159,5 @@
+@@ -3988,5 +4214,5 @@
          if (this.scrolled) {
 -            // The relocated index may differ from #primaryIndex (the centre of
 -            // the viewport can sit in a different view than its top edge), so
@@ -538,48 +638,62 @@
 +            // first visible passage. Keep the fraction scoped to the same
 +            // relocated section as the range and CFI.
              const indexView = this.#views.get(index) ?? primaryView
-@@ -4024,4 +4195,4 @@
+@@ -4024,4 +4250,4 @@
          this.#stabilizing = true
 -        this.#container.style.opacity = '0'
 -        const { index, src, data, anchor, onLoad, select } = await promise
 +        if (!this.#held.length) this.#container.style.opacity = '0'
 +        const { index, src, data, anchor, onLoad, select, alignStart } = await promise
          this.#primaryIndex = index
-@@ -4044,3 +4215,3 @@
+@@ -4044,3 +4270,3 @@
              const beforeRender = this.#beforeRender.bind(this)
 -            await view.load(src, data, afterLoad, beforeRender)
 +            await view.load(src, data, afterLoad, beforeRender, null, this.#unseen)
              if (this.#views.get(index) !== view) return
-@@ -4073,3 +4244,3 @@
+@@ -4071,5 +4297,6 @@
+         const primaryView = this.#primaryView
+-        if (!this.noPreload && !this.noContinuousScroll && primaryView) {
++        const loadPrev = async () => {
++            if (this.noPreload || this.noContinuousScroll || !primaryView) return
              const needsPrev = (primaryView.contentPages > 0 && primaryView.contentPages < this.columnCount)
 -            if (needsPrev || this.scrolled) {
 +            if ((!alignStart && needsPrev) || this.scrolled) {
                  const sorted = this.#sortedViews
-@@ -4090,2 +4261,3 @@
+@@ -4084,2 +4311,6 @@
+         }
++        // As when the section is already there, scrolled flow lands first and
++        // then loads it above: a long previous chapter is not waited for.
++        const prevAfter = this.scrolled && this.#held.length > 0
++        if (!prevAfter) await loadPrev()
+         const resolvedAnchor = (typeof anchor === 'function'
+@@ -4090,2 +4321,3 @@
          this.#container.style.opacity = '1'
 +        this.#releaseWhenFull()
          this.#rendered = true
-@@ -4099,3 +4271,4 @@
-         this.#fillPromise = this.#fillVisibleArea(
+@@ -4098,4 +4330,6 @@
+         // preserves position when content is added above/below.
+-        this.#fillPromise = this.#fillVisibleArea(
 -            { reanchor: !this.scrolled })
-+            { reanchor: !this.scrolled, alignStart })
++        this.#fillPromise = (prevAfter ? this.#shown().then(loadPrev) : Promise.resolve())
++            .then(() => this.#fillVisibleArea({ reanchor: !this.scrolled, alignStart }))
++            .then(() => this.#settleHeld(resolvedAnchor, select))
 +        this.#releaseAfter(this.#fillPromise)
          this.#fillPromise.then(() => { this.#stabilizing = false })
-@@ -4215,3 +4388,3 @@
+@@ -4215,3 +4449,3 @@
      // to avoid fighting with the user's current scroll position.
 -    async #fillVisibleArea({ reanchor = true } = {}) {
 +    async #fillVisibleArea({ reanchor = true, alignStart = false } = {}) {
          if (this.noPreload || this.noContinuousScroll || this.#filling) return
-@@ -4228,3 +4401,3 @@
+@@ -4228,3 +4462,3 @@
              const primaryView = this.#primaryView
 -            if (primaryView && primaryView.contentPages > 0
 +            if (!alignStart && primaryView && primaryView.contentPages > 0
                  && primaryView.contentPages < this.columnCount) {
-@@ -4256,2 +4429,3 @@
+@@ -4256,2 +4490,3 @@
                  if (!this.#views.has(nextIdx)) break
 +                this.#releaseWhenFull()
              }
-@@ -4284,3 +4458,12 @@
+@@ -4284,3 +4519,12 @@
      }
 -    async #goTo({ index, anchor, select }) {
 +    async #goTo(target) {
@@ -593,18 +707,18 @@
 +    }
 +    async #goToTarget({ index, anchor, select, alignStart = false, hold = false }) {
          if (this.#pagePreview) await this.#pagePreview
-@@ -4304,2 +4487,4 @@
+@@ -4304,2 +4548,4 @@
  
 +        if (hold) this.#holdPage(index)
 +
          if (this.#views.has(index) && !directionChanged) {
-@@ -4313,3 +4498,4 @@
+@@ -4313,3 +4559,4 @@
              // no-continuous-scroll still fade to hide the page reposition.
 -            const blank = !this.scrolled || this.noContinuousScroll
 +            // An explicit jump never blanks: the page stays, held, or moves at once.
 +            const blank = !hold && (!this.scrolled || this.noContinuousScroll)
              if (blank) this.#container.style.opacity = '0'
-@@ -4317,2 +4503,9 @@
+@@ -4317,2 +4564,9 @@
              this.#primaryIndex = index
 +            // Explicit paged destinations must begin in their own spread.
 +            // A retained half-spread predecessor otherwise paints first and
@@ -614,27 +728,32 @@
 +                    if (i < index) this.#destroyView(i)
 +            }
              this.#syncA11y()
-@@ -4348,3 +4541,3 @@
+@@ -4348,6 +4602,9 @@
              }
 -            if (!this.scrolled) await loadPrev()
 +            if (!this.scrolled && !alignStart) await loadPrev()
              await this.scrollToAnchor(resolvedAnchor, select)
-@@ -4352,2 +4545,3 @@
+-            if (this.scrolled) await loadPrev()
++            // A held page goes first, as in #display().
++            const prevAfter = this.scrolled && this.#held.length > 0
++            if (this.scrolled && !prevAfter) await loadPrev()
              if (blank) this.#container.style.opacity = '1'
 +            this.#releaseWhenFull()
              if (hasFocus && !isTypingOutside()) this.focusView()
-@@ -4355,3 +4549,4 @@
+@@ -4355,3 +4612,6 @@
              // keep #stabilizing true until fill completes
 -            this.#fillPromise = this.#fillVisibleArea()
-+            this.#fillPromise = this.#fillVisibleArea({ alignStart })
++            this.#fillPromise = (prevAfter ? this.#shown().then(loadPrev) : Promise.resolve())
++                .then(() => this.#fillVisibleArea({ alignStart }))
++                .then(() => this.#settleHeld(resolvedAnchor, select))
 +            this.#releaseAfter(this.#fillPromise)
              this.#fillPromise.then(() => { this.#stabilizing = false })
-@@ -4368,3 +4563,3 @@
+@@ -4368,3 +4628,3 @@
                      for (const [i] of this.#views) {
 -                        if (Math.abs(i - index) <= 2) keep.add(i)
 +                        if (Math.abs(i - index) <= 2 && (!alignStart || i > index)) keep.add(i)
                      }
-@@ -4375,6 +4570,6 @@
+@@ -4375,6 +4635,6 @@
              const onLoad = async detail => {
 -                if (oldIndex >= 0 && !this.#views.has(oldIndex))
 +                if (oldIndex >= 0 && !this.#views.has(oldIndex) && !this.#held.some(([i]) => i === oldIndex))
@@ -643,12 +762,12 @@
 -                await yieldToFrame()
 +                await yieldToFrame(this.#unseen)
                  if (this.#views.get(index)?.document !== detail.doc) return
-@@ -4386,3 +4581,3 @@
+@@ -4386,3 +4646,3 @@
                      const data = await section.loadContent?.()
 -                    return { index, src, data, anchor, onLoad, select }
 +                    return { index, src, data, anchor, onLoad, select, alignStart }
                  }).catch(e => {
-@@ -4394,7 +4589,16 @@
+@@ -4394,7 +4654,16 @@
      }
 +    #turnCompletion = null
 +    #destroyed = false
@@ -666,7 +785,7 @@
 +        if (!this.#destroyed && this.#canGoToIndex(resolved.index))
 +            return this.#goTo({ ...resolved, alignStart: !this.scrolled, hold: true })
      }
-@@ -4459,2 +4663,12 @@
+@@ -4459,2 +4728,12 @@
      async #turnPage(dir, distance) {
 +        if (this.#locked || this.#destroyed) return
 +        const turn = this.#performTurn(dir, distance)
@@ -679,11 +798,20 @@
 +    }
 +    async #performTurn(dir, distance) {
          const nativeCommit = this.hasAttribute('data-native-paper-commit')
-@@ -4629,2 +4843,3 @@
+@@ -4605,2 +4884,3 @@
+             this.#applyStyles(view.document)
++            view.refreshBackground()
+ 
+@@ -4613,2 +4893,4 @@
+         if (primaryView) {
++            // At once too, or text and page are of two styles for a frame.
++            this.#replaceBackground()
+             requestAnimationFrame(() => this.#replaceBackground())
+@@ -4629,2 +4911,3 @@
      destroy() {
 +        this.#destroyed = true
          const transition = (this.#vtDrag ?? this.#vtFinishing)?.transition
-@@ -4642,3 +4857,7 @@
+@@ -4642,3 +4925,7 @@
          }
 -        this.#observer.unobserve(this)
 +        if (this.#resizeFrame !== null) cancelAnimationFrame(this.#resizeFrame)
@@ -694,7 +822,16 @@
          this.#destroyAllViews()
 --- a/section-chunks.js
 +++ b/section-chunks.js
-@@ -29,10 +29,4 @@
+@@ -17,2 +17,8 @@
+ 
++// A part never begins inside a line of text, so not at one of these
++const INLINE_ELEMENTS = new Set(['a', 'abbr', 'b', 'bdi', 'bdo', 'big', 'cite', 'code',
++    'data', 'del', 'dfn', 'em', 'font', 'i', 'img', 'ins', 'kbd', 'mark', 'math', 'q', 'ruby',
++    's', 'samp', 'small', 'span', 'strike', 'strong', 'sub', 'sup', 'svg', 'time', 'tt', 'u',
++    'var', 'wbr'])
++
+ const escapeText = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+@@ -29,10 +35,4 @@
  
 -// A copy of a wrapper cut across chunks: it holds placeholders among its children
 -const isCut = el => !isPlaceholder(el) && Array.prototype.some.call(el.children, isPlaceholder)
@@ -707,7 +844,7 @@
 +// A copy of a wrapper cut across chunks: it holds placeholders, at any depth
 +const isCut = el => !isPlaceholder(el) && !!el.querySelector(`[${CHUNK_ATTRIBUTE}]`)
  
-@@ -40,2 +34,25 @@
+@@ -40,2 +40,25 @@
  
 +// Marks the copies of a cut wrapper that begin or end inside it: there the
 +// wrapper's own margin, padding, border and page break belong to another chunk
@@ -733,21 +870,22 @@
 +}
 +
  // The section's own children of an element: not the nodes a reader adds to a
-@@ -51,8 +68,8 @@
+@@ -51,8 +74,9 @@
   * chunks of about equal size. The cuts fall between top-level children, and
 - * between the children of a top-level element bigger than a chunk (a wrapper
 - * around the text); a wrapper inside a wrapper stays whole, and the chunks it
 - * spans are empty.
 + * between the children of an element bigger than a chunk (a wrapper around the
-+ * text), however deep such wrappers nest; an element with no element inside
-+ * stays whole, and the other chunks it spans are empty.
++ * text), however deep such wrappers nest; an element with no element inside,
++ * or only words and inline ones, stays whole, and the other chunks it spans
++ * are empty.
   * Returns `{ count, chunkOf, chunk, isEmpty, locate, fraction }`: the chunk of
 - * each top-level element (an array over its children for a cut wrapper), the
 - * HTML of chunk `k` (built on demand), whether chunk `k` holds nothing, the
 + * each top-level element (an array over its children for a cut wrapper, nested
 + * the same way), the HTML of chunk `k` (built on demand), whether chunk `k` holds nothing, the
   * chunk holding an anchor, and the section fraction of a fraction of a chunk.
-@@ -66,19 +83,15 @@
+@@ -66,19 +90,15 @@
          ? node.outerHTML : escapeText(node.textContent)
 -    const top = Array.from(body.childNodes).filter(kept)
 -    const topMarkup = top.map(markupOf)
@@ -779,18 +917,21 @@
 +            return { node, kids: divide(node), numbers: node.localName === 'ol' ? listNumbers(node) : null }
 +        const unit = { node, markup }
          units.push(unit)
-@@ -86,3 +99,4 @@
+@@ -86,3 +106,4 @@
      })
 -    const total = units.reduce((sum, unit) => sum + unit.markup.length, 0)
 +    const parts = divide(body)
 +    const length = units.reduce((sum, unit) => sum + unit.markup.length, 0)
      const starts = [] // chunk -> offset of its first piece
-@@ -91,3 +105,3 @@
-         if (unit.node.nodeType === 1) {
+@@ -90,4 +111,5 @@
+     for (const unit of units) {
+-        if (unit.node.nodeType === 1) {
 -            current = Math.min(count - 1, Math.floor(size / total * count))
++        if (unit.node.nodeType === 1
++            && (starts.length === 0 || !INLINE_ELEMENTS.has(unit.node.localName))) {
 +            current = Math.min(count - 1, Math.floor(size / length * count))
              starts[current] ??= size
-@@ -100,30 +114,44 @@
+@@ -100,30 +122,44 @@
      const holderOf = (node, chunk) => node.nodeType === 1 ? placeholder(node, chunk) : ''
 -    for (const unit of units) unit.holder = holderOf(unit.node, unit.chunk)
 -    const chunkOf = []
@@ -858,12 +999,12 @@
 +        while (!paths.has(piece)) piece = piece.parentElement
 +        ids.set(el.id, paths.get(piece))
      }
-@@ -131,3 +159,3 @@
+@@ -131,3 +167,3 @@
      const style = doc.createElement('style')
 -    style.textContent = `[${CHUNK_ATTRIBUTE}] { display: none !important; }`
 +    style.textContent = `[${CHUNK_ATTRIBUTE}] { display: none !important; }\n${CUT_STYLE}`
      doc.head.append(style)
-@@ -138,10 +166,15 @@
+@@ -138,10 +174,15 @@
      for (const unit of units) delete unit.node
 -    for (const part of parts) delete part.node
 +    const release = part => {
@@ -885,7 +1026,7 @@
 +            : part.holder
 +    const chunk = k => prefix + parts.map(part => markup(part, k)).join('') + suffix
  
-@@ -151,6 +184,6 @@
+@@ -151,6 +192,6 @@
          while (end < count && isEmpty(end)) end++
 -        return [starts[k], starts[end] ?? total]
 +        return [starts[k], starts[end] ?? length]
@@ -894,12 +1035,12 @@
 -        const pos = f * total
 +        const pos = f * length
          let k = Math.min(count - 1, Math.floor(f * count))
-@@ -163,3 +196,3 @@
+@@ -163,3 +204,3 @@
          const [start, end] = bounds(k)
 -        return (start + f * (end - start)) / total
 +        return (start + f * (end - start)) / length
      }
-@@ -191,11 +224,15 @@
+@@ -191,11 +232,15 @@
              ? container.childNodes[target.startOffset] ?? container : target
 -        const el = topLevel(doc, node)
 -        if (!el) return null
@@ -924,7 +1065,7 @@
 +        }
 +        return { chunk: chunks ?? 0 }
      }
-@@ -217,6 +254,7 @@
+@@ -217,6 +262,7 @@
      const pieces = []
 -    if (doc.body) ownChildren(doc.body).forEach((el, t) => {
 -        if (isCut(el)) ownChildren(el).forEach((child, c) => pieces.push([child, [t, c]]))
@@ -935,7 +1076,7 @@
      })
 +    if (doc.body) collect(doc.body, [])
      const own = ([el]) => !isPlaceholder(el)
-@@ -228,3 +266,3 @@
+@@ -228,3 +274,3 @@
          // back into a wrapper cut across chunks: its last element
 -        if (direction < 0 && el && isCut(el)) el = ownChildren(el).at(-1)
 +        while (direction < 0 && el && isCut(el)) el = ownChildren(el).at(-1)

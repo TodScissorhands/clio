@@ -59,6 +59,10 @@
   color: var(--tab-s1, #f5f5f5);
 }
 
+.message-text.message-error {
+  color: var(--clio-error);
+}
+
 .message-detail {
   color: var(--tab-s2, currentColor);
 }
@@ -73,17 +77,18 @@
   display: inline;
 }
 
+/* Beside an open input: drawn, and nothing to press. */
 .status-commands-room {
   flex: 0 0 auto;
-  margin-left: auto;
+  margin: 0 -4px 0 auto;
   padding: 0 4px;
-  visibility: hidden;
 }
 
 .status-commands {
   flex: 0 0 auto;
   height: var(--clio-footer-height);
-  margin-left: auto;
+  /* The ":" ends at the footer's padding, as the title begins at it; the room to press reaches past it. */
+  margin: 0 -4px 0 auto;
   padding: 0 4px;
   border: 0;
   background: transparent;

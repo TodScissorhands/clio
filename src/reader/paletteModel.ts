@@ -65,6 +65,18 @@ export function matchText(query: string, text: string): TextMatch | null {
   return next === letters.length ? { tier: 3, ranges } : null;
 }
 
+/**
+ * How near a match is, for the root list: 0 the name or the start of one of
+ * its words, 1 inside a word, 2 only letters in order.
+ */
+function distance(query: string, text: string, tier: MatchTier): 0 | 1 | 2 {
+  if (tier === 3) return 2;
+  if (tier < 2) return 0;
+  const q = fold(query).trim(), t = fold(text);
+  for (let at = t.indexOf(q); at >= 0; at = t.indexOf(q, at + 1)) if (!/[\p{L}\p{N}]/u.test(t[at - 1] ?? "")) return 0;
+  return 1;
+}
+
 export type Ranked<T> = {
   item: T;
   tier: MatchTier;
@@ -117,22 +129,29 @@ export function shownAlias(query: string, label: string, aliases: readonly strin
  * names, old labels) and match-only names (command ids) match and rank too;
  * a match on the shown label is marked, and an alias match is shown after the
  * name (shownAlias). A match-only name is never shown.
+ *
+ * `nearest` (the root list): only the nearest kind of match (distance), so a
+ * word finds what it names and nothing that merely has its letters: `theme` is
+ * not in `goto_page_with_page_number`, nor `th` in `Fit width`, while Theme is there.
  */
-export function rankEntries<T>(query: string, items: readonly T[], names: (item: T) => { label: string; aliases?: readonly string[]; matchOnly?: readonly string[] }): Ranked<T>[] {
-  const ranked: (Ranked<T> & { order: number })[] = [];
+export function rankEntries<T>(query: string, items: readonly T[], names: (item: T) => { label: string; aliases?: readonly string[]; matchOnly?: readonly string[] }, nearest = false): Ranked<T>[] {
+  const ranked: (Ranked<T> & { order: number; far: number })[] = [];
   items.forEach((item, order) => {
     const { label, aliases = [], matchOnly = [] } = names(item);
     let best = matchText(query, label);
+    let far: number = best ? distance(query, label, best.tier) : 2;
     for (const alias of [...aliases, ...matchOnly]) {
       const match = matchText(query, alias);
+      if (match) far = Math.min(far, distance(query, alias, match.tier));
       if (match && (!best || match.tier < best.tier)) best = { tier: match.tier, ranges: [] };
     }
     if (!best) return;
     const shown = shownAlias(query, label, aliases);
-    ranked.push({ item, tier: best.tier, ranges: best.ranges, order, ...(shown ? { alias: shown.alias, aliasRanges: shown.ranges } : {}) });
+    ranked.push({ item, tier: best.tier, ranges: best.ranges, order, far, ...(shown ? { alias: shown.alias, aliasRanges: shown.ranges } : {}) });
   });
   ranked.sort((a, b) => a.tier - b.tier || a.order - b.order);
-  return ranked.map(({ order: _order, ...entry }) => entry);
+  const near = nearest ? Math.min(...ranked.map(entry => entry.far)) : 2;
+  return ranked.filter(entry => entry.far <= near).map(({ order: _order, far: _far, ...entry }) => entry);
 }
 
 // ---------------------------------------------------------------- prefixes
@@ -278,7 +297,7 @@ export function columnWidth({ longest, window, scale, panel = 0 }: { longest: nu
 }
 
 /** What a row shows, for measuring its width. */
-export type EntryText = { label: string; number?: string; right?: string; current?: boolean; flag?: string; depth?: number; alias?: string };
+export type EntryText = { label: string; number?: string; right?: string; current?: boolean; flag?: string; depth?: number; alias?: string; meaning?: { part: string; definition: string } };
 
 /**
  * A row's natural width in px: its padding (side + inset each end), the
@@ -293,6 +312,7 @@ export function entryWidth(entry: EntryText, measure: (text: string) => number, 
   if (entry.number) width += measure(entry.number) + inset;
   width += measure(entry.label);
   if (entry.alias) width += inset + measure(`· ${entry.alias}`);
+  if (entry.meaning) width += 2 * inset + measure(`${entry.meaning.part} ${entry.meaning.definition}`);
   const mark = entry.current ? "*" : entry.flag;
   if (mark) width += inset - 3 * scale + measure(mark);
   if (entry.right) width += 2 * inset + measure(entry.right);
@@ -439,7 +459,7 @@ export function paletteRoot(kind: ReaderKind, mac = isMac()): RootEntry[] {
     { id: "marks", label: "Marks", key: "M", aliases: ["bookmarks", "bookmarks…"] },
     { id: "add_mark", label: "Add mark", key: "m", aliases: ["bookmark here", "mark location"] },
     { id: "highlights", label: "Highlights", key: "a", aliases: ["annotations", "highlights…"] },
-    { id: "theme", label: "Theme", key: "r", aliases: ["document theme", "document theme…"] },
+    { id: "theme", label: "Theme", key: "r", aliases: ["themes", "document theme", "document theme…"] },
     { id: "size", label: "Size", key: "+ -", aliases: pdf ? ["zoom"] : ["text size"] },
     { id: "view", label: "View", key: "c", aliases: pdf ? ["page layout", "layout"] : ["layout", "paged", "continuous"] },
     { id: "close_tab", label: "Close tab", key: `${ctrl}+W`, aliases: ["close", "close document"] },

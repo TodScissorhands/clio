@@ -3,6 +3,7 @@
 And notes.epub: six long chapters, then hidden notes outside the reading order (linear="no"), for going to a percent and to the end.
 And pictures.epub: three chapters of little text around tall pictures, where a share of the height is not a share of the text.
 And tall.epub: chapters sized in vh and its kin, from a stylesheet file, a <style> and style attributes, between chapters of text.
+And colours.epub: short chapters with no colours, and with their own on the body from a stylesheet, on the root, and on the body itself.
 """
 from pathlib import Path
 import sys
@@ -76,3 +77,11 @@ BLOCKS = ['<div class="w98vh">A block of 98vh, from the file.</div>'] * 3 + ['<d
 write_epub("tall.epub", "Tall", [TALL, "".join(BLOCKS) + "".join(f'<div class="{unit}">{unit}</div>' for unit in UNITS) + '<div class="most">most</div>', TALL, '<p>Before.</p><div class="w98vh">Alone.</div><p>After.</p>', TALL],
     files=[("tall.css", "text/css", CSS.encode())],
     heads={number: '<link rel="stylesheet" type="text/css" href="tall.css"/><style>.inner { height: 98vh; margin: 0 }</style>' for number in (2, 4)})
+
+# The last chapter's colours are in its body's style attribute.
+SOME = "".join(f"<p>Line {row}: a few words.</p>" for row in range(1, 5))
+HTML = HTML.replace("<body>", '<body style="background-color: rgb(20, 40, 60); color: rgb(240, 230, 220)">')
+write_epub("colours.epub", "Colours", [SOME] * 4,
+    heads={1: "<style>body { background: transparent !important; color: rgb(0, 0, 0) !important }</style>",
+        2: "<style>body { background: rgb(0, 0, 0) !important; color: rgb(255, 255, 255) !important }</style>",
+        3: "<style>html { background: rgb(250, 240, 200) } body { background: transparent !important; color: rgb(60, 30, 0) !important }</style>"})

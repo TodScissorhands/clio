@@ -32,7 +32,7 @@ import type { ReadingPosition } from "../platform/readingPosition";
 import { loadReadingView, saveReadingView } from "../platform/readingView";
 import { createViewSaver } from "./viewSaver";
 import { searchMessage, searchStatus } from "./searchFrom";
-import { MESSAGE_MS, useFooterMessages, useSearchMessage } from "./footerMessages";
+import { MESSAGE_MS, failure, useFooterMessages, useSearchMessage } from "./footerMessages";
 import {
   computeSvgColorMatrix,
   isValidHexColor,
@@ -78,7 +78,7 @@ import type { SwitcherInput } from "./tabSwitcherModel";
 import { helpEntries, IDLE_SCREEN_ALIASES, idleRoot, isFiltering, nextTimeHint, NO_CONTENTS_MESSAGE, numberHint, paletteRoot, parsePaletteQuery, percentPage, ROOT_KEYS, rootPlaceholder } from "./paletteModel";
 import type { CompactShape } from "./paletteModel";
 import type { RootEntry, RootId } from "./paletteModel";
-import { commandNames, firstKey, rankPalette } from "./paletteEntries";
+import { commandNames, firstKey, rankPalette, rankRoot, themeChoice } from "./paletteEntries";
 import type { PaletteEntry } from "./paletteEntries";
 import { getPdfCommandStates } from "./commandState";
 import { deferPdfOpen } from "./deferPdfOpen";
@@ -87,6 +87,12 @@ import { CLOSE_TIMEOUT_MS, closeWithin, createReaderSession } from "./session";
 import type { ReaderSession, SessionEvent } from "./session";
 import { clampPdfPosition, parseReaderSnapshot, parseReaderView } from "./snapshot";
 import type { ReaderSnapshot } from "./snapshot";
+import { announcement, paletteWord, pdfSelection, sameSelection } from "./dictionary";
+import type { SelectedText, WordEntry } from "./dictionary";
+import { DictionaryEntry } from "./DictionaryEntry";
+import { lookUpEntry, usePaletteMeanings } from "./wordLookup";
+import { TextPanel } from "./TextPanel";
+import { lookUpWord } from "../platform/dictionary";
 import "./Reader.css";
 
 
@@ -102,6 +108,8 @@ type PdfPaletteScreen = "root" | "theme" | "size" | "view" | "advanced" | "conte
 /** The crumb before the input where it differs from the screen's id (`idle screen ›`, `colors ›`). */
 const PALETTE_CRUMBS: Partial<Record<PdfPaletteScreen, string>> = { idle: "idle screen", idle_colors: "colors", epub_window: "epub window" };
 
+/** The shell's own dictionary command. */
+const askDictionary = (text: string) => lookUpWord(null, text);
 /** The page before a jump is never held over the view longer than this. */
 const JUMP_COVER_CAP_MS = 1000;
 /** How long the jump's page, once drawn, waits for the view to move to its place on it. */
@@ -490,7 +498,7 @@ function PdfReaderView({
   const highlightSessionRef = useRef<ReaderHighlightSession | null>(null);
   const [highlightOwner,setHighlightOwner]=useState<ReaderHighlightSession|null>(null);
   const highlights=useHighlights(highlightOwner);
-  useLayoutEffect(() => messages.post("highlights", highlights.notice.text), [highlights.notice, messages.post]);
+  useLayoutEffect(() => messages.post("highlights", highlights.notice.text ? highlights.notice : null), [highlights.notice, messages.post]);
   useEffect(()=>{
     if(!highlightOwner)return;
     return viewerRef.current ? mountPdfHighlights(viewerRef.current,highlights.records,highlightOwner) : undefined;
@@ -548,7 +556,7 @@ function PdfReaderView({
       if (action === "add" && !position) throw Error("Bookmark location unavailable");
       return invoke("pdf_bookmarks", { sessionId, action, ids, page: position?.page ?? null,
         offset: position?.offset ?? null, label: position ? `Page ${position.page}` : null });
-    }, onMessage: (text, _previous, lasting) => messages.post("bookmarks", text, lasting ? null : MESSAGE_MS),
+    }, onMessage: (text, _previous, lasting, failed) => messages.post("bookmarks", failed ? failure(text) : text, lasting ? null : MESSAGE_MS),
   });
   useEffect(() => () => {
     const sessionId = bookmarkSessionRef.current;
@@ -1784,6 +1792,43 @@ function PdfReaderView({
     }
   }, [stepMatch, totalPages, goToPage, jumpToPage, jumpToBeginning, moveThroughHistory, effectiveViewMode, handleZoomChange, ensurePageGeometry, restoreFitWidth, changeViewMode, captureScrollAnchor, captureViewModeAnchor, onToggleNightMode, onOpenDocument, closeDocument, document, recolorSettings, showTheme]);
 
+  // The text panel, for a word's meaning. `wordAt`: the selection last looked up, shown or on its way; `wordPlace`: where the page was.
+  const [wordPanel, setWordPanel] = useState<{ id: number; entry: WordEntry; selection: SelectedText | null } | null>(null);
+  const wordPanelRef = useRef(wordPanel);
+  const wordAt = useRef<SelectedText | null>(null);
+  const wordPlace = useRef<{ left: number; top: number } | null>(null);
+  const wordId = useRef(0);
+  /** What was selected when the palette opened, for its Look up word: its input takes the selection. Forgotten when it closes. */
+  const paletteSelection = useRef<SelectedText | null>(null);
+  const showWord = (entry: WordEntry, selection: SelectedText | null) => {
+    wordPanelRef.current = { id: ++wordId.current, entry, selection };
+    setWordPanel(wordPanelRef.current);
+  };
+  /** Closes the panel, and forgets a meaning on its way. */
+  const dropWord = () => {
+    committedRef.current?.session.cancelOperation("word");
+    wordAt.current = null;
+    wordPlace.current = null;
+    if (wordPanelRef.current) { wordPanelRef.current = null; setWordPanel(null); }
+  };
+  const keepWordPlace = () => { wordPlace.current = viewerRef.current && { left: viewerRef.current.scrollLeft, top: viewerRef.current.scrollTop }; };
+  /** `d`, or its command: the meaning of what is selected, or none on the same selection again. */
+  const lookUpSelection = async (selection: SelectedText | null) => {
+    const owner = committedRef.current;
+    if (!owner) return;
+    if (!selection) { messages.post("hint", "Select a word first"); return; }
+    if (sameSelection(wordAt.current, selection)) { dropWord(); return; }
+    messages.clear("hint");
+    owner.session.cancelOperation("word");
+    wordAt.current = selection;
+    keepWordPlace();
+    const entry = await lookUpEntry(owner.session, askDictionary, selection.text, message => { dropWord(); messages.post("hint", message); });
+    if (entry && committedRef.current === owner) showWord(entry, selection);
+  };
+  // The panel goes when the page moves or changes size, when something else opens, and with the tab or the book.
+  useLayoutEffect(() => { if (overlay !== null) dropWord(); else paletteSelection.current = null; }, [overlay]);
+  useLayoutEffect(() => dropWord(), [document, active, pageNumber, pageScale, effectiveViewMode, continuousScrolling]);
+
   const closeOverlay = useCallback(() => {
     highlights.discard();
     // A message the palette showed goes with it, not on to the footer.
@@ -1841,6 +1886,11 @@ function PdfReaderView({
       pageCount: totalPages,
     },
     {
+      closePanel: () => {
+        const had = !!wordAt.current || !!wordPanelRef.current;
+        dropWord();
+        return had;
+      },
       closeOverlay,
       moveMatch: stepMatch,
       clearSearch,
@@ -1857,6 +1907,7 @@ function PdfReaderView({
         else if (id === "show_bookmarks") { if (document) openCommandIndex("marks"); }
         else if (id === "show_highlights") { if (document) openCommandIndex("highlights"); }
         else if (id === "go_to_contents") { if (document) openCommandIndex("contents"); }
+        else if (id === "look_up_word") void lookUpSelection(pdfSelection(pdfViewerElementRef.current));
         else if (id === "next_chapter" || id === "previous_chapter") moveChapter(id === "next_chapter" ? 1 : -1);
         else runReaderCommand(id);
       },
@@ -1908,6 +1959,7 @@ function PdfReaderView({
   }, [overlay]);
   /** Opens the palette at its root or, by a direct key, at a list (Back then returns to the page), with `query` typed. */
   function openCommandIndex(screen: PdfPaletteScreen = "root", query = "") {
+    if (overlayRef.current !== "commands") paletteSelection.current = pdfSelection(pdfViewerElementRef.current);
     void highlights.prepare().then(valid => {
       if (!valid) return;
       paletteParentsRef.current = [];
@@ -1940,11 +1992,13 @@ function PdfReaderView({
     if (!pdf || !highlightOwner) return;
     void highlightOwner.locate(anchor).then(place => {
       if (navigation.aborted || pdf !== documentRef.current) return;
-      if (!place || place.page > pdf.numPages) { highlights.say("Highlight not found"); return; }
+      if (!place || place.page > pdf.numPages) { highlights.say(failure("Highlight not found")); return; }
       jumpToLocation({ page: place.page, offset: place.offset }, true);
     });
   }
-  const palette = overlay === "commands" ? buildPalette() : null;
+  const meanings = usePaletteMeanings(overlay === "commands" && paletteScreen === "root" && document && !loading ? paletteWord(commandQuery) : null,
+    () => committedRef.current?.session, askDictionary);
+  const palette = meanings.hold(overlay === "commands" ? buildPalette() : null);
   // The Marks list, opened from the root, `M` or `'`, and Highlights (the root or `a`): they have their own keys.
   const markList = paletteScreen === "marks" || paletteScreen === "root" && parsePaletteQuery(commandQuery).kind === "marks";
   function buildPalette() {
@@ -1999,7 +2053,7 @@ function PdfReaderView({
     const markEntries: PaletteEntry[] = bookmarkCommands.map(command => ({
       row: { key: command.key!, label: command.label ?? "", right: command.shortcut || undefined },
       run: () => {
-        if (!command.value) { messages.post("mark", "Bookmark location unavailable; record retained", null); return; }
+        if (!command.value) { messages.post("mark", failure("Bookmark location unavailable; record retained"), null); return; }
         jumpToLocation(JSON.parse(command.value) as ReadingPosition, true);
       },
     }));
@@ -2011,7 +2065,9 @@ function PdfReaderView({
       ...leaf(command), show: () => showTheme(applyPdfTheme(recolorSettings, commandTheme(command.id)!)),
     }));
     const advancedEntries = advancedAppearance.filter(command => command.id !== "back_to_commands")
-      .map(command => command.id === "recolor_set_lightcolor" || command.id === "recolor_set_darkcolor" ? closing(command) : leaf(command));
+      .map(command => command.id === "recolor_set_lightcolor" || command.id === "recolor_set_darkcolor" ? closing(command)
+        // Names that fit a column; the full ones still find them.
+        : leaf(command, command.id === "recolor_toggle_adjust_lightness" ? "Adjust lightness" : command.id === "toggle_recolor" ? "Toggle theme" : undefined));
     const chromeEntries: PaletteEntry[] = CHROME_SIZES.map(size => ({
       row: { key: `chrome:${size}`, label: `Chrome ${size} px`, current: size === chromeSize, description: size === chromeSize ? "Current" : undefined },
       run: () => { persistChromeSize(size); }, aliases: ["chrome size", `chrome size ${size}`],
@@ -2090,10 +2146,14 @@ function PdfReaderView({
       ...searchableCommands.filter(command => !coveredIds.has(command.id) && command.id !== "document_appearance" && command.id !== "pdf_advanced_appearance").map(command =>
         command.id === "highlight_selection"
           ? commandEntry(command, () => { void highlights.create(closeOverlay); })
+          : command.id === "look_up_word" ? commandEntry(command, hint => {
+            const selection = paletteSelection.current;
+            closeAndFocus(); void lookUpSelection(selection); showHint(hint);
+          })
           : ["single_page_view", "two_page_spread", "toggle_continuous_scrolling", "zoom_in", "zoom_out", "fit_to_page_width", "fit_to_page", "fit_to_spread"].includes(command.id)
             ? leaf(command) : closing(command)),
       { row: { key: "pdf_advanced_appearance", label: "Advanced colors" }, run: () => openList("advanced"), ...commandNames(catalogCommand("pdf_advanced_appearance")) },
-      ...themes.filter(command => command.id !== "back_to_commands").map(command => { const entry = leaf(command, `Theme: ${command.label}`); return { ...entry, aliases: [...entry.aliases ?? [], `Document theme: ${command.label}`] }; }),
+      ...themes.filter(command => command.id !== "back_to_commands").map(command => themeChoice(leaf(command, `Theme: ${command.label}`), command.label!)),
       ...advancedEntries.filter(entry => entry.row.key !== "back_to_commands"),
       ...chromeEntries,
       // Found by typing only, like the chrome sizes; changes show the next time the idle screen does.
@@ -2112,7 +2172,7 @@ function PdfReaderView({
     const onCurrent = (list: readonly PaletteEntry[]) => previewing !== null && !commandQuery.trim() ? Math.max(0, list.findIndex(entry => entry.row.current)) : 0;
     if (paletteScreen === "root") {
       filtered = isFiltering(query);
-      if (!hasDocument) entries = rankPalette(commandQuery, commandQuery.trim() ? [...rootEntries, epubWindowEntry] : rootEntries);
+      if (!hasDocument) entries = rankRoot(commandQuery, commandQuery.trim() ? [...rootEntries, epubWindowEntry] : rootEntries);
       else if (query.kind === "contents") {
         entries = rankPalette(query.text, contentsEntries); emptyMessage = contentsEmpty;
         if (!query.text.trim()) initialFocus = Math.max(0, currentContents);
@@ -2132,7 +2192,8 @@ function PdfReaderView({
         const page = percentPage(query.value, totalPages);
         entries = [{ row: { key: `percent:${query.value}`, label: `Page ${page}`, right: `${query.value} % of ${totalPages}`, disabled: query.value > 100 },
           run: () => { closeAndFocus(); jumpToPage(page); } }];
-      } else entries = query.text.trim() ? rankPalette(query.text, [...rootEntries, ...catalogEntries]) : rootEntries;
+      } else entries = query.text.trim() ? meanings.join(rankRoot(query.text, [...rootEntries, ...catalogEntries]),
+        entry => { closeAndFocus(); keepWordPlace(); showWord(entry, null); }) : rootEntries;
     } else {
       const lists: Record<Exclude<PdfPaletteScreen, "root" | "highlights">, PaletteEntry[]> = {
         theme: themeEntries, size: sizeEntries, view: viewEntries, advanced: advancedEntries,
@@ -2186,7 +2247,7 @@ function PdfReaderView({
       : { contents: contentsEntries, marks: markEntries }[textList].map(entry => entry.row) : undefined;
     // The root with a book open names `?` in its placeholder and keys; the idle palette keeps its own.
     const bookRoot = paletteScreen === "root" && hasDocument;
-    return { entries, filtered, emptyMessage, initialFocus, listKey, listName, compact, kind: textList ? "column" as const : "grid" as const, measureRows, bookRoot,
+    return { entries, filtered, emptyMessage, initialFocus, listKey, listName, compact, kind: textList || entries.some(entry => entry.row.meaning) ? "column" as const : "grid" as const, measureRows, bookRoot,
       switcher, switcherFilter: query.kind === "tabs" ? query.text : "" };
   }
   return (
@@ -2215,7 +2276,11 @@ function PdfReaderView({
         <div
           className="document-viewport"
           ref={viewerRef}
-          onScroll={() => { notePageScroll(); handleViewportScroll(); }}
+          onScroll={event => {
+            notePageScroll(); handleViewportScroll();
+            const place = wordPlace.current, { scrollLeft, scrollTop } = event.currentTarget;
+            if (place && event.target === event.currentTarget && (place.left !== scrollLeft || place.top !== scrollTop)) dropWord();
+          }}
           onWheelCapture={() => { cancelSearchReveal(); uncoverJump(); }}
           onPointerDownCapture={() => { cancelSearchReveal(); uncoverJump(); }}
           onTouchStartCapture={() => { cancelSearchReveal(); uncoverJump(); }}
@@ -2329,6 +2394,11 @@ function PdfReaderView({
             switcherFilter={palette.switcherFilter}
           />}
         </div>
+        {/* Beside the pages, not in them: the wheel over it never scrolls them. */}
+        <TextPanel contentKey={wordPanel?.id} lastLine="esc" maxShare={0.4} avoid={wordPanel?.selection?.box}
+          announce={wordPanel ? announcement(wordPanel.entry) : undefined} onClose={dropWord}>
+          {wordPanel && <DictionaryEntry entry={wordPanel.entry} />}
+        </TextPanel>
       </section>
     </>
   );

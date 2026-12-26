@@ -17,6 +17,8 @@
   z-index: 2;
   overflow: hidden;
   pointer-events: none;
+  /* One character past the box on each side: the lit tab's fill reaches there. */
+  margin-left: -1ch;
   /* The footer's ground: a list or a whisper covers a message under it. */
   background: var(--tab-ground, #000);
   /* The chrome font (index.css), for the title and the list alike. */
@@ -42,6 +44,7 @@
   /* Two character widths between list items (LIST_GAP_TEXT in tabList.ts). */
   gap: 2ch;
   min-width: 0;
+  padding: 0 1ch;
   overflow: hidden;
 }
 
@@ -71,6 +74,26 @@
   color: var(--tab-s1, currentColor);
 }
 
+/*
+ * The lit tab in the list: the palette's focused row, the whole height of the
+ * footer and one character each side of its number and name. On the tab on
+ * screen the right one is the flag's room; the rest reaches into the gap, so
+ * the fill moves nothing.
+ */
+.tab-list .is-lit {
+  display: flex;
+  align-items: center;
+  align-self: stretch;
+  margin-left: -1ch;
+  padding-left: 1ch;
+  background: var(--tab-fill, #2a333d);
+}
+
+.tab-list .is-lit.is-elsewhere {
+  margin-right: -1ch;
+  padding-right: 1ch;
+}
+
 /* The title (short and dim at rest, full and lit in the whisper). */
 .tab-title {
   overflow: hidden;
@@ -78,11 +101,23 @@
   flex: 0 1 auto;
 }
 
-/* Position (`n:`), flags (`*` active, `-` previous) and folded ranges are a step darker. */
+/* Position (`n:`), the flag (`-` previous) and folded ranges: the quiet tone too, which stays readable on a book's ground. */
 .tab-index,
 .tab-flag,
 .tab-range {
-  color: var(--tab-s3, currentColor);
+  color: var(--tab-quiet, currentColor);
+}
+
+/* Always one character, also where it is only room (the tab on screen). */
+.tab-flag {
+  display: inline-block;
+  width: 1ch;
+}
+
+/* As the focused row's key: readable on the fill. */
+.tab-list .is-lit > .tab-index,
+.tab-list .is-lit > .tab-flag {
+  color: var(--tab-key, currentColor);
 }
 
 .tab-range {

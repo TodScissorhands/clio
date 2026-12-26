@@ -7,6 +7,7 @@ import App from "../../src/App";
 import type { IdleScreen } from "../../src/ambient/idle";
 import { chromeVariables } from "../../src/ambient/core/coverHue";
 import type { ReaderFileSource } from "../../src/platform/tauriReaderFiles";
+import { RecolorShaderRenderer } from "../../src/pdf/recolor";
 import { currentIdleSettings, persistIdleSettings } from "../../src/settings/globalSettings";
 import "../../src/index.css";
 
@@ -176,6 +177,26 @@ async function run() {
   const redPixels = grounds.find(frame => frame.ground === red)!.title;
   check([...pairs].every(pair => !pair.startsWith(redPixels) || pair.endsWith(red)) && [...pairs].every(pair => !pair.endsWith(red) || pair.startsWith(redPixels)), `ground and page changed apart: ${[...pairs]}`);
   check(writes.filter(name => name === RECOLOR).length === 0, `a tab switch saved: ${writes}`);
+  // Back at once, or later: no frame of the book shows the colour it was only shown in.
+  // Without WebGL, where a page takes many frames to change colour.
+  const renderer = RecolorShaderRenderer.getInstance() as unknown as { gl: unknown }, { gl } = renderer;
+  renderer.gl = null;
+  const blueSlot = slot(), savedPixels = pixels(), wrong: string[] = [];
+  for (const wait of [0, 30, 100, 300]) {
+    await list("theme"); await key("ArrowDown");
+    await until(() => canvas().length && canvas().every(c => !c.dataset.held) && pixels() !== savedPixels, "the shown theme did not finish");
+    await key("1", { code: "Digit1", altKey: true }, 0);
+    await until(() => slot() !== blueSlot, "to red again");
+    await sleep(wait);
+    let returning = true, frame = 0;
+    const look = () => { if (!returning) return; if (slot() === blueSlot) { frame++; const now = pixels(); if (now !== savedPixels && now !== "blank") wrong.push(`after ${wait} ms, frame ${frame}: ${now}, not ${savedPixels}`); } requestAnimationFrame(look); };
+    requestAnimationFrame(look);
+    await key("2", { code: "Digit2", altKey: true }, 0);
+    await until(() => slot() === blueSlot && canvas().length && pixels() === savedPixels, "back on blue again");
+    await sleep(150); returning = false;
+  }
+  renderer.gl = gl;
+  check(!wrong.length, `a colour only shown came back with the tab: ${wrong.join("; ")}`);
   // Enter keeps: one save, the list stays, the mark moves.
   await list("theme"); await key("ArrowDown"); await key("ArrowDown");
   const kept = layout().dataset.appearance;

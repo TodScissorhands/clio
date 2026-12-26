@@ -18,13 +18,18 @@ import { createFoliateStatusLabeler } from "./foliateStatus";
 import { clampSearchActive, parseReaderSnapshot, parseReaderView } from "../reader/snapshot";
 import type { ReaderSnapshot } from "../reader/snapshot";
 import { SearchFrom, searchMessage, searchStatus, stepMatch } from "../reader/searchFrom";
-import { MESSAGE_MS, messageText, useFooterMessages, useSearchMessage } from "../reader/footerMessages";
+import { MESSAGE_MS, failure, messageText, useFooterMessages, useSearchMessage } from "../reader/footerMessages";
 import { percentPlace, ReaderFooter } from "../reader/ReaderFooter";
 import { chromeVariables } from "../ambient/core/coverHue";
 import { collapse, compare } from "foliate-js/epubcfi.js";
 import { syncSearchMarks } from "./searchMarks";
 import type { EpubMatch, SearchMarks } from "./searchMarks";
 import { textBefore } from "./textBefore";
+import { announcement, epubSelection, paletteWord, sameSelection } from "../reader/dictionary";
+import type { SelectedText, WordEntry } from "../reader/dictionary";
+import { DictionaryEntry } from "../reader/DictionaryEntry";
+import { lookUpEntry, usePaletteMeanings } from "../reader/wordLookup";
+import { lookUpWord } from "../platform/dictionary";
 import { isNoteMark, markBox, noteMarksWithin, readNote } from "./footnotes";
 import type { Note } from "./footnotes";
 import { TextPanel } from "../reader/TextPanel";
@@ -46,7 +51,7 @@ import { MARK_LIST_KEYS, ReaderCommandPalette, useChromeSize } from "../reader/R
 import { endLivePreviews, PREVIEW_LIST_KEYS, previewList, useLivePreview } from "../reader/livePreview";
 import { helpEntries, isFiltering, nextTimeHint, numberHint, paletteRoot, parsePaletteQuery, ROOT_KEYS, rootPlaceholder } from "../reader/paletteModel";
 import type { RootEntry, RootId } from "../reader/paletteModel";
-import { commandNames, firstKey, rankPalette } from "../reader/paletteEntries";
+import { commandNames, firstKey, rankPalette, rankRoot, themeChoice } from "../reader/paletteEntries";
 import type { PaletteEntry } from "../reader/paletteEntries";
 import { adoptChromeSettings, applyChromeSize, CHROME_SIZES, currentChromeSize, currentHints, currentIdleSettings, DEFAULT_CHROME_SIZE, normalizeHints, normalizeIdleSettings, persistChromeSize, setChromeSessionSaver, subscribeChromeSize, type Appearance, type ChromeSize } from "../settings/globalSettings";
 import { useNightMode } from "../settings/useNightMode";
@@ -90,8 +95,10 @@ async function textAtFraction(view: View, fraction: number): Promise<string | nu
   range.collapse(true);
   return view.getCFI(index, range);
 }
-/** What the reader's one text panel shows: a note, the link that asked for it and where that is on screen. */
-type OpenPanel = { id: number; link: Element; href: string; avoid: PanelRect | null; note: Note };
+/** What the reader's one text panel shows, and what it must not cover: a note and the link that asked for it, or a dictionary answer. */
+type OpenPanel = { id: number; avoid: PanelRect | null } & (
+  | { kind: "note"; link: Element; href: string; note: Note }
+  | { kind: "word"; entry: WordEntry; selection: SelectedText | null });
 /** Where a link of a section goes, as Foliate works it out for a click. */
 function linkTarget(view: View, index: number, link: Element): string {
   const raw = link.getAttribute("href") ?? "", section = view.book.sections[index];
@@ -134,7 +141,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   const [overlay, setOverlay] = useState<ReaderOverlay>(null);
   // Everything the footer says, one at a time in the title's place.
   const messages = useFooterMessages(overlay === "commands", OPENING);
-  useLayoutEffect(() => messages.post("highlights", highlights.notice.text), [highlights.notice, messages.post]);
+  useLayoutEffect(() => messages.post("highlights", highlights.notice.text ? highlights.notice : null), [highlights.notice, messages.post]);
   useEffect(()=>{
     if(!highlightOwner)return;
     return viewRef.current ? mountEpubHighlights(viewRef.current,highlights.records,highlightOwner) : undefined;
@@ -208,7 +215,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     }
     if (shown) {
       // No panel from before may show, not for one frame.
-      dropNote();
+      dropPanel();
       locationSent.current = null; setShownCount(count => count + 1); // Sent again: the shell may not have known this reader.
       messages.endShort(); quietSearch();
       // Without a colour of its own the chrome has the idle metal, which may have changed while this tab was away.
@@ -255,7 +262,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   const statusLabelRef = useRef<(cfi: string) => string>(() => "EPUB");
   const bookmarks = useBookmarks({
     identity: sessionId ?? prepared ?? canonicalPath,
-    onMessage: (text, _previous, lasting) => messages.post("bookmarks", text, lasting ? null : MESSAGE_MS),
+    onMessage: (text, _previous, lasting, failed) => messages.post("bookmarks", failed ? failure(text) : text, lasting ? null : MESSAGE_MS),
     transact: async (action, ids) => {
       if (!sessionId) return null;
       // A bookmark made before the shell commits the session waits for it.
@@ -319,7 +326,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       // Saved: whatever was wrong with the position before is solved.
       if (viewRef.current === view) messages.clear("position");
     }, error => {
-      if (viewRef.current === view) messages.post("position", `Position not saved: ${error}`, null);
+      if (viewRef.current === view) messages.post("position", failure(`Position not saved: ${error}`), null);
     });
   };
   /** The go to a percent under way: the one to run next, and when it has landed. */
@@ -401,17 +408,24 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   const panelRef = useRef<OpenPanel | null>(null);
   const noteAt = useRef<Element | null>(null);
   const notePlace = useRef<string | null>(null);
+  /** The selection last looked up, shown or on its way: `d` on it again closes the panel. */
+  const wordAt = useRef<SelectedText | null>(null);
   const showPanel = (next: OpenPanel | null) => { panelRef.current = next; setPanel(next); };
-  /** Closes the panel, and forgets a note on its way; `f` waiting for a go to land (`keepWaiting`) goes on. */
-  const dropNote = (keepWaiting = false) => {
+  /** Closes the panel, and forgets a note or a meaning on its way; `f` waiting for a go to land (`keepWaiting`) goes on. */
+  const dropPanel = (keepWaiting = false) => {
     if (!keepWaiting) sessionRef.current?.cancelOperation("note");
+    sessionRef.current?.cancelOperation("word");
     noteAt.current = null;
+    wordAt.current = null;
     if (panelRef.current) showPanel(null);
   };
-  /** Another key was pressed: a note on its way is not wanted any more; one that shows stays. */
-  const cancelWaitingNote = () => {
+  /** Another key was pressed: a note or a meaning on its way is not wanted any more; one that shows stays. */
+  const cancelWaiting = () => {
+    const open = panelRef.current;
     sessionRef.current?.cancelOperation("note");
-    noteAt.current = panelRef.current?.link ?? null;
+    sessionRef.current?.cancelOperation("word");
+    noteAt.current = open?.kind === "note" ? open.link : null;
+    wordAt.current = open?.kind === "word" ? open.selection : null;
   };
   // The last notes file parsed: a large one takes longer than a click may. Never more than one, and gone with the book.
   const notesFile = useRef<{ view: View; index: number; doc: Document } | null>(null);
@@ -430,19 +444,46 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       return target && typeof target === "object" && "nodeType" in target ? readNote(target, link.textContent ?? "") : null;
     } catch { return null; }
   };
-  const presentNote = (link: Element, href: string, note: Note) =>
-    showPanel({ id: (panelRef.current?.id ?? 0) + 1, link, href, avoid: markBox(link), note });
+  // A new one for every text, so that each starts at its top.
+  const panelId = useRef(0);
+  const presentNote = (link: Element, href: string, note: Note) => {
+    wordAt.current = null;
+    showPanel({ id: ++panelId.current, kind: "note", link, href, avoid: markBox(link), note });
+  };
+  const presentWord = (entry: WordEntry, selection: SelectedText | null) => {
+    noteAt.current = null;
+    showPanel({ id: ++panelId.current, kind: "word", entry, selection, avoid: selection?.box ?? null });
+  };
+  /** This reader's own dictionary command, and no other. */
+  const askDictionary = (text: string) => sessionId ? lookUpWord(sessionId, text) : Promise.reject(new Error("No EPUB session"));
+  const selectedText = () => epubSelection(viewRef.current?.renderer.getContents().map(({ doc }) => doc) ?? []);
+  /** `d`, or its command: the meaning of what is selected, or none on the same selection again. */
+  const lookUpSelection = async (selection: SelectedText | null) => {
+    const view = viewRef.current, session = sessionRef.current;
+    if (!view || !session) return;
+    if (!selection) { messages.post("hint", "Select a word first"); return; }
+    if (sameSelection(wordAt.current, selection)) { dropPanel(); return; }
+    messages.clear("hint");
+    session.cancelOperation("note");
+    session.cancelOperation("word");
+    noteAt.current = null;
+    wordAt.current = selection;
+    notePlace.current = view.lastLocation?.cfi ?? null;
+    const entry = await lookUpEntry(session, askDictionary, selection.text, message => { dropPanel(); messages.post("hint", message); });
+    if (entry && viewRef.current === view) presentWord(entry, selection);
+  };
   /** A click on a mark: its note, or the jump when the note cannot be shown. */
   const openNote = async (link: Element, href: string) => {
     const view = viewRef.current, session = sessionRef.current;
     if (!view || !session) return;
     const signal = session.operation("note");
+    session.cancelOperation("word");
     noteAt.current = link;
     notePlace.current = view.lastLocation?.cfi ?? null;
     const note = await noteFor(view, link, href);
     if (signal.aborted || viewRef.current !== view) return;
     if (note) { presentNote(link, href, note); return; }
-    dropNote();
+    dropPanel();
     void navigate(href, true);
   };
   /** `f`: the first note on the page, then the next one, then none. Notes that cannot be shown are passed over. */
@@ -468,30 +509,36 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       if (signal.aborted || viewRef.current !== view) return;
       if (note) { presentNote(link, href, note); return; }
     }
-    dropNote();
+    dropPanel();
     if (from) return;
     // None could be shown: the first one is followed, as a click on it would be.
     if (marks.length) void navigate(marks[0]!.href, true);
     else messages.post("hint", "No notes on this page");
   };
+  /** Enter on a meaning in the palette: the whole entry, at the bottom left. */
+  const openMeaning = (entry: WordEntry) => {
+    dropPanel();
+    notePlace.current = viewRef.current?.lastLocation?.cfi ?? null;
+    presentWord(entry, null);
+  };
   /** Escape. */
   const closePanel = () => {
-    const had = !!panelRef.current || !!noteAt.current;
-    dropNote();
+    const had = !!panelRef.current || !!noteAt.current || !!wordAt.current;
+    dropPanel();
     return had;
   };
-  /** Enter: to the note in the book, as a jump. */
+  /** Enter: to the note in the book, as a jump. A meaning has nowhere to go: the key keeps its normal job. */
   const enterPanel = () => {
     const open = panelRef.current;
-    if (!open) return false;
-    dropNote();
+    if (open?.kind !== "note") return false;
+    dropPanel();
     void navigate(open.href, true);
     return true;
   };
-  useLayoutEffect(() => { if (overlay !== null) dropNote(); }, [overlay]);
-  useLayoutEffect(() => dropNote(), [book, mode, preferences.fontScale, preferences.fontFamily, preferences.lineHeight, preferences.alignment, preferences.margins, preferences.columnWidth]);
+  useLayoutEffect(() => { if (overlay !== null) dropPanel(); }, [overlay]);
+  useLayoutEffect(() => dropPanel(), [book, mode, preferences.fontScale, preferences.fontFamily, preferences.lineHeight, preferences.alignment, preferences.margins, preferences.columnWidth]);
   useEffect(() => {
-    const hidden = () => { if (document.hidden) dropNote(); };
+    const hidden = () => { if (document.hidden) dropPanel(); };
     document.addEventListener("visibilitychange", hidden);
     return () => document.removeEventListener("visibilitychange", hidden);
   }, []);
@@ -601,7 +648,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       searchRunning.current = false;
       if (restore) { const all = plan.matches(); showFound(all, all.length ? clampSearchActive(restore.active, all.length) : -1, true); }
       else if (pendingStep.current) moveMatch(pendingStep.current);
-    } catch (error) { if (!signal.aborted) messages.post("search-error", String(error), null); }
+    } catch (error) { if (!signal.aborted) messages.post("search-error", failure(String(error)), null); }
     finally { if (!signal.aborted) { searchRunning.current = false; setSearching(false); } }
   };
   runSearchRef.current = runSearch;
@@ -635,10 +682,14 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     if (overlay === "commands") highlights.say("");
     if (overlay === "search") { setStepped(false); askSearch(); }
     setSelectedMarks(new Set()); menuParents.current = []; setOverlay(null); setQuery(""); setMenu("root");
+    paletteSelection.current = null;
     restoreHostFocus.current = true;
   };
+  /** What was selected when the palette opened, for its Look up word; forgotten when it closes. */
+  const paletteSelection = useRef<SelectedText | null>(null);
   /** Opens the palette at its root, or a sub-list (inside the open palette, its parent is kept for Back). */
   const openMenu = async (next: EpubPaletteScreen, typed = "") => {
+    if (overlay !== "commands") paletteSelection.current = selectedText();
     if (next === "root") {
       if (overlay !== "commands" && !await highlights.prepare()) return;
       menuParents.current = []; setMenu("root"); setQuery(typed); setOverlay("commands");
@@ -697,7 +748,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   const runCommand = (id: ReaderCommandId) => {
     if (id !== "highlight_selection") highlights.invalidateInvocation();
     if (id !== "show_tabs") noteRead();
-    if (id !== "show_note") cancelWaitingNote();
+    if (id !== "show_note" && id !== "look_up_word") cancelWaiting();
     const view = viewRef.current;
     switch (id) {
       case "highlight_selection": void highlights.highlightSelection(); break;
@@ -737,6 +788,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
         break;
       }
       case "show_note": void nextNote(); break;
+      case "look_up_word": void lookUpSelection(selectedText()); break;
       case "history_back": void moveThroughHistory("back"); break;
       case "history_forward": void moveThroughHistory("forward"); break;
       case "document_appearance": void openMenu("theme"); break;
@@ -796,9 +848,10 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     const result = await navigate(cfi, true);
     if (listJump.current !== jump || !result) return;
     if (arrived(result.view, result.resolved)) closeOverlay();
-    else { listJump.current = null; highlights.say("Highlight not found"); }
+    else { listJump.current = null; highlights.say(failure("Highlight not found")); }
   };
-  const palette = overlay === "commands" ? buildPalette() : null;
+  const meanings = usePaletteMeanings(overlay === "commands" && menu === "root" ? paletteWord(query) : null, () => sessionRef.current, askDictionary);
+  const palette = meanings.hold(overlay === "commands" ? buildPalette() : null);
   // The Marks list, opened from the root, `M` or `'`, and Highlights (the root or `a`): they have their own keys.
   const markList = menu === "marks" || menu === "root" && parsePaletteQuery(query).kind === "marks";
   function buildPalette() {
@@ -843,7 +896,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       row: { key: row.key, label: row.label, right: row.cfi ? undefined : "Unavailable" },
       run: async () => {
         const view = viewRef.current;
-        if (!view || !row.cfi) { messages.post("mark", "Bookmark location unavailable; record retained", null); return; }
+        if (!view || !row.cfi) { messages.post("mark", failure("Bookmark location unavailable; record retained"), null); return; }
         // As in `navigate`.
         if (going.current) await going.current.done;
         if (view !== viewRef.current) return;
@@ -854,7 +907,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
           if (!arrived(view, resolved)) throw Error("Bookmark passage unavailable");
           if (before && view.lastLocation?.cfi !== before) navigationHistory.record(before);
           permitSave.current = true; queuePosition(view); closeOverlay();
-        }).catch(error => { if (view === viewRef.current) messages.post("mark", String(error), null); });
+        }).catch(error => { if (view === viewRef.current) messages.post("mark", failure(String(error)), null); });
       },
     }));
     const highlightEntries = (filter: string): PaletteEntry[] => filterHighlights(filter, highlightItems).map(({ item: { record }, label, ranges }) => ({
@@ -925,11 +978,15 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     const catalogEntries: PaletteEntry[] = [
       ...root.filter(command => !coveredIds.has(command.id)).map(command =>
         command.id === "paged_layout" || command.id === "continuous_layout" ? layout(command.id)
+          : command.id === "look_up_word" ? commandEntry(command, hint => {
+            const selection = paletteSelection.current;
+            closeOverlay(); void lookUpSelection(selection); showHint(hint);
+          })
           : command.id === "epub_reading_preferences" ? commandEntry(command, () => void openMenu("preferences"), "Typography")
             : commandEntry(command, hint => runAndClose(command.id, hint))),
       commandEntry({ id: "highlight_selection", scope: "epub", label: "Highlight selection", shortcut: "", disabled: !highlights.ready || highlights.pending },
         () => { void highlights.create(closeOverlay); }),
-      ...themes.filter(command => command.id !== "back_to_commands").map(command => { const entry = leaf(command, `Theme: ${command.label}`); return { ...entry, aliases: [...entry.aliases ?? [], `Document theme: ${command.label}`] }; }),
+      ...themes.filter(command => command.id !== "back_to_commands").map(command => themeChoice(leaf(command, `Theme: ${command.label}`), command.label!)),
       ...preferenceChoices.map(command => leaf(command)),
       ...chromeEntries,
     ];
@@ -951,7 +1008,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
         run: () => { setQuery(entry.prefix ?? ""); if (entry.prefix === null) messages.post("hint", numberHint("epub")); },
       })));
       else if (parsed.kind === "number" || parsed.kind === "percent") entries = [percentEntry(parsed.value)];
-      else entries = parsed.text.trim() ? rankPalette(parsed.text, [...rootEntries, ...catalogEntries]) : rootEntries;
+      else entries = parsed.text.trim() ? meanings.join(rankRoot(parsed.text, [...rootEntries, ...catalogEntries]), entry => { closeOverlay(); openMeaning(entry); }) : rootEntries;
     } else {
       const lists: Record<Exclude<EpubPaletteScreen, "root" | "highlights">, PaletteEntry[]> = {
         contents: contentsEntries, marks: markEntries, theme: themeEntries, size: sizeEntries,
@@ -986,7 +1043,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       ? highlightItems.map(({ record, text }) => ({ key: record.id, label: highlightLabel(text).label, right: "100%" }))
       : { contents: contentsEntries, marks: markEntries }[textList].map(entry => entry.row) : undefined;
     return { entries, filtered, emptyMessage, initialFocus, listKey, listName, crumb: crumbs[menu] || undefined,
-      kind: textList ? "column" as const : "grid" as const, measureRows };
+      kind: textList || entries.some(entry => entry.row.meaning) ? "column" as const : "grid" as const, measureRows };
   }
   // The whole-book percent of each highlight, worked out one at a time from when the list first opens, and kept for this book.
   const latestHighlights = useRef(highlightItems);
@@ -1018,7 +1075,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   }, [overlay, menu, query]);
   const register = useReaderKeyboard({ readerKind: "epub", documentIdentity: book, overlay, searchReady: searchedQuery === typedQuery(searchQuery), matchCount: matches.length, jumpInput, pageCount: 100, epubLayoutMode: mode }, {
     closePanel, enterPanel, closeOverlay, moveMatch, clearSearch, runSearch: () => void runSearch(), goToPage: percent => void goToPercent(percent), reportInvalidPage: setJumpError,
-    runCommand, scrollContinuous: (direction, amount, repeat) => { cancelWaitingNote(); void scrollContinuous(direction, amount, repeat); },
+    runCommand, scrollContinuous: (direction, amount, repeat) => { cancelWaiting(); void scrollContinuous(direction, amount, repeat); },
     setOverlay: next => { if (next === "commands") { void openMenu("root");return; } highlights.invalidateInvocation(); setOverlay(next); },
     // A tab key takes pictures of this page: what is saved is back on it first.
     forwardTab: tab ? event => { if (!event.kind.startsWith("alt")) endLivePreviews(); forwardTab(event); } : undefined,
@@ -1092,7 +1149,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       // A press on the page closes the panel; on another mark the click that follows replaces it.
       doc.addEventListener("pointerdown", event => {
         const link = (event.target as Element | null)?.closest?.("a[href]");
-        if (!link || !isNoteMark(link)) dropNote();
+        if (!link || !isNoteMark(link)) dropPanel();
       }, { capture: true, signal: inputListeners.signal });
       // Fail-safe after Foliate's link routing: a link click nobody handled must
       // never navigate the section frame. Selection, highlights and focus are untouched.
@@ -1174,7 +1231,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
         });
         const reason = (event as CustomEvent<{ reason: string | null }> | undefined)?.detail.reason;
         // The panel goes when the page moves, not when a late picture or font lays the same page out again.
-        if (event && reason !== "anchor" && current.cfi !== notePlace.current) dropNote(!!going.current);
+        if (event && reason !== "anchor" && current.cfi !== notePlace.current) dropPanel(!!going.current);
         else notePlace.current = current.cfi;
         const navigated = event && !restoring && (reason === "navigation" || reason === "page" || reason === "snap"
           || reason === "scroll" || reason === null || (scrollStart.current && current.cfi !== scrollStart.current));
@@ -1235,13 +1292,13 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
           await view.init({ showTextStart: true });
           if (alive.aborted) return;
           messages.clear("opening");
-          messages.post("position", "Saved EPUB position could not be restored. Original retained until you navigate.", null);
+          messages.post("position", failure("Saved EPUB position could not be restored. Original retained until you navigate."), null);
         }
       } else {
         // Opened without its start laid out (a place was expected, then none was usable).
         if (!view.lastLocation) { await view.init({ showTextStart: true }); if (alive.aborted) return; }
         messages.clear("opening");
-        messages.post("position", positionWarning, null);
+        messages.post("position", positionWarning ? failure(positionWarning) : null, null);
       }
       if (!alive.aborted) {
         restoring = false;
@@ -1302,7 +1359,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     void open().catch(error => {
       if (!alive.aborted) {
         session.transition("fail");
-        messages.post("opening", `Cannot open publication: ${error}`, null);
+        messages.post("opening", failure(`Cannot open publication: ${error}`), null);
         if (sessionId) void invoke("ready_epub_session", { sessionId, error: String(error) });
       }
     });
@@ -1314,7 +1371,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       highlightOwner?.retire();
       if (highlightSessionRef.current === highlightOwner) highlightSessionRef.current = null;
       bookmarks.retire();
-      dropNote();
+      dropPanel();
       notesFile.current = null;
       for (const unregister of registrations.values()) unregister();
       viewRef.current = null;
@@ -1429,8 +1486,9 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
         label: "Percent of the book", range: "0–100 %", error: jumpError }}
       message={messages.shown} said={messages.said} note={messages.besideInput} />
     {overlay === "search" && snippet && <div className="visually-hidden" role="status">{snippet}</div>}
-    <TextPanel contentKey={panel?.id} lastLine="↵ go to note · esc" maxShare={0.5} avoid={panel?.avoid} onClose={() => dropNote()}>
-      {panel && panel.note.paragraphs.map((text, index) => <p key={index} dir="auto">
+    <TextPanel contentKey={panel?.id} lastLine={panel?.kind === "word" ? "esc" : "↵ go to note · esc"} maxShare={panel?.kind === "word" ? 0.4 : 0.5} avoid={panel?.avoid}
+      announce={panel?.kind === "word" ? announcement(panel.entry) : undefined} onClose={() => dropPanel()}>
+      {panel?.kind === "word" ? <DictionaryEntry entry={panel.entry} /> : panel && panel.note.paragraphs.map((text, index) => <p key={index} dir="auto">
         {index === 0 && panel.note.mark !== null && <span className="text-panel-dim">{panel.note.mark} </span>}{text}</p>)}
     </TextPanel>
     {palette && <ReaderCommandPalette
