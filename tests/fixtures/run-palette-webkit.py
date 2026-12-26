@@ -112,7 +112,8 @@ def receive(_manager, message):
             return GLib.SOURCE_REMOVE
         def point_ready(widget, response, _data=None):
             x, y = (str(round(value)) for value in json.loads(widget.evaluate_javascript_finish(response).to_string()))
-            subprocess.run(["xdotool", "windowfocus", "--sync", xid(), "mousemove", "--window", xid(), x, y, "click", "1"], check=True)
+            subprocess.run(["xdotool", "windowfocus", "--sync", xid(), "mousemove", "--window", xid(), x, y,
+                "click", "--repeat", str(payload.get("clicks", 1)), "--delay", "60", "1"], check=True)
             poll_click()
         if payload.get("click", True):
             view.evaluate_javascript("JSON.stringify(window.__nativeClickPoint())", -1, None, None, None, point_ready, None)
