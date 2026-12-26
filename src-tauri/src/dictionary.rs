@@ -42,8 +42,13 @@ const ENDINGS: [(u8, &str, &str); 20] = [
     (ADJECTIVE, "er", ""), (ADJECTIVE, "est", ""), (ADJECTIVE, "er", "e"), (ADJECTIVE, "est", "e"),
 ];
 
+/// Everyday words that are only listed as something else (a greeting, uranium,
+/// information technology, an operating room). In capitals they mean that.
+const EVERYDAY: [&str; 9] = ["his", "us", "its", "it", "it's", "tis", "or", "who", "an"];
+
+/// `base`: found as the base word of an irregular form or an ending, not as spelled.
 #[derive(Debug, PartialEq, Serialize)]
-pub(crate) struct Word<'a> { word: &'a str, parts: Vec<Part<'a>> }
+pub(crate) struct Word<'a> { word: &'a str, base: bool, parts: Vec<Part<'a>> }
 
 #[derive(Debug, PartialEq, Serialize)]
 struct Part<'a> { part: &'static str, meanings: Vec<Meaning<'a>> }
@@ -153,6 +158,13 @@ fn without_accents(text: &str) -> String {
         plain.push(letter);
     }
     plain
+}
+
+/// At least two letters, all capitals: `IT`, `WHO`.
+fn in_capitals(text: &str) -> bool {
+    let mut letters = text.chars().filter(|c| c.is_alphabetic());
+    let first_two = (letters.next(), letters.next());
+    matches!(first_two, (Some(a), Some(b)) if a.is_uppercase() && b.is_uppercase()) && letters.all(char::is_uppercase)
 }
 
 /// The spellings to try, in order; the first one found is used.
@@ -269,7 +281,24 @@ impl<'a> Dictionary<'a> {
 
     fn look_up(&self, text: &str) -> Vec<Word<'a>> {
         if text.len() > MAX_BYTES { return Vec::new(); }
-        spellings(text).iter().map(|spelling| self.find(spelling)).find(|found| !found.is_empty()).unwrap_or_default()
+        if EVERYDAY.contains(&clean(text, false).as_str()) && !in_capitals(text) { return Vec::new(); }
+        let spellings = spellings(text);
+        spellings.iter().map(|spelling| self.find(spelling)).find(|found| !found.is_empty())
+            .or_else(|| spellings.iter().find_map(|spelling| self.old_verb(spelling)).map(|word| vec![word])).unwrap_or_default()
+    }
+
+    /// The verb of an old ending: `knowest`, `cometh`, `sitteth`, `crieth`.
+    fn old_verb(&self, text: &str) -> Option<Word<'a>> {
+        if text.contains(' ') { return None; }
+        let stem = text.strip_suffix("eth").or_else(|| text.strip_suffix("est"))?;
+        let mut letters = stem.chars().rev();
+        let last = letters.next()?;
+        let shorter = &stem[..stem.len() - last.len_utf8()];
+        let single = (letters.next() == Some(last) && !matches!(last, 'a' | 'e' | 'i' | 'o' | 'u')).then(|| shorter.to_owned());
+        let y = (last == 'i').then(|| format!("{shorter}y"));
+        [Some(stem.to_owned()), Some(format!("{stem}e")), single, y].into_iter().flatten()
+            .filter_map(|base| self.entry(&base)).find(|(_, entry)| entry.has(VERB))
+            .map(|(_, entry)| self.word(&entry, bit(VERB), true)).filter(|word| !word.parts.is_empty())
     }
 
     /// The word spelled so, then its base words, those with the most meanings first.
@@ -294,8 +323,8 @@ impl<'a> Dictionary<'a> {
                 bases.insert(to, base);
             }
         }
-        own.map(|(_, entry)| self.word(&entry, ANY_PART)).into_iter()
-            .chain(bases.iter().map(|base| self.word(&base.entry, base.parts)))
+        own.map(|(_, entry)| self.word(&entry, ANY_PART, false)).into_iter()
+            .chain(bases.iter().map(|base| self.word(&base.entry, base.parts, true)))
             .filter(|word| !word.parts.is_empty())
             .take(MAX_RESULTS).collect()
     }
@@ -345,13 +374,13 @@ impl<'a> Dictionary<'a> {
     }
 
     /// `entry` as shown, only in the `allowed` parts of speech.
-    fn word(&self, entry: &Entry<'a>, allowed: u16) -> Word<'a> {
+    fn word(&self, entry: &Entry<'a>, allowed: u16, base: bool) -> Word<'a> {
         let parts = entry.parts.iter().filter(|(part, _)| allowed & bit(*part) != 0).filter_map(|(part, numbers)| {
             let meanings: Vec<_> = numbers.iter().filter_map(|&number| self.meaning(number, entry.key)).take(MAX_MEANINGS).collect();
             let part = PARTS.get(usize::from(*part))?;
             (!meanings.is_empty()).then_some(Part { part, meanings })
         }).collect();
-        Word { word: entry.shown, parts }
+        Word { word: entry.shown, base, parts }
     }
 
     fn meaning(&self, number: u32, key: &str) -> Option<Meaning<'a>> {
@@ -403,6 +432,33 @@ mod tests {
         }
         for stem in ["hop", "rat", "plan", "us", "quot", "typ", "yok", "star"] { assert!(is_short_syllable(stem), "{stem}"); }
         for stem in ["", "s", "a", "see", "box", "row", "play", "visit", "open", "hopp", "wait", "bath", "né", "naï"] { assert!(!is_short_syllable(stem), "{stem}"); }
+    }
+
+    #[test]
+    fn a_base_word_is_marked_and_another_spelling_is_not() {
+        for (text, expected) in [("run", &[("run", false)][..]), ("ran", &[("run", true)]), ("saw", &[("saw", false), ("see", true)]),
+            ("to-day", &[("today", false)]), ("na\u{ef}ve", &[("naive", false)])] {
+            assert_eq!(look_up(text).iter().map(|word| (word.word, word.base)).collect::<Vec<_>>(), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn everyday_words_are_not_their_capitals() {
+        for text in ["his", "us", "its", "it", "it's", "it\u{2019}s", "'tis", "or", "who", "an", "It", "An", "Who", "\u{201c}or,"] { assert!(found(text).is_empty(), "{text}"); }
+        for text in ["IT", "WHO", "OR"] { assert!(!found(text).is_empty(), "{text}"); }
+        for (text, capitals) in [("WHO", true), ("I.T.", true), ("Who", false), ("A", false), ("", false), ("ITs", false)] { assert_eq!(in_capitals(text), capitals, "{text}"); }
+    }
+
+    #[test]
+    fn old_verb_endings_find_the_verb() {
+        for (text, expected) in [("knowest", "know"), ("goeth", "go"), ("cometh", "come"), ("thinketh", "think"), ("sitteth", "sit"), ("crieth", "cry")] {
+            let words = look_up(text);
+            assert_eq!(words.iter().map(|word| (word.word, word.base)).collect::<Vec<_>>(), [(expected, true)], "{text}");
+            assert_eq!(parts(&words[0]), ["verb"], "{text}");
+        }
+        // Found without it.
+        for (text, expected) in [("biggest", &["big"][..]), ("honest", &["honest"]), ("interest", &["interest"]), ("teeth", &["teeth", "tooth"])] { assert_eq!(found(text), expected, "{text}"); }
+        for text in ["qwxeth", "\u{e9}eth", "aeth", "he goeth"] { assert!(found(text).is_empty(), "{text}"); }
     }
 
     #[test]

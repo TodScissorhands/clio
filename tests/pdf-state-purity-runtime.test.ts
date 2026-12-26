@@ -26,12 +26,12 @@ const observation = {
           : "  const [pageSizes, setPageSizes]";
         replace(anchor, `  const set${name}: typeof dispatch${name} = (action) => dispatch${name}(typeof action !== "function" ? action : current => {\n    window.__pdfPurity.updaters.push("${name}");\n    window.__pdfPurity.calculating += 1;\n    try { return action(current); } finally { window.__pdfPurity.calculating -= 1; }\n  });\n${anchor}`);
       }
-      replace("  const palette = overlay === \"commands\" ? buildPalette() : null;", `  useLayoutEffect(() => {
+      replace("  const palette = meanings.hold(overlay === \"commands\" ? buildPalette() : null);", `  useLayoutEffect(() => {
     window.__pdfPurity.reader = { command: runReaderCommand, settings: recolorSettings, page: pageNumber, path: documentPath, size: viewerSize };
     window.__pdfPurity.commits.push({ settings: recolorSettings, path: documentPath, geometry: window.__pdfPurity.measure(pageNumber) });
     return () => { window.__pdfPurity.reader = null; };
   });
-  const palette = overlay === "commands" ? buildPalette() : null;`);
+  const palette = meanings.hold(overlay === "commands" ? buildPalette() : null);`);
       replace("  const captureScrollAnchor = useCallback(() => {", "  const captureScrollAnchor = useCallback(() => {\n    window.__pdfPurity.captures.push({ calculating: window.__pdfPurity.calculating, geometry: window.__pdfPurity.measure(pageNumberRef.current) });");
       replace("    if (anchor.scrollTop === undefined || Math.abs(shift) > 0.5) viewer.scrollTop += shift;", "    if (anchor.scrollTop === undefined || Math.abs(shift) > 0.5) viewer.scrollTop += shift;\n    window.__pdfPurity.applies.push({ anchor, geometry: window.__pdfPurity.measure(anchor.page) });");
       replace("    const observer = new ResizeObserver(updateSize);", "    const observer = new ResizeObserver(() => { updateSize(); window.__pdfPurity.resizeQueued?.(); });");
