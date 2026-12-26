@@ -122,7 +122,7 @@ export function ReaderFooter({ overlay = null, title, place, search, searchStatu
             }}
             onClick={event => { if (!event.detail) onCommands(); }}>{words}</button>
           : <span className="status-commands">{words}</span>)
-        // Its room stays while an input is open, so the page number does.
+        // It stays drawn while an input is open: the page number does not move, and nothing is empty after it.
         : editing && <span className="status-commands-room" aria-hidden="true">{words}</span>}
     </footer>
   );
