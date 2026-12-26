@@ -65,6 +65,9 @@ struct File {
     stat: Stat,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sha256: Option<String>,
+    /// It was recorded as a copy of a book that is elsewhere too, and is not where the book's key is from.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    copy: bool,
     #[serde(flatten)]
     other: Map<String, Value>,
 }
@@ -101,7 +104,8 @@ struct Facts<'a> {
 
 #[derive(Debug, PartialEq, Eq)]
 enum Decision {
-    /// The path is known: this book, whatever the file has in it now.
+    /// The path is known: this book, whatever the file has in it now. (A copy
+    /// that changed is not known any more: [`Registry::changed_copy`].)
     Known(String),
     /// The same contents were at these paths, which are gone: the book moved.
     Moved { book: String, gone: Vec<String> },
@@ -130,6 +134,14 @@ impl Registry {
     /// The key of the book at `path`, if the path is known.
     fn key(&self, path: &str) -> Option<&str> {
         self.files.get(path).and_then(|file| self.books.get(&file.book)).map(|book| book.key.as_str())
+    }
+
+    /// The copy at `path`, if the file there looks changed, and the other places of its book.
+    fn changed_copy(&self, path: &str, now: &Stat) -> Option<(File, Vec<String>)> {
+        // An empty one says nothing: a file that is only being written, for one.
+        let file = self.files.get(path).filter(|file| file.copy && file.stat != *now && now.size > 0)?;
+        let others = self.files.iter().filter(|(other, known)| *other != path && known.book == file.book);
+        Some((file.clone(), others.map(|(other, _)| other.clone()).collect()))
     }
 
     /// The known files a file of this format and size could be: path and hash.
@@ -202,6 +214,14 @@ fn fingerprint(path: &Path, mut step: impl FnMut() -> bool) -> Option<(Stat, Str
         }
     }
     (stat(path).ok()? == before).then(|| (before, hex(digest.finalize())))
+}
+
+/// [`fingerprint`] of the file at `path`, from its bytes if it was just read.
+fn contents(path: &str, bytes: &Option<(&[u8], Stat)>) -> Option<(Stat, String)> {
+    match bytes {
+        Some((bytes, stat)) => Some((stat.clone(), hex(Sha256::digest(bytes)))),
+        None => fingerprint(Path::new(path), || true),
+    }
 }
 
 /// The four stores, and whether their records are under `documents`.
@@ -486,6 +506,26 @@ impl Books {
         let mut print: Option<(Stat, String)> = None;
         let mut hashed = false;
         let mut known = HashMap::new();
+        // A copy with other contents is not that book any more, as long as the book is still somewhere else.
+        // Then its path is forgotten here, and it is looked up below like any unknown file.
+        let copy = self.state().registry(directory).and_then(|registry| registry.changed_copy(path, &now));
+        let mut unsure = false;
+        if let Some((was, others)) = copy && others.iter().any(|other| stat(Path::new(other)).is_ok()) {
+            print = contents(path, &bytes);
+            hashed = true;
+            match print.as_ref().filter(|print| print.0 == now) {
+                Some((_, sha256)) => {
+                    let mut state = self.state();
+                    if let Some(registry) = state.registry(directory).filter(|registry| registry.files.get(path) == Some(&was)) {
+                        if was.sha256.as_ref() == Some(sha256) { registry.files.get_mut(path).unwrap().stat = now.clone(); }
+                        else { registry.files.remove(path); }
+                        state.unsaved = true;
+                    }
+                }
+                // It is changing right now: the next open looks again.
+                None => unsure = true,
+            }
+        }
         loop {
             // Under the lock: what is known; the answer, if that is enough.
             let alike: Vec<(String, Stat, String)> = {
@@ -495,8 +535,9 @@ impl Books {
                 if let Some(key) = registry.key(path).map(str::to_owned) {
                     let file = registry.files.get_mut(path).unwrap();
                     // An empty one says nothing of the book: a download that has only begun, for one.
-                    let changed = file.stat != now && now.size > 0;
-                    if changed { file.stat = now; file.sha256 = None; }
+                    let changed = file.stat != now && now.size > 0 && !unsure;
+                    // A copy that gets here changed is the only one left: it is the book now.
+                    if changed { file.stat = now; file.sha256 = None; file.copy = false; }
                     let unknown = file.sha256.is_none();
                     state.unsaved |= changed;
                     if unknown { state.enqueue(path); }
@@ -529,10 +570,7 @@ impl Books {
             }
             if !hashed {
                 hashed = true;
-                print = match &bytes {
-                    Some((bytes, stat)) => Some((stat.clone(), hex(Sha256::digest(bytes)))),
-                    None => fingerprint(Path::new(path), || true),
-                };
+                print = contents(path, &bytes);
             }
             for (other, was, sha256) in alike {
                 if print.as_ref().is_some_and(|print| print.1 == sha256) {
@@ -671,7 +709,13 @@ impl Registry {
     }
 
     fn place(&mut self, path: &str, book: &str, stat: Stat, sha256: Option<String>) {
-        self.files.insert(path.to_owned(), File { book: book.to_owned(), stat, sha256, other: Map::new() });
+        self.files.insert(path.to_owned(), File { book: book.to_owned(), stat, sha256, copy: false, other: Map::new() });
+    }
+
+    /// Never where the book's key is from: that is the original, also when it was away for a while.
+    fn mark_copy(&mut self, path: &str, copy: bool) {
+        let original = self.key(path) == Some(path);
+        if let Some(file) = self.files.get_mut(path) { file.copy = copy && !original; }
     }
 }
 
@@ -682,10 +726,12 @@ fn record(state: &mut State, directory: &Path, path: &str, stat: Stat, sha256: O
     match decision {
         Decision::Known(_) => {}
         Decision::Moved { book, gone } => {
-            for old in gone { registry.files.remove(&old); }
+            // A copy that moved is still one.
+            let copy = gone.iter().filter_map(|old| registry.files.remove(old)).all(|file| file.copy);
             registry.place(path, &book, stat, sha256);
+            registry.mark_copy(path, copy);
         }
-        Decision::Copy(book) => registry.place(path, &book, stat, sha256),
+        Decision::Copy(book) => { registry.place(path, &book, stat, sha256); registry.mark_copy(path, true); }
         Decision::New { path_key: true } => { registry.add(path, path.to_owned(), stat, sha256); }
         Decision::New { path_key: false } => {
             let id = registry.add(path, String::new(), stat, sha256);

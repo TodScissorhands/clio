@@ -224,6 +224,104 @@ fn copies_share_their_data_unless_both_already_had_their_own() {
 }
 
 #[test]
+fn a_copy_that_is_replaced_is_a_book_of_its_own_and_the_original_keeps_everything() {
+    for name in ["pdf", "epub"] {
+        let world = World::new();
+        let data = Data { data: &world.data, epub: name == "epub" };
+        let (first, second) = (world.file(&format!("a.{name}"), "the book"), world.at(&format!("b.{name}")));
+        let books = world.start();
+        let key = open(&books, &first);
+        data.save(&key);
+        let before = world.stores();
+        world.file(&format!("b.{name}"), "the book");
+        assert_eq!(open(&books, &second), key);
+        // Only its time changes: still that book.
+        std::thread::sleep(Duration::from_millis(5));
+        world.file(&format!("b.{name}"), "the book");
+        assert_eq!(open(&world.start(), &second), key);
+        assert_eq!(world.registry()["files"][&second]["copy"], true);
+        // The same size, so only the contents tell.
+        world.file(&format!("b.{name}"), "THE BOOK");
+        for books in [books, world.start()] {
+            assert_eq!(open(&books, &second), second, "a new book");
+            assert_eq!(open(&books, &first), key);
+        }
+        assert_eq!(world.stores(), before, "nothing is deleted or copied");
+        data.check(&key);
+        assert!(world.registry()["files"][&second].get("copy").is_none());
+        // From here it is a book like any other: edited, it keeps its data. So does the original.
+        for path in [&second, &first] {
+            fs::write(path, "edited").unwrap();
+            assert_eq!(open(&world.start(), path), *path);
+        }
+    }
+}
+
+#[test]
+fn a_changed_copy_keeps_the_data_while_the_original_is_nowhere() {
+    let world = World::new();
+    let first = world.file("a.pdf", "the book");
+    let key = open(&world.start(), &first);
+    let second = world.file("b.pdf", "the book");
+    assert_eq!(open(&world.start(), &second), key);
+    world.rename("a.pdf", "away.pdf");
+    world.file("b.pdf", "the book, edited");
+    assert_eq!(open(&world.start(), &second), key, "or nothing would show it");
+    world.rename("away.pdf", "a.pdf");
+    world.file("b.pdf", "the book, edited again");
+    assert_eq!(open(&world.start(), &second), key, "it is not a copy any more");
+}
+
+#[test]
+fn a_moved_copy_is_still_a_copy_and_a_moved_original_is_not() {
+    let world = World::new();
+    let key = open(&world.start(), &world.file("a.pdf", "the book"));
+    assert_eq!(open(&world.start(), &world.file("b.pdf", "the book")), key);
+    world.rename("b.pdf", "c.pdf");
+    assert_eq!(open(&world.start(), &world.at("c.pdf")), key);
+    world.rename("a.pdf", "d.pdf");
+    assert_eq!(open(&world.start(), &world.at("d.pdf")), key);
+    world.file("d.pdf", "the book, edited");
+    assert_eq!(open(&world.start(), &world.at("d.pdf")), key);
+    let copy = world.file("c.pdf", "another");
+    assert_eq!(open(&world.start(), &copy), copy);
+    assert_eq!(open(&world.start(), &world.at("d.pdf")), key);
+}
+
+#[test]
+fn an_original_that_comes_back_is_not_a_copy() {
+    let world = World::new();
+    let first = world.file("drive/a.pdf", "the book");
+    let key = open(&world.start(), &first);
+    world.rename("drive", "unplugged");
+    let copy = world.file("b.pdf", "the book");
+    assert_eq!(open(&world.start(), &copy), key);
+    world.rename("unplugged", "drive");
+    assert_eq!(open(&world.start(), &first), key);
+    // Which one is the copy cannot be told: both keep the data, as any edited book.
+    world.file("drive/a.pdf", "the book, edited");
+    world.file("b.pdf", "edited too");
+    for path in [&first, &copy] { assert_eq!(open(&world.start(), path), key); }
+}
+
+#[test]
+fn a_replaced_copy_can_be_a_copy_of_another_book() {
+    let world = World::new();
+    let books = world.start();
+    let key = open(&books, &world.file("a.pdf", "the book"));
+    let other = open(&books, &world.file("x.pdf", "another"));
+    let copy = world.file("b.pdf", "the book");
+    assert_eq!(open(&books, &copy), key);
+    world.file("b.pdf", "another");
+    assert_eq!(open(&books, &copy), other);
+    // Empty while it is written: not yet anything else.
+    world.file("b.pdf", "");
+    assert_eq!(open(&books, &copy), other);
+    world.file("b.pdf", "a third");
+    assert_eq!(open(&books, &copy), copy);
+}
+
+#[test]
 fn an_edited_file_keeps_its_data_and_one_edited_and_moved_does_not_match() {
     let world = World::new();
     let path = world.file("a.pdf", "first");
