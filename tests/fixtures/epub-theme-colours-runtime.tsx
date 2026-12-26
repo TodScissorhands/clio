@@ -46,7 +46,7 @@ function ground(x: number, y: number, doc?: Document): string {
   return "none";
 }
 /** Each chapter's own text and page, as the book has them. */
-const OWN = [["rgb(0, 0, 0)", "rgb(255, 255, 255)"], ["rgb(255, 255, 255)", "rgb(0, 0, 0)"], ["rgb(60, 30, 0)", "rgb(250, 240, 200)"], ["rgb(240, 230, 220)", "rgb(20, 40, 60)"]];
+const OWN = [["rgb(0, 0, 0)", "rgb(255, 255, 255)"], ["rgb(255, 255, 255)", "rgb(0, 0, 0)"], ["rgb(60, 30, 0)", "rgb(250, 240, 200)"], ["rgb(240, 230, 220)", "rgb(20, 40, 60)"], ["rgb(0, 0, 0)", "rgb(255, 255, 255)"]];
 let checked = 0;
 /** Text and page of every chapter on screen, and the window's corners, against the theme. */
 function wrong(theme: string): string | null {
@@ -62,6 +62,9 @@ function wrong(theme: string): string | null {
     const [colour, page] = foreground && background ? [rgb(foreground), rgb(background)] : OWN[index!]!;
     const seen = [doc.defaultView!.getComputedStyle(text).color, ground(at, down, doc)];
     if (seen[0] !== colour || seen[1] !== page) return `chapter ${index! + 1} is ${seen.join(" on ")}, not ${colour} on ${page}`;
+    // The desktop is dark here: a book's own rules for that would turn it white on Original's light page.
+    const ornament = doc.querySelector(".ornament");
+    if (ornament && theme === "original" && doc.defaultView!.getComputedStyle(ornament).filter !== "none") return `the ornament of chapter ${index! + 1} is inverted`;
     checked++;
   }
   if (!shown) return "no chapter on screen";
@@ -91,6 +94,8 @@ const rows = () => [...document.querySelectorAll<HTMLElement>(".command-row")].m
 const focused = () => document.querySelector('.command-row[data-focused="true"] .command-label')?.textContent;
 /** At once and once settled: a page must not show two themes for a frame either. */
 async function shows(theme: string, when: string) {
+  // What a book's rules for a dark desktop see changes with the frame, before it is drawn.
+  if (view().renderer.getContents().some(({ doc }) => doc.querySelector(".ornament"))) await new Promise(requestAnimationFrame);
   check(!wrong(theme), `${when}, at once: ${wrong(theme)}`);
   await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   check(!wrong(theme), `${when}: ${wrong(theme)}`);
@@ -123,13 +128,14 @@ const ids = DOCUMENT_THEMES.map(theme => theme.id);
   // The chapter as it was loaded: Original has a light page in a dark Clio too, where the page it was loaded with once stayed behind the text.
   const night = () => document.querySelector<HTMLElement>(".clio-app")!.dataset.nightMode;
   const pick = async (id: string) => { reader().focus(); await press(":"); await type(`theme: ${DOCUMENT_THEMES.find(entry => entry.id === id)!.label}`); await press("Enter"); await press("Escape"); reader().focus(); };
-  for (let turn = 0; turn < 2; turn++) {
+  const light = async (flow: string) => { for (let turn = 0; turn < 2; turn++) {
     for (const id of ["dark", "original", "gruvbox-dark", "original"]) {
       await pick(id);
-      await drawn(id === "original" ? "rgb(255, 255, 255)" : rgb(DOCUMENT_THEMES.find(entry => entry.id === id)!.background!), `opened with ${theme}, ${id}, night ${night()}`);
+      await drawn(id === "original" ? "rgb(255, 255, 255)" : rgb(DOCUMENT_THEMES.find(entry => entry.id === id)!.background!), `${flow}, opened with ${theme}, ${id}, night ${night()}`);
     }
-    await press("i"); await drawn("rgb(255, 255, 255)", `opened with ${theme}, Original after i, night ${night()}`);
-  }
+    await press("i"); await drawn("rgb(255, 255, 255)", `${flow}, opened with ${theme}, Original after i, night ${night()}`);
+  } };
+  await light("paged");
   await pick(theme);
 
   // "theme" finds the list alone, and a theme's own name still finds the theme.
@@ -138,7 +144,7 @@ const ids = DOCUMENT_THEMES.map(theme => theme.id);
   await type("gruv"); check(rows().join() === "Theme: Gruvbox Dark", `gruv lists ${rows()}`);
 
   for (const flow of ["paged", "continuous"]) {
-    if (flow === "continuous") { reader().focus(); await press("c"); await until(() => view().renderer.getAttribute("flow") === "scrolled", "continuous"); await sleep(400); }
+    if (flow === "continuous") { reader().focus(); await press("c"); await until(() => view().renderer.getAttribute("flow") === "scrolled", "continuous"); await sleep(400); await view().goTo(0); await sleep(300); await light("continuous"); await pick(kept); }
     // Each chapter is on screen once with every theme; the full round, from every theme to every other, once.
     for (let chapter = 0; chapter < OWN.length; chapter++) {
       await view().goTo(chapter); await until(() => view().renderer.primaryIndex === chapter, `chapter ${chapter + 1}`); await sleep(150);

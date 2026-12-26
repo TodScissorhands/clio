@@ -3,7 +3,7 @@
 And notes.epub: six long chapters, then hidden notes outside the reading order (linear="no"), for going to a percent and to the end.
 And pictures.epub: three chapters of little text around tall pictures, where a share of the height is not a share of the text.
 And tall.epub: chapters sized in vh and its kin, from a stylesheet file, a <style> and style attributes, between chapters of text.
-And colours.epub: short chapters with no colours, and with their own on the body from a stylesheet, on the root, and on the body itself.
+And colours.epub: short chapters with no colours, and with their own on the body from a stylesheet, on the root, and on the body itself, and one whose publisher has colours for a dark desktop.
 """
 from pathlib import Path
 import sys
@@ -78,10 +78,12 @@ write_epub("tall.epub", "Tall", [TALL, "".join(BLOCKS) + "".join(f'<div class="{
     files=[("tall.css", "text/css", CSS.encode())],
     heads={number: '<link rel="stylesheet" type="text/css" href="tall.css"/><style>.inner { height: 98vh; margin: 0 }</style>' for number in (2, 4)})
 
-# The last chapter's colours are in its body's style attribute.
+# The fourth chapter's colours are in its body's style attribute.
 SOME = "".join(f"<p>Line {row}: a few words.</p>" for row in range(1, 5))
 HTML = HTML.replace("<body>", '<body style="background-color: rgb(20, 40, 60); color: rgb(240, 230, 220)">')
-write_epub("colours.epub", "Colours", [SOME] * 4,
+write_epub("colours.epub", "Colours", [SOME] * 4 + ['<p class="ornament">*</p>' + SOME],
     heads={1: "<style>body { background: transparent !important; color: rgb(0, 0, 0) !important }</style>",
         2: "<style>body { background: rgb(0, 0, 0) !important; color: rgb(255, 255, 255) !important }</style>",
-        3: "<style>html { background: rgb(250, 240, 200) } body { background: transparent !important; color: rgb(60, 30, 0) !important }</style>"})
+        3: "<style>html { background: rgb(250, 240, 200) } body { background: transparent !important; color: rgb(60, 30, 0) !important }</style>",
+        5: "<style>body { background: transparent !important; color: rgb(0, 0, 0) !important }"
+            "@media (prefers-color-scheme: dark) { body { background: rgb(10, 10, 10) !important; color: rgb(255, 255, 255) !important } .ornament { filter: invert(1) } }</style>"})

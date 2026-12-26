@@ -2,6 +2,8 @@
 .foliate-publication { flex: 1; min-height: 0; position: relative; margin-bottom: var(--clio-footer-height); overflow: hidden; }
 /* A dark Clio has a dark color-scheme, for which the browser puts its own dark page behind a chapter that sets none (Original). A book's page is light unless the theme or the book says otherwise. */
 .foliate-publication { color-scheme: light; }
+/* On the frame itself, a color-scheme is also what the book's `prefers-color-scheme` rules see: with its own colours a book is on a light page, so not the desktop's dark, which would turn its text or ornaments white. */
+.foliate-publication > foliate-view[data-book-colours]::part(filter) { color-scheme: light; }
 .foliate-publication > foliate-view { position: absolute; inset: 0; }
 .foliate-publication > foliate-view::part(container) {
   scrollbar-width: thin;
