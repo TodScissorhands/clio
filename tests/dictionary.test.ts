@@ -13,7 +13,7 @@ beforeEach(() => {
 });
 afterEach(() => { if (before === undefined) delete host.window; else host.window = before; });
 
-const good = () => [{ word: "run", parts: [{ part: "verb", meanings: [
+const good = () => [{ word: "run", base: true, parts: [{ part: "verb", meanings: [
   { definition: "move fast by using one's feet", example: "Don't run", synonyms: ["sprint"] },
   { definition: "flee", synonyms: [] },
 ] }] }];
@@ -43,11 +43,12 @@ test("not found is an empty list, and unknown fields are dropped", async () => {
 
 test("a bad answer is null", async () => {
   const meaning = { definition: "flee", synonyms: [] };
-  const withMeaning = (value: unknown) => [{ word: "run", parts: [{ part: "verb", meanings: [value] }] }];
+  const withMeaning = (value: unknown) => [{ word: "run", base: true, parts: [{ part: "verb", meanings: [value] }] }];
   for (const bad of [
-    null, undefined, "run", 1, {}, [null], ["run"], [[]], [{ word: "run" }], [{ word: "", parts: good()[0]!.parts }],
-    [{ word: "run", parts: [] }], [{ word: "run", parts: [{ part: "verb", meanings: [] }] }],
-    [{ word: "run", parts: [{ part: 1, meanings: [meaning] }] }],
+    null, undefined, "run", 1, {}, [null], ["run"], [[]], [{ word: "run" }], [{ word: "", base: false, parts: good()[0]!.parts }],
+    [{ word: "run", parts: good()[0]!.parts }], [{ ...good()[0], base: 1 }],
+    [{ word: "run", base: true, parts: [] }], [{ word: "run", base: true, parts: [{ part: "verb", meanings: [] }] }],
+    [{ word: "run", base: true, parts: [{ part: 1, meanings: [meaning] }] }],
     withMeaning(null), withMeaning({ ...meaning, definition: "" }), withMeaning({ ...meaning, example: null }),
     withMeaning({ ...meaning, synonyms: "sprint" }), withMeaning({ ...meaning, synonyms: [1] }), withMeaning({ definition: "flee" }),
     [...good(), { word: "bad" }],
