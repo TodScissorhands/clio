@@ -184,7 +184,41 @@
 -            return q.left > start ? -1 : 1
 +            return p.right > start ? -1 : 1
          })
-@@ -750,3 +753,10 @@
+@@ -747,2 +750,33 @@
+     for (const [k, v] of Object.entries(styles)) style.setProperty(k, v, 'important')
++}
++
++// `vh` and its kin are shares of the iframe, which scrolled flow makes as tall
++// as its content: a block sized in them grows with every expand(), without end.
++// Each such length in the book's rules and `style` attributes becomes a multiple
++// of a variable that render() sets in scrolled flow only. Unset, it is the unit
++// itself, so paginated flow is as authored. Strings and URLs are left alone.
++const VIEWPORT_LENGTH = /("[^"]*"|'[^']*'|url\([^)]*\))|(?<![\w#.-])([+-]?(?:\d+\.?\d*|\.\d+))([sld]?(v(?:h|w|min|max|b|i)))\b/gi
++const detachViewportUnits = doc => {
++    const rewrite = style => {
++        const css = style.cssText
++        const next = css.replace(VIEWPORT_LENGTH, (all, literal, n, unit, base) =>
++            literal ? all : `calc(${n} * var(--foliate-${base.toLowerCase()}, 1${unit}))`)
++        if (next !== css) style.cssText = next
++    }
++    const walk = ({ cssRules }) => {
++        for (const rule of cssRules ?? []) {
++            if (rule.style) rewrite(rule.style)
++            walk(rule.styleSheet ?? rule)
++        }
++    }
++    for (const sheet of doc.styleSheets) {
++        try { walk(sheet) } catch (e) { console.warn(e) }
++    }
++    for (const el of doc.querySelectorAll('[style]')) rewrite(el.style)
++}
++const setViewportUnits = (doc, { width, height, flow }, vertical) => {
++    const sizes = { vw: width, vh: height, vmin: Math.min(width, height), vmax: Math.max(width, height),
++        vb: vertical ? width : height, vi: vertical ? height : width }
++    for (const [unit, size] of Object.entries(sizes))
++        doc.documentElement.style.setProperty(`--foliate-${unit}`, flow === 'scrolled' ? `${size / 100}px` : '')
+ }
+@@ -750,3 +784,10 @@
  class View {
 -    #observer = new ResizeObserver(() => this.expand())
 +    #resizeFrame = null
@@ -196,17 +230,25 @@
 +        })
 +    })
      #element = document.createElement('div')
-@@ -815,3 +825,3 @@
+@@ -815,3 +856,3 @@
      }
 -    async load(src, data, afterLoad, beforeRender, waitForIdle) {
 +    async load(src, data, afterLoad, beforeRender, waitForIdle, unseen) {
          if (typeof src !== 'string') throw new Error(`${src} is not string`)
-@@ -825,3 +835,3 @@
+@@ -825,3 +866,3 @@
                  await afterLoad?.(doc)
 -                await yieldToFrame()
 +                await yieldToFrame(unseen)
                  if (this.document !== doc) return resolve()
-@@ -1277,2 +1287,7 @@
+@@ -828,2 +869,3 @@
+ 
++                detachViewportUnits(doc)
+                 this.#iframe.setAttribute('aria-label', doc.title)
+@@ -936,2 +978,3 @@
+             this.#column && !this.#vertical ? this.#rtl ? 'rtl' : 'ltr' : null)
++        setViewportUnits(this.document, layout, this.#vertical)
+         if (this.#column) this.columnize(layout)
+@@ -1277,2 +1320,7 @@
              const otherSide = this.#vertical ? 'height' : 'width'
 +            // Measure continuous content at its new cross-axis size, not the
 +            // retained paginated width. A later ResizeObserver expansion
@@ -214,19 +256,19 @@
 +            this.#iframe.style[otherSide] = '100%'
 +            this.#element.style[otherSide] = '100%'
              const contentSize = documentElement.getBoundingClientRect()[side]
-@@ -1294,4 +1309,2 @@
+@@ -1294,4 +1342,2 @@
              this.#element.style[side] = `${expandedSize}px`
 -            this.#iframe.style[otherSide] = '100%'
 -            this.#element.style[otherSide] = '100%'
              if (this.#overlayer) {
-@@ -1468,3 +1481,5 @@
+@@ -1468,3 +1514,5 @@
      destroy() {
 -        if (this.document?.body) this.#observer.unobserve(this.document.body)
 +        if (this.#resizeFrame !== null) cancelAnimationFrame(this.#resizeFrame)
 +        this.#resizeFrame = null
 +        this.#observer.disconnect()
          this.destroyLoupe()
-@@ -1534,3 +1549,10 @@
+@@ -1534,3 +1582,10 @@
      #root = this.attachShadow({ mode: 'open' })
 -    #observer = new ResizeObserver(() => this.render())
 +    #resizeFrame = null
@@ -238,12 +280,12 @@
 +        })
 +    })
      #top
-@@ -1554,3 +1576,3 @@
+@@ -1554,3 +1609,3 @@
      #anchor = 0 // anchor view to a fraction (0-1), Range, or Element
 -    #justAnchored = false
 +    #anchoredPosition = null
      #locked = false // while true, prevent any further navigation
-@@ -1678,2 +1700,11 @@
+@@ -1678,2 +1733,11 @@
          }
 +        /* An explicit jump: the page left behind stays until the new one is placed; see #holdPage(). */
 +        /* Not 0: an invisible page is not painted, and it must be before it shows. */
@@ -255,7 +297,7 @@
 +            pointer-events: none;
 +        }
          #container.vertical {
-@@ -1764,7 +1795,9 @@
+@@ -1764,7 +1828,9 @@
          const scrolledScrollRelocate = () => {
 -            // Skip entirely while stabilizing — preserve #justAnchored
 -            // so the first post-stabilization fire still sees it.
@@ -269,12 +311,12 @@
 +                && Math.abs(this.containerPosition - anchoredPosition) < 1) return
 +            this.#afterScroll('scroll')
          }
-@@ -1971,3 +2004,3 @@
+@@ -1971,3 +2037,3 @@
          const result = this.#getVisibleRange()
 -        if (result?.range && !result.range.collapsed) this.#anchor = result.range
 +        if (result?.range && !result.range.collapsed && !this.#anchorIsVisible(result.range)) this.#anchor = result.range
      }
-@@ -2154,2 +2187,76 @@
+@@ -2154,2 +2220,76 @@
      }
 +    #held = []
 +    #goToCount = 0
@@ -351,13 +393,13 @@
 +        }
 +    }
      #destroyAllViews() {
-@@ -2429,3 +2536,4 @@
+@@ -2429,3 +2569,4 @@
      }
 -    render() {
 +    #hasReflowAnchor = false
 +    render(anchor) {
          // Restore the real viewport before reflow anchors it at a new size.
-@@ -2435,2 +2543,8 @@
+@@ -2435,2 +2576,8 @@
          if (!primaryView) return
 +        // A preference transaction can replace the navigation target with the
 +        // first visible passage, without navigation selection/focus effects.
@@ -366,12 +408,12 @@
 +            this.#hasReflowAnchor = true
 +        }
          // a resize can land while a navigation is still stabilizing
-@@ -3508,3 +3622,3 @@
+@@ -3508,3 +3655,3 @@
                      ({ left: size - right - marginTop, right: size - left - marginBottom })
 -                : ({ top, bottom }) => ({ left: top - marginTop, right: bottom - marginBottom })
 +                : ({ top, bottom }) => ({ left: top, right: bottom })
          }
-@@ -3537,2 +3651,9 @@
+@@ -3537,2 +3684,9 @@
      async #scrollToRect(rect, reason) {
 +        // A shared spread's first-visible view need not own the anchor.
 +        // Map the rectangle in its own document's coordinate space.
@@ -381,14 +423,14 @@
 +            if (view.document === doc) { index = i; break }
 +        const view = this.#views.get(index)
          if (this.scrolled) {
-@@ -3540,4 +3661,4 @@
+@@ -3540,4 +3694,4 @@
              // to convert to container scroll coordinates
 -            const localOffset = this.#getRectMapper()(rect).left - 3
 -            const viewOffset = this.#getViewOffset(this.#primaryIndex)
 +            const localOffset = this.#getRectMapper(view)(rect).left - 3
 +            const viewOffset = this.#getViewOffset(index)
              return this.#scrollTo(viewOffset + localOffset, reason)
-@@ -3545,5 +3666,5 @@
+@@ -3545,5 +3699,5 @@
          // rect is in iframe-local coordinates. Convert to container
 -        // coordinates by adding the primary view's offset.
 -        const localOffset = this.#getRectMapper()(rect).left
@@ -397,11 +439,11 @@
 +        const localOffset = this.#getRectMapper(view)(rect).left
 +        const viewOffset = this.#getViewOffset(index)
          const containerOffset = viewOffset + localOffset
-@@ -3748,2 +3869,3 @@
+@@ -3748,2 +3902,3 @@
      async #scrollToAnchor(anchor, reason = 'anchor', smooth = false) {
 +        if (reason !== 'anchor') this.#hasReflowAnchor = false
          this.#anchor = anchor
-@@ -3828,14 +3950,5 @@
+@@ -3828,14 +3983,5 @@
          if (this.scrolled) {
 -            // In scrolled mode several sections can share the viewport at a
 -            // section boundary, and the primary view may even be scrolled out
@@ -419,11 +461,11 @@
 +            // not the centre-preferred section used by Readest (readest#4436).
 +            // Sorted views preserve reading order at section boundaries.
              let collapsed
-@@ -3851,3 +3964,2 @@
+@@ -3851,3 +3997,2 @@
                  if (!range) continue
 -                const coversCenter = center >= off && center < off + vSize
                  // A section with no accepted node in view (an image-only cover
-@@ -3861,9 +3973,8 @@
+@@ -3861,9 +4006,8 @@
                  if (range.collapsed) {
 -                    if (!collapsed || coversCenter) collapsed = { range, index }
 +                    collapsed ??= { range, index }
@@ -436,7 +478,7 @@
 -            return fallback ?? collapsed
 +            return collapsed
          }
-@@ -3882,6 +3993,19 @@
+@@ -3882,6 +4026,19 @@
          const node = anchor.startContainer
 -        // comparePoint throws for a node rooted outside the range's document,
 -        // i.e. an anchor in another section or in a torn-down document.
@@ -460,12 +502,12 @@
 +                return false
 +        }
          try {
-@@ -3972,3 +4096,3 @@
+@@ -3972,3 +4129,3 @@
          if (reason === 'selection' || reason === 'navigation' || reason === 'anchor')
 -            this.#justAnchored = true
 +            this.#anchoredPosition = this.containerPosition
          // The scroll that re-anchoring itself performs (a resize re-render)
-@@ -3981,4 +4105,6 @@
+@@ -3981,4 +4138,6 @@
          // from it: keep the anchor.
 -        else if (reason !== 'container-scroll' || !this.#anchorIsVisible(range))
 +        else if ((reason !== 'container-scroll' && reason !== 'scroll') || !this.#anchorIsVisible(range)) {
@@ -473,7 +515,7 @@
 +            this.#hasReflowAnchor = false
 +        }
  
-@@ -3988,5 +4114,5 @@
+@@ -3988,5 +4147,5 @@
          if (this.scrolled) {
 -            // The relocated index may differ from #primaryIndex (the centre of
 -            // the viewport can sit in a different view than its top edge), so
@@ -482,48 +524,48 @@
 +            // first visible passage. Keep the fraction scoped to the same
 +            // relocated section as the range and CFI.
              const indexView = this.#views.get(index) ?? primaryView
-@@ -4024,4 +4150,4 @@
+@@ -4024,4 +4183,4 @@
          this.#stabilizing = true
 -        this.#container.style.opacity = '0'
 -        const { index, src, data, anchor, onLoad, select } = await promise
 +        if (!this.#held.length) this.#container.style.opacity = '0'
 +        const { index, src, data, anchor, onLoad, select, alignStart } = await promise
          this.#primaryIndex = index
-@@ -4044,3 +4170,3 @@
+@@ -4044,3 +4203,3 @@
              const beforeRender = this.#beforeRender.bind(this)
 -            await view.load(src, data, afterLoad, beforeRender)
 +            await view.load(src, data, afterLoad, beforeRender, null, !this.#rendered)
              if (this.#views.get(index) !== view) return
-@@ -4073,3 +4199,3 @@
+@@ -4073,3 +4232,3 @@
              const needsPrev = (primaryView.contentPages > 0 && primaryView.contentPages < this.columnCount)
 -            if (needsPrev || this.scrolled) {
 +            if ((!alignStart && needsPrev) || this.scrolled) {
                  const sorted = this.#sortedViews
-@@ -4090,2 +4216,3 @@
+@@ -4090,2 +4249,3 @@
          this.#container.style.opacity = '1'
 +        this.#releaseWhenFull()
          this.#rendered = true
-@@ -4099,3 +4226,4 @@
+@@ -4099,3 +4259,4 @@
          this.#fillPromise = this.#fillVisibleArea(
 -            { reanchor: !this.scrolled })
 +            { reanchor: !this.scrolled, alignStart })
 +        this.#releaseAfter(this.#fillPromise)
          this.#fillPromise.then(() => { this.#stabilizing = false })
-@@ -4215,3 +4343,3 @@
+@@ -4215,3 +4376,3 @@
      // to avoid fighting with the user's current scroll position.
 -    async #fillVisibleArea({ reanchor = true } = {}) {
 +    async #fillVisibleArea({ reanchor = true, alignStart = false } = {}) {
          if (this.noPreload || this.noContinuousScroll || this.#filling) return
-@@ -4228,3 +4356,3 @@
+@@ -4228,3 +4389,3 @@
              const primaryView = this.#primaryView
 -            if (primaryView && primaryView.contentPages > 0
 +            if (!alignStart && primaryView && primaryView.contentPages > 0
                  && primaryView.contentPages < this.columnCount) {
-@@ -4256,2 +4384,3 @@
+@@ -4256,2 +4417,3 @@
                  if (!this.#views.has(nextIdx)) break
 +                this.#releaseWhenFull()
              }
-@@ -4284,3 +4413,12 @@
+@@ -4284,3 +4446,12 @@
      }
 -    async #goTo({ index, anchor, select }) {
 +    async #goTo(target) {
@@ -537,18 +579,18 @@
 +    }
 +    async #goToTarget({ index, anchor, select, alignStart = false, hold = false }) {
          if (this.#pagePreview) await this.#pagePreview
-@@ -4304,2 +4442,4 @@
+@@ -4304,2 +4475,4 @@
  
 +        if (hold) this.#holdPage(index)
 +
          if (this.#views.has(index) && !directionChanged) {
-@@ -4313,3 +4453,4 @@
+@@ -4313,3 +4486,4 @@
              // no-continuous-scroll still fade to hide the page reposition.
 -            const blank = !this.scrolled || this.noContinuousScroll
 +            // An explicit jump never blanks: the page stays, held, or moves at once.
 +            const blank = !hold && (!this.scrolled || this.noContinuousScroll)
              if (blank) this.#container.style.opacity = '0'
-@@ -4317,2 +4458,9 @@
+@@ -4317,2 +4491,9 @@
              this.#primaryIndex = index
 +            // Explicit paged destinations must begin in their own spread.
 +            // A retained half-spread predecessor otherwise paints first and
@@ -558,27 +600,27 @@
 +                    if (i < index) this.#destroyView(i)
 +            }
              this.#syncA11y()
-@@ -4348,3 +4496,3 @@
+@@ -4348,3 +4529,3 @@
              }
 -            if (!this.scrolled) await loadPrev()
 +            if (!this.scrolled && !alignStart) await loadPrev()
              await this.scrollToAnchor(resolvedAnchor, select)
-@@ -4352,2 +4500,3 @@
+@@ -4352,2 +4533,3 @@
              if (blank) this.#container.style.opacity = '1'
 +            this.#releaseWhenFull()
              if (hasFocus && !isTypingOutside()) this.focusView()
-@@ -4355,3 +4504,4 @@
+@@ -4355,3 +4537,4 @@
              // keep #stabilizing true until fill completes
 -            this.#fillPromise = this.#fillVisibleArea()
 +            this.#fillPromise = this.#fillVisibleArea({ alignStart })
 +            this.#releaseAfter(this.#fillPromise)
              this.#fillPromise.then(() => { this.#stabilizing = false })
-@@ -4368,3 +4518,3 @@
+@@ -4368,3 +4551,3 @@
                      for (const [i] of this.#views) {
 -                        if (Math.abs(i - index) <= 2) keep.add(i)
 +                        if (Math.abs(i - index) <= 2 && (!alignStart || i > index)) keep.add(i)
                      }
-@@ -4375,6 +4525,6 @@
+@@ -4375,6 +4558,6 @@
              const onLoad = async detail => {
 -                if (oldIndex >= 0 && !this.#views.has(oldIndex))
 +                if (oldIndex >= 0 && !this.#views.has(oldIndex) && !this.#held.some(([i]) => i === oldIndex))
@@ -587,12 +629,12 @@
 -                await yieldToFrame()
 +                await yieldToFrame(!this.#rendered)
                  if (this.#views.get(index)?.document !== detail.doc) return
-@@ -4386,3 +4536,3 @@
+@@ -4386,3 +4569,3 @@
                      const data = await section.loadContent?.()
 -                    return { index, src, data, anchor, onLoad, select }
 +                    return { index, src, data, anchor, onLoad, select, alignStart }
                  }).catch(e => {
-@@ -4394,7 +4544,16 @@
+@@ -4394,7 +4577,16 @@
      }
 +    #turnCompletion = null
 +    #destroyed = false
@@ -610,7 +652,7 @@
 +        if (!this.#destroyed && this.#canGoToIndex(resolved.index))
 +            return this.#goTo({ ...resolved, alignStart: !this.scrolled, hold: true })
      }
-@@ -4459,2 +4618,12 @@
+@@ -4459,2 +4651,12 @@
      async #turnPage(dir, distance) {
 +        if (this.#locked || this.#destroyed) return
 +        const turn = this.#performTurn(dir, distance)
@@ -623,11 +665,11 @@
 +    }
 +    async #performTurn(dir, distance) {
          const nativeCommit = this.hasAttribute('data-native-paper-commit')
-@@ -4629,2 +4798,3 @@
+@@ -4629,2 +4831,3 @@
      destroy() {
 +        this.#destroyed = true
          const transition = (this.#vtDrag ?? this.#vtFinishing)?.transition
-@@ -4642,3 +4812,6 @@
+@@ -4642,3 +4845,6 @@
          }
 -        this.#observer.unobserve(this)
 +        if (this.#resizeFrame !== null) cancelAnimationFrame(this.#resizeFrame)

@@ -2,6 +2,7 @@
 
 And notes.epub: six long chapters, then hidden notes outside the reading order (linear="no"), for going to a percent and to the end.
 And pictures.epub: three chapters of little text around tall pictures, where a share of the height is not a share of the text.
+And tall.epub: chapters sized in vh and its kin, from a stylesheet file, a <style> and style attributes, between chapters of text.
 """
 from pathlib import Path
 import sys
@@ -35,14 +36,14 @@ pdf += f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref}\
 # As books have it: a word with its first letter in an element of its own, and paragraphs with nothing between them.
 HTML = '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>{0}</title></head><body>{1}</body></html>'
 
-def write_epub(name, title, chapters, hidden=(), files=()):
-    """`chapters`: the body of each; the ones numbered in `hidden` are linear="no" and not in the contents. `files`: name, media type and bytes of the pictures."""
+def write_epub(name, title, chapters, hidden=(), files=(), heads={}):
+    """`chapters`: the body of each; the ones numbered in `hidden` are linear="no" and not in the contents. `files`: name, media type and bytes of the pictures and stylesheets. `heads`: more for the head of a chapter, by number."""
     numbers = range(1, len(chapters) + 1)
     with zipfile.ZipFile(folder / name, "w", compression=zipfile.ZIP_DEFLATED) as book:
         book.writestr("mimetype", "application/epub+zip", compress_type=zipfile.ZIP_STORED)
         book.writestr("META-INF/container.xml", '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>')
         for number, body in zip(numbers, chapters):
-            book.writestr(f"c{number}.xhtml", HTML.format(f"Chapter {number}", f"<h1>Chapter {number}</h1>{body}"))
+            book.writestr(f"c{number}.xhtml", HTML.format(f"Chapter {number}", f"<h1>Chapter {number}</h1>{body}").replace("</head>", heads.get(number, "") + "</head>"))
         for file, _, data in files:
             book.writestr(file, data)
         book.writestr("nav.xhtml", HTML.format("Contents", '<nav epub:type="toc"><ol>' + "".join(f'<li><a href="c{n}.xhtml">Chapter {n}</a></li>' for n in numbers if n not in hidden) + "</ol></nav>"))
@@ -64,3 +65,14 @@ PICTURE = b'<svg xmlns="http://www.w3.org/2000/svg" width="300" height="500"><re
 FEW = [f"Line {row}: a few words beside the pictures, and then a few more of them." for row in range(1, 13)]
 AROUND = "".join(f"<p>{line}</p>" for line in FEW) + '<div><img src="picture.svg" alt="" width="300" height="500"/></div>' * 6 + "".join(f"<p>{line}</p>" for line in FEW)
 write_epub("pictures.epub", "Pictures", [AROUND] * 3, files=[("picture.svg", "image/svg+xml", PICTURE)])
+
+# Chapter 2: eight blocks of 98vh, and one of each other unit that depends on the window. Chapter 4: one such block and a little text.
+TALL = "".join(f"<p>Paragraph {row}: the page turns, and the eye goes on.</p>" for row in range(1, 81))
+CSS = """.w98vh { height: 98vh; margin: 0 }
+@media all { .most { height: calc(100vh - 2em); max-height: 98vh !important; margin: 0 } }
+.svh { height: 50svh } .lvh { height: 50lvh } .dvh { height: 50dvh } .vmin { height: 50vmin } .vmax { height: 50vmax } .vb { height: 50vb } .vw { height: 50vw }"""
+UNITS = "svh lvh dvh vmin vmax vb vw".split()
+BLOCKS = ['<div class="w98vh">A block of 98vh, from the file.</div>'] * 3 + ['<div class="inner">A block of 98vh, from the head.</div>'] * 3 + ['<div style="height: 98vh; margin: 0">A block of 98vh, its own.</div>'] * 2
+write_epub("tall.epub", "Tall", [TALL, "".join(BLOCKS) + "".join(f'<div class="{unit}">{unit}</div>' for unit in UNITS) + '<div class="most">most</div>', TALL, '<p>Before.</p><div class="w98vh">Alone.</div><p>After.</p>', TALL],
+    files=[("tall.css", "text/css", CSS.encode())],
+    heads={number: '<link rel="stylesheet" type="text/css" href="tall.css"/><style>.inner { height: 98vh; margin: 0 }</style>' for number in (2, 4)})
