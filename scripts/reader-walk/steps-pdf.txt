@@ -90,6 +90,10 @@ Space scrolls the same | key space | same=PageDown slow=600
 Shift+Space scrolls back | key shift+space | same=PageUp slow=600
 Three quick PageDowns | key Next Next Next | slow=1500
 Three quick PageUps | key Prior Prior Prior | same=PageUp slow=1500
+# Back is exact: to the line, not to the paragraph at the top.
+a few lines further | key j j ; wait 1 | quiet
+End from there | key End | slow=600
+Backspace from the end | key BackSpace | same=a_few_lines_further slow=600
 back to pages | key c | quiet
 fit width, top of page 1 | key equal ; key Home | quiet
 part way down page 1 | key Down | slow=600

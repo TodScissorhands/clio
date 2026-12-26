@@ -589,3 +589,13 @@ Continuous flow makes a section's iframe as tall as its content, and in the ifra
 The patch rewrites the lengths in `vh`, `vw`, `vmin`, `vmax`, `vb`, `vi` and their `s`, `l` and `d` forms, once, when a section loads (`detachViewportUnits` in `paginator.js`): `98vh` becomes `calc(98 * var(--foliate-vh, 1vh))`. It works on the parsed rules and `style` attributes, so stylesheet files, `<style>` and inline styles are covered and no node or text of the book changes. Scrolled flow sets the variables from its reading area at each render; paginated flow leaves them unset, which is the authored unit. A cap on the height would have left the blocks the wrong size. Units in SVG size attributes and in media queries are left out: neither takes a variable.
 
 `tests/epub-tall-sections-runtime.test.ts` covers it. In *Islands of Abandonment* the picture section went from 33,554,428 to 20,690 px at 1000 × 676, and going to 90 % shows 90 %, not 75 %.
+
+## Very long chapters in parts
+
+Foliate already split a section over 512 KB, but only at the children of the body or of its single wrapper. A notes chapter such as `section > ol > li` (2,109 notes in one 1.8 MB file) was one child, so a jump laid all of it out: 13 to 14 s for Enter on a note, 7 s for Backspace.
+
+The patch (`section-chunks.js`) cuts at any depth: a part repeats the wrappers around its passages, marked so that paths and CFIs count as in the whole chapter, and a list's part carries the number it starts at. Margins, padding, borders and page breaks are removed only at the edges of a cut. A part never starts at an inline element, so running text stays whole; a chapter that is one huge paragraph is not split. The parts are about 128 KB (256 before). In paged flow each part starts a page.
+
+In `paginator.js` a jump also: lands before the chapter in front of it is loaded; keeps the chapter just left loaded, for the way back; lays a multi-column section out once, not twice; and reports how far past its passage the page is (`offsetFrom`), so `goTo` with that `offset` returns to the pixel. `prepare(index)` splits a long section ahead, while its note shows over the page.
+
+`tests/epub-huge-notes-runtime.test.ts` covers it with generated books: notes in a list, flat, nested, in a table, in one block that cannot be cut, and in a short chapter, and a run of pictures.

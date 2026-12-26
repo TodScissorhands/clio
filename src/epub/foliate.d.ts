@@ -2,7 +2,7 @@ declare module "foliate-js/view.js" {
   export type TOCItem = { label: string; href: string; subitems?: TOCItem[] };
   export type Book = {
     transformTarget: EventTarget;
-    sections: { id: string; linear?: string; spineProperties?: string[]; resolveHref?(href: string): string; createDocument: () => Promise<Document> }[];
+    sections: { id: string; /** Bytes of its file. */ size?: number; linear?: string; spineProperties?: string[]; resolveHref?(href: string): string; createDocument: () => Promise<Document> }[];
     toc?: TOCItem[];
     /** Null when the book has no such file. */
     resolveHref?(href: string): { index: number } | null;
@@ -17,7 +17,7 @@ declare module "foliate-js/view.js" {
   export class View extends HTMLElement {
     book: Book;
     isFixedLayout: boolean;
-    lastLocation: { cfi: string; fraction?: number; tocItem?: TOCItem } | null;
+    lastLocation: { cfi: string; range?: Range; fraction?: number; tocItem?: TOCItem } | null;
     renderer: HTMLElement & {
       primaryIndex: number;
       page?: number;
@@ -25,7 +25,11 @@ declare module "foliate-js/view.js" {
       setStyles?(styles: string): void;
       render?(anchor?: Range): void;
       /** A numeric anchor is a fraction of the section. */
-      goTo(target: { index: number; anchor?: number }): Promise<void>;
+      goTo(target: { index: number; anchor?: number | ((doc: Document) => Range | Element | number | null | undefined); offset?: number }): Promise<void>;
+      /** Clio's patch, in scrolled flow: how far past a passage the page is; `goTo` with that `offset` returns to the pixel. A fixed layout has none. */
+      offsetFrom?(passage: Range): number;
+      /** Clio's patch: makes a huge section ready ahead of a jump into it. A fixed layout has none. */
+      prepare?(index: number): Promise<void>;
       getContents(): { doc: Document; index: number; overlayer?: import("foliate-js/overlayer.js").Overlayer }[];
       scrollBy?(x: number, y: number): void;
     };
@@ -65,4 +69,13 @@ declare module "foliate-js/epubcfi.js" {
   export type ParsedCFI = object;
   export function compare(a: string | ParsedCFI, b: string | ParsedCFI): number;
   export function collapse(cfi: string | ParsedCFI, toEnd?: boolean): ParsedCFI;
+}
+
+declare module "foliate-js/section-chunks.js" {
+  /** A long chapter in parts: `chunk(k)` is the markup of part `k`; `locate` finds the part an anchor is in. */
+  export function splitSection(html: string, count: number): {
+    chunk(k: number): string;
+    isEmpty(k: number): boolean;
+    locate(anchor: number | ((doc: Document) => Element | Range | null)): { chunk: number; anchor?: number };
+  };
 }

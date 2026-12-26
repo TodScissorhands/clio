@@ -34,7 +34,8 @@ const AUTHORITY_KEYS = new Set(["path", "canonicalPath", "file", "url", "uri", "
 
 export type ReaderSnapshotPosition =
   | { kind: "pdf"; page: number; offset: number }
-  | { kind: "epub"; cfi: string; cfiModel: "foliate-html-v1" };
+  /** `past`: how many pixels past the CFI's passage the page was, true only in the same `layout`. */
+  | { kind: "epub"; cfi: string; cfiModel: "foliate-html-v1"; past?: { offset: number; layout: string } };
 export type ReaderSnapshotView =
   | { kind: "pdf"; zoom: ZoomState; viewMode: ViewMode; continuous: boolean }
   | { kind: "epub"; flow: "paged" | "continuous" };
@@ -82,7 +83,11 @@ function position(format: "pdf" | "epub", value: unknown): ReaderSnapshotPositio
   }
   if (typeof value.cfi !== "string" || value.cfi.length > MAX_TEXT || !EPUB_CFI.test(value.cfi)) return null;
   if (value.cfiModel !== "foliate-html-v1") return null;
-  return { kind: "epub", cfi: value.cfi, cfiModel: "foliate-html-v1" };
+  const past = object(value.past) ? value.past : null, layout = text(past?.layout);
+  return {
+    kind: "epub", cfi: value.cfi, cfiModel: "foliate-html-v1",
+    ...(past && finite(past.offset) && layout !== null ? { past: { offset: past.offset, layout } } : {}),
+  };
 }
 
 function zoom(value: unknown): ZoomState | null {

@@ -27,6 +27,14 @@ test("PDF and EPUB snapshots round-trip through JSON unchanged", () => {
   }
 });
 
+test("an EPUB place keeps its pixels past the passage, or loses only them", () => {
+  const past = { offset: -312.5, layout: "[\"scrolled\",1000,676]" };
+  const at = (value: unknown) => parseReaderSnapshot(mutate(epub(), v => { v.position.past = value; }))?.position;
+  expect(at(past)).toEqual({ ...epub().position, past } as never);
+  for (const bad of [null, 3, {}, { offset: "3", layout: "x" }, { offset: Infinity, layout: "x" }, { offset: 3, layout: "x".repeat(2000) }])
+    expect(at(bad)).toEqual(epub().position);
+});
+
 test("wrong version, format or mismatched sections give null", () => {
   expect(parseReaderSnapshot(mutate(pdf(), v => { v.version = 2; }))).toBeNull();
   expect(parseReaderSnapshot(mutate(pdf(), v => { delete v.version; }))).toBeNull();
