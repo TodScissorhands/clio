@@ -135,7 +135,12 @@ const cases: string[] = [];
   for (const size of [16, 11]) {
     document.documentElement.style.setProperty("--clio-chrome-size", `${size}px`); document.documentElement.style.setProperty("--clio-chrome-scale", String(size / 11)); await sleep(100);
     const place = edges(); even(`at ${size} px`);
-    await press("g"); check(edges() === place, `the page number moved for an input at ${size} px`); even(`beside an input at ${size} px`); await press("Escape");
+    await press("g"); check(edges() === place, `the page number moved for an input at ${size} px`); even(`beside an input at ${size} px`);
+    // Under the pointer: the rules for hover, on the entry that is there.
+    const hovered = () => [...document.styleSheets].flatMap(sheet => [...sheet.cssRules]).some(rule => rule instanceof CSSStyleRule && rule.style.display === "inline" && rule.selectorText.split(",")
+      .some(selector => selector.includes(":hover") && document.querySelector(".epub-status .status-commands-word")!.matches(selector.replaceAll(":hover", ""))));
+    check(!hovered(), "Commands shows under the pointer beside an input, where it cannot be pressed"); await press("Escape");
+    check(hovered(), "Commands does not show under the pointer");
   }
   await press("m"); await until(() => message() === "Already bookmarked", "m");
   still("with a message");

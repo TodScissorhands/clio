@@ -1,9 +1,11 @@
 import { makeBook, View } from "foliate-js/view.js";
 import type { Book } from "foliate-js/view.js";
 import { restrictPublicationBackgrounds, sanitizePublicationDocument, secureFoliateBook } from "./foliateSecurity";
+import { DOCUMENT_THEMES } from "../reader/appearance";
 import { loadEpubPreferences } from "./preferences";
 import type { EpubPreferences } from "./preferences";
 import { epubPreferenceCss } from "./preferenceCss";
+import { findSchemeConditions, setScheme } from "./schemeConditions";
 
 const typography = new WeakMap<Document, { body: HTMLElement; proseSize: string; prosePriority: string; properties: { name: string; value: string; priority: string }[] }>();
 const requested = new WeakMap<View, EpubPreferences>();
@@ -11,6 +13,14 @@ const retainedPreferences = new WeakMap<View, string>();
 
 export function foliatePreferenceRetention(view: View): string {
   return retainedPreferences.get(view) ?? "";
+}
+
+/** Whether the chapters are on a light page: the book's own colours (Original, or a layout that keeps them), or a theme with a light one. */
+function hasLightPage(view: View): boolean {
+  const background = !retainedPreferences.has(view) && DOCUMENT_THEMES.find(entry => entry.id === requested.get(view)?.theme)?.background;
+  if (!background) return true;
+  const [red, green, blue] = [1, 3, 5].map(at => parseInt(background.slice(at, at + 2), 16));
+  return red * 0.299 + green * 0.587 + blue * 0.114 > 127;
 }
 
 export function restoreFoliateTypography(doc: Document): void {
@@ -64,6 +74,8 @@ export function applyFoliatePreferences(view: View, preferences: EpubPreferences
   if (view.isFixedLayout || view.book.sections.some(section => section.spineProperties?.includes("rendition:layout-pre-paginated"))) {
     retainedPreferences.set(view, "Fixed-layout publication");
   }
+  // Before the styles: Foliate reads each chapter's own page colour as they are set.
+  for (const { doc } of renderer.getContents()) setScheme(doc, hasLightPage(view) ? "light" : null);
   if (retainedPreferences.has(view)) {
     for (const { doc } of renderer.getContents()) restoreFoliateTypography(doc);
     if (!view.isFixedLayout) renderer.setStyles!("");
@@ -161,10 +173,16 @@ export async function prepareFoliateSession(file: File, signal?: AbortSignal, pr
   view.addEventListener("load", event => {
     const doc = (event as CustomEvent<{ doc: Document }>).detail.doc;
     const preferences = requested.get(view);
+    // A background that only one scheme has is checked now too: a later theme can bring it.
+    if (findSchemeConditions(doc)) for (const scheme of ["dark", "light"] as const) {
+      setScheme(doc, scheme);
+      restrictPublicationBackgrounds(doc);
+    }
     if (doc.defaultView?.getComputedStyle(doc.documentElement).writingMode.startsWith("vertical")) {
       retainedPreferences.set(view, "Vertical writing");
       if (preferences) applyFoliatePreferences(view, preferences, view.renderer.getAttribute("flow") === "scrolled" ? "continuous" : "paged");
     }
+    setScheme(doc, hasLightPage(view) ? "light" : null);
     if (preferences && !retainedPreferences.has(view)) applyDocumentTypography(doc, preferences);
     restrictPublicationBackgrounds(doc);
   });
