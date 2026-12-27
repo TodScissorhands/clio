@@ -68,7 +68,9 @@ declare module "foliate-js/overlayer.js" {
 declare module "foliate-js/epubcfi.js" {
   export type ParsedCFI = object;
   export function compare(a: string | ParsedCFI, b: string | ParsedCFI): number;
-  export function collapse(cfi: string | ParsedCFI, toEnd?: boolean): ParsedCFI;
+  export function collapse(cfi: string, toEnd?: boolean): string;
+  export function collapse(cfi: ParsedCFI, toEnd?: boolean): ParsedCFI;
+  export function collapse(cfi: string | ParsedCFI, toEnd?: boolean): string | ParsedCFI;
 }
 
 declare module "foliate-js/section-chunks.js" {

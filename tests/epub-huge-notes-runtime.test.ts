@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { assetBody } from "./fixtures/bun-io";
 
-test.each(["huge", "pictures"])("jumps in long chapters lay out one part, and Backspace returns to the pixel, in WebKitGTK: %s", async book => {
+test.each(["huge", "pictures", "jumps", "highlights"])("long chapters in parts, and the jumps into, out of and around them, in WebKitGTK: %s", async book => {
   const python = Bun.which("python3");
   if (process.platform !== "linux" || !process.env.DISPLAY || !python) {
     throw new Error("EPUB huge notes runtime requires Linux, an X11 DISPLAY (use xvfb-run), and python3");
@@ -38,7 +38,7 @@ test.each(["huge", "pictures"])("jumps in long chapters lay out one part, and Ba
       assets.set("/" + output.fileName, content);
       if (output.fileName.endsWith(".html")) html = String(content);
     }
-    assets.set("/publication", new Uint8Array(await readFile(join(directory, `${book}.epub`))));
+    assets.set("/publication", new Uint8Array(await readFile(join(directory, `${book === "highlights" ? "huge" : book}.epub`))));
     server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
       const path = new URL(request.url).pathname;
       if (path === "/") return new Response(html, { headers: { "content-type": "text/html" } });
@@ -55,7 +55,7 @@ test.each(["huge", "pictures"])("jumps in long chapters lay out one part, and Ba
     if (exitCode !== 0) throw new Error(`WebKit EPUB huge notes regression failed:\n${stdout}\n${stderr}`);
     const result = JSON.parse(stdout);
     expect(result.passed).toBe(true);
-    expect(result.cases).toEqual(book === "huge" ? ["parts", "paged", "continuous"] : ["pictures"]);
+    expect(result.cases).toEqual(book === "huge" ? ["parts", "paged", "continuous"] : [book]);
   } finally {
     child?.kill();
     server?.stop(true);

@@ -1,6 +1,7 @@
 """Write huge.epub: a long chapter of marks, then their notes, one long chapter for each shape a book gives them.
 
 And pictures.epub: a chapter of pictures, each with a window's height of its own, between chapters of text.
+And jumps.epub: long and short chapters, with one between two short ones that is not in the reading order.
 """
 from pathlib import Path
 import sys
@@ -12,7 +13,7 @@ HTML = '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.o
 WORDS = "The page turns, the eye goes on, and the tool stays out of the way of whoever is reading. "
 
 
-def write_epub(name, chapters):
+def write_epub(name, chapters, aside=()):
     with zipfile.ZipFile(folder / name, "w", compression=zipfile.ZIP_DEFLATED) as book:
         book.writestr("mimetype", "application/epub+zip", compress_type=zipfile.ZIP_STORED)
         book.writestr("META-INF/container.xml", '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>')
@@ -24,7 +25,7 @@ def write_epub(name, chapters):
             f'<dc:identifier id="id">clio-{name}</dc:identifier><dc:title>{name}</dc:title><dc:language>en</dc:language><meta property="dcterms:modified">2026-12-26T00:00:00Z</meta></metadata><manifest>'
             '<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="picture" href="picture.svg" media-type="image/svg+xml"/>'
             + "".join(f'<item id="{file}" href="{file}.xhtml" media-type="application/xhtml+xml"/>' for file in chapters)
-            + "</manifest><spine>" + "".join(f'<itemref idref="{file}"/>' for file in chapters) + "</spine></package>")
+            + "</manifest><spine>" + "".join(f'<itemref idref="{file}"{" linear=" + chr(34) + "no" + chr(34) if file in aside else ""}/>' for file in chapters) + "</spine></package>")
 
 
 def notes(shape, count, one):
@@ -47,7 +48,21 @@ NOTES = {
 MARKS = "".join(f'<p>To the {shape} notes:<a epub:type="noteref" href="{shape}.xhtml#{shape}-{n}"><sup>{n}</sup></a>.</p>' for shape, n in
     [("list", 700), ("flat", 1500), ("nested", 900), ("table", 1000), ("single", 1100), ("short", 500)])
 TEXT = "<section><section>" + "".join(f"<p>Line {n}. {WORDS * 3}</p>" for n in range(1, 801)) + MARKS + "".join(f"<p>After {n}. {WORDS * 3}</p>" for n in range(1, 801)) + "</section></section>"
-write_epub("huge.epub", {"text": TEXT, **NOTES})
+# Chapters in one file, each in wrappers that begin with bare words. All are as long as each other and nearly two parts,
+# so every other cut falls between the last words of one and the first words of the next.
+def lead(chapter):
+    lines = "".join(f'<p id="lead-{chapter * 1000 + n}">{chapter}, {n}: {WORDS * 5}</p>' for n in range(100, 630))
+    begin, end = f"<div>PART {chapter} opens<div>CHAPTER {chapter} begins<br/>{lines}<p>", "</p></div></div>"
+    return begin + "x" * (2 * 128 * 1024 - 200 - len(begin) - len(end)) + end
+
+
+LEAD = "".join(map(lead, range(1, 6)))
+# One picture larger than a part, between chapters of text.
+DRAWING = "<div>" + notes("drawing", 600, lambda n, words: f'<p id="drawing-{n}">{words}</p>') + '<div><svg xmlns="http://www.w3.org/2000/svg" width="300" height="300">' + "".join(f'<path d="M{n % 300} 0L{n % 300} 300"/>' for n in range(9000)) + "</svg></div>" + "".join(f'<p id="drawing-{n}">After {n}. {WORDS * 5}</p>' for n in range(601, 1201)) + "</div>"
+write_epub("huge.epub", {"text": TEXT, **NOTES, "lead": LEAD, "drawing": DRAWING})
 
 AROUND = "".join(f"<p>Line {n}. {WORDS}</p>" for n in range(1, 61))
 write_epub("pictures.epub", {"before": AROUND, "pictures": "<div>" + '<div class="full"><div><img src="picture.svg" alt="" width="300" height="400"/></div><p>A picture.</p></div>' * 9 + "</div>", "after": AROUND})
+
+SHORT = "".join(f"<p>Line {n}. {WORDS}</p>" for n in range(1, 10))
+write_epub("jumps.epub", {"one": AROUND, "two": AROUND, "three": SHORT, "four": SHORT, "aside": SHORT, "five": SHORT, "six": SHORT, "seven": AROUND, "eight": SHORT}, aside=["aside"])
