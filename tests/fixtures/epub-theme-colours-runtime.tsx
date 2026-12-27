@@ -54,7 +54,11 @@ function wrong(theme: string): string | null {
   const area = document.querySelector("foliate-view")!.getBoundingClientRect();
   let shown = false;
   for (const { index, doc } of view().renderer.getContents()) {
-    const text = doc.querySelector("p")!, box = text.getBoundingClientRect(), frame = doc.defaultView!.frameElement!.getBoundingClientRect();
+    const text = doc.querySelector("p"), frame = doc.defaultView!.frameElement!.getBoundingClientRect();
+    // A chapter near the page can still be loading, but never on it.
+    if (!text && (frame.right <= area.left || frame.left >= area.right || frame.bottom <= area.top || frame.top >= area.bottom)) continue;
+    if (!text) return `chapter ${index! + 1} is on screen without its text`;
+    const box = text.getBoundingClientRect();
     // Only what is on screen has a page under it.
     const at = frame.left + box.left + 1, down = frame.top + box.top + 1;
     if (at < area.left || at >= area.right || down < area.top || down >= area.bottom) continue;

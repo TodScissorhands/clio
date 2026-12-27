@@ -13,7 +13,7 @@ export type FooterMessage = { text: string; detail?: string; detailFirst?: boole
 export const failure = (text: string): FooterMessage => ({ text, error: true });
 
 /** Who says it: a source's new message replaces its old one. */
-export type MessageSource = "search" | "search-error" | "whisper" | "hint" | "highlights" | "bookmarks" | "mark" | "position" | "opening";
+export type MessageSource = "search" | "search-error" | "whisper" | "hint" | "highlights" | "bookmarks" | "mark" | "position" | "opening" | "jump";
 
 /** How long a message shows, in milliseconds. */
 export const MESSAGE_MS = 3000;
