@@ -4,6 +4,7 @@ And notes.epub: six long chapters, then hidden notes outside the reading order (
 And pictures.epub: three chapters of little text around tall pictures, where a share of the height is not a share of the text.
 And tall.epub: chapters sized in vh and its kin, from a stylesheet file, a <style> and style attributes, between chapters of text.
 And colours.epub: short chapters with no colours, and with their own on the body from a stylesheet, on the root, and on the body itself, and one whose publisher has colours for a dark desktop.
+And schemes.epub: a chapter with every kind of condition on the desktop's colours (epub-scheme-conditions-runtime.tsx). And upright.epub: the same, then a chapter in vertical writing.
 """
 from pathlib import Path
 import sys
@@ -87,3 +88,19 @@ write_epub("colours.epub", "Colours", [SOME] * 4 + ['<p class="ornament">*</p>' 
         3: "<style>html { background: rgb(250, 240, 200) } body { background: transparent !important; color: rgb(60, 30, 0) !important }</style>",
         5: "<style>body { background: transparent !important; color: rgb(0, 0, 0) !important }"
             "@media (prefers-color-scheme: dark) { body { background: rgb(10, 10, 10) !important; color: rgb(255, 255, 255) !important } .ornament { filter: invert(1) } }</style>"})
+
+# Each condition sets a property of its own on the root. `--both` has a second condition, and `--import` a file of its own.
+SCHEMES = """@import url("import.css") (prefers-color-scheme: dark);
+@media (prefers-color-scheme: dark) { :root { --dark: 1 } body { background-image: url("https://clio.invalid/night.png") } }
+@media (prefers-color-scheme: light) { :root { --light: 1 } }
+@media (prefers-color-scheme: dark) and (min-width: 10px) { :root { --both: 1 } }
+@media (prefers-color-scheme: light) and (max-width: 1px) { :root { --narrow: 1 } }
+@media not all and (prefers-color-scheme: dark) { :root { --not-dark: 1 } }
+@supports (color: red) { @media all { @media (prefers-color-scheme: dark) { :root { --nested: 1 } } } }"""
+HEAD = '<link rel="stylesheet" type="text/css" href="schemes.css"/><style media="(prefers-color-scheme: dark)">:root { --sheet: 1 }</style>'
+PIXEL = '<img alt="" src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw=="/>'
+CHAPTER = f'<picture><source media="(prefers-color-scheme: dark)"/><source media="(prefers-color-scheme: light)"/>{PIXEL}</picture>' + SOME
+FILES = [("schemes.css", "text/css", SCHEMES.encode()), ("import.css", "text/css", b":root { --import: 1 }")]
+HTML = HTML.replace(' style="background-color: rgb(20, 40, 60); color: rgb(240, 230, 220)"', "")
+write_epub("schemes.epub", "Schemes", [CHAPTER, CHAPTER], files=FILES, heads={1: HEAD, 2: HEAD})
+write_epub("upright.epub", "Upright", [CHAPTER, CHAPTER], files=FILES, heads={1: HEAD, 2: HEAD + "<style>html { writing-mode: vertical-rl }</style>"})
