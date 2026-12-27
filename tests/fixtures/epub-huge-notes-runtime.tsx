@@ -90,6 +90,20 @@ async function parts(shape: string, index: number, cut: boolean) {
         check(Array.prototype.indexOf.call(here.parentElement.children, here) === Array.prototype.indexOf.call(there.parentElement!.children, there), `${shape}: ${target.id} has another path in part ${k}`);
     }
   }
+  if (cut) {
+    // A place in the words of a part's last paragraph, the chapter's too, is in that part.
+    const doc = await view().book.sections[index]!.createDocument(), wrong: string[] = []; let asked = 0;
+    for (let k = 0; k < count; k++) {
+      if (split.isEmpty(k)) continue;
+      const own = [...new DOMParser().parseFromString(split.chunk(k), "text/html").querySelectorAll(`[id^="${shape}-"]:not(${CHUNK})`)];
+      if (!own.length) continue;
+      const { id } = own.at(-1)!, range = doc.createRange();
+      range.setStart(wordsOf(doc, id), 2); range.collapse(true); asked += 1;
+      const found = split.locate(view().resolveCFI(view().getCFI(index, range)).anchor).chunk;
+      if (found !== k) wrong.push(`${id} of part ${k} in ${found}`);
+    }
+    check(asked > 3 && !wrong.length, `${shape}: ${wrong.length} of ${asked} last paragraphs are looked for in another part: ${wrong.join(", ")}`);
+  }
   const drawn = whole.querySelectorAll("svg path").length;
   check(drawn === (shape === "drawing" ? 9000 : 0), `${shape}: the chapter has ${drawn} paths`);
   check(paths.filter(Boolean).every(n => n === drawn), `${shape}: a picture of ${drawn} paths is cut into ${paths.filter(Boolean)}`);
@@ -166,7 +180,7 @@ async function highlighting(reopen: () => Promise<void>) {
     const marks = (id: string) => (holding(index, id)?.overlayer as unknown as { element: SVGElement } | undefined)?.element.querySelectorAll(`[data-highlight-id="h${at}"] rect`).length;
     for (const id of ids) {
       const doc = await view().book.sections[index]!.createDocument(), range = doc.createRange();
-      range.setStart(doc.getElementById(id)!, 0); range.collapse(true);
+      range.selectNodeContents(wordsOf(doc, id)); range.collapse(true);
       await view().goTo(view().getCFI(index, range));
       await until(() => marks(id), `${say}: ${id} is not drawn`);
     }

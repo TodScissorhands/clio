@@ -1087,8 +1087,13 @@
 -        return (start + f * (end - start)) / total
 +        return (start + f * (end - start)) / length
      }
-@@ -191,11 +243,15 @@
-             ? container.childNodes[target.startOffset] ?? container : target
+@@ -189,13 +241,20 @@
+         const container = target?.startContainer
++        // The skeleton's pieces are empty: a CFI into a piece's first text ends
++        // up just after the piece, not in it
++        const past = doc === skeleton && container?.nodeType === 1 && target.startOffset > 0 ? 1 : 0
+         const node = container
+-            ? container.childNodes[target.startOffset] ?? container : target
 -        const el = topLevel(doc, node)
 -        if (!el) return null
 -        const chunks = chunkOf[childIndex(doc.body, el)]
@@ -1098,6 +1103,7 @@
 -        while (child && child.parentNode !== el) child = child.parentNode
 -        while (child && child.nodeType !== 1) child = child.previousSibling
 -        return { chunk: chunks[child ? childIndex(el, child) : 0] }
++            ? container.childNodes[target.startOffset - past] ?? container : target
 +        if (!node || !doc.body.contains(node)) return null
 +        // down through the cut wrappers, to the piece holding the target; text
 +        // and the wrapper itself go with the piece before, or the first one
@@ -1112,7 +1118,7 @@
 +        }
 +        return { chunk: chunks ?? 0 }
      }
-@@ -217,6 +273,7 @@
+@@ -217,6 +276,7 @@
      const pieces = []
 -    if (doc.body) ownChildren(doc.body).forEach((el, t) => {
 -        if (isCut(el)) ownChildren(el).forEach((child, c) => pieces.push([child, [t, c]]))
@@ -1123,7 +1129,7 @@
      })
 +    if (doc.body) collect(doc.body, [])
      const own = ([el]) => !isPlaceholder(el)
-@@ -228,3 +285,3 @@
+@@ -228,3 +288,3 @@
          // back into a wrapper cut across chunks: its last element
 -        if (direction < 0 && el && isCut(el)) el = ownChildren(el).at(-1)
 +        while (direction < 0 && el && isCut(el)) el = ownChildren(el).at(-1)
