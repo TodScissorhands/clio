@@ -19,7 +19,8 @@ The first release: a desktop reader for PDF and EPUB on Linux. No account, no cl
 ### Your books
 
 - Clio remembers your place, bookmarks (`m`) and highlights (`H`) in every book, also after you move or rename the file.
-- Lists of bookmarks (`M`) and highlights (`a`), with jump, delete and undo.
+- Highlights in five colours: `1` to `5` for yellow, green, blue, red and purple; `H` uses the last one.
+- Lists of bookmarks (`M`) and highlights (`a`), with jump, delete and undo. The left and right arrows change a highlight's colour.
 
 ### The window
 
@@ -34,7 +35,7 @@ The first release: a desktop reader for PDF and EPUB on Linux. No account, no cl
 - Clio cannot be started with a file yet, from the command line or by a double-click in a file manager. Open books from inside Clio with `Ctrl+O`.
 - An EPUB can reopen a line or so away from where you left it, or up to a picture away in a run of pictures.
 - Tabs are not restored after a restart.
-- Highlights have one colour, and no notes or export.
+- Highlights have no notes or export.
 - Web links inside EPUBs do not open. Those in PDFs do.
 - Scanned pages without a text layer cannot be searched; there is no OCR.
 - The dictionary is English only and has no names.

@@ -3,15 +3,18 @@
 import { createRoot } from "react-dom/client";
 import { FoliateReader } from "../../src/epub/FoliateReader";
 import { prepareFoliateSession } from "../../src/epub/foliateSession";
+import { HIGHLIGHT_HEX } from "../../src/reader/highlightColors";
+import { colorStore } from "./highlight-colors";
 import "../../src/index.css";
 
-type Stored = { version: number; id: string; createdAt: number; excerpt: string; anchor: { cfi: string; [key: string]: unknown } };
+type Stored = { version: number; id: string; createdAt: number; excerpt: string; color?: string; anchor: { cfi: string; [key: string]: unknown } };
 const w = window as unknown as { __TAURI_INTERNALS__: unknown; webkit: { messageHandlers: { test: { postMessage: (text: string) => void } } } };
 const bridge = (value: object) => w.webkit.messageHandlers.test.postMessage(JSON.stringify(value));
 const sleep = (ms = 60) => new Promise(resolve => setTimeout(resolve, ms));
 function check(value: unknown, message: string): asserts value { if (!value) throw new Error(message); }
 
 let records: Stored[] = [], undo: [number, Stored][] = [], next = 0, failing = "", saves = 0;
+const colors = colorStore();
 const callbacks = new Map<number, (value: unknown) => void>();
 w.__TAURI_INTERNALS__ = {
   transformCallback: (callback: (value: unknown) => void) => { callbacks.set(++next, callback); return next; },
@@ -24,7 +27,9 @@ w.__TAURI_INTERNALS__ = {
     if (args.action === "authorize") return { authorized: true };
     if (failing === args.action) throw Error("Storage unavailable");
     let changed = false;
-    if (args.action === "add") { saves++; records = [...records, { ...args.draft, version: 1, id: `h${++next}`, createdAt: next }]; changed = true; }
+    const colored = colors.apply(records, args);
+    if (colored) { records = colored.records; return { records: structuredClone(records), changed: true, undid: colored.undid, warning: null }; }
+    if (args.action === "add") { saves++; records = [...records, { ...args.draft, color: colors.pick(args.draft), version: 1, id: `h${++next}`, createdAt: next }]; changed = true; }
     if (args.action === "delete") {
       const removed = records.flatMap((record, at): [number, Stored][] => args.ids!.includes(record.id) ? [[at, record]] : []);
       if (removed.length) { undo = removed; records = records.filter(record => !args.ids!.includes(record.id)); changed = true; }
@@ -81,6 +86,11 @@ async function type(text: string) {
   await until(() => document.querySelector(".status-commands") && view.lastLocation, "EPUB not ready");
   const content = (index: number) => view.renderer.getContents().find(item => item.index === index);
   const painted = (index: number) => content(index)?.overlayer?.element.querySelectorAll("rect, path").length ?? 0;
+  /** The colour a highlight is drawn in, by name. */
+  const drawn = (id: string) => {
+    const mark = view.renderer.getContents().map(item => item.overlayer?.element.querySelector(`[data-highlight-id="${id}"]`)).find(Boolean);
+    return mark && Object.entries(HIGHLIGHT_HEX).find(([, hex]) => mark.outerHTML.includes(hex))?.[0];
+  };
   const focusPage = () => document.querySelector<HTMLElement>(".foliate-publication")!.focus();
   const select = (index: number, paragraph: number, words: string) => {
     const doc = content(index)!.doc, node = [...doc.querySelectorAll("p")].find(p => p.textContent!.startsWith(`Paragraph ${paragraph} `))!.firstChild!;
@@ -106,9 +116,17 @@ async function type(text: string) {
   await view.goTo(2); await sleep(200);
   select(2, 5, "reliable publication");
   await press("H", { shiftKey: true });
-  await until(() => records.length === 1 && footer() === "Highlight saved", "H saved nothing");
+  await until(() => records.length === 1 && footer() === "Highlight saved · yellow", "H saved nothing");
   await until(() => painted(2), "H painted nothing");
   check(records[0]!.excerpt === "reliable publication", "H saved another text");
+  // The words are still selected: a number changes their colour, with the mark on the page all along.
+  let gone = false;
+  const watch = new MutationObserver(() => { gone ||= !painted(2); });
+  watch.observe(content(2)!.overlayer!.element, { subtree: true, childList: true });
+  await press("3", { code: "Digit3" });
+  await until(() => footer() === "Color changed · blue" && drawn(records[0]!.id) === "blue", "3 on a highlighted passage");
+  watch.disconnect();
+  check(!gone && records.length === 1, "the mark blinked, or was doubled");
   // Held, it acts once: a repeat with another selection saves nothing.
   const held = document.activeElement!, down = (repeat: boolean) => held.dispatchEvent(new KeyboardEvent("keydown", { key: "H", code: "KeyH", shiftKey: true, bubbles: true, cancelable: true, repeat }));
   down(false); await sleep(150);
@@ -138,7 +156,7 @@ async function type(text: string) {
   await press("a");
   await until(palette, "a did not open the list");
   check(document.querySelector(".command-crumb")?.textContent === "highlights ›", "crumb");
-  check(document.querySelector(".command-keys")?.textContent === "↵ go · del remove · ^z undo", "footer keys");
+  check(document.querySelector(".command-keys")?.textContent === "↵ go · ←→ color · del remove · ^z undo", "footer keys");
   const order = [first.id, middle.id, late.id];
   check(keysOf().join() === order.join(), `order ${rows().map(row => row.textContent)}`);
   check(focused() === middle.id, "opening focus");
@@ -181,6 +199,17 @@ async function type(text: string) {
   await until(() => bar() === "Highlight not found" && palette() && !footer(), "failed jump");
   check(view.lastLocation!.cfi === here, "a failed jump moved");
   view.goTo = goTo;
+
+  // ← and → change the focused row's colour, one a press and round the end; Ctrl+Z takes them back at once.
+  while (focused() !== late.id) await press("ArrowDown");
+  await press("ArrowLeft", {}, 3); await press("ArrowLeft"); await press("ArrowLeft");
+  await until(() => bar() === "Color changed · purple" && drawn(late.id) === "purple", "← in the list");
+  check(focused() === late.id && keysOf().join() === order.join(), "← moved the list");
+  await press("ArrowRight");
+  await until(() => drawn(late.id) === "yellow", "→ in the list");
+  await press("z", { ctrlKey: true });
+  await until(() => bar() === "Color restored" && drawn(late.id) === "blue", "undo of the colour");
+  check(records.find(record => record.id === middle.id)!.color === "blue", "H did not take the last colour");
 
   // Delete and undo, row and mark together; a failed delete keeps both.
   while (focused() !== middle.id) await press("ArrowUp");

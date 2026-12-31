@@ -377,6 +377,14 @@
   cursor: pointer;
 }
 
+/* In the space before the label, so the text stays in line with the other lists. */
+.command-swatch {
+  flex: none;
+  width: 4px;
+  height: 60%;
+  margin-inline: -8px calc(4px - var(--palette-inset));
+}
+
 .command-row[data-focused="true"] {
   background: var(--palette-fill);
 }

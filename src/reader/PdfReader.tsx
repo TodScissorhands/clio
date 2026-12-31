@@ -1,10 +1,11 @@
 import { useHighlights } from "./useHighlights";
-import { mountPdfHighlights } from "./highlightRendering";
+import { mountPdfHighlights, useHighlightPaint } from "./highlightRendering";
 import { createHighlightSession } from "./highlightSession";
 import type { ReaderHighlightSession } from "./highlightSession";
 import { capturePdfSelection, locatePdfAnchor, resolvePdfAnchor } from "../pdf/selectionAnchors";
 import { unavailable } from "./highlightAnchors";
 import type { PdfTextAnchor } from "./highlightAnchors";
+import { HIGHLIGHT_COLORS, HIGHLIGHT_HEX, highlightColor, highlightCommandColor } from "./highlightColors";
 import { filterHighlights, highlightLabel, openingFocus, pdfHighlightList } from "./highlightList";
 import { flushBookmarkRetirements, retireBookmarkSession } from "./pdfBookmarkSessions";
 import { invoke, isTauri } from "@tauri-apps/api/core";
@@ -69,7 +70,7 @@ import {
 import type { PdfPanDirection, PdfZoomOverflow, ReaderCommandId, ReaderOverlay } from "./interactions";
 import type { ReaderCommand } from "./interactions";
 import { useEscapeDismiss } from "./useEscapeDismiss";
-import { MARK_LIST_KEYS, ReaderCommandPalette, useChromeSize, useIdleSettings } from "./ReaderCommandPalette";
+import { HIGHLIGHT_LIST_KEYS, MARK_LIST_KEYS, ReaderCommandPalette, useChromeSize, useIdleSettings } from "./ReaderCommandPalette";
 import { idleColorEntries, idleScreenEntries } from "./idlePaletteEntries";
 import type { IdlePaletteEntry } from "./idlePaletteEntries";
 import { PREVIEW_LIST_KEYS, previewList, useIdlePreview, useLivePreview } from "./livePreview";
@@ -504,10 +505,7 @@ function PdfReaderView({
   const [highlightOwner,setHighlightOwner]=useState<ReaderHighlightSession|null>(null);
   const highlights=useHighlights(highlightOwner);
   useLayoutEffect(() => messages.post("highlights", highlights.notice.text ? highlights.notice : null), [highlights.notice, messages.post]);
-  useEffect(()=>{
-    if(!highlightOwner)return;
-    return viewerRef.current ? mountPdfHighlights(viewerRef.current,highlights.records,highlightOwner) : undefined;
-  },[highlightOwner,highlights.records]);
+  useHighlightPaint(mountPdfHighlights, viewerRef, highlights.records, highlightOwner);
 
   const highlightItems = useMemo(() => pdfHighlightList(highlights.records), [highlights.records]);
   // Where on the page being read each of its highlights starts: the list opens at the next one.
@@ -1682,7 +1680,9 @@ function PdfReaderView({
   }, [captureViewModeAnchor, ensurePageGeometry, zoomState]);
 
   const runReaderCommand = useCallback((command: ReaderCommandId) => {
-    if (command !== "highlight_selection") highlights.invalidateInvocation();
+    const color = highlightCommandColor(command);
+    if (color !== undefined) { void highlights.highlightSelection(color); return; }
+    highlights.invalidateInvocation();
     const theme = commandTheme(command);
     if (theme) {
       setRecolorSettings((current) => applyPdfTheme(current, theme));
@@ -1690,7 +1690,6 @@ function PdfReaderView({
       return;
     }
     switch (command) {
-      case "highlight_selection": void highlights.highlightSelection(); return;
       case "open_document":
         onOpenDocument(focusReader);
         break;
@@ -2096,7 +2095,7 @@ function PdfReaderView({
     }));
     const highlightRight = (item: typeof highlightItems[number]) => `p. ${item.record.anchor.segments[0]!.page}`;
     const highlightEntries = (filter: string): PaletteEntry[] => filterHighlights(filter, highlightItems).map(({ item, label, ranges }) => ({
-      row: { key: item.record.id, label, ranges, right: highlightRight(item) }, run: () => jumpToHighlight(item.record.anchor),
+      row: { key: item.record.id, label, ranges, right: highlightRight(item), swatch: HIGHLIGHT_HEX[highlightColor(item.record)], description: highlightColor(item.record) }, run: () => jumpToHighlight(item.record.anchor),
     }));
     const themeEntries = themes.filter(command => command.id !== "back_to_commands").map((command): PaletteEntry => ({
       ...leaf(command), show: () => showTheme(applyPdfTheme(recolorSettings, commandTheme(command.id)!)),
@@ -2179,6 +2178,9 @@ function PdfReaderView({
       };
     });
     const coveredIds = new Set(Object.values(covered));
+    // Only with something selected, so typing "highlight" is not five rows longer without.
+    const highlightColorEntries = highlights.ready ? HIGHLIGHT_COLORS.map((color, index) => commandEntry(
+      { id: `highlight_${color}`, shortcut: String(index + 1), label: `Highlight ${color}`, disabled: highlights.pending }, () => { void highlights.create(closeOverlay, color); })) : [];
     const catalogEntries: PaletteEntry[] = !hasDocument ? [] : [
       ...searchableCommands.filter(command => !coveredIds.has(command.id) && command.id !== "document_appearance" && command.id !== "pdf_advanced_appearance").map(command =>
         command.id === "highlight_selection"
@@ -2191,6 +2193,7 @@ function PdfReaderView({
           : command.id === "show_links" ? commandEntry(command, hint => { closeAndFocus(); showHint(hint); showLinks(); })
           : ["single_page_view", "two_page_spread", "toggle_continuous_scrolling", "zoom_in", "zoom_out", "fit_to_page_width", "fit_to_page", "fit_to_spread"].includes(command.id)
             ? leaf(command) : closing(command)),
+      ...highlightColorEntries,
       { row: { key: "pdf_advanced_appearance", label: "Advanced colors" }, run: () => openList("advanced"), ...commandNames(catalogCommand("pdf_advanced_appearance")) },
       ...themes.filter(command => command.id !== "back_to_commands").map(command => themeChoice(leaf(command, `Theme: ${command.label}`), command.label!)),
       ...advancedEntries.filter(entry => entry.row.key !== "back_to_commands"),
@@ -2429,8 +2432,8 @@ function PdfReaderView({
             inputLabel={`Filter ${palette.listName.toLowerCase()}`}
             emptyMessage={palette.emptyMessage}
             feedback={messages.inPalette}
-            onListKey={(event, row) => (markList || highlightsList) && bookmarkListKey(event.nativeEvent, row?.key, highlightsList ? highlights.action : bookmarks.action)}
-            keys={markList || highlightsList ? MARK_LIST_KEYS : previewing !== null ? PREVIEW_LIST_KEYS : palette.bookRoot && !commandQuery ? ROOT_KEYS : undefined}
+            onListKey={(event, row) => highlightsList ? highlights.listKey(event.nativeEvent, row?.key) : markList && bookmarkListKey(event.nativeEvent, row?.key, bookmarks.action)}
+            keys={highlightsList ? HIGHLIGHT_LIST_KEYS : markList ? MARK_LIST_KEYS : previewing !== null ? PREVIEW_LIST_KEYS : palette.bookRoot && !commandQuery ? ROOT_KEYS : undefined}
             placeholder={palette.bookRoot ? rootPlaceholder("pdf") : undefined}
             switcher={palette.switcher}
             switcherFilter={palette.switcherFilter}

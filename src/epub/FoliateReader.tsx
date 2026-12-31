@@ -1,9 +1,10 @@
 import { useHighlights } from "../reader/useHighlights";
-import { mountEpubHighlights } from "../reader/highlightRendering";
+import { mountEpubHighlights, useHighlightPaint } from "../reader/highlightRendering";
 import { createHighlightSession } from "../reader/highlightSession";
 import type { ReaderHighlightSession } from "../reader/highlightSession";
 import { captureEpubSelection, resolveEpubAnchor } from "./selectionAnchors";
 import { unavailable } from "../reader/highlightAnchors";
+import { HIGHLIGHT_COLORS, HIGHLIGHT_HEX, highlightColor, highlightCommandColor } from "../reader/highlightColors";
 import { epubHighlightList, filterHighlights, highlightLabel, openingFocus, safely } from "../reader/highlightList";
 import { useBookmarks, bookmarkListKey } from "../reader/useBookmarks";
 import { bookmarkRows } from "./bookmarks";
@@ -50,7 +51,7 @@ import type { ForwardedTabEvent, ReaderCommand, ReaderCommandId, ReaderOverlay }
 import { tabFullTitle, tabShortTitle, WHISPER_MS } from "../workspace/tabTitles";
 import { thumbSize } from "../workspace/tabPicture";
 import { bookTitle, coverHue, readCover } from "./bookCover";
-import { MARK_LIST_KEYS, ReaderCommandPalette, useChromeSize } from "../reader/ReaderCommandPalette";
+import { HIGHLIGHT_LIST_KEYS, MARK_LIST_KEYS, ReaderCommandPalette, useChromeSize } from "../reader/ReaderCommandPalette";
 import { endLivePreviews, PREVIEW_LIST_KEYS, previewList, useLivePreview } from "../reader/livePreview";
 import { helpEntries, isFiltering, nextTimeHint, numberHint, paletteRoot, parsePaletteQuery, ROOT_KEYS, rootPlaceholder } from "../reader/paletteModel";
 import type { RootEntry, RootId } from "../reader/paletteModel";
@@ -180,10 +181,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   // Everything the footer says, one at a time in the title's place.
   const messages = useFooterMessages(overlay === "commands", OPENING);
   useLayoutEffect(() => messages.post("highlights", highlights.notice.text ? highlights.notice : null), [highlights.notice, messages.post]);
-  useEffect(()=>{
-    if(!highlightOwner)return;
-    return viewRef.current ? mountEpubHighlights(viewRef.current,highlights.records,highlightOwner) : undefined;
-  },[highlightOwner,highlights.records]);
+  useHighlightPaint(mountEpubHighlights, viewRef, highlights.records, highlightOwner);
 
   const highlightItems = useMemo(() => epubHighlightList(highlights.records, compare), [highlights.records]);
   const highlightPercents = useRef<{ view: View | null; known: Map<string, string>; running: boolean }>({ view: null, known: new Map(), running: false });
@@ -869,13 +867,14 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     await landed;
   };
   const runCommand = (id: ReaderCommandId) => {
-    if (id !== "highlight_selection") highlights.invalidateInvocation();
+    const color = highlightCommandColor(id);
+    if (color !== undefined) { noteRead(); cancelWaiting(); void highlights.highlightSelection(color); return; }
+    highlights.invalidateInvocation();
     if (id !== "show_tabs") noteRead();
     hints.drop();
     if (id !== "look_up_word") cancelWaiting();
     const view = viewRef.current;
     switch (id) {
-      case "highlight_selection": void highlights.highlightSelection(); break;
       case "next_page": void turnPage(1); break;
       case "previous_page": void turnPage(-1); break;
       case "open_document":
@@ -1035,7 +1034,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       },
     }));
     const highlightEntries = (filter: string): PaletteEntry[] => filterHighlights(filter, highlightItems).map(({ item: { record }, label, ranges }) => ({
-      row: { key: record.id, label, ranges, right: highlightPercents.current.known.get(record.id) || undefined }, run: () => void jumpToHighlight(record.anchor.cfi),
+      row: { key: record.id, label, ranges, right: highlightPercents.current.known.get(record.id) || undefined, swatch: HIGHLIGHT_HEX[highlightColor(record)], description: highlightColor(record) }, run: () => void jumpToHighlight(record.anchor.cfi),
     }));
     const percentEntry = (percent: number): PaletteEntry => ({
       row: { key: `percent:${percent}`, label: `Go to ${percent}%`, disabled: percent > 100 },
@@ -1112,6 +1111,9 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
             : commandEntry(command, hint => runAndClose(command.id, hint))),
       commandEntry({ id: "highlight_selection", scope: "epub", label: "Highlight selection", shortcut: "", disabled: !highlights.ready || highlights.pending },
         () => { void highlights.create(closeOverlay); }),
+      // Only with something selected, so typing "highlight" is not five rows longer without.
+      ...(highlights.ready ? HIGHLIGHT_COLORS.map((color, index) => commandEntry({ id: `highlight_${color}`, scope: "epub", shortcut: String(index + 1), label: `Highlight ${color}`, disabled: highlights.pending },
+        () => { void highlights.create(closeOverlay, color); })) : []),
       ...themes.filter(command => command.id !== "back_to_commands").map(command => themeChoice(leaf(command, `Theme: ${command.label}`), command.label!)),
       ...preferenceChoices.map(command => leaf(command)),
       ...chromeEntries,
@@ -1636,9 +1638,9 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       ariaLabel={palette.listName} inputLabel={`Filter ${palette.listName.toLowerCase()}`} emptyMessage={palette.emptyMessage}
       feedback={messages.inPalette}
       onListKey={(event, row) => {
-        return (markList || highlightsList) && bookmarkListKey(event.nativeEvent, row?.key, highlightsList ? highlights.action : bookmarkAction);
+        return highlightsList ? highlights.listKey(event.nativeEvent, row?.key) : markList && bookmarkListKey(event.nativeEvent, row?.key, bookmarkAction);
       }}
-      keys={markList || highlightsList ? MARK_LIST_KEYS : previewing !== null ? PREVIEW_LIST_KEYS : menu === "root" && !query ? ROOT_KEYS : undefined}
+      keys={highlightsList ? HIGHLIGHT_LIST_KEYS : markList ? MARK_LIST_KEYS : previewing !== null ? PREVIEW_LIST_KEYS : menu === "root" && !query ? ROOT_KEYS : undefined}
       placeholder={menu === "root" ? rootPlaceholder("epub", !!tab) : undefined} />}
   </>, mounted.chrome);
 }

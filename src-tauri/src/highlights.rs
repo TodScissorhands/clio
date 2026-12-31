@@ -9,11 +9,24 @@ use std::{
         Mutex,
     },
 };
-/// The lock over the highlights file, and what each reader session removed
-/// last, with its place in the list: one undo step, keyed by session id, never
-/// by path. Taken after the sessions lock, never before it.
+/// The colours a highlight can have, in key order (`1` to `5`). A record without
+/// one, or with one this version does not know, is drawn in the first.
+const COLORS: [&str; 5] = ["yellow", "green", "blue", "red", "purple"];
+
+/// What one undo puts back.
+enum Step {
+    /// The records of the last removal, each with its place in the list.
+    Removed(Vec<(usize, Value)>),
+    /// The colours before the last change, by record id (none: it had none), and
+    /// whether it was made in the list, where trying several is one step.
+    Recolored(Vec<(String, Option<Value>)>, bool),
+}
+/// The lock over the highlights file, and what each reader session can undo,
+/// keyed by session id, never by path: its last removal, and over it its last
+/// colour change, so that trying colours never costs a removed highlight.
+/// Taken after the sessions lock, never before it.
 #[derive(Default)]
-pub struct Highlights(Mutex<HashMap<String, Vec<(usize, Value)>>>);
+pub struct Highlights(Mutex<HashMap<String, Vec<Step>>>);
 impl Highlights {
     /// Keeps the undo steps of the sessions `keep` accepts.
     pub fn retain_undo(&self, keep: impl Fn(&str) -> bool) -> Result<(), String> {
@@ -42,6 +55,35 @@ fn removable(record: &Value, ids: &[String]) -> bool {
         && record["id"]
             .as_str()
             .is_some_and(|id| ids.iter().any(|wanted| wanted == id))
+}
+/// The colour a request names: none is "the last used", and an unknown one is refused.
+fn requested_color(draft: &Value) -> Result<Option<&'static str>, String> {
+    if draft["color"].is_null() {
+        return Ok(None);
+    }
+    known_color(&draft["color"]).map(Some).ok_or_else(|| "Unknown highlight color".into())
+}
+fn known_color(value: &Value) -> Option<&'static str> {
+    COLORS.into_iter().find(|color| value == color)
+}
+/// Gives a record a colour and returns what it had, or None if it was drawn in it already.
+fn recolor(record: &mut Value, color: &str) -> Option<(String, Option<Value>)> {
+    let old = record.get("color").cloned();
+    if old.as_ref().map_or(color == COLORS[0], |old| old == color) {
+        return None;
+    }
+    record["color"] = json!(color);
+    Some((record["id"].as_str()?.into(), old))
+}
+/// Trying one colour after another in the list is one step, back to the first.
+fn remember_colors(steps: &mut Vec<Step>, old: Vec<(String, Option<Value>)>, in_list: bool) {
+    if let Some(Step::Recolored(first, listed)) = steps.last() {
+        if in_list && *listed && first.iter().map(|(id, _)| id).eq(old.iter().map(|(id, _)| id)) {
+            return;
+        }
+        steps.pop();
+    }
+    steps.push(Step::Recolored(old, in_list));
 }
 fn digest(v: &Value) -> bool {
     v.as_str().is_some_and(|s| {
@@ -104,7 +146,7 @@ pub fn transaction(
     ids: &[String],
 ) -> Result<Value, String> {
     let mut undo = state.0.lock().map_err(|e| e.to_string())?;
-    if !matches!(action, "list" | "add" | "delete" | "undo") {
+    if !matches!(action, "list" | "add" | "delete" | "color" | "undo") {
         return Err("Unsupported highlight action".into());
     }
     let mut recovery_warning = None;
@@ -145,6 +187,8 @@ pub fn transaction(
     if store["version"] != 1 || !store["documents"].is_object() {
         return Err("Unsupported highlights store; original retained".into());
     }
+    // The last colour picked is part of the file, so every reader and every later start has it.
+    let last_color = known_color(&store["lastColor"]).unwrap_or(COLORS[0]);
     let documents = store["documents"].as_object_mut().unwrap();
     let records = documents
         .entry(document)
@@ -152,18 +196,37 @@ pub fn transaction(
         .as_array_mut()
         .ok_or("Malformed document highlights; original retained")?;
     let mut removed = Vec::new();
+    let mut recolored = Vec::new();
+    let mut picked = None;
+    let mut undid = None;
     let mut changed = false;
     if action == "add" {
         let draft = draft.ok_or("Missing highlight")?;
         if !draft["excerpt"].is_string() || !valid(&draft["anchor"], format) {
             return Err("Invalid highlight anchor".into());
         }
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|e| e.to_string())?;
-        records.push(json!({"version":1,"id":format!("{:x}-{}-{}",now.as_nanos(),std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed)),"createdAt":now.as_millis() as u64,"excerpt":draft["excerpt"],"anchor":draft["anchor"]}));
-        changed = true;
+        picked = requested_color(&draft)?;
+        let same = records
+            .iter_mut()
+            .find(|r| r["version"] == 1 && r["id"].is_string() && r["anchor"] == draft["anchor"]);
+        if let Some(record) = same {
+            // The passage has its highlight: a colour named now is its new one.
+            recolored.extend(picked.and_then(|color| recolor(record, color)));
+            changed = !recolored.is_empty();
+        } else {
+            static NEXT: AtomicU64 = AtomicU64::new(1);
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|e| e.to_string())?;
+            records.push(json!({"version":1,"id":format!("{:x}-{}-{}",now.as_nanos(),std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed)),"createdAt":now.as_millis() as u64,"excerpt":draft["excerpt"],"anchor":draft["anchor"],"color":picked.unwrap_or(last_color)}));
+            changed = true;
+        }
+    } else if action == "color" {
+        let color = requested_color(&draft.unwrap_or_default())?.ok_or("Missing highlight color")?;
+        for record in records.iter_mut().filter(|record| removable(record, ids)) {
+            recolored.extend(recolor(record, color));
+        }
+        changed = !recolored.is_empty();
     } else if action == "delete" {
         for (index, record) in records.iter().enumerate() {
             if removable(record, ids) {
@@ -176,34 +239,64 @@ pub fn transaction(
         changed = !removed.is_empty();
     } else if action == "undo" {
         // The list as it is now, with what another session added since.
-        for (index, record) in undo.get(session).into_iter().flatten() {
-            if records
-                .iter()
-                .any(|r| r["id"] == record["id"] || r["anchor"] == record["anchor"])
-            {
-                continue;
+        match undo.get(session).and_then(|steps| steps.last()) {
+            Some(Step::Removed(removed)) => {
+                undid = Some("delete");
+                for (index, record) in removed {
+                    if records
+                        .iter()
+                        .any(|r| r["id"] == record["id"] || r["anchor"] == record["anchor"])
+                    {
+                        continue;
+                    }
+                    records.insert((*index).min(records.len()), record.clone());
+                    changed = true;
+                }
             }
-            records.insert((*index).min(records.len()), record.clone());
-            changed = true;
+            Some(Step::Recolored(old, _)) => {
+                undid = Some("color");
+                for (id, color) in old {
+                    for record in records.iter_mut().filter(|r| removable(r, std::slice::from_ref(id))) {
+                        if record.get("color") == color.as_ref() {
+                            continue;
+                        }
+                        match (color, record.as_object_mut()) {
+                            (Some(color), _) => record["color"] = color.clone(),
+                            (None, Some(fields)) => { fields.remove("color"); }
+                            (None, None) => continue,
+                        }
+                        changed = true;
+                    }
+                }
+            }
+            None => {}
         }
     }
     let result = records.clone();
-    let warning = if changed {
+    let picked = picked.filter(|color| *color != last_color);
+    if let Some(color) = picked {
+        store["lastColor"] = json!(color);
+    }
+    let warning = if changed || picked.is_some() {
         super::bookmarks::write(path, &store)?
     } else {
         None
     };
     // Only once the file has changed: a failed write leaves the step as it was.
     if action == "delete" && changed {
-        undo.insert(session.into(), removed);
+        undo.insert(session.into(), vec![Step::Removed(removed)]);
     } else if action == "undo" {
-        undo.remove(session);
+        if let Some(steps) = undo.get_mut(session) {
+            steps.pop();
+        }
+    } else if !recolored.is_empty() {
+        remember_colors(undo.entry(session.into()).or_default(), recolored, action == "color");
     }
     let warning = match (recovery_warning, warning) {
         (Some(a), Some(b)) => Some(format!("{a}. {b}")),
         (a, b) => a.or(b),
     };
-    Ok(json!({"records":result,"changed":changed,"warning":warning}))
+    Ok(json!({"records":result,"changed":changed,"undid":undid,"warning":warning}))
 }
 #[cfg(test)]
 mod tests {
@@ -419,5 +512,120 @@ mod tests {
         assert!(failed.0.is_err() && failed.1.is_err());
         assert_eq!(fs::read(&store.path).unwrap(), before);
         assert_eq!(excerpts(&store.run("s", "undo", &[])), ["one", "two"], "the first removal can still be undone");
+    }
+
+    /// `add` with a colour, or without one (`H`): the drawn colours, oldest record first.
+    fn colors(result: &Value) -> Vec<&str> {
+        result["records"].as_array().unwrap().iter().map(|r| r["color"].as_str().unwrap_or("none")).collect()
+    }
+    impl Store {
+        fn pick(&self, session: &str, exact: &str, color: Option<&str>) -> Value {
+            let mut draft = draft(exact);
+            if let Some(color) = color { draft["color"] = json!(color); }
+            self.try_run(session, "add", Some(draft), &[]).unwrap()
+        }
+        fn color(&self, session: &str, id: &str, color: &str) -> Value {
+            self.try_run(session, "color", Some(json!({"color":color})), &[id]).unwrap()
+        }
+    }
+
+    #[test]
+    fn a_new_highlight_has_the_colour_picked_or_the_last_one_used() {
+        let store = Store::new("colors");
+        assert_eq!(colors(&store.pick("s", "one", None)), ["yellow"]);
+        store.pick("s", "two", Some("blue"));
+        // The last colour outlives the session and the app, for every book.
+        let other = transaction(&Highlights::default(), &store.path, "other", "t", "pdf", "add", Some(draft("x")), &[]).unwrap();
+        assert_eq!(colors(&other), ["blue"]);
+        assert_eq!(store.raw()["lastColor"], "blue");
+        // Changing an older highlight in the list is not a pick.
+        let id = store.raw()["documents"]["book"][0]["id"].as_str().unwrap().to_owned();
+        assert_eq!(colors(&store.color("s", &id, "red")), ["red", "blue"]);
+        assert_eq!(colors(&store.pick("s", "three", None)), ["red", "blue", "blue"]);
+        // A last colour of a later version is yellow here.
+        let mut raw = store.raw();
+        raw["lastColor"] = json!("teal");
+        fs::write(&store.path, serde_json::to_vec(&raw).unwrap()).unwrap();
+        assert_eq!(colors(&store.pick("s", "four", None))[3], "yellow");
+        assert_eq!(store.raw()["lastColor"], "teal", "only a pick replaces it");
+    }
+
+    #[test]
+    fn a_colour_on_a_highlighted_passage_changes_it_and_never_doubles_it() {
+        let store = Store::new("again");
+        store.pick("s", "one", None);
+        let again = store.pick("s", "one", Some("green"));
+        assert_eq!((colors(&again), &again["changed"]), (vec!["green"], &json!(true)));
+        for color in [None, Some("green")] {
+            let before = fs::read(&store.path).unwrap();
+            assert_eq!(store.pick("s", "one", color)["changed"], false);
+            assert_eq!(fs::read(&store.path).unwrap(), before);
+        }
+        let undone = store.run("s", "undo", &[]);
+        assert_eq!((colors(&undone), &undone["undid"]), (vec!["yellow"], &json!("color")));
+    }
+
+    #[test]
+    fn highlights_from_before_colours_load_unchanged_and_get_one_only_when_asked() {
+        let store = Store::new("old-file");
+        let old = json!({"version":1,"documents":{"book":[
+            {"version":1,"id":"a","createdAt":1,"excerpt":"one","anchor":draft("one")["anchor"]},
+            {"version":1,"id":"b","createdAt":2,"excerpt":"two","anchor":draft("two")["anchor"],"color":"teal","note":"kept"}]}});
+        let bytes = serde_json::to_vec_pretty(&old).unwrap();
+        fs::write(&store.path, &bytes).unwrap();
+        assert_eq!(store.run("s", "list", &[])["records"], old["documents"]["book"]);
+        // Yellow is what "a" has already: nothing to write.
+        assert_eq!(store.color("s", "a", "yellow")["changed"], false);
+        assert_eq!(fs::read(&store.path).unwrap(), bytes);
+        // Another highlight leaves both as they are, the unknown colour included.
+        store.add("s", "three");
+        assert_eq!(store.raw()["documents"]["book"].as_array().unwrap()[..2], old["documents"]["book"].as_array().unwrap()[..]);
+        // Undo takes the field away again, and brings the unknown colour back.
+        for id in ["a", "b"] {
+            let before = store.raw();
+            assert_eq!(store.color("s", id, "red")["changed"], true);
+            store.run("s", "undo", &[]);
+            assert_eq!(store.raw(), before);
+        }
+    }
+
+    #[test]
+    fn undo_goes_back_over_colours_and_then_a_removal() {
+        let store = Store::new("color-undo");
+        let ids: Vec<String> = ["one", "two"].iter().map(|x| store.add("s", x)).collect();
+        store.color("s", &ids[0], "purple");
+        store.run("s", "delete", &[&ids[0]]);
+        // Three colours tried on one highlight are one step.
+        for color in ["green", "blue", "red"] { store.color("s", &ids[1], color); }
+        assert_eq!(colors(&store.run("s", "undo", &[])), ["yellow"]);
+        let back = store.run("s", "undo", &[]);
+        assert_eq!((excerpts(&back), colors(&back)), (vec!["one", "two"], vec!["purple", "yellow"]), "a removed highlight comes back in its colour");
+        assert_eq!(store.run("s", "undo", &[])["changed"], false);
+        // A number on the page and arrows in the list are two changes: the list's go first.
+        store.pick("s", "two", Some("red"));
+        store.color("s", &ids[1], "green");
+        assert_eq!(colors(&store.color("s", &ids[1], "blue")), ["purple", "blue"]);
+        assert_eq!(colors(&store.run("s", "undo", &[])), ["purple", "red"]);
+        // A highlight removed meanwhile by another session is no error.
+        store.color("s", &ids[0], "blue");
+        store.run("t", "delete", &[&ids[0]]);
+        assert_eq!(store.run("s", "undo", &[])["changed"], false);
+    }
+
+    #[test]
+    fn an_unknown_colour_is_refused_and_a_later_versions_record_left_alone() {
+        let store = Store::new("bad-color");
+        store.add("s", "one");
+        let mut raw = store.raw();
+        raw["documents"]["book"].as_array_mut().unwrap().push(json!({"version":9,"id":"future","color":"yellow"}));
+        fs::write(&store.path, serde_json::to_vec(&raw).unwrap()).unwrap();
+        let mut bad = draft("two");
+        bad["color"] = json!("url(x)");
+        assert!(store.try_run("s", "add", Some(bad), &[]).is_err());
+        for draft in [None, Some(json!({})), Some(json!({"color":"teal"})), Some(json!({"color":3}))] {
+            assert!(store.try_run("s", "color", draft, &["future"]).is_err());
+        }
+        assert_eq!(store.color("s", "future", "blue")["changed"], false);
+        assert_eq!(store.raw(), raw);
     }
 }

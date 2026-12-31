@@ -22,6 +22,7 @@ The root has 14 commands, the key to use next time dim on the right: Open (Ctrl+
 | Keys | Palette behavior |
 | --- | --- |
 | Up / Down | Move; in a grid from the bottom of a column to the top of the next. While filtering the best match is next to the input: Up goes to the next match, Down back |
+| Left / Right (Highlights list) | Change the focused highlight's colour, one step a press |
 | Left / Right | Jump a grid's column; past the last column in view the view slides one column, stopping at the ends. Nothing in a one-column list (Contents, Marks, Highlights, tabs), which slides by row |
 | Enter, click | Run the focused entry |
 | Escape | Close; inside a sub-list with an empty filter, back to the list it was opened from first (a list opened by its key, `t`, `M` or `a`, closes) |
@@ -65,6 +66,7 @@ Theme, Size, View, typography and colour choices apply at once when picked and k
 | `m` | Save a bookmark at the current location (native PDF/EPUB) |
 | `M` (Shift+M) | Open the bookmarks list |
 | `H` (Shift+H) | Highlight the selection (same as `:highlight`); with nothing selected the footer says "Select text first" |
+| `1` `2` `3` `4` `5` | Highlight the selection in yellow, green, blue, red or purple; on a passage already highlighted, change its colour |
 | `a` | Open the highlights list (native PDF/EPUB) |
 | `d` | Show the [meaning](#looking-up-a-word) of the selected word; again on the same selection, close it. With nothing selected the footer says "Select a word first" |
 | `b` | Open the tab switcher. An EPUB in its own window has no tabs: there `b` and `@` show "No tabs in this window" |
@@ -249,6 +251,8 @@ Bookmarks persist separately from reading positions; see [storage](reading-posit
 
 Select text and press `H`. Or press `:` (or click the footer's `:`), type `highlight`, then Enter. For a native EPUB selection, the footer `:` button also works where content-focused keyboard delivery is unverified.
 
+**Colours.** `1` to `5` highlight the selection in yellow, green, blue, red or purple, and `H` in the last of these that was picked, in any book (yellow at first). While the words are still selected, or when the same passage is selected again, a number changes the highlight's colour. In the palette, with something selected, `highlight` also finds `Highlight blue` and the others. In the highlights list a bar before each row has its colour; Left and Right change the focused one, and Ctrl+Z takes that back (the colours tried in a row at once), then the last removal. That does not change what `H` uses.
+
 `a`, or Highlights in the root, lists the document's highlights in its own order: the excerpt, with the page in a PDF and the percent of the book in an EPUB. It opens at the first highlight at or after the place being read. Enter (or a click) goes to the passage, with about two lines above it in a PDF, and Backspace comes back. Delete removes the focused highlight at once and Ctrl+Z brings the last one back, for as long as the document is open. Typing filters by the words of the whole excerpt (exact, prefix or contains, never letters in order); a match far into a long excerpt is shown with `…` in front.
 
-Selection alone never saves. Opening the palette captures a validated, session-owned draft before focus moves. Dismissing the palette discards an unused draft. Highlight is disabled without a valid selection; failed saving from the palette retains the draft for an explicit retry, and after a failed `H` the selection is still there to press `H` again. Saved highlights return after reopening and do not intercept selection or copying. Notes, export and multiple colors are deferred. See [rendering and acceptance](highlight-rendering.md).
+Selection alone never saves. Opening the palette captures a validated, session-owned draft before focus moves. Dismissing the palette discards an unused draft. Highlight is disabled without a valid selection; failed saving from the palette retains the draft for an explicit retry, and after a failed `H` the selection is still there to press `H` again. Saved highlights return after reopening and do not intercept selection or copying. Notes and export are deferred. See [rendering and acceptance](highlight-rendering.md).
