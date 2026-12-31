@@ -2,12 +2,14 @@
 // has keyboard focus, so it forwards the tab keys, b and @, Alt and the
 // Ctrl+Tab release to the shell through its own session, never acting on them
 // itself; its footer names the book like a tab and whispers on "whisper".
-// Then the same reader opened in its own window forwards nothing.
+// Then the same book in the browser path, with no native reader, forwards nothing.
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import type { Root } from "react-dom/client";
 import { hexToOklch } from "../../src/ambient/core/themes";
 import { FoliateReader } from "../../src/epub/FoliateReader";
+import { prepareFoliateSession } from "../../src/epub/foliateSession";
+import type { FoliateSession } from "../../src/epub/foliateSession";
 import { ReaderFooter } from "../../src/reader/ReaderFooter";
 import { useChromeVariables } from "../../src/workspace/bookTint";
 import "../../src/index.css";
@@ -19,13 +21,13 @@ const until=async(f:()=>unknown,m:string)=>{for(let i=0;i<200;i++){if(f())return
 const fire=async(type:"keydown"|"keyup",init:KeyboardEventInit)=>{(document.activeElement??document.body).dispatchEvent(new KeyboardEvent(type,{bubbles:true,cancelable:true,...init}));await sleep(40)};
 const press=async(init:KeyboardEventInit)=>{await fire("keydown",init);await fire("keyup",init)};
 const NAME="A Rather Long Book Title For The Footer.epub";
-let hosted=true;let closed=0;
+let closed=0;
 const forwarded:any[]=[];const opened:string[]=[];
 let lifecycle:((message:string)=>void)|null=null;
 const callbacks=new Map<number,(value:unknown)=>void>();let nextCallback=1;
 w.__TAURI_INTERNALS__={transformCallback:(callback:(value:unknown)=>void)=>{const id=nextCallback++;callbacks.set(id,callback);return id},unregisterCallback:(id:number)=>callbacks.delete(id),invoke:async(cmd:string,args:any)=>{
  if(cmd==="ready_epub_session"){const id=args.lifecycle?.id;let index=0;lifecycle=message=>callbacks.get(id)?.({message,index:index++});queueMicrotask(()=>lifecycle!("committed"));return}
- if(cmd==="load_epub_session_position")return {position:null,snapshot:null,preferences:null,chrome:null,hosted,name:NAME};
+ if(cmd==="load_epub_session_position")return {position:null,snapshot:null,preferences:null,chrome:null,name:NAME};
  if(cmd==="forward_epub_tab_event"){check(args.sessionId==="5","forwarded for another session");forwarded.push(args.event);return}
  if(cmd==="close_epub_session"){closed++;return}
  if(cmd==="request_epub_open"){opened.push(args.sessionId);return}
@@ -36,11 +38,11 @@ const kinds=()=>forwarded.map(event=>event.kind);
 const area=()=>document.querySelector<HTMLElement>('[aria-label="EPUB reading area"]')!;
 const title=()=>document.querySelector('.epub-status__title')?.textContent??null;
 let root:Root|null=null;
-async function mount(){
+async function mount(prepared?:FoliateSession){
  root?.unmount();lifecycle=null;forwarded.length=0;
  root=createRoot(document.getElementById('root')!);
- root.render(<StrictMode><FoliateReader sessionId="5"/></StrictMode>);
- await until(()=>document.querySelector('.status-commands')&&lifecycle,"reader ready");
+ root.render(<StrictMode>{prepared?<FoliateReader prepared={prepared}/>:<FoliateReader sessionId="5"/>}</StrictMode>);
+ await until(()=>document.querySelector('.status-commands')&&(prepared||lifecycle),"reader ready");
  await sleep(300);area().focus();
 }
 (async()=>{
@@ -188,14 +190,13 @@ async function mount(){
   check(colours('.shell-footer')===colours('.epub-status')&&!colours('.epub-status').startsWith("rgb(0, 0, 0)"),`footers differ: ${colours('.shell-footer')} / ${colours('.epub-status')}`);
   shell.unmount();other.remove();w.fetch=nativeFetch;
  }
- // In its own window: nothing is forwarded, b says there are no tabs, no title.
- hosted=false;
- await mount();
- await until(()=>title()==="Acquisition A","an EPUB window's footer does not name its book");
+ // The browser path (no native reader): nothing is forwarded, and b says there are no tabs.
+ await mount(await prepareFoliateSession(new File([await (await fetch("/publication")).arrayBuffer()],NAME),new AbortController().signal));
+ await until(()=>title()==="Acquisition A","the browser path's footer does not name its book");
  await press({key:"Tab",code:"Tab",ctrlKey:true});
  await press({key:"Alt",code:"AltLeft",altKey:true});
  await press({key:"b",code:"KeyB"});
- await until(()=>document.body.textContent?.includes("No tabs in this window"),"b in an EPUB window lost its message");
- check(forwarded.length===0,`an EPUB window forwarded ${JSON.stringify(forwarded)}`);
- bridge({passed:true,cases:['short-title','ctrl-tab-hold-release','escape-cancels','tab-keys-once','alt-at-once','alt-held-five-times','location-to-shell','own-footer-for-search','ready-with-token','b-and-at-to-shell','ctrl-o-own','read-once-per-showing','footer-hover','whisper','tint-and-same-footer','own-window-forwards-nothing'],errors:[]});
+ await until(()=>document.body.textContent?.includes("No tabs in this window"),"b in the browser path lost its message");
+ check(forwarded.length===0,`the browser path forwarded ${JSON.stringify(forwarded)}`);
+ bridge({passed:true,cases:['short-title','ctrl-tab-hold-release','escape-cancels','tab-keys-once','alt-at-once','alt-held-five-times','location-to-shell','own-footer-for-search','ready-with-token','b-and-at-to-shell','ctrl-o-own','read-once-per-showing','footer-hover','whisper','tint-and-same-footer','browser-path-forwards-nothing'],errors:[]});
 })().catch(e=>bridge({passed:false,error:String(e),forwarded:forwarded.slice(0,30)}));

@@ -75,7 +75,7 @@ describe("chrome size settings", () => {
     expect(seen).toEqual([16]);
     unsubscribe();
   });
-  test("an EPUB window's change reaches the store and the shell's currentChromeSize()", async () => {
+  test("an EPUB reader's change reaches the store and the shell's currentChromeSize()", async () => {
     // A fake settings.json shared by both windows; Rust merges into the chrome section only, normalised.
     const store: { chrome: { size: number; appearance: string }; epub: { theme: string } } = { chrome: { size: 11, appearance: "dark" }, epub: { theme: "sepia" } };
     const emitted: { size: number; appearance: string }[] = [];
@@ -86,7 +86,7 @@ describe("chrome size settings", () => {
       return { revision: 2, value: store.chrome };
     };
 
-    // The EPUB window: no settings backend; opening read, then a change saved through its session.
+    // The EPUB reader: no settings backend; opening read, then a change saved through its session.
     adoptChromeSize(store.chrome.size);
     setChromeSessionSaver(patch => saveEpubSessionChrome("7", patch));
     expect(changeChromeSize(1)).toBe(12);

@@ -28,7 +28,7 @@ DISPLAY="$CLIO_NATIVE_DISPLAY" CLIO_ANCHOR_REACT_MODE=development \
   bun tests/fixtures/run-highlight-native.ts
 ```
 
-The development React build exercises actual StrictMode effect replay without a development-server bootstrap in the restricted EPUB window. Both builds explicitly remount the actual App/reader while anchor resolution is pending, then reopen the native document.
+The development React build exercises actual StrictMode effect replay without a development-server bootstrap in the restricted EPUB webview. Both builds explicitly remount the actual App/reader while anchor resolution is pending, then reopen the native document.
 
 ## Demonstrated behavior
 

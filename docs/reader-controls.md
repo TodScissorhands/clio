@@ -6,7 +6,7 @@ Shortcuts apply when the reader receives keyboard input and no editor owns it. C
 
 Press `:` (or click the footer's `:`) to open the palette (`b`, `t`, `M` and `a` open it straight at the tab switcher, Contents, Marks and Highlights): a small sheet bottom-left above the footer, with its input in the footer, focused. Type straight away to filter; Enter runs the focused entry ([design](DESIGN.md#commands-and-focus)). With no book open it offers only Open, Reopen and Idle screen.
 
-The root has 14 commands, the key to use next time dim on the right: Open (o), Search (/), Page (g), Contents (t), Tabs (b), Marks (M), Add mark (m), Highlights (a), Theme (r), Size (+ -), View (c), Close tab (Ctrl+W), Reopen (Ctrl+Shift+T), Light/dark (i). In an EPUB tab, Tabs, `b` and `@` open the window's tab switcher; an EPUB in its own window (EPUB window set to Own window) has no tabs, so there Tabs is disabled and `b` and `@` show "No tabs in this window". Everything else is found by typing: `back`, `forward`, `highlight`, `fit width`, `typography`, `sepia`, `chrome size` and so on. `:marks`, `:contents`, `:toc`, `:back`, `:forward` and `:highlight` still work: type the name after `:`.
+The root has 14 commands, the key to use next time dim on the right: Open (o), Search (/), Page (g), Contents (t), Tabs (b), Marks (M), Add mark (m), Highlights (a), Theme (r), Size (+ -), View (c), Close tab (Ctrl+W), Reopen (Ctrl+Shift+T), Light/dark (i). In an EPUB tab, Tabs, `b` and `@` open the window's tab switcher; an EPUB in the browser path (no native reader) has no tabs, so there Tabs is disabled and `b` and `@` show "No tabs in this window". Everything else is found by typing: `back`, `forward`, `highlight`, `fit width`, `typography`, `sepia`, `chrome size` and so on. `:marks`, `:contents`, `:toc`, `:back`, `:forward` and `:highlight` still work: type the name after `:`.
 
 | Input | Shows |
 | --- | --- |
@@ -69,7 +69,7 @@ Theme, Size, View, typography and colour choices apply at once when picked and k
 | `1` `2` `3` `4` `5` | Highlight the selection in yellow, green, blue, red or purple; on a passage already highlighted, change its colour |
 | `a` | Open the highlights list (native PDF/EPUB) |
 | `d` | Show the [meaning](#looking-up-a-word) of the selected word; again on the same selection, close it. With nothing selected the footer says "Select a word first" |
-| `b` | Open the tab switcher. An EPUB in its own window has no tabs: there `b` and `@` show "No tabs in this window" |
+| `b` | Open the tab switcher |
 | `t` | Open the contents (PDF outline, EPUB chapters) |
 | `c` | Toggle continuous: PDF continuous scrolling, EPUB Paged/Continuous |
 | `r` | Document theme on/off: PDF recoloring; EPUB Original and the saved theme |
@@ -156,7 +156,7 @@ A mark is a link the book marks as a note, or a small one that looks like one: a
 
 ## PDF tabs
 
-PDFs open as tabs in the main window; there is no tab bar ([design](DESIGN.md#document-tabs-workspace-w0)). EPUBs keep their own window.
+PDFs and EPUBs open as tabs in the main window; there is no tab bar ([design](DESIGN.md#document-tabs-workspace-w0)).
 
 | Keys | Action |
 | --- | --- |

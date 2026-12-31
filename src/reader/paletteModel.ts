@@ -194,7 +194,7 @@ export type HelpEntry = { id: "contents" | "marks" | "tabs" | "page" | "percent"
 /**
  * The `?` list: the prefixes and what they open, in a grid. Enter on a
  * prefix row types it; Page and Percent clear the input and say what to
- * type; Commands clears the input to the root. An EPUB window has no tabs.
+ * type; Commands clears the input to the root. An EPUB in the browser path has no tabs.
  */
 export function helpEntries(kind: ReaderKind, tabs = kind === "pdf"): HelpEntry[] {
   return [

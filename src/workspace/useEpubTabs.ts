@@ -1,6 +1,6 @@
 /**
- * EPUB tabs beside PDF tabs in the main window (workspace.epubPlacement
- * "main"). Each awake EPUB tab has a native reader webview hosted in the main
+ * EPUB tabs beside PDF tabs in the main window, where every EPUB opens in
+ * the app. Each awake EPUB tab has a native reader webview hosted in the main
  * window; the tab rules (tabs.ts) decide which are awake, and this hook keeps
  * the readers in step with them and decides what the main window shows.
  *
@@ -430,7 +430,7 @@ export function useEpubTabs(options: Options) {
     try {
       if (tab.path === null) throw new Error("the document is no longer available");
       const native = await optionsRef.current.nativeGeneration();
-      nativeId = await invoke<string>("create_epub_session", { canonicalPath: tab.path, generation: native, snapshot: tab.snapshot ?? null, placement: "main" });
+      nativeId = await invoke<string>("create_epub_session", { canonicalPath: tab.path, generation: native, snapshot: tab.snapshot ?? null });
       if (!open()) { void optionsRef.current.retire({ session: null, nativeId, lifecycle }); return null; }
       await invoke("commit_epub_session", { sessionId: nativeId });
       if (!open()) { void optionsRef.current.retire({ session: null, nativeId, lifecycle }); return null; }
@@ -769,7 +769,7 @@ export function useEpubTabs(options: Options) {
     resync();
     return true;
   }, []);
-  /** Whether `nativeId` is the reader of an EPUB tab (its Ctrl+O replaces that tab). */
+  /** Whether `nativeId` is the reader of an EPUB tab (its Ctrl+O replaces that tab), and not of one just closed. */
   const isTabReader = useCallback((nativeId: string) => tabFor(nativeId) !== null, []);
 
   /**

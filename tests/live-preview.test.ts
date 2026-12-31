@@ -7,7 +7,7 @@ afterEach(resetGlobalSettingsForTests);
 
 test("only the Theme, Idle screen and Colors lists preview", () => {
   for (const screen of ["theme", "idle", "idle_colors"]) expect(previewList(true, screen, "")).not.toBeNull();
-  for (const screen of ["root", "size", "view", "advanced", "contents", "marks", "highlights", "epub_window", "preferences", "preference-field"]) expect(previewList(true, screen, "")).toBeNull();
+  for (const screen of ["root", "size", "view", "advanced", "contents", "marks", "highlights", "preferences", "preference-field"]) expect(previewList(true, screen, "")).toBeNull();
   expect(PREVIEW_LIST_KEYS).toBe("↵ keep · esc put back");
 });
 
