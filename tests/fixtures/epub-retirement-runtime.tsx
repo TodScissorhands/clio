@@ -1425,6 +1425,34 @@ const cases: Record<string, () => Promise<unknown>> = {
       return { seen };
     } finally { holdCreate?.resolve(); holdCreate = null; failCreate = null; failPdf = null; capturePixels = false; usePortal = false; portal = null; }
   },
+  // The pointer on the footer shows its tab list, with the keyboard in the shell: a click there on
+  // "Commands" opens the reader's palette all the same, before the pointer leaves.
+  async "H14 a click on Commands in the footer opens the reader's palette under a still pointer"() {
+    readerBackend = null;
+    await mountApp();
+    await initGlobalSettings();
+    await openEpub("commands.epub");
+    const id = sessionFor("commands.epub")!;
+    await until(() => readerOnScreen(id), "the reader was not shown");
+    const passed = (from: number) => calls.slice(from).filter(call => call.command === "show_main_view" && call.args.keys)
+      .map(call => `${call.args.target}:${(call.args.keys as { key: string }[]).map(key => key.key).join("")}`).join();
+    // Once with the list up, once with the shell still on its way over the reader.
+    for (const listed of [true, false]) {
+      const from = calls.length, when = listed ? "with the list up" : "as the list comes";
+      emit("epub-tab-event", { sessionId: id, event: { kind: "footer_hover", inside: true } });
+      await until(() => chromeOver(id) && document.querySelector(".epub-stand-in__footer .status-commands"), `${when}: the footer's list was not asked for`);
+      if (listed) await until(() => screen.kind === "chrome" && document.querySelector('.tab-footer[data-mode="list"]'), "the footer's list did not show");
+      document.querySelector<HTMLElement>(".epub-stand-in__footer .status-commands")!.click();
+      await until(() => passed(from) === `${id}::`, () => `${when}: the click did not reach the reader: ${passed(from)}`);
+      await until(() => readerOnScreen(id) && !chromeOver(id), `${when}: the reader did not get the keyboard`);
+      await sleep(200);
+      check(readerOnScreen(id) && passed(from) === `${id}::`, `${when}: the reader lost the keyboard, or the key came twice: ${passed(from)}`);
+    }
+    // The next hover shows the list again.
+    emit("epub-tab-event", { sessionId: id, event: { kind: "footer_hover", inside: true } });
+    await until(() => screen.kind === "chrome" && document.querySelector('.tab-footer[data-mode="list"]'), "the footer's list did not come back");
+    return { id };
+  },
   async "N1 a PDF with no pages is refused in words, and the document on screen stays"() {
     const bytes = new TextEncoder().encode("%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Count 0 /Kids [] >>\nendobj\ntrailer\n<< /Size 3 /Root 1 0 R >>\n%%EOF");
     const title = pageTitle();

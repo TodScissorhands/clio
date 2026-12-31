@@ -394,9 +394,11 @@ export function useEpubTabs(options: Options) {
   const openReaderCommands = useCallback(() => {
     const screen = swappedRef.current;
     if (!isTauriRuntime() || screen.kind === "shell") return;
+    // The pointer that clicked is on the footer, whose tab list keeps the keyboard in the shell: the list goes, for the palette.
+    setHoverAsked(false);
     const key: QueuedKey = { key: ":", code: "Semicolon", shiftKey: true, ctrlKey: false, altKey: false, metaKey: false };
     if (screen.kind === "chrome") {
-      // The shell is over the reader (an error, just dismissed): the key waits until the reader has the keyboard.
+      // The shell is over the reader (the footer's tab list, or an error, just dismissed): the key waits until the reader has the keyboard.
       const id = tabFor(screen.session);
       if (id !== null) queuedKeys.current = { id, keys: [key] };
       return;
