@@ -48,11 +48,12 @@ function backgroundOf(doc: Document, page: string): string {
   return page;
 }
 
-/** Sets how marks sit on the colour under this chapter's text. */
-function setBlend(overlayer: Overlay, doc: Document, page: string): void {
+/** Sets how marks sit on the colour under this chapter's text; true on a dark one. */
+function setBlend(overlayer: Overlay, doc: Document, page: string): boolean {
   const { boundary, blend } = getSearchAppearance(backgroundOf(doc, page));
   overlayer.element.style.setProperty("--search-boundary", boundary);
   overlayer.element.style.setProperty("--search-blend", blend);
+  return blend === "soft-light";
 }
 
 const NOTE_MARK = `${PREFIX}note-mark`;
@@ -85,10 +86,15 @@ export function syncNoteMark(view: View, link: Element | null, page: string): vo
   noteMarkOn.delete(view);
   const content = link && view.renderer?.getContents().find(({ doc }) => doc === link.ownerDocument);
   if (!link || !content?.overlayer) return;
-  setBlend(content.overlayer, content.doc, page);
+  const dark = setBlend(content.overlayer, content.doc, page);
   const range = content.doc.createRange();
   range.selectNodeContents(link);
-  content.overlayer.add(NOTE_MARK, range, rects => draw(joined(rects), true, false), { interactive: false });
+  content.overlayer.add(NOTE_MARK, range, rects => {
+    const group = draw(joined(rects), true, false);
+    // On a dark page the match's own blend is too faint for one small number with no line under it.
+    if (dark) for (const fill of group.querySelectorAll<SVGElement>(".clio-search-fill")) Object.assign(fill.style, { mixBlendMode: "screen" });
+    return group;
+  }, { interactive: false });
   noteMarkOn.set(view, content.overlayer);
 }
 

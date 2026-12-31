@@ -33,7 +33,7 @@ import { lookUpWord } from "../platform/dictionary";
 import { isNoteMark, linkBoxes, markBox, noteMarksWithin, readNote } from "./footnotes";
 import type { Note } from "./footnotes";
 import { TextPanel } from "../reader/TextPanel";
-import { useLinkHints } from "../reader/LinkHints";
+import { useLinkHints } from "../reader/HintLetters";
 import { visiblePart } from "../reader/linkHints";
 import type { HintLink } from "../reader/linkHints";
 import type { PanelRect } from "../reader/TextPanel";

@@ -498,7 +498,7 @@
 }
 
 /*
- * Letters on the links in view (LinkHints.tsx). The light line around the dark
+ * Letters on the links in view (HintLetters.tsx). The light line around the dark
  * ground keeps a label apart from a white, a sepia and a dark page.
  */
 .link-hints {

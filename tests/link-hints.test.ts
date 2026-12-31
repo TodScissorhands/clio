@@ -91,3 +91,14 @@ test("a link counts by its first part that can be read", () => {
   expect(visiblePart([box(300, 10, 350, 20)], area)).toBeNull();
   expect(visiblePart([box(10, 10, 10, 20)], area)).toBeNull();
 });
+
+test("in a list of links a label stands before its own link, not over the one above", () => {
+  const row = (left: number, top: number) => ({ box: { left, top, right: left + 100, bottom: top + 14 } });
+  const list = [row(40, 20), row(60, 36), row(60, 52)];
+  expect(placeHints(list, list.map(() => size), area)).toEqual([{ left: 18, top: 22 }, { left: 38, top: 38 }, { left: 38, top: 54 }]);
+  // No room before them, or another link there: raised as ever.
+  expect(placeHints([row(5, 20), row(5, 36)], [size, size], area).map(at => at.left)).toEqual([5, 5]);
+  expect(placeHints([link(40, 20), link(52, 20), link(52, 32)], [size, size, size], area)[1]).toEqual({ left: 52, top: 12 });
+  // A line of text between two links leaves room to raise a label.
+  expect(placeHints([row(40, 20), row(40, 50)], [size, size], area)).toEqual([{ left: 40, top: 12 }, { left: 40, top: 42 }]);
+});

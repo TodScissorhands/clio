@@ -92,7 +92,7 @@ import type { SelectedText, WordEntry } from "./dictionary";
 import { DictionaryEntry } from "./DictionaryEntry";
 import { lookUpEntry, usePaletteMeanings } from "./wordLookup";
 import { TextPanel } from "./TextPanel";
-import { useLinkHints } from "./LinkHints";
+import { useLinkHints } from "./HintLetters";
 import { isNamedAction, PDF_NAMED_ACTIONS, visiblePdfLinks } from "../pdf/links";
 import { lookUpWord } from "../platform/dictionary";
 import "./Reader.css";
