@@ -45,7 +45,7 @@ Both formats draw the highlight's colour at 24% opacity with normal compositing 
 
 The existing native acceptance runner drives actual pointer selection, the existing Commands button, command typing and Enter through XTEST. Add/list/authorization remain real Tauri commands, using a test-owned app-data profile. It checks native clipboard content, cross-item/cross-page creation, exact PDF rectangle geometry, reopening with visible paint, reflow, section replacement, search coexistence, invalid anchors, unsupported data, retirement and StrictMode remount. Delayed success and failure gates exercise direct Search transitions and Index dismissal/reopening for both formats. A temporary write-permission failure verifies feedback, no premature record creation, and explicit retry of the retained draft.
 
-The test runner disambiguates the shell and EPUB windows, which can share a title, using their known fixture dimensions and raises only the identified test-owned window. Raster capture is confined to that window on the fresh virtual display. Test observer code remains in disposable native builds, never the application sources or normal production bundle.
+The shell and the EPUB reader share one window, named after the tab on screen: the test runner finds it by that title and its known size, and raises only that test-owned window. Raster capture is confined to that window on the fresh virtual display. Test observer code remains in disposable native builds, never the application sources or normal production bundle.
 
 Use the installed Xvfb wrapper; never silently fall back to an active desktop:
 

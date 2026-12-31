@@ -24,7 +24,7 @@ w.__TAURI_INTERNALS__ = {
       lifecycle = message => callbacks.get(id!)?.({ message, index: index++ });
       queueMicrotask(() => lifecycle!("committed")); return;
     }
-    if (command === "load_epub_session_position") return { position: null, snapshot: null, view: null, preferences: null, chrome: null, hosted: true, name: "footnotes.epub" };
+    if (command === "load_epub_session_position") return { position: null, snapshot: null, view: null, preferences: null, chrome: null, name: "footnotes.epub" };
     if (command === "forward_epub_tab_event") { forwarded.push(args.event); return; }
     if (command === "save_epub_session_position") { saved.push(args.cfi); return; }
     if (command === "epub_bookmarks" || command === "epub_highlights") return { records: [], changed: false, warning: null };

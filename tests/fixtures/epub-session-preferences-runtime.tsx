@@ -1,4 +1,4 @@
-// A session reader (its own window) takes its EPUB preferences from the Rust
+// A session reader (its own webview) takes its EPUB preferences from the Rust
 // store with its opening and saves them through its session; it never touches
 // localStorage, so 9B can give each book its own origin (roadmap item 10C).
 import { StrictMode } from "react";
