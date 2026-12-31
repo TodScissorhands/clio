@@ -2,6 +2,8 @@
 import { invoke } from "@tauri-apps/api/core";
 const w = window as any;
 const role = new URLSearchParams(location.search).has("epubSession") ? "epub" : "main";
+/** The window's title with the EPUB tab on screen: the book's own title. */
+const EPUB_TITLE = 'Résumé & <Notes> “一” — Clio';
 const sleep = (ms = 60) => new Promise(r => setTimeout(r, ms));
 const check = (v: unknown, message: string) => { if (!v) throw Error(message); };
 let requestId=0;
@@ -93,12 +95,13 @@ async function createFromIndex(session:any,title:string,increment=1,options:any=
  const rect=button.getBoundingClientRect();const x=(rect.left+rect.width/2)*devicePixelRatio,y=(rect.top+rect.height/2)*devicePixelRatio;
  const nativeEvents:any[]=[];const observe=(event:Event)=>nativeEvents.push({type:event.type,target:(event.target as HTMLElement)?.className??(event.target as HTMLElement)?.tagName,button:event.type==='click'?(event as MouseEvent).detail:undefined});
  for(const type of ['pointerdown','mousedown','click','mouseup','pointerup'])button.addEventListener(type,observe);
- await request({kind:'input',title,click:true,points:[x,y,x,y]});
+ // Over an EPUB tab the footer is the shell's, so its button is not this reader's: `:` opens the palette there.
+ await request(role==='main'?{kind:'input',title,click:true,points:[x,y,x,y]}:{kind:'input',title,keys:['colon']});
  try { await until(()=>document.querySelector('.command-palette'),'Index missing'); }
  catch(error) { throw Error(String(error)+' '+JSON.stringify({nativeEvents,button:button.isConnected,buttonRect:button.getBoundingClientRect().toJSON(),overlay:document.querySelector('.status-input')?'search':null,palette:!!document.querySelector('.command-palette'),focus:(document.activeElement as HTMLElement)?.outerHTML?.slice(0,300),selection:document.getSelection()?.toString(),body:document.body.innerText.slice(-500)})); }
  for(const type of ['pointerdown','mousedown','click','mouseup','pointerup'])button.removeEventListener(type,observe);
  const down=nativeEvents.findIndex(event=>event.type==='pointerdown'),mouseDown=nativeEvents.findIndex(event=>event.type==='mousedown'),click=nativeEvents.findIndex(event=>event.type==='click');
- check(click>=0&&(down>=0&&click>down||down<0&&mouseDown>=0&&click>mouseDown),'Native button action did not deliver an activation event before click '+JSON.stringify(nativeEvents));
+ if(role==='main')check(click>=0&&(down>=0&&click>down||down<0&&mouseDown>=0&&click>mouseDown),'Native button action did not deliver an activation event before click '+JSON.stringify(nativeEvents));
  if(options.openOnly)return {...await session.list(),changed:false};
  // The button opens the palette with its input focused (Palette v2); a further `:` would be typed into it.
  await request({kind:'input',title,text:'highlight'});
@@ -120,7 +123,7 @@ async function createFromIndex(session:any,title:string,increment=1,options:any=
   await until(()=>w.__h1bAccepted,'Native save not accepted');
   if(options.holdMode==='dismiss-reopen'){
    await request({kind:'input',title,keys:['Escape']});await sleep();await request({kind:'input',title,keys:['Escape']});await until(()=>!document.querySelector('.command-palette'),'Originating Index did not dismiss');
-   const button=document.querySelector<HTMLElement>('.status-commands')!.getBoundingClientRect();await request({kind:'input',title,points:[(button.left+button.width/2)*devicePixelRatio,(button.top+button.height/2)*devicePixelRatio,(button.left+button.width/2)*devicePixelRatio,(button.top+button.height/2)*devicePixelRatio]});
+   const button=document.querySelector<HTMLElement>('.status-commands')!.getBoundingClientRect();await request(role==='main'?{kind:'input',title,points:[(button.left+button.width/2)*devicePixelRatio,(button.top+button.height/2)*devicePixelRatio,(button.left+button.width/2)*devicePixelRatio,(button.top+button.height/2)*devicePixelRatio]}:{kind:'input',title,keys:['colon']});
    await until(()=>document.querySelector('.command-palette'),'New Index did not open');
    const filter=document.querySelector<HTMLInputElement>('.command-filter');await until(()=>document.activeElement===filter,'Reopened Index did not receive command focus');
    await request({kind:'input',title,text:'search'});await until(()=>filter?.value==='search','Reopened Index did not accept keyboard interaction').catch(error=>{throw Error(String(error)+' '+JSON.stringify({value:filter?.value,connected:filter?.isConnected,focus:(document.activeElement as HTMLElement)?.className}))});
@@ -311,13 +314,17 @@ async function main(config:any) {
   check((await w.__h1aPdf.session.resolve(record.anchor)).status==='resolved','Remount lost persisted anchor');
   await passed('Actual StrictMode reader remount retires outstanding anchor work');
   const epubPath=await invoke<string>('canonicalize_epub_path',{path:config.directory+'/status.epub'});
-  await w.__h1aApp.open({kind:'epub',name:'status.epub',path:epubPath,bytes:null});
+  // As Ctrl+T: a new tab beside the PDF's.
+  const openEpub=()=>w.__h1aApp.open({kind:'epub',name:'status.epub',path:epubPath,bytes:null},undefined,'new');
+  await openEpub();
   await poll('epub1');
-  await w.__h1aApp.open({kind:'epub',name:'status.epub',path:epubPath,bytes:null});
+  // The reader unmounted itself, so it cannot drain: its session ends at the 5 s close timeout.
+  w.__h1aApp.closeTab();await sleep(6000);
+  await openEpub();
   await poll('epub2');
-  // A native EPUB opens in its own window and leaves the PDF tab alone (W0 tabs): reopening the PDF's
+  // An EPUB tab leaves the PDF tab alone (W0 tabs): reopening the PDF's
   // path shows that tab, and its committed owner is the same one.
-  const pdfOwner=w.__h1aPdf.session;check(pdfOwner,'PDF owner did not survive the EPUB windows');
+  const pdfOwner=w.__h1aPdf.session;check(pdfOwner,'PDF owner did not survive the EPUB tabs');
   await w.__h1aApp.open(await source('status.pdf'));
   check(w.__h1aPdf.session===pdfOwner,'Reopening an open PDF path replaced its tab '+JSON.stringify({same:w.__h1aPdf.session===pdfOwner,title:document.title}));
   await passed('Native PDF and EPUB records coexist across format replacement');
@@ -333,19 +340,21 @@ async function epub(config:any) {
     await sleep(100);
   }
   check(committed,'EPUB candidate was not committed');
+  // Committed under the page before it: the swap that shows it, and gives it the pointer, comes next.
+  await sleep(1500);
 
   if(config.scenario==='epub-dismiss-reopen') {
     await poll('epubScenario');await api().navigate(0);await sleep(200);
     const content=api().view.renderer.getContents().find((c:any)=>c.doc.querySelector('#text-1'));
     const node=content.doc.querySelector('#text-1').firstChild as Text;
-    await physicalDrag(content.doc,node,node,'status.epub — Clio');await capture(session,content.doc);
-    const result=await createFromIndex(session,'status.epub — Clio',1,{holdMode:'dismiss-reopen'});
+    await physicalDrag(content.doc,node,node,EPUB_TITLE);await capture(session,content.doc);
+    const result=await createFromIndex(session,EPUB_TITLE,1,{holdMode:'dismiss-reopen'});
     const record=result.records[result.records.length-1];check((await session.resolve(record.anchor)).status==='resolved','Dismissed EPUB save did not resolve');
     await assertPainted(session,record);await passed('Delayed EPUB success preserves reopened Index, interaction, persistence and paint');
-    await request({kind:'input',title:'status.epub — Clio',keys:['Escape']});await request({kind:'input',title:'status.epub — Clio',keys:['Escape']});await until(()=>!document.querySelector('.command-palette'),'Reopened EPUB Index did not dismiss');
+    await request({kind:'input',title:EPUB_TITLE,keys:['Escape']});await request({kind:'input',title:EPUB_TITLE,keys:['Escape']});await until(()=>!document.querySelector('.command-palette'),'Reopened EPUB Index did not dismiss');
     const failureDoc=api().view.renderer.getContents().find((c:any)=>c.index===0).doc;
     const failureNode=failureDoc.querySelector('#text-2').firstChild as Text;selectDeterministic(failureDoc,failureNode);await capture(session,failureDoc);
-    await createFromIndex(session,'status.epub — Clio',1,{holdMode:'failure-search'});
+    await createFromIndex(session,EPUB_TITLE,1,{holdMode:'failure-search'});
     await passed('Same-session EPUB delayed failure preserves Search after dismissed/reopened Index');
     await request({kind:'queue',role:'main',command:{stage:'epubScenarioDone'}});return;
   }
@@ -354,7 +363,7 @@ async function epub(config:any) {
     const content=api().view.renderer.getContents().find((c:any)=>c.doc.querySelector('#text-2'));
     const node=content.doc.querySelector('#text-2').firstChild as Text;
     selectDeterministic(content.doc,node);await capture(session,content.doc);
-    await createFromIndex(session,'status.epub — Clio',1,{holdMode:'failure-search'});
+    await createFromIndex(session,EPUB_TITLE,1,{holdMode:'failure-search'});
     await passed('Delayed EPUB failure preserves Search state and leaves records/paint unchanged');
     await request({kind:'queue',role:'main',command:{stage:'epubScenarioDone'}});return;
   }
@@ -363,36 +372,36 @@ async function epub(config:any) {
     await api().navigate(0);await sleep(200);
     const content=api().view.renderer.getContents().find((c:any)=>c.doc.querySelector('#text-0'));
     const node=content.doc.querySelector('#text-0').firstChild as Text;
-    await physicalDrag(content.doc,node,node,'status.epub — Clio');
+    await physicalDrag(content.doc,node,node,EPUB_TITLE);
     await capture(session,content.doc);
-    const added=await createFromIndex(session,'status.epub — Clio',1,config);check(added?.changed,'EPUB native add');
+    const added=await createFromIndex(session,EPUB_TITLE,1,config);check(added?.changed,'EPUB native add');
     const record=added.records.find((r:any)=>r.version===1);
     check((await session.resolve(record.anchor)).status==='resolved','EPUB initial resolution');
     await until(()=>api().view.renderer.getContents().some((c:any)=>c.overlayer?.element?.querySelector('[data-highlight-id]')),'Persistent EPUB paint missing');
-    await clearNativeSelection(session,record,'status.epub — Clio');
+    await clearNativeSelection(session,record,EPUB_TITLE);
     for(const theme of ['light','dark','sepia','zathura-dark','gruvbox-dark','solarized-dark','rose-pine-dawn']) {
       api().setPreferences({...api().preferences,theme});await sleep(500);await assertPainted(session,record);
-      await request({kind:'input',title:'status.epub — Clio',snapshot:'epub-'+theme});
+      await request({kind:'input',title:EPUB_TITLE,snapshot:'epub-'+theme});
     }
     api().setPreferences({...api().preferences,theme:'original'});await sleep(300);
     await passed('EPUB publication native drag/copy, unchanged capture and real session-authorized add');
     const sectionDoc=api().view.renderer.getContents().find((c:any)=>c.index===0).doc;
     const secondText=sectionDoc.querySelector('#text-1').firstChild as Text;
-    await physicalDrag(sectionDoc,secondText,secondText,'status.epub — Clio');await capture(session,sectionDoc);
-    const reopened=await createFromIndex(session,'status.epub — Clio',1,{holdMode:'dismiss-reopen'});
+    await physicalDrag(sectionDoc,secondText,secondText,EPUB_TITLE);await capture(session,sectionDoc);
+    const reopened=await createFromIndex(session,EPUB_TITLE,1,{holdMode:'dismiss-reopen'});
     await assertPainted(session,reopened.records[reopened.records.length-1]);
     await passed('EPUB dismissed/reopened Index accepted save rendered');
-    await request({kind:'input',title:'status.epub — Clio',keys:['Escape']});await request({kind:'input',title:'status.epub — Clio',keys:['Escape']});await until(()=>!document.querySelector('.command-palette'),'Reopened EPUB Index did not dismiss');
+    await request({kind:'input',title:EPUB_TITLE,keys:['Escape']});await request({kind:'input',title:EPUB_TITLE,keys:['Escape']});await until(()=>!document.querySelector('.command-palette'),'Reopened EPUB Index did not dismiss');
     const failureDoc=api().view.renderer.getContents().find((c:any)=>c.index===0).doc;
     const thirdText=failureDoc.querySelector('#text-2').firstChild as Text;
     selectDeterministic(failureDoc,thirdText);await capture(session,failureDoc);
-    await createFromIndex(session,'status.epub — Clio',1,{holdMode:'failure-search'});
+    await createFromIndex(session,EPUB_TITLE,1,{holdMode:'failure-search'});
     await passed('EPUB delayed failure Search regression completed');
     for(const mode of ['continuous','paged']) {
       api().setMode(mode);await sleep(500);check((await session.resolve(record.anchor)).status==='resolved','EPUB '+mode+' reflow');await assertPainted(session,record);
       const doc=api().view.renderer.getContents().find((c:any)=>c.doc.querySelector('#text-0')).doc;
       const text=doc.querySelector('#text-0').firstChild as Text;
-      await physicalDrag(doc,text,text,'status.epub — Clio');await capture(session,doc);
+      await physicalDrag(doc,text,text,EPUB_TITLE);await capture(session,doc);
     }
     api().setPreferences({...api().preferences,fontScale:150});await sleep(600);
     check((await session.resolve(record.anchor)).status==='resolved','EPUB typography');await assertPainted(session,record);
@@ -400,13 +409,13 @@ async function epub(config:any) {
     await api().navigate(0);await sleep(400);
     const live=api().view.renderer.getContents().find((c:any)=>c.index===0).doc;
     const textNode=live.querySelector('#text-0').firstChild as Text;
-    await physicalDrag(live,textNode,textNode,'status.epub — Clio');
+    await physicalDrag(live,textNode,textNode,EPUB_TITLE);
     await capture(session,live);
     api().setSearchQuery('Reliable reading');await sleep();await api().runSearch();
     await until(()=>api().matches.length>0,'EPUB search missing');await sleep(300);
     const searchDoc=api().view.renderer.getContents().find((c:any)=>c.doc.querySelector('#text-0')).doc;
     const searchNode=searchDoc.querySelector('#text-0').firstChild as Text;
-    await physicalDrag(searchDoc,searchNode,searchNode,'status.epub — Clio');const captured=await capture(session,searchDoc);
+    await physicalDrag(searchDoc,searchNode,searchNode,EPUB_TITLE);const captured=await capture(session,searchDoc);
     const cfi=api().view.lastLocation.cfi,focus=document.activeElement,selection=selectedDoc()?.getSelection()?.toString();
     check((await session.resolve(record.anchor)).status==='resolved','EPUB search coexistence');
     check(api().view.lastLocation.cfi===cfi&&document.activeElement===focus&&selectedDoc()?.getSelection()?.toString()===selection,'EPUB resolution changed navigation/focus/selection');

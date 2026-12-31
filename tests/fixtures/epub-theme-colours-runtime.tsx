@@ -26,7 +26,7 @@ w.__TAURI_INTERNALS__ = {
       lifecycle = message => callbacks.get(id!)?.({ message, index: index++ });
       queueMicrotask(() => lifecycle!("committed")); return;
     }
-    if (command === "load_epub_session_position") return { position: null, snapshot: null, view: null, preferences: { version: 1, theme: opening }, chrome: null, hosted: false, name: "colours.epub" };
+    if (command === "load_epub_session_position") return { position: null, snapshot: null, view: null, preferences: { version: 1, theme: opening }, chrome: null, name: "colours.epub" };
     if (command === "epub_bookmarks" || command === "epub_highlights") return { records: [], changed: false, warning: null };
     return null;
   },

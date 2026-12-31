@@ -166,11 +166,11 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   const [book, setBook] = useState<Book | null>(null);
   const [mounted, setMounted] = useState<FoliateSession | null>(null);
   const [location, setLocation] = useState("");
-  // Embedded in the shell, Light/dark comes as a prop; in its own window it is the stored choice (or the desktop's).
+  // Shown in the shell (browser path), Light/dark comes as a prop; in its own webview it is the stored choice (or the desktop's).
   const { nightMode: nativeNightMode, toggleNightMode: toggleNativeNightMode } = useNightMode();
   const effectiveNightMode = nightMode ?? nativeNightMode;
   const [progress, setProgress] = useState<number | null>(null);
-  // A session reader (its own window, roadmap item 10C) never touches
+  // A session reader (its own webview, roadmap item 10C) never touches
   // localStorage: its preferences come from the Rust store with its opening and
   // are saved through its session. Other readers keep this window's storage.
   const [preferences, setPreferences] = useState<EpubPreferences>(() => sessionId ? DEFAULT_EPUB_PREFERENCES : loadEpubPreferences());
@@ -245,7 +245,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   // A place that could not be opened is the open list's to say.
   useLayoutEffect(() => messages.clear("mark"), [overlay, menu, messages.clear]);
   const chromeSize = useChromeSize();
-  // An EPUB window has no shell to set the chrome tokens: it sets its own.
+  // A reader webview has no shell to set the chrome tokens: it sets its own.
   // Its changes (size, Light/dark) are saved through its own session, and it
   // re-reads the stored section when shown again, so a change made elsewhere
   // appears here too.
@@ -831,7 +831,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       case "show_bookmarks": void openMenu("marks"); break;
       case "show_highlights": void openMenu("highlights"); break;
       case "go_to_chapter": case "go_to_contents": void openMenu("contents"); break;
-      // As a tab, the shell's switcher; an EPUB window has no tabs: the switcher says so.
+      // As a tab, the shell's switcher; the browser path has no tabs: the switcher says so.
       case "show_tabs": if (tab) forwardTab({ kind: "switcher" }); else void openMenu("root", "@"); break;
       case "goto_percent": setJumpInput(""); setJumpError(""); setOverlay("jump"); break;
       case "goto_beginning": void goToPercent(0); break;
@@ -1026,7 +1026,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       const command = covered[entry.id] && root.find(c => c.id === covered[entry.id]);
       const found = command ? commandNames(command) : undefined;
       return {
-        // An EPUB window has no tabs: Tabs stays disabled there, Reopen in both.
+        // The browser path has no tabs: Tabs stays disabled there, Reopen in both.
         row: { key: `root:${entry.id}`, label: entry.label, right: entry.id === "reopen_tab" ? undefined : entry.key || undefined,
           disabled: entry.id === "tabs" ? !tab : entry.id === "reopen_tab",
           description: command ? stateOf(command)?.text : undefined },
@@ -1236,8 +1236,8 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
         restorePlace = result?.position != null || result?.snapshot != null || result?.view != null;
         if (result?.idle != null) setIdleTheme(normalizeIdleSettings(result.idle).theme);
         if (result?.hints != null) setCommandsSeen(normalizeHints(result.hints).commandsSeen);
-        const opened = result as { hosted?: unknown; name?: unknown } | null;
-        if (opened?.hosted === true && typeof opened.name === "string") setTab({ name: opened.name });
+        const opened = result as { name?: unknown } | null;
+        if (typeof opened?.name === "string") setTab({ name: opened.name });
       }
       if (stored) { loadedPreferences.current = stored; setPreferences(stored); }
       if (prepared) owned = prepared;
