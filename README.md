@@ -58,7 +58,7 @@ You can also [build it from source](docs/building.md).
 2. Turn pages with `Space`, `PageDown` or the arrow keys. Press `c` for one continuous scroll.
 3. Press `t` for the contents, `/` to search, or `g` to go to a page (in an EPUB, a percent).
 4. Followed a link or jumped somewhere? `Backspace` takes you back.
-5. Select a passage and press `H` to highlight it. Press `m` to bookmark the page.
+5. Select a passage and press `H` to highlight it, or `1` to `5` for yellow, green, blue, red or purple. Press `m` to bookmark the page.
 6. Press `Ctrl+T` to open another book in a new tab. Hold `Alt` to see the list of tabs.
 7. Close Clio whenever you like. Open the book again and you are where you left off.
 
@@ -82,6 +82,7 @@ For anything else, press `:` and start typing: `theme`, `size`, `fit width`, a p
 | `Backspace` | Back to where you were before a jump |
 | `m` / `M` | Add a bookmark / list bookmarks |
 | `H` / `a` | Highlight the selected text / list highlights |
+| `1`–`5` | Highlight in yellow, green, blue, red or purple |
 | `+` / `-` | Zoom (PDF) or text size (EPUB) |
 | `c` / `r` / `i` | Continuous scroll / page theme on or off / light or dark interface |
 
@@ -93,7 +94,7 @@ Clio is young. It is made and tested on Linux only, and these things don't work 
 
 - Books open from inside Clio only, not by a double-click in a file manager or from the command line.
 - Tabs do not come back after a restart. Your place in each book does, though in an EPUB it can be a line or so off.
-- Highlights have one colour, and no notes or export.
+- Highlights have no notes or export.
 - Web links in EPUBs do not open. Those in PDFs do.
 - Scanned pages without a text layer cannot be searched.
 - The dictionary is English only and has no names.

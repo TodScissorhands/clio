@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { DOCUMENT_THEMES, PAST_THEMES } from "../src/reader/appearance";
+import { HIGHLIGHT_COLORS, HIGHLIGHT_HEX } from "../src/reader/highlightColors";
 import { getHighlightAppearance } from "../src/reader/searchAppearance";
 import { applyPdfTheme, getPdfHighlightAppearance, getPdfSearchAppearance, getPdfThemeState } from "../src/pdf/appearance";
 import {
@@ -336,6 +337,16 @@ describe("PDF appearance persistence compatibility", () => {
   });
 });
 
+const luminance = (hex: string) => {
+  const channels = parseHexColor(hex).map((value) => value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4);
+  return channels[0]! * .2126 + channels[1]! * .7152 + channels[2]! * .0722;
+};
+const contrast = (a: string, b: string) => {
+  const low = Math.min(luminance(a), luminance(b));
+  const high = Math.max(luminance(a), luminance(b));
+  return (high + .05) / (low + .05);
+};
+
 describe("saved highlights on each theme", () => {
   test("Tan's are stronger and multiplied; a white and a dark page keep the light tint", () => {
     const { background } = DOCUMENT_THEMES.find((theme) => theme.id === "sepia")!;
@@ -346,18 +357,29 @@ describe("saved highlights on each theme", () => {
     expect(getPdfHighlightAppearance(applyPdfTheme(custom, "sepia")).blend).toBe("multiply");
     expect(getPdfHighlightAppearance(applyPdfTheme(applyPdfTheme(custom, "sepia"), "original")).blend).toBe("normal");
   });
+  test("text keeps 4.5:1 on every colour, and no two colours look the same", () => {
+    for (const theme of DOCUMENT_THEMES) {
+      const page = theme.background ?? "#FFFFFF";
+      const { opacity, blend } = getHighlightAppearance(page);
+      const paint = (under: string, color: string) => `#${parseHexColor(color).map((value, index) => {
+        const base = parseHexColor(under)[index]!;
+        const mixed = base + ((blend === "multiply" ? base * value : value) - base) * Number(opacity);
+        return Math.round(mixed * 255).toString(16).padStart(2, "0");
+      }).join("")}`;
+      const marks = HIGHLIGHT_COLORS.map((color) => paint(page, HIGHLIGHT_HEX[color]));
+      marks.forEach((mark, index) => {
+        // The mark lies over the ink too.
+        expect(contrast(mark, paint(theme.foreground ?? "#000000", HIGHLIGHT_HEX[HIGHLIGHT_COLORS[index]!]))).toBeGreaterThanOrEqual(4.5);
+        for (const other of [page, ...marks.slice(0, index)]) {
+          const apart = Math.hypot(...parseHexColor(mark).map((value, channel) => (value - parseHexColor(other)[channel]!) * 255));
+          expect(apart).toBeGreaterThan(20);
+        }
+      });
+    }
+  });
 });
 
 describe("PDF search boundary appearance", () => {
-  const luminance = (hex: string) => {
-    const channels = parseHexColor(hex).map((value) => value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4);
-    return channels[0]! * .2126 + channels[1]! * .7152 + channels[2]! * .0722;
-  };
-  const contrast = (a: string, b: string) => {
-    const low = Math.min(luminance(a), luminance(b));
-    const high = Math.max(luminance(a), luminance(b));
-    return (high + .05) / (low + .05);
-  };
   test("selects a ≥3:1 boundary for all stock surfaces and custom midtone boundaries", () => {
     const settings = [
       ...DOCUMENT_THEMES.map((theme) => applyPdfTheme(custom, theme.id)),
