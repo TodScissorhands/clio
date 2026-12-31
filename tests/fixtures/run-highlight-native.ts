@@ -27,17 +27,20 @@ const plugin = {
   name: "h1a1-owned-observation", enforce: "pre" as const,
   transform(source: string, id: string) {
     const sourceId = id.split("?")[0]!;
-    if (sourceId.endsWith("/src/reader/highlightSession.ts")) source=source.replace('return transact({ action: "add", draft: structuredClone(captured) });', "if(window.__h1bHold){window.__h1bAccepted=true;await new Promise(resolve=>{window.__h1bRelease=resolve});if(window.__h1bFail)throw Error('Delayed test-owned save failure')}return transact({ action: 'add', draft: structuredClone(captured) });");
-    if (id.endsWith("/src/App.tsx") && source.split('if (epub.nativeId) await invoke("commit_epub_session", { sessionId: epub.nativeId });').length !== 2) throw Error("Native commit observation seam changed");
-    if (id.endsWith("/src/App.tsx")) source=source.replace('if (epub.nativeId) await invoke("commit_epub_session", { sessionId: epub.nativeId });', 'if (epub.nativeId) { await new Promise(resolve=>setTimeout(resolve,700)); await invoke("commit_epub_session", {sessionId:epub.nativeId}); }');
-    if (id.endsWith("/src/App.tsx")) source = source.replace("  return (\n    <main", "  window.__h1aApp = {open: openReaderSource};\n  return (\n    <main");
+    if (sourceId.endsWith("/src/reader/highlightSession.ts")) {
+      if (source.split('return transact({ action: "add"').length !== 2) throw Error("Highlight save observation seam changed");
+      source=source.replace('return transact({ action: "add"', "if(window.__h1bHold){window.__h1bAccepted=true;await new Promise(resolve=>{window.__h1bRelease=resolve});if(window.__h1bFail)throw Error('Delayed test-owned save failure')}return transact({ action: \"add\"");
+    }
+    if (id.endsWith("/src/App.tsx") && source.split('if (nativeId) await invoke("commit_epub_session", { sessionId: nativeId });').length !== 2) throw Error("Native commit observation seam changed");
+    if (id.endsWith("/src/App.tsx")) source=source.replace('if (nativeId) await invoke("commit_epub_session", { sessionId: nativeId });', 'if (nativeId) { await new Promise(resolve=>setTimeout(resolve,700)); await invoke("commit_epub_session", {sessionId:nativeId}); }');
+    if (id.endsWith("/src/App.tsx")) source = source.replace("  return (\n    <main", "  window.__h1aApp = {open: openReaderSource, closeTab: () => workspace.closeTabId(workspace.tabs.activeId)};\n  return (\n    <main");
     if (id.endsWith("/src/reader/PdfReader.tsx")) source = source.replace("  return (\n", "  window.__h1aPdf = { get session(){return highlightSessionRef.current}, get lease(){return bookmarkSessionRef.current}, command:runReaderCommand, close:closeDocument, search, showMarks:()=>setStepped(true), setZoomState, setViewMode, setContinuousScrolling, get pdf(){return documentRef.current}, get viewer(){return pdfViewerRef.current} };\n  return (\n");
     if (id.endsWith("/src/epub/FoliateReader.tsx")) source = source.replace("  if (!mounted) return <main", "  window.__h1aEpub = { get session(){return highlightSessionRef.current}, get view(){return viewRef.current}, command:runCommand, navigate, setMode, setPreferences, preferences, setSearchQuery, runSearch, get matches(){return matches} };\n  if (!mounted) return <main");
     if (id.endsWith("/src/main.tsx")) {
       source=source.replace('ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(', 'let h1aRoot=ReactDOM.createRoot(document.getElementById("root") as HTMLElement);\nh1aRoot.render(');
       source+='\nwindow.__h1aReplay=()=>{h1aRoot.unmount();h1aRoot=ReactDOM.createRoot(document.getElementById("root"));h1aRoot.render(React.createElement(React.StrictMode,null,React.createElement(App)))};\n';
     }
-    // The EPUB window unmounts its reader the way a closed document does, without destroying the window.
+    // The EPUB's webview unmounts its reader the way a closed document does, without closing the webview.
     if (id.endsWith("/src/epub/main.tsx")) {
       if (source.split('createRoot(document.getElementById("root")!).render(').length !== 2) throw Error("EPUB reader root observation seam changed");
       source=source.replace('createRoot(document.getElementById("root")!).render(', 'const h1aEpubRoot=createRoot(document.getElementById("root")!);\nwindow.__h1aEpubUnmount=()=>h1aEpubRoot.unmount();\nh1aEpubRoot.render(');
@@ -65,21 +68,28 @@ async function handle(value:any): Promise<any> {
     }
     if (value.kind === "input") {
       if (!child?.pid) throw Error("No task-owned Tauri process");
-      const ids = (await run(["xdotool", "search", "--pid", String(child.pid)])).split(/\s+/);
       let windowId: string | undefined;
-      for (const id of ids) if (await run(["xdotool", "getwindowname", id]) === value.title) {
-        const geometry=await run(["xdotool","getwindowgeometry","--shell",id]);
-        if(geometry.includes(`WIDTH=${value.role === "epub"?900:800}\n`))windowId=id;
+      let names: string[] = [];
+      // The one window is named after the tab on screen, which may just have changed.
+      for (let attempt = 0; attempt < 25 && !windowId; attempt++) {
+        if (attempt) await Bun.sleep(200);
+        names = [];
+        for (const id of (await run(["xdotool", "search", "--pid", String(child.pid)])).split(/\s+/)) {
+          const name = await run(["xdotool", "getwindowname", id]);
+          names.push(name);
+          if (name === value.title && (await run(["xdotool", "getwindowgeometry", "--shell", id])).includes("WIDTH=800\n")) windowId = id;
+        }
       }
-      if (!windowId) throw Error("Task-owned native window not found: " + value.title);
+      if (!windowId) throw Error(`Task-owned native window not found: ${value.title} (${names.join(", ")})`);
       await run(["xdotool", "windowraise", windowId]);
       await run(["xdotool", "windowfocus", "--sync", windowId]);
       if (value.points) {
         const [x, y, endX, endY] = value.points.map((n: number) => String(Math.round(n)));
         // Isolated XTEST drags can leave button state held across requests; begin from a released pointer.
         await run(["xdotool", "mouseup", "1"]);
+        // As by hand, the pointer arrives before the press: leaving the footer over an EPUB tab gives the page the pointer again.
         if(value.click) await run(["xdotool","mousemove","--window",windowId,x,y,"click","1"]);
-        else await run(["xdotool", "mousemove", "--window", windowId, x, y, "mousedown", "1", "sleep", "0.15", "mousemove", "--window", windowId, endX, endY, "sleep", "0.15", "mouseup", "1"]);
+        else await run(["xdotool", "mousemove", "--window", windowId, x, y, "sleep", "0.5", "mousedown", "1", "sleep", "0.15", "mousemove", "--window", windowId, endX, endY, "sleep", "0.15", "mouseup", "1"]);
       }
       if(value.snapshot) {
         const destination=join(directory,value.snapshot+'.png');
@@ -126,9 +136,6 @@ try {
   console.info("Building disposable native observer",directory);
   await run(["cargo","build","--quiet","--manifest-path",join(native,"Cargo.toml"),"--target-dir",resolve("src-tauri/target"),"--bin","clio-h1a1-acceptance"]);
   server=Bun.serve({hostname:"127.0.0.1",port:1420,fetch(req){const path=new URL(req.url).pathname;return new Response(Bun.file(join(directory,"dist",path==='/'?'index.html':path)))}});
-  // EPUBs open as tabs unless the setting says otherwise; this harness drives a reader in its own window.
-  await mkdir(join(directory,"data/io.github.todscissorhands.clio"),{recursive:true});
-  await writeFile(join(directory,"data/io.github.todscissorhands.clio/settings.json"),JSON.stringify({version:1,workspace:{epubPlacement:"window"}}));
   child = Bun.spawn([resolve(import.meta.dir, "../../src-tauri/target/debug/clio-h1a1-acceptance")], {
     env: { ...process.env, GDK_BACKEND: "x11", WAYLAND_DISPLAY: "", GDK_SCALE: "1", GDK_DPI_SCALE: "1", CLIO_H1A_OBSERVATION:spool, XDG_DATA_HOME: join(directory, "data"), XDG_CONFIG_HOME: join(directory, "config") }, stdout: "ignore", stderr: Bun.file(join(directory,"native.log")),
   });

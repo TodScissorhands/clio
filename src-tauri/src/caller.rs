@@ -86,7 +86,7 @@ mod tests {
     #[test]
     fn only_reader_labels_are_readers() {
         // The labels a reader hosted as a child webview inside `main` would carry
-        // are the same as a reader window's: the label alone decides.
+        // are the same as the reader's own: the label alone decides.
         assert!(Caller::from_label("epub-7").is_reader());
         for other in ["main", "epub-", "epub", "xepub-1", "Epub-1", "", "main/epub-1"] {
             assert!(!Caller::from_label(other).is_reader(), "{other:?}");

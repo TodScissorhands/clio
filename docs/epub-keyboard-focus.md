@@ -2,6 +2,8 @@
 
 ## Tauri `unstable` and the EPUB window (2026-12)
 
+EPUBs opened in their own window when this was recorded. That window is gone: they are tabs in the main window ([design](DESIGN.md#commands-and-focus)).
+
 EPUB in the main window needs Tauri's `unstable` feature (`src-tauri/Cargo.toml`). On Linux it changes how every window is built: each window's webview becomes a child webview (`WindowChild`, automatic full-window bounds) packed into the window's vertical GtkBox, including the EPUB window's only webview. The EPUB window path was rechecked under it before any hosting code was written:
 
 - The native highlight harness (`tests/fixtures/highlight-native-driver.ts`, native X11 keys and pointer under Xvfb) passed 24 of 24 steps in production and in development mode, with `unstable` and with master's `Cargo.toml`, after test-only updates for Palette v2 and W0 tabs. Its EPUB part covers native drag selection and copy, closing and reopening the EPUB window, and retired sessions.

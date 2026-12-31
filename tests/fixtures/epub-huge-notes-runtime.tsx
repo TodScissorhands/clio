@@ -34,7 +34,7 @@ w.__TAURI_INTERNALS__ = {
     }
     if (command === "save_epub_session_position") kept.position = { cfi: args.cfi, cfiModel: "foliate-html-v1" };
     if (command === "close_epub_session") kept.snapshot = args.snapshot;
-    if (command === "load_epub_session_position") return { position: null, snapshot: null, view: null, ...opened, preferences: null, chrome: null, hosted: false, name: "huge.epub" };
+    if (command === "load_epub_session_position") return { position: null, snapshot: null, view: null, ...opened, preferences: null, chrome: null, name: "huge.epub" };
     if (command === "epub_highlights") return { records: highlights, changed: false, warning: null };
     if (command === "epub_bookmarks") return { records: [], changed: false, warning: null };
     return null;

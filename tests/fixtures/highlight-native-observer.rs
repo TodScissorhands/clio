@@ -1,4 +1,5 @@
-// Disposable acceptance binary only. Poll the trusted top-level window; never
+// Disposable acceptance binary only. Poll the trusted webviews (the shell and the
+// EPUB reader hosted beside it, in one window) at their top level; never
 // evaluate publication scripts or alter CSP, IPC permissions or authorization.
 use tauri::Manager;
 use webkit2gtk::WebViewExt;
@@ -6,9 +7,9 @@ pub fn install(app: &tauri::App) {
     let handle = app.handle().clone();
     let directory = std::path::PathBuf::from(std::env::var("CLIO_H1A_OBSERVATION").expect("test spool"));
     glib::timeout_add_local(std::time::Duration::from_millis(40), move || {
-        for (label, window) in handle.webview_windows() {
+        for (label, webview) in handle.webviews() {
             let directory = directory.clone();
-            let _ = window.with_webview(move |platform| {
+            let _ = webview.with_webview(move |platform| {
                 let view = platform.inner();
                 if let Ok(entries) = std::fs::read_dir(&directory) {
                     let prefix = format!("reply-{label}-");
