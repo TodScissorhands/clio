@@ -179,7 +179,7 @@ function PdfReaderView({
   /** Once per committed document, when PDF.js has first rendered one of its pages. */
   onFirstPagePainted?: () => void;
   /** An open of this reader's initial source failed; the reader shows the error. */
-  onOpenFailed?: () => void;
+  onOpenFailed?: (message: string) => void;
   /**
    * Receives the footer element whose box the shell's tab footer covers (and
    * null when it goes, while a footer input is open). The reader leaves it
@@ -1086,8 +1086,9 @@ function PdfReaderView({
         if (isCurrent()) {
           failed = true;
           loadingTaskRef.current = previousTask;
-          setError(openErrorMessage(source.name, pdfErrorMessage(cause)));
-          onOpenFailedRef.current?.();
+          const message = openErrorMessage(source.name, pdfErrorMessage(cause));
+          setError(message);
+          onOpenFailedRef.current?.(message);
         }
       }
     } finally {

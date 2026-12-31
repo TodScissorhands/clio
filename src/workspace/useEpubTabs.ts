@@ -100,8 +100,12 @@ export function shellOnScreen(swapped: MainScreen, requested: MainRequest | null
 
 type Options = {
   workspace: Workspace;
-  /** Starts a foreground acquisition (App's beginOpenRequest), as a PDF tab's wake does. */
-  acquire: () => number;
+  /** Starts a foreground acquisition (App's beginOpenRequest), as a PDF tab's wake does; the error shown goes unless `keepError`. */
+  acquire: (keepError?: boolean) => number;
+  /** A file is being picked or opened: an acquisition now would cancel it. */
+  picking: () => boolean;
+  /** A picked PDF is opening hidden. */
+  opensHidden: () => boolean;
   isCurrentGeneration: (generation: number) => boolean;
   nativeGeneration: () => Promise<number | undefined>;
   /** Drains and retires a reader; resolves with the snapshot it left, if any. */
@@ -128,6 +132,13 @@ export const MAX_QUEUED_KEYS = 64;
 const CAPTURE_LIMIT_MS = 1500;
 /** How long a sleeping EPUB tab's Ctrl+Tab tile stays selected before its reader starts to wake. */
 export const PREWAKE_DELAY_MS = 150;
+/**
+ * How long a sleeping EPUB tab is shown before its reader is built. Building
+ * holds the main thread, so without the wait its picture was drawn only with
+ * the live page, 1 to 1.6 s late, and the keys went to the book before it. A
+ * tab passed on the way to another builds nothing.
+ */
+export const WAKE_DELAY_MS = 250;
 /** How many sleeping EPUB tabs' pictures are kept decoded (each about 4 MB at 1280 × 800). */
 export const DECODED_PICTURES = 2;
 /** `waking` for a tab whose reader a Ctrl+Tab pre-wake is building. */
@@ -584,20 +595,19 @@ export function useEpubTabs(options: Options) {
     return entry.promise;
   };
 
-  /** Wakes EPUB tab `id`, shown and asleep: a new reader at its snapshot (or the one its pre-wake built). */
-  const wake = async (id: TabId) => {
-    const { acquire, isCurrentGeneration } = optionsRef.current;
-    const tab = optionsRef.current.workspace.tabs.tabs.find(other => other.id === id);
-    if (!tab) return;
-    // A pre-wake still building: its acquisition starts once it is committed
-    // (a new one cancels uncommitted sessions).
-    const prewaking = prewoken.current?.id === id;
-    let generation = prewaking ? PREWOKEN : acquire();
-    waking.current.set(id, generation);
-    // Its picture is the shell's page until the reader is ready, if it still fits.
+  // When the waking tab was last chosen.
+  const chosenAt = useRef(0);
+  /** Until tab `id`'s reader is ready its picture is the shell's page, if it still fits, and its keys are kept. */
+  const cover = (id: TabId) => {
+    chosenAt.current = performance.now();
+    queuedKeys.current = { id, keys: [] };
     const stored = pictures.current.get(id);
     if (stored && pictureFits(stored, lookNow())) {
-      queuedKeys.current = { id, keys: [] };
+      // Drawn anew, unless it is on the page already (left and chosen again while it woke).
+      if (heldPictureRef.current?.picture !== stored && drawnPictureRef.current === stored && wakePictureRef.current?.picture !== stored) {
+        drawnPictureRef.current = null;
+        setDrawnPicture(null);
+      }
       const shown = { id, picture: stored };
       wakePictureRef.current = shown;
       setWakePicture(shown);
@@ -606,8 +616,30 @@ export function useEpubTabs(options: Options) {
       pictures.current.delete(id);
       releaseUnlessShown(stored);
     }
+  };
+
+  /** Wakes EPUB tab `id`, shown and asleep: a new reader at its snapshot (or the one its pre-wake built). */
+  const wake = async (id: TabId, keepError = false) => {
+    const { acquire, isCurrentGeneration } = optionsRef.current;
+    const tab = optionsRef.current.workspace.tabs.tabs.find(other => other.id === id);
+    if (!tab) return;
+    // A pre-wake still building: its acquisition starts once it is committed
+    // (a new one cancels uncommitted sessions).
+    const prewaking = prewoken.current?.id === id;
+    let generation = prewaking ? PREWOKEN : acquire(keepError);
+    waking.current.set(id, generation);
+    // A retry keeps the keys pressed since the tab was chosen.
+    if (queuedKeys.current?.id !== id) cover(id);
     const open = () => isCurrentGeneration(generation) && optionsRef.current.workspace.tabs.tabs.some(other => other.id === id);
     try {
+      if (!prewaking) {
+        // Counted from its last choice: it may be left and chosen again meanwhile.
+        for (let left = WAKE_DELAY_MS; left > 0; left = chosenAt.current + WAKE_DELAY_MS - performance.now()) {
+          await new Promise(resolve => window.setTimeout(resolve, left));
+          // Left: it stays asleep, and wakes when it is shown again.
+          if (optionsRef.current.workspace.tabs.activeId !== id || !open()) return;
+        }
+      }
       // A reader its Ctrl+Tab tile started to wake, if it was built; otherwise a new one.
       const early = prewaking ? await prewokenReader(id) : null;
       if (prewaking) {
@@ -653,33 +685,48 @@ export function useEpubTabs(options: Options) {
     if (!shown) return;
     if (!workspace.tabs.tabs.some(tab => tab.id === shown.id)) { wakePictureRef.current = null; setWakePicture(null); releaseTabPicture(shown.picture); }
   }, [workspace.tabs]);
-  // While the picture is the shell's page, keys the shell does not use wait for the book.
+  // While the shell's page (its picture, or without one the page before) covers
+  // the waking tab, keys the shell does not use wait for the book.
   useEffect(() => {
-    if (!wakePicture || onScreen !== "shell") return;
+    if (!isTauriRuntime() || !activeIsEpub || active === null || onScreen !== "shell") return;
     const key = (event: KeyboardEvent) => {
-      const queued = queuedKeys.current;
-      if (!queued || queued.id !== wakePicture.id) return;
       const next = queuedKeyFor(event);
       if (!next) return;
-      event.preventDefault();
-      // Ctrl+W closes the tab whose picture shows, now, as its reader would once awake.
+      // Ctrl+W closes the tab now, as its reader would once awake.
       if (next.ctrlKey && !next.shiftKey && !next.altKey && !next.metaKey && next.key.toLowerCase() === "w") {
-        if (!event.repeat) optionsRef.current.workspace.closeTabId(wakePicture.id);
+        event.preventDefault();
+        if (!event.repeat) optionsRef.current.workspace.closeTabId(active);
         return;
       }
+      const queued = queuedKeys.current;
+      if (!queued || queued.id !== active) return;
+      event.preventDefault();
       if (queued.keys.length < MAX_QUEUED_KEYS) queued.keys.push(next);
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
-  }, [wakePicture, onScreen]);
+  }, [active, activeIsEpub, onScreen]);
 
   // The shown EPUB tab wakes if it has no reader (and none is being built under the current acquisition).
+  const [retries, setRetries] = useState(0);
+  const wokeFor = useRef<{ active: TabId | null; retries: number }>({ active: null, retries: 0 });
   useEffect(() => {
+    const last = wokeFor.current;
+    wokeFor.current = { active, retries };
     if (!isTauriRuntime() || !activeIsEpub || active === null || readers.current.has(active)) return;
     const building = waking.current.get(active);
-    if (building !== undefined && (building === PREWOKEN || optionsRef.current.isCurrentGeneration(building))) return;
-    void wake(active);
-  }, [active, activeIsEpub, readersVersion]);
+    if (building !== undefined && (building === PREWOKEN || optionsRef.current.isCurrentGeneration(building))) {
+      // Left and chosen again while it wakes: leaving it dropped its picture and its keys.
+      if (queuedKeys.current?.id !== active) cover(active);
+      return;
+    }
+    const retry = last.active === active && last.retries !== retries;
+    // Nothing was chosen while a file is picked and opened: it wakes once that is over (retryActive).
+    if (last.active === active && (retry ? optionsRef.current.opensHidden() : optionsRef.current.picking())) return;
+    void wake(active, retry);
+  }, [active, activeIsEpub, readersVersion, retries]);
+  /** Wakes the shown EPUB tab if its wake was ended (by the picker). By state: a tab opened just now counts. */
+  const retryActive = useCallback(() => setRetries(count => count + 1), []);
 
   /**
    * An EPUB opened from the picker, created hosted and committed by App: it
@@ -746,7 +793,8 @@ export function useEpubTabs(options: Options) {
       return;
     }
     // Ctrl+W: the next tab shows now; the reader leaves the tabs, so it retires (saving its place) out of sight.
-    if (event.kind === "close") { workspace.closeTabId(id); return; }
+    // Until the swap the reader before has the keyboard, but the tab just chosen is the one to close.
+    if (event.kind === "close") { workspace.closeTabId(workspace.tabs.activeId ?? id); return; }
     if (event.kind === "busy") { workspace.setBusy(id, event.busy); return; }
     // The book's title and tile: kept for its tab whether or not it is shown.
     if (event.kind === "title") {
@@ -886,7 +934,7 @@ export function useEpubTabs(options: Options) {
     endHover,
     switcherQuery,
     setSwitcherQuery,
-    adopt, sessionClosed, isTabReader, tabEvent, resync,
+    adopt, sessionClosed, isTabReader, tabEvent, resync, retryActive,
     /** Where EPUB tab `id`'s book was last, if its reader said. */
     locationOf: (id: TabId) => locations.get(id) ?? null,
     /** The shell's footer over a reader is `height` CSS pixels tall (0: the reader's own shows). */

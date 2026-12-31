@@ -97,6 +97,8 @@ function App() {
   const openModeRef = useRef<OpenMode>("replace");
   /** Counts opens from the picker: the newest owns the reader started ahead. */
   const spareOpenRef = useRef(0);
+  // File pickers whose answer is still awaited, or being opened.
+  const pickersRef = useRef(0);
   // The file chosen last, until its open is under way in a tab or over: with
   // the acquisition it belongs to (a newer one ends it).
   const [chosen, setChosen] = useState<{ name: string; generation: number } | null>(null);
@@ -146,13 +148,13 @@ function App() {
     setOpenError("");
     setDocumentName(activeTabNameRef.current);
   }, []);
-  const beginOpenRequest = useCallback(() => {
+  const beginOpenRequest = useCallback((keepError = false) => {
     const generation = ++openGenerationRef.current;
     setOpenGeneration(generation);
     cancelPendingPdf();
     cancelPendingEpub();
     discardCandidatesRef.current();
-    setOpenError("");
+    if (!keepError) setOpenError("");
     if (isTauriRuntime()) {
       const acquisition = invoke<number>("begin_epub_acquisition");
       nativeAcquisitionRef.current = acquisition;
@@ -173,7 +175,7 @@ function App() {
   // Whether the shell has its own page on screen (not only chrome over a reader), set below.
   const shellPageShownRef = useRef(true);
   // EPUB tabs (set once the workspace exists below).
-  const epubTabsRef = useRef<{ adopt: (reader: HostedReader, document: { path: string | null; name: string }, mode: OpenMode) => boolean } | null>(null);
+  const epubTabsRef = useRef<{ adopt: (reader: HostedReader, document: { path: string | null; name: string }, mode: OpenMode) => boolean; retryActive: () => void } | null>(null);
   const openEpub = useCallback(async (source: EpubSource, generation: number, mode: OpenMode) => {
     const retire = retireEpub;
     const lifecycle = createReaderSession();
@@ -249,6 +251,7 @@ function App() {
     readPdf: async path => new Uint8Array(await invoke<ArrayBuffer>("read_pdf_file", { path })),
     onError: setOpenError,
     onDocumentChange: handlePdfDocumentChange,
+    onCandidateFailed: () => epubTabsRef.current?.retryActive(),
     onConsumed: clearPendingPdfSource,
     onNewTab: () => openDocumentRef.current(undefined, "new"),
     // No tab keys or background wakes while an EPUB owns this window (browser path).
@@ -278,7 +281,9 @@ function App() {
   activeTabNameRef.current = workspace.activeName;
   const epubTabs = useEpubTabs({
     workspace,
-    acquire: () => beginOpenRequest(),
+    acquire: keepError => beginOpenRequest(keepError),
+    picking: () => pickersRef.current > 0 || workspace.opensHidden(),
+    opensHidden: workspace.opensHidden,
     isCurrentGeneration: generation => generation === openGenerationRef.current,
     nativeGeneration: async () => (await nativeAcquisitionRef.current) ?? undefined,
     retire: retireEpub,
@@ -386,6 +391,7 @@ function App() {
       void spare.then(() => invoke("spare_epub_reader", { wanted: false }))
         .catch((cause: unknown) => console.warn("The reader started ahead was not closed", cause));
     };
+    pickersRef.current++;
     void (async () => {
       try {
         const source = await pickNativeReaderFile(name => setChosen({ name, generation }));
@@ -396,15 +402,18 @@ function App() {
           setOpenError(cause instanceof Error ? cause.message : String(cause));
         }
       } finally {
+        pickersRef.current--;
         endSpare();
         endChosen(generation);
         // An EPUB tab's reader takes the keyboard back (the picker had it).
         if (workspaceRef.current?.activeKind() === "epub") epubTabs.resync();
         else restoreFocus(generation);
-        if (generation === openGenerationRef.current) workspace.retryActive();
+        // The picker's request ended a wake under way: the tab still shown wakes now,
+        // unless a PDF opens hidden (then only if that fails, onCandidateFailed).
+        if (generation === openGenerationRef.current) { workspace.retryActive(); epubTabs.retryActive(); }
       }
     })();
-  }, [beginOpenRequest, openReaderSource, restoreFocus, workspace.retryActive, epubTabs.resync, endChosen]);
+  }, [beginOpenRequest, openReaderSource, restoreFocus, workspace.retryActive, epubTabs.resync, epubTabs.retryActive, endChosen]);
   openDocumentRef.current = openDocument;
 
   useEffect(() => {
