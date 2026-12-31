@@ -102,8 +102,10 @@ type Options = {
   workspace: Workspace;
   /** Starts a foreground acquisition (App's beginOpenRequest), as a PDF tab's wake does; the error shown goes unless `keepError`. */
   acquire: (keepError?: boolean) => number;
-  /** A file picker is open: an acquisition now would cancel its answer. */
+  /** A file is being picked or opened: an acquisition now would cancel it. */
   picking: () => boolean;
+  /** A picked PDF is opening hidden. */
+  opensHidden: () => boolean;
   isCurrentGeneration: (generation: number) => boolean;
   nativeGeneration: () => Promise<number | undefined>;
   /** Drains and retires a reader; resolves with the snapshot it left, if any. */
@@ -719,8 +721,8 @@ export function useEpubTabs(options: Options) {
       return;
     }
     const retry = last.active === active && last.retries !== retries;
-    // Nothing was chosen while a picker is open: it wakes once that is over (retryActive).
-    if (last.active === active && !retry && optionsRef.current.picking()) return;
+    // Nothing was chosen while a file is picked and opened: it wakes once that is over (retryActive).
+    if (last.active === active && (retry ? optionsRef.current.opensHidden() : optionsRef.current.picking())) return;
     void wake(active, retry);
   }, [active, activeIsEpub, readersVersion, retries]);
   /** Wakes the shown EPUB tab if its wake was ended (by the picker). By state: a tab opened just now counts. */

@@ -129,6 +129,8 @@ let capturePixels = false;
 let holdCreate: Held<void> | null = null;
 /** The path of an EPUB that does not open. */
 let failCreate: string | null = null;
+/** The path of a PDF whose reader fails after it was parsed and handed over. */
+let failPdf: string | null = null;
 function picturePixels(size?: { width: number; height: number }) {
   const width = size?.width ?? window.innerWidth, height = size?.height ?? window.innerHeight;
   const data = new ArrayBuffer(8 + width * height * 4);
@@ -181,6 +183,9 @@ runtime.__TAURI_INTERNALS__ = {
       case "canonicalize_pdf_path": return args.path;
       case "read_pdf_file": return pdfBytes ? pdfBytes.slice().buffer : null;
       case "load_settings": return heldSettings ? heldSettings.promise : null;
+      case "activate_pdf_bookmarks":
+        if (args.path === failPdf) throw "Broken PDF";
+        return null;
       case "create_epub_session": {
         if (holdCreate) await holdCreate.promise;
         if (args.generation !== nativeGeneration) throw "Superseded EPUB acquisition";
@@ -1351,6 +1356,7 @@ const cases: Record<string, () => Promise<unknown>> = {
     };
     const passed = (from: number) => calls.slice(from).filter(call => call.command === "show_main_view" && call.args.keys).map(call => `${call.args.target}:${(call.args.keys as unknown[]).length}`).join();
     const woke = (old: string) => sessionFor(a) !== old && readerOnScreen(sessionFor(a)!);
+    const pdfReaders = () => document.querySelectorAll("[data-slot-key]").length;
     const seen: string[] = [];
     try {
       // Away and back while A waits to be built, and while it is.
@@ -1391,9 +1397,37 @@ const cases: Record<string, () => Promise<unknown>> = {
         await until(() => passed(from).endsWith(`${sessionFor(a)}:1`), () => `${when}: passed on ${passed(from)}`);
         seen.push(when);
       }
+      // A PDF picked while A wakes opens, and A is not built; one that fails after it was handed over leaves A to wake.
+      for (const [when, wait, letter, fails] of [
+        ["Ctrl+T, waiting", 1, "t", false], ["Ctrl+T, being built", WAKE_DELAY_MS + 150, "t", false], ["Ctrl+O from C's page", 1, "o", false],
+        ["Ctrl+T, a failed PDF", 1, "t", true], ["Ctrl+O, a failed PDF", 1, "o", true],
+      ] as const) {
+        const old = await fresh(), from = calls.length, asker = sessionFor(c)!, before = pdfReaders();
+        if (wait > 1) holdCreate = Promise.withResolvers();
+        await tabKey("1"); await sleep(wait);
+        if (letter === "t") await press("t");
+        else { portal = null; emit("epub-request-open", asker); await until(() => portal, `${when}: no picker`); }
+        holdCreate?.resolve(); holdCreate = null;
+        await sleep(WAKE_DELAY_MS);
+        if (fails) failPdf = "/books/picked.pdf";
+        portal!.resolve({ status: "picked", path: "/books/picked.pdf" });
+        if (fails) {
+          await until(() => sessionFor(a) !== old && screen.kind === "chrome" && screen.session === sessionFor(a), `${when}: A did not wake under the message`);
+          check(document.querySelector(".error-banner")?.textContent?.includes('Could not open "picked.pdf"'), `${when}: no message`);
+          await key("Escape");
+          await until(() => woke(old), `${when}: A stayed on its picture`);
+          check(pdfReaders() === before, `${when}: the failed reader stayed (${before}, then ${pdfReaders()})`);
+          failPdf = null;
+        } else {
+          await until(() => pageTitle() === "picked.pdf — Clio" && screen.kind === "shell" && !document.querySelector(".epub-wake-picture"), () => `${when}: the PDF did not open: "${pageTitle()}"`);
+          await sleep(WAKE_DELAY_MS + 150);
+          check(pageTitle() === "picked.pdf — Clio" && count("begin_epub_acquisition", from) === 2, `${when}: ${pageTitle()}, ${count("begin_epub_acquisition", from)} acquisitions`);
+        }
+        seen.push(when);
+      }
       check(sessionFor(c), "C is gone");
       return { seen };
-    } finally { holdCreate?.resolve(); holdCreate = null; failCreate = null; capturePixels = false; usePortal = false; portal = null; setEpubPlacement("window"); }
+    } finally { holdCreate?.resolve(); holdCreate = null; failCreate = null; failPdf = null; capturePixels = false; usePortal = false; portal = null; setEpubPlacement("window"); }
   },
   async "N1 a PDF with no pages is refused in words, and the document on screen stays"() {
     const bytes = new TextEncoder().encode("%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Count 0 /Kids [] >>\nendobj\ntrailer\n<< /Size 3 /Root 1 0 R >>\n%%EOF");
