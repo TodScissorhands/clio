@@ -2,9 +2,23 @@
 
 Clio is a desktop reader for PDF and EPUB. It is local-first: no account, no cloud, no sync. It is driven from the keyboard, and the window shows the page, a thin status bar and nothing else until you ask for it.
 
-**State: before v0.1.** Clio is developed and tested on Linux (WebKitGTK) only. There is no release or package yet, so you build it from source.
+Clio is developed and tested on Linux (WebKitGTK) only. The first release is v0.1.0; the [changelog](CHANGELOG.md) says what is in each one.
 
 <!-- Screenshot: a PDF or EPUB page with the palette open would go here. -->
+
+## Install
+
+Download a file for x86-64 Linux from [Releases](https://github.com/TodScissorhands/clio/releases), then, in the download folder:
+
+| System | File | Command |
+|---|---|---|
+| Arch Linux | `clio-reader-bin-…-x86_64.pkg.tar.zst` | `sudo pacman -U ./clio-reader-bin-*-x86_64.pkg.tar.zst` |
+| Ubuntu 24.04, Debian 13 or later | `Clio_…_amd64.deb` | `sudo apt install ./Clio_*_amd64.deb` |
+| Others with glibc 2.39 or newer | `Clio_…_amd64.AppImage` | `chmod +x Clio_*_amd64.AppImage`, then start it |
+
+The AppImage carries its own WebKitGTK, so security fixes for it come only with a new Clio release. It takes `libEGL` and `libGLESv2` from the system's graphics drivers. More on each file, and what to do when it does not start: [Linux packages](docs/packaging.md).
+
+Clio does not update itself. To remove it: `sudo pacman -R clio-reader-bin`, `sudo apt remove clio`, or delete the AppImage.
 
 ## What works today
 
@@ -48,6 +62,8 @@ To highlight, select text and press `H`. In the list (`a`), `Enter` goes to a hi
 - Highlights cannot be coloured, annotated or exported yet.
 - Web links inside EPUBs do not open.
 - Tabs are not restored after a restart.
+- Clio cannot be started with a file from the command line or a file manager; open books from inside it.
+- An EPUB can reopen a line or so away from where you left it.
 - Screen readers and input methods (IME) have not been tested. Windows and macOS have not been tested.
 
 [CURRENT-STATE.md](CURRENT-STATE.md) has the full, current list.

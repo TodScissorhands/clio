@@ -1,0 +1,41 @@
+# Changelog
+
+What changed in each release of Clio, for people who use it. The release workflow puts a version's section at the top of its release notes ([packaging](docs/packaging.md#making-a-release)).
+
+## 0.1.0
+
+The first release: a desktop reader for PDF and EPUB on Linux. No account, no cloud, no sync.
+
+### Reading
+
+- PDF: single pages, spreads and continuous scrolling, fit and zoom, recolouring, contents and links.
+- EPUB: paged and continuous layouts, themes and typography settings, contents, and links inside the book. Scripts in a book never run, and each book is kept apart from Clio and from other books.
+- Footnotes in EPUBs open in a small panel, without leaving the page (`f`, or a click on the mark).
+- Whole-book search in both formats (`/`, then `n` and `N`).
+- An offline English dictionary: select a word and press `d`.
+- `Backspace` goes back to where you were before a jump.
+
+### Your books
+
+- Clio remembers your place, bookmarks (`m`) and highlights (`H`) in every book, also after you move or rename the file.
+- Lists of bookmarks (`M`) and highlights (`a`), with jump, delete and undo.
+
+### The window
+
+- PDFs and EPUBs share one window with tabs. There is no tab bar: hold `Alt` for the list, or press `Ctrl+Tab`.
+- A command palette (`:`) finds commands, settings, chapters, bookmarks, tabs and word meanings.
+- Theme and colour choices show on the page as you move through them; `Escape` puts the old one back.
+- Generative line art while no book is open. You can change it or turn it off.
+
+### Known gaps
+
+- Linux on x86-64 only. Tried by hand on Arch Linux with the niri compositor; other desktops have not been tried by hand.
+- Clio cannot be started with a file yet, from the command line or by a double-click in a file manager. Open books from inside Clio with `Ctrl+O`.
+- An EPUB can reopen a line or so away from where you left it, or up to a picture away in a run of pictures.
+- Tabs are not restored after a restart.
+- Highlights have one colour, and no notes or export.
+- Web links inside EPUBs do not open. Those in PDFs do.
+- Scanned pages without a text layer cannot be searched; there is no OCR.
+- The dictionary is English only and has no names.
+- Pages with JPEG 2000 pictures can take a few seconds to appear, in the AppImage above all.
+- Screen readers and input methods (IME) have not been tested.
