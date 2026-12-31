@@ -99,6 +99,8 @@ function App() {
   const openModeRef = useRef<OpenMode>("replace");
   /** Counts opens from the picker: the newest owns the reader started ahead. */
   const spareOpenRef = useRef(0);
+  // File pickers asked for and not answered yet.
+  const pickersRef = useRef(0);
   // The file chosen last, until its open is under way in a tab or over: with
   // the acquisition it belongs to (a newer one ends it).
   const [chosen, setChosen] = useState<{ name: string; generation: number } | null>(null);
@@ -148,13 +150,13 @@ function App() {
     setOpenError("");
     setDocumentName(activeTabNameRef.current);
   }, []);
-  const beginOpenRequest = useCallback(() => {
+  const beginOpenRequest = useCallback((keepError = false) => {
     const generation = ++openGenerationRef.current;
     setOpenGeneration(generation);
     cancelPendingPdf();
     cancelPendingEpub();
     discardCandidatesRef.current();
-    setOpenError("");
+    if (!keepError) setOpenError("");
     if (isTauriRuntime()) {
       const acquisition = invoke<number>("begin_epub_acquisition");
       nativeAcquisitionRef.current = acquisition;
@@ -285,7 +287,8 @@ function App() {
   activeTabNameRef.current = workspace.activeName;
   const epubTabs = useEpubTabs({
     workspace,
-    acquire: () => beginOpenRequest(),
+    acquire: keepError => beginOpenRequest(keepError),
+    picking: () => pickersRef.current > 0,
     isCurrentGeneration: generation => generation === openGenerationRef.current,
     nativeGeneration: async () => (await nativeAcquisitionRef.current) ?? undefined,
     retire: retireEpub,
@@ -394,9 +397,10 @@ function App() {
       void spare.then(() => invoke("spare_epub_reader", { wanted: false }))
         .catch((cause: unknown) => console.warn("The reader started ahead was not closed", cause));
     };
+    pickersRef.current++;
     void (async () => {
       try {
-        const source = await pickNativeReaderFile(name => setChosen({ name, generation }));
+        const source = await pickNativeReaderFile(name => setChosen({ name, generation })).finally(() => { pickersRef.current--; });
         if (source?.kind !== "epub") endSpare();
         if (source && generation === openGenerationRef.current) await openReaderSource(source, generation, mode);
       } catch (cause) {
@@ -415,10 +419,11 @@ function App() {
             if (activeEpubRef.current?.nativeId === id && generation === openGenerationRef.current) setOpenError(String(cause));
           }
         } else restoreFocus(generation);
-        if (generation === openGenerationRef.current) workspace.retryActive();
+        // The picker's request ended a wake under way: the tab still shown wakes now.
+        if (generation === openGenerationRef.current) { workspace.retryActive(); epubTabs.retryActive(); }
       }
     })();
-  }, [beginOpenRequest, openReaderSource, restoreFocus, workspace.retryActive, epubTabs.resync, endChosen]);
+  }, [beginOpenRequest, openReaderSource, restoreFocus, workspace.retryActive, epubTabs.resync, epubTabs.retryActive, endChosen]);
   openDocumentRef.current = openDocument;
 
   useEffect(() => {

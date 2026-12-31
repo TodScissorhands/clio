@@ -127,6 +127,8 @@ function mainView(args: Record<string, unknown>) {
 let capturePixels = false;
 /** Holds create_epub_session (a reader opening its book: Rust answers once it is ready). */
 let holdCreate: Held<void> | null = null;
+/** The path of an EPUB that does not open. */
+let failCreate: string | null = null;
 function picturePixels(size?: { width: number; height: number }) {
   const width = size?.width ?? window.innerWidth, height = size?.height ?? window.innerHeight;
   const data = new ArrayBuffer(8 + width * height * 4);
@@ -182,6 +184,7 @@ runtime.__TAURI_INTERNALS__ = {
       case "create_epub_session": {
         if (holdCreate) await holdCreate.promise;
         if (args.generation !== nativeGeneration) throw "Superseded EPUB acquisition";
+        if (args.canonicalPath === failCreate) throw "Broken EPUB";
         const id = String(nextSession++);
         sessionsByPath.set(String(args.canonicalPath), id);
         readers.set(id, { id, path: String(args.canonicalPath), generation: Number(args.generation), committed: false, live: true, save: null, saved: false });
@@ -1323,6 +1326,74 @@ const cases: Record<string, () => Promise<unknown>> = {
       await until(() => passedOn().length === before + 1, "the page key was not passed on");
       return { built };
     } finally { holdCreate?.resolve(); holdCreate = null; setEpubPlacement("window"); }
+  },
+  // A wake under way outlives a quick look at another tab, and the picker, whose request ends it.
+  async "H13 a waking tab keeps its picture and keys when chosen again, and wakes after the picker"() {
+    const names = ["a", "b", "c"].map(letter => `again-${letter}.epub`), a = names[0]!, c = names[2]!;
+    /** Three EPUB tabs, C shown and A asleep with a picture. Returns the reader A had. */
+    const fresh = async () => {
+      await portalApp();
+      setEpubPlacement("main"); capturePixels = true;
+      sessionsByPath.clear();
+      for (const [index, name] of names.entries()) {
+        await openEpub(name, index ? "new" : "replace");
+        await until(() => readerOnScreen(sessionFor(name)!), `${name} was not shown`);
+        await read(sessionFor(name)!);
+      }
+      await until(() => !readers.get(sessionFor(a)!)?.live && livePicturesForTests().size === 1, "A did not go to sleep with a picture");
+      await sleep(400);
+      return sessionFor(a)!;
+    };
+    const pageDown = () => {
+      const event = new KeyboardEvent("keydown", { key: "PageDown", code: "PageDown", bubbles: true, cancelable: true });
+      window.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    const passed = (from: number) => calls.slice(from).filter(call => call.command === "show_main_view" && call.args.keys).map(call => `${call.args.target}:${(call.args.keys as unknown[]).length}`).join();
+    const woke = (old: string) => sessionFor(a) !== old && readerOnScreen(sessionFor(a)!);
+    const seen: string[] = [];
+    try {
+      // Away and back while A waits to be built, and while it is.
+      for (const [when, first, builds] of [["waiting", 1, 1], ["being built", WAKE_DELAY_MS + 150, 1]] as const) {
+        const old = await fresh(), from = calls.length;
+        holdCreate = Promise.withResolvers();
+        await tabKey("1"); await sleep(first);
+        await tabKey("3"); await tabKey("1");
+        await until(() => screen.kind === "shell" && document.querySelector('.epub-wake-picture[data-shown="true"] canvas'), `chosen again while ${when}, A does not show its picture`);
+        check(shellReadies.at(-1)?.painted, `${when}: the picture was swapped in before it was drawn`);
+        check(pageDown(), `${when}: a page key was not kept`);
+        await sleep(WAKE_DELAY_MS + 100);
+        holdCreate.resolve(); holdCreate = null;
+        await until(() => woke(old), `${when}: A did not wake`);
+        await until(() => passed(from) === `${sessionFor(a)}:1`, () => `${when}: passed on ${passed(from)}`);
+        check(count("create_epub_session", from) === builds, `${when}: ${count("create_epub_session", from)} readers were built`);
+      }
+      // Ctrl+T while A waits, and while it is built; the picker is cancelled, or its book fails.
+      for (const [when, wait, answer] of [["waiting", 1, null], ["being built", WAKE_DELAY_MS + 150, null], ["a failed open", 1, "/books/none.epub"]] as const) {
+        const old = await fresh(), from = calls.length;
+        if (wait > 1) holdCreate = Promise.withResolvers();
+        await tabKey("1"); await sleep(wait);
+        await press("t");
+        holdCreate?.resolve(); holdCreate = null;
+        await sleep(WAKE_DELAY_MS + 150);
+        const begun = count("begin_epub_acquisition", from);
+        check(!woke(old) && begun === 2, `${when}: the picker's request was replaced while it was open (${begun})`);
+        check(pageDown(), `${when}: a page key was not kept`);
+        if (answer) failCreate = answer;
+        portal!.resolve(answer ? { status: "picked", path: answer } : { status: "cancelled" });
+        if (answer) {
+          // The message shows over A, awake, until it is dismissed.
+          await until(() => sessionFor(a) !== old && screen.kind === "chrome" && screen.session === sessionFor(a), `${when}: A did not wake under the message`);
+          check(document.body.textContent?.includes('Could not open "none.epub"'), "the wake took the error away");
+          await key("Escape");
+        }
+        await until(() => woke(old), `${when}: A stayed on its picture after the picker`);
+        await until(() => passed(from).endsWith(`${sessionFor(a)}:1`), () => `${when}: passed on ${passed(from)}`);
+        seen.push(when);
+      }
+      check(sessionFor(c), "C is gone");
+      return { seen };
+    } finally { holdCreate?.resolve(); holdCreate = null; failCreate = null; capturePixels = false; usePortal = false; portal = null; setEpubPlacement("window"); }
   },
   async "N1 a PDF with no pages is refused in words, and the document on screen stays"() {
     const bytes = new TextEncoder().encode("%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Count 0 /Kids [] >>\nendobj\ntrailer\n<< /Size 3 /Root 1 0 R >>\n%%EOF");

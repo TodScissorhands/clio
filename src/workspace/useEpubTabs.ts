@@ -100,8 +100,10 @@ export function shellOnScreen(swapped: MainScreen, requested: MainRequest | null
 
 type Options = {
   workspace: Workspace;
-  /** Starts a foreground acquisition (App's beginOpenRequest), as a PDF tab's wake does. */
-  acquire: () => number;
+  /** Starts a foreground acquisition (App's beginOpenRequest), as a PDF tab's wake does; the error shown goes unless `keepError`. */
+  acquire: (keepError?: boolean) => number;
+  /** A file picker is open: an acquisition now would cancel its answer. */
+  picking: () => boolean;
   isCurrentGeneration: (generation: number) => boolean;
   nativeGeneration: () => Promise<number | undefined>;
   /** Drains and retires a reader; resolves with the snapshot it left, if any. */
@@ -591,20 +593,19 @@ export function useEpubTabs(options: Options) {
     return entry.promise;
   };
 
-  /** Wakes EPUB tab `id`, shown and asleep: a new reader at its snapshot (or the one its pre-wake built). */
-  const wake = async (id: TabId) => {
-    const { acquire, isCurrentGeneration } = optionsRef.current;
-    const tab = optionsRef.current.workspace.tabs.tabs.find(other => other.id === id);
-    if (!tab) return;
-    // A pre-wake still building: its acquisition starts once it is committed
-    // (a new one cancels uncommitted sessions).
-    const prewaking = prewoken.current?.id === id;
-    let generation = prewaking ? PREWOKEN : acquire();
-    waking.current.set(id, generation);
-    // Its picture is the shell's page until the reader is ready, if it still fits.
-    const stored = pictures.current.get(id);
+  // When the waking tab was last chosen.
+  const chosenAt = useRef(0);
+  /** Until tab `id`'s reader is ready its picture is the shell's page, if it still fits, and its keys are kept. */
+  const cover = (id: TabId) => {
+    chosenAt.current = performance.now();
     queuedKeys.current = { id, keys: [] };
+    const stored = pictures.current.get(id);
     if (stored && pictureFits(stored, lookNow())) {
+      // Drawn anew, unless it is on the page already (left and chosen again while it woke).
+      if (heldPictureRef.current?.picture !== stored && drawnPictureRef.current === stored && wakePictureRef.current?.picture !== stored) {
+        drawnPictureRef.current = null;
+        setDrawnPicture(null);
+      }
       const shown = { id, picture: stored };
       wakePictureRef.current = shown;
       setWakePicture(shown);
@@ -613,12 +614,29 @@ export function useEpubTabs(options: Options) {
       pictures.current.delete(id);
       releaseUnlessShown(stored);
     }
+  };
+
+  /** Wakes EPUB tab `id`, shown and asleep: a new reader at its snapshot (or the one its pre-wake built). */
+  const wake = async (id: TabId, keepError = false) => {
+    const { acquire, isCurrentGeneration } = optionsRef.current;
+    const tab = optionsRef.current.workspace.tabs.tabs.find(other => other.id === id);
+    if (!tab) return;
+    // A pre-wake still building: its acquisition starts once it is committed
+    // (a new one cancels uncommitted sessions).
+    const prewaking = prewoken.current?.id === id;
+    let generation = prewaking ? PREWOKEN : acquire(keepError);
+    waking.current.set(id, generation);
+    // A retry keeps the keys pressed since the tab was chosen.
+    if (queuedKeys.current?.id !== id) cover(id);
     const open = () => isCurrentGeneration(generation) && optionsRef.current.workspace.tabs.tabs.some(other => other.id === id);
     try {
       if (!prewaking) {
-        await new Promise(resolve => window.setTimeout(resolve, WAKE_DELAY_MS));
-        // Left meanwhile: it stays asleep, and wakes when it is shown again.
-        if (optionsRef.current.workspace.tabs.activeId !== id || !open()) return;
+        // Counted from its last choice: it may be left and chosen again meanwhile.
+        for (let left = WAKE_DELAY_MS; left > 0; left = chosenAt.current + WAKE_DELAY_MS - performance.now()) {
+          await new Promise(resolve => window.setTimeout(resolve, left));
+          // Left: it stays asleep, and wakes when it is shown again.
+          if (optionsRef.current.workspace.tabs.activeId !== id || !open()) return;
+        }
       }
       // A reader its Ctrl+Tab tile started to wake, if it was built; otherwise a new one.
       const early = prewaking ? await prewokenReader(id) : null;
@@ -688,12 +706,25 @@ export function useEpubTabs(options: Options) {
   }, [active, activeIsEpub, onScreen]);
 
   // The shown EPUB tab wakes if it has no reader (and none is being built under the current acquisition).
+  const [retries, setRetries] = useState(0);
+  const wokeFor = useRef<{ active: TabId | null; retries: number }>({ active: null, retries: 0 });
   useEffect(() => {
+    const last = wokeFor.current;
+    wokeFor.current = { active, retries };
     if (!isTauriRuntime() || !activeIsEpub || active === null || readers.current.has(active)) return;
     const building = waking.current.get(active);
-    if (building !== undefined && (building === PREWOKEN || optionsRef.current.isCurrentGeneration(building))) return;
-    void wake(active);
-  }, [active, activeIsEpub, readersVersion]);
+    if (building !== undefined && (building === PREWOKEN || optionsRef.current.isCurrentGeneration(building))) {
+      // Left and chosen again while it wakes: leaving it dropped its picture and its keys.
+      if (queuedKeys.current?.id !== active) cover(active);
+      return;
+    }
+    const retry = last.active === active && last.retries !== retries;
+    // Nothing was chosen while a picker is open: it wakes once that is over (retryActive).
+    if (last.active === active && !retry && optionsRef.current.picking()) return;
+    void wake(active, retry);
+  }, [active, activeIsEpub, readersVersion, retries]);
+  /** Wakes the shown EPUB tab if its wake was ended (by the picker). By state: a tab opened just now counts. */
+  const retryActive = useCallback(() => setRetries(count => count + 1), []);
 
   /**
    * An EPUB opened from the picker, created hosted and committed by App: it
@@ -901,7 +932,7 @@ export function useEpubTabs(options: Options) {
     endHover,
     switcherQuery,
     setSwitcherQuery,
-    adopt, sessionClosed, isTabReader, tabEvent, resync,
+    adopt, sessionClosed, isTabReader, tabEvent, resync, retryActive,
     /** Where EPUB tab `id`'s book was last, if its reader said. */
     locationOf: (id: TabId) => locations.get(id) ?? null,
     /** The shell's footer over a reader is `height` CSS pixels tall (0: the reader's own shows). */
