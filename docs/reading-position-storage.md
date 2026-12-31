@@ -16,7 +16,7 @@ The native stderr log identifies the exact preserved file:
 Quarantined malformed reading positions; original preserved at <full path>
 ```
 
-Find this file beside `reading-positions.json` in the app-data directory (`$XDG_DATA_HOME/com.tod.tauri-app` or `~/.local/share/com.tod.tauri-app` on Linux; consult the installed application's Tauri identifier if customized). Keep the quarantined file, and copy it elsewhere before attempting manual repair. Close Clio before manually editing/restoring the active store. Clio does not automatically merge quarantined records into the new store or delete quarantines.
+Find this file beside `reading-positions.json` in the app-data directory (`$XDG_DATA_HOME/io.github.todscissorhands.clio` or `~/.local/share/io.github.todscissorhands.clio` on Linux; builds before the identifier change used `com.tod.tauri-app` there, and that folder is left in place). Keep the quarantined file, and copy it elsewhere before attempting manual repair. Close Clio before manually editing/restoring the active store. Clio does not automatically merge quarantined records into the new store or delete quarantines.
 
 Clio creates the quarantine exclusively, copies the original byte-for-byte, syncs the copy, and on Unix syncs the parent directory before removing the malformed source. A protection failure fails the save without modifying the source. Failure to remove the source retains both it and the complete quarantine. A later replacement failure can leave no active store, but the protected original remains in quarantine; a subsequent save can create a valid store.
 
