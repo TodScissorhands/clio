@@ -90,10 +90,11 @@ test("EPUB: n and Shift+N are search matches, g the percent editor, r the theme,
     expect(resolveDirectReaderKey(letter("n", true, caps), "epub")).toBe("previous_item");
     expect(resolveDirectReaderKey(letter("g", false, caps), "epub")).toBe("goto_percent");
     expect(resolveDirectReaderKey(letter("r", false, caps), "epub")).toBe("toggle_recolor");
-    // f shows a note; Shift+F is only the PDF's fit spread.
-    expect(resolveDirectReaderKey(letter("f", false, caps), "epub")).toBe("show_note");
+    // f puts letters on the links in both; Shift+F is only the PDF's fit spread.
+    expect(resolveDirectReaderKey(letter("f", false, caps), "epub")).toBe("show_links");
     expect(resolveDirectReaderKey(letter("f", true, caps), "epub")).toBeNull();
-    expect(resolveDirectReaderKey(letter("f", false, caps), "pdf")).toBeNull();
+    expect(resolveDirectReaderKey(letter("f", false, caps), "pdf")).toBe("show_links");
+    expect(resolveDirectReaderKey(letter("f", true, caps), "pdf")).not.toBe("show_links");
     // o no longer opens a file in an EPUB; Ctrl+O is routed elsewhere.
     expect(resolveDirectReaderKey(letter("o", false, caps), "epub")).toBeNull();
   }

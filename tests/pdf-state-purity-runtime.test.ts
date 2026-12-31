@@ -38,7 +38,7 @@ const observation = {
     }
     if (id.endsWith("/src/pdf/PdfViewerSurface.tsx")) {
       replace("    let disposed = false;", "    window.__pdfPurity.surfaceSetups += 1;\n    let disposed = false;");
-      replace("      scrollModeRef.current = ScrollMode;", "      window.__pdfPurity.viewersCreated += 1;\n      window.__pdfPurity.listeners += 5;\n      scrollModeRef.current = ScrollMode;");
+      replace("      scrollModeRef.current = ScrollMode;", "      window.__pdfPurity.viewersCreated += 1;\n      window.__pdfPurity.listeners += 6;\n      scrollModeRef.current = ScrollMode;");
       replace("      disposed = true;", "      window.__pdfPurity.surfaceCleanups += 1;\n      if (viewer) { window.__pdfPurity.viewersDisposed += 1; window.__pdfPurity.listeners -= listeners.length; }\n      disposed = true;");
     }
     if (id.endsWith("/src/platform/readingPosition.ts")) {

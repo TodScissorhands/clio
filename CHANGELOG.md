@@ -10,7 +10,8 @@ The first release: a desktop reader for PDF and EPUB on Linux. No account, no cl
 
 - PDF: single pages, spreads and continuous scrolling, fit and zoom, recolouring, contents and links.
 - EPUB: paged and continuous layouts, themes and typography settings, contents, and links inside the book. Scripts in a book never run, and each book is kept apart from Clio and from other books.
-- Footnotes in EPUBs open in a small panel, without leaving the page (`f`, or a click on the mark).
+- Links from the keyboard, in both formats: `f` puts a letter on every link in view, and typing the letter follows it.
+- Footnotes in EPUBs open in a small panel, without leaving the page (a click on the mark, or `f` and its letter). With one open, `f` and `F` go to the next and the previous one.
 - Whole-book search in both formats (`/`, then `n` and `N`).
 - An offline English dictionary: select a word and press `d`.
 - `Backspace` goes back to where you were before a jump.

@@ -22,7 +22,7 @@ test("command aliases resolve exact commands before prefixes and expose ambiguit
   expect(commandAlias({ id: "continuous_layout", key: "index-layout", shortcut: "" })).toBe("layout");
 });
 test("a command can have more than one alias", () => {
-  const notes: ReaderCommand[] = [...commands, { id: "show_note", shortcut: "f" }];
-  for (const typed of ["footnote", "endnote", "endn"]) expect(commandLineMatches(typed, notes).map(c => c.id)).toEqual(["show_note"]);
-  expect(commandAlias({ id: "show_note", shortcut: "f" })).toBe("footnote");
+  const links: ReaderCommand[] = [...commands, { id: "show_links", shortcut: "f" }];
+  for (const typed of ["links", "hints", "footnote", "endnote", "endn"]) expect(commandLineMatches(typed, links).map(c => c.id)).toEqual(["show_links"]);
+  expect(commandAlias({ id: "show_links", shortcut: "f" })).toBe("links");
 });

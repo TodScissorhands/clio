@@ -92,6 +92,8 @@ import type { SelectedText, WordEntry } from "./dictionary";
 import { DictionaryEntry } from "./DictionaryEntry";
 import { lookUpEntry, usePaletteMeanings } from "./wordLookup";
 import { TextPanel } from "./TextPanel";
+import { useLinkHints } from "./HintLetters";
+import { isNamedAction, PDF_NAMED_ACTIONS, visiblePdfLinks } from "../pdf/links";
 import { lookUpWord } from "../platform/dictionary";
 import "./Reader.css";
 
@@ -114,6 +116,8 @@ const askDictionary = (text: string) => lookUpWord(null, text);
 const JUMP_COVER_CAP_MS = 1000;
 /** How long the jump's page, once drawn, waits for the view to move to its place on it. */
 const JUMP_SETTLE_MS = 300;
+/** The longest `f` waits for a jump to land and for the links of the pages in view. */
+const LINKS_WAIT_MS = 300;
 
 function getPageElementBounds(elements: (HTMLElement | null)[]): RectBounds | null {
   if (!elements.length || elements.some((element) => element === null)) return null;
@@ -1830,6 +1834,38 @@ function PdfReaderView({
   useLayoutEffect(() => { if (overlay !== null) dropWord(); else paletteSelection.current = null; }, [overlay]);
   useLayoutEffect(() => dropWord(), [document, active, pageNumber, pageScale, effectiveViewMode, continuousScrolling]);
 
+  const hints = useLinkHints(() => messages.post("hint", "No links on this page"));
+  const hintPlace = useRef({ left: 0, top: 0 });
+  /** `f`: letters on the links in view, once a jump has landed and the links are drawn, or after `LINKS_WAIT_MS`. */
+  const showLinks = () => {
+    // Links under it could not be read.
+    dropWord();
+    const read = () => {
+      const viewer = pdfViewerRef.current, container = viewerRef.current;
+      if (!viewer || !container || !documentRef.current) return null;
+      hintPlace.current = { left: container.scrollLeft, top: container.scrollTop };
+      return visiblePdfLinks(viewer, container);
+    };
+    const atRest = () => {
+      const target = pageScrollTargetRef.current, container = viewerRef.current;
+      return !jumpCoverRef.current && !pendingBookmarkRef.current && !pendingSearchRevealRef.current?.context
+        && (pdfViewerRef.current?.currentPageNumber ?? pageNumberRef.current) === pageNumberRef.current
+        && (target === null || !container || Math.abs(container.scrollTop - target) < 1);
+    };
+    const page = atRest() ? read() : null;
+    if (!documentRef.current) return;
+    if (page?.ready) { hints.show(() => page); return; }
+    const end = performance.now() + LINKS_WAIT_MS;
+    hints.show(read, (async () => {
+      do await new Promise(resolve => setTimeout(resolve, 16));
+      while (performance.now() < end && !(atRest() && read()?.ready));
+    })());
+  };
+  useLayoutEffect(() => { if (overlay !== null) hints.drop(); }, [overlay]);
+  useLayoutEffect(() => hints.drop(), [document, active]);
+  // The page a jump lands on is the one its letters wait for.
+  useLayoutEffect(() => hints.drop(true), [pageNumber, pageScale, effectiveViewMode, continuousScrolling]);
+
   const closeOverlay = useCallback(() => {
     highlights.discard();
     // A message the palette showed goes with it, not on to the footer.
@@ -1892,6 +1928,7 @@ function PdfReaderView({
         dropWord();
         return had;
       },
+      hintKey: hints.key,
       closeOverlay,
       moveMatch: stepMatch,
       clearSearch,
@@ -1903,7 +1940,9 @@ function PdfReaderView({
       goToPage: jumpToPage,
       reportInvalidPage: setJumpError,
       runCommand: id => {
-        if (id === "mark_location") void bookmarks.action("add");
+        hints.drop();
+        if (id === "show_links") { messages.clear("hint"); showLinks(); }
+        else if (id === "mark_location") void bookmarks.action("add");
         else if (id === "show_tabs") { if (document) openCommandIndex("root", "@"); }
         else if (id === "show_bookmarks") { if (document) openCommandIndex("marks"); }
         else if (id === "show_highlights") { if (document) openCommandIndex("highlights"); }
@@ -1942,10 +1981,7 @@ function PdfReaderView({
     },
     page: page => jumpToLocation({ page, offset: 0 }),
     namedAction: action => {
-      const command: ReaderCommandId | null = action === "NextPage" ? "next_page" : action === "PrevPage" ? "previous_page"
-        : action === "FirstPage" ? "goto_beginning" : action === "LastPage" ? "goto_end"
-        : action === "GoBack" ? "history_back" : action === "GoForward" ? "history_forward" : null;
-      if (command) runReaderCommand(command);
+      if (isNamedAction(action)) runReaderCommand(PDF_NAMED_ACTIONS[action]);
     },
     external: href => {
       void openExternalLink(href).catch(cause => setError(`Could not open link: ${String(cause)}`));
@@ -2151,6 +2187,8 @@ function PdfReaderView({
             const selection = paletteSelection.current;
             closeAndFocus(); void lookUpSelection(selection); showHint(hint);
           })
+          // The hint first: "No links on this page" is the news then.
+          : command.id === "show_links" ? commandEntry(command, hint => { closeAndFocus(); showHint(hint); showLinks(); })
           : ["single_page_view", "two_page_spread", "toggle_continuous_scrolling", "zoom_in", "zoom_out", "fit_to_page_width", "fit_to_page", "fit_to_spread"].includes(command.id)
             ? leaf(command) : closing(command)),
       { row: { key: "pdf_advanced_appearance", label: "Advanced colors" }, run: () => openList("advanced"), ...commandNames(catalogCommand("pdf_advanced_appearance")) },
@@ -2283,6 +2321,7 @@ function PdfReaderView({
             notePageScroll(); handleViewportScroll();
             const place = wordPlace.current, { scrollLeft, scrollTop } = event.currentTarget;
             if (place && event.target === event.currentTarget && (place.left !== scrollLeft || place.top !== scrollTop)) dropWord();
+            if (event.target === event.currentTarget && (hintPlace.current.left !== scrollLeft || hintPlace.current.top !== scrollTop)) hints.drop(true);
           }}
           onWheelCapture={() => { cancelSearchReveal(); uncoverJump(); }}
           onPointerDownCapture={() => { cancelSearchReveal(); uncoverJump(); }}
@@ -2402,6 +2441,7 @@ function PdfReaderView({
           announce={wordPanel ? announcement(wordPanel.entry) : undefined} onClose={dropWord}>
           {wordPanel && <DictionaryEntry entry={wordPanel.entry} />}
         </TextPanel>
+        {hints.element}
       </section>
     </>
   );
