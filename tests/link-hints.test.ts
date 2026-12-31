@@ -123,6 +123,8 @@ test("the parts of one PDF link are one, and two links to one page stay two", ()
   expect(merged(pdf("a", 10, 10, 90), pdf("a", 10, 22, 90), pdf("a", 30, 34, 90))).toEqual([10, 10, 30]);
   expect(merged(pdf("a", 10, 10, 50), pdf("a", 150, 10, 190))).toEqual([10, 150]);
   expect(merged(pdf("a", 150, 10, 200), pdf("a", 10, 60, 60))).toEqual([150, 10]);
+  // Page numbers of an index: another link is between them.
+  expect(merged(pdf("a", 50, 10, 70), pdf("b", 90, 10, 110), pdf("a", 10, 22, 30))).toEqual([50, 90, 10]);
 });
 
 test("only the named actions Clio does are links", () => {

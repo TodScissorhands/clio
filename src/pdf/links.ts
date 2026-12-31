@@ -63,16 +63,14 @@ export function inReadingOrder<T extends { box: HintRect }>(links: readonly T[])
 
 /**
  * One link of the parts PDF writers make of one, and of one drawn twice:
- * neighbours with the same target, in one row, or in the next where the text
+ * one after the other with the same target, in one row, or in the next where the text
  * goes on further left. Two rows of a contents page that lead to one page
  * start at the same place, and stay two.
  */
 export function mergeNeighbours<T extends { box: HintRect; target: string }>(ordered: readonly T[]): T[] {
-  const last = new Map<string, HintRect>();
-  return ordered.filter(({ box, target }) => {
-    const before = last.get(target);
-    last.set(target, box);
-    if (!before) return true;
+  return ordered.filter(({ box, target }, index) => {
+    const previous = ordered[index - 1], before = previous?.box;
+    if (!before || previous.target !== target) return true;
     const height = Math.min(box.bottom - box.top, before.bottom - before.top);
     if (box.top < before.top + height / 2) return box.left - before.right > height;
     return box.left >= before.left || box.top - before.bottom > height;
