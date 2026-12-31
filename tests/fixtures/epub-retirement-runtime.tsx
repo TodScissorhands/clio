@@ -1408,9 +1408,12 @@ const cases: Record<string, () => Promise<unknown>> = {
         if (fails) failPdf = "/books/picked.pdf";
         portal!.resolve({ status: "picked", path: "/books/picked.pdf" });
         if (fails) {
-          await until(() => sessionFor(a) !== old && screen.kind === "chrome" && screen.session === sessionFor(a), `${when}: A did not wake under the message`);
-          check(document.querySelector(".error-banner")?.textContent?.includes('Could not open "picked.pdf"'), `${when}: no message`);
+          // Escape is the message's, with A awake under it and while A's picture still shows.
+          if (letter === "t") await until(() => sessionFor(a) !== old && screen.kind === "chrome" && screen.session === sessionFor(a), `${when}: A did not wake under the message`);
+          await until(() => document.querySelector(".error-banner")?.textContent?.includes('Could not open "picked.pdf"'), `${when}: no message`);
+          if (letter === "o") check(sessionFor(a) === old && screen.kind === "shell", `${when}: A was awake before its message`);
           await key("Escape");
+          await until(() => !document.querySelector(".error-banner"), `${when}: Escape left the message`, 1000);
           await until(() => woke(old), `${when}: A stayed on its picture`);
           check(pdfReaders() === before, `${when}: the failed reader stayed (${before}, then ${pdfReaders()})`);
           failPdf = null;
