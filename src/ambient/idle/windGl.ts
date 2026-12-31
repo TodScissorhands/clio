@@ -38,8 +38,9 @@
  * - The sin-based rand() is replaced by hash12 from "Hash without Sine" by Dave Hoskins
  *   (https://www.shadertoy.com/view/4djSRW, MIT License, Copyright (c) 2014 David Hoskins):
  *   the original clustered respawn positions along straight lines (visible seams).
- * - Light-trail pulse (Motion v1 streaks): brightness cycles per particle along its path.
- * - Per-particle looks (Motion v1 streaks; lab presets): point size (hash of the particle index) with optional
+ * - Light-trail pulse (off in Clio; the design library's Streaks use it): brightness cycles per
+ *   particle along its path.
+ * - Per-particle looks (Hair; lab presets): point size (hash of the particle index) with optional
  *   antialiased round points, per-particle colour from a weighted palette (screen textures hold
  *   premultiplied colour), and "dots" that stamp only every N-th step. With the defaults
  *   (one size, one colour, no antialiasing, every step) it draws as before.

@@ -115,7 +115,11 @@ type OpenPanel = { id: number; avoid: PanelRect | null } & (
 function linkTarget(view: View, index: number, link: Element): string {
   const raw = link.getAttribute("href") ?? "", section = view.book.sections[index];
   const href = section?.resolveHref?.(raw) ?? raw;
-  return view.book.resolveHref?.(href) ? href : section?.resolveHref?.(raw.slice(raw.indexOf("#"))) ?? href;
+  // A web address is no place in the book, also when it ends in a #.
+  if (view.book.isExternal?.(href)) return href;
+  let found: unknown = null;
+  try { found = view.book.resolveHref?.(href); } catch { /* A stray % in the address. */ }
+  return found ? href : section?.resolveHref?.(raw.slice(raw.indexOf("#"))) ?? href;
 }
 /** Whether a click on a link would go anywhere: a target outside the reading order, or none, leads nowhere. */
 function leadsOn(view: View, href: string): boolean {

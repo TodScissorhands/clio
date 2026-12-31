@@ -1,5 +1,5 @@
 """Makes footnotes.epub: marks near the top of chapter 1 (one at its bottom left), pages with none, and notes in files of their own.
-c3 is the notes, c4 is about 1 MB of them, c5 has 120 links on one page."""
+c3 is the notes, c4 is about 1 MB of them, c5 has 120 links on one page, after three that lead nowhere."""
 from pathlib import Path
 import sys
 import zipfile
@@ -26,7 +26,7 @@ chapters = [
     '<li id="nh"><p class="evil" id="evil">Hostile <b>note</b><script>window.top.__hacked=1</script><style>.status-bar{display:none}</style>'
     '<a href="javascript:window.top.__hacked=2">click</a> &lt;img src=x onerror="window.__hacked=3"&gt; &lt;b&gt;bold&lt;/b&gt;</p></li></ol>',
     "<h1>Many</h1>" + "".join(f'<p id="b{n}"><a href="c1.xhtml#m1">{n}</a> Entry {n}. <i>Words</i> {WORDS}{WORDS}</p>' for n in range(5000)),
-    '<p>' + ", ".join(f'<a id="l{n}" href="c2.xhtml#there">entry {n}</a>' for n in range(120)) + "</p>",
+    '<p><a href="https://example.org/?q=caf%E9">web</a>, <a href="https://example.org/a#l0">web</a>, <a href="100%25.xhtml">lost</a>, ' + ", ".join(f'<a id="l{n}" href="c2.xhtml#there">entry {n}</a>' for n in range(120)) + "</p>",
 ]
 numbers = range(1, len(chapters) + 1)
 with zipfile.ZipFile(folder / "footnotes.epub", "w", compression=zipfile.ZIP_DEFLATED) as book:

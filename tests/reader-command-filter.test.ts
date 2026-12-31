@@ -43,8 +43,8 @@ describe("EPUB command discovery", () => {
   });
 
   test("root searches find named themes and distinct preference values without Back rows", () => {
-    expect(discover("gruvbox").map((command) => command.id)).toEqual(["theme_gruvbox_dark"]);
-    expect(discover("theme_solarized_dark").map((command) => command.id)).toEqual(["theme_solarized_dark"]);
+    expect(discover("zathura").map((command) => command.id)).toEqual(["theme_zathura_dark"]);
+    expect(discover("sepia").map((command) => command.id)).toEqual(["theme_sepia"]);
     expect(discover("Font: Serif").map((command) => command.value)).toEqual(["serif"]);
     expect(discover("epub_set_font_family").map((command) => command.value)).toEqual(["publisher", "serif", "sans"]);
     // Chooser Back rows stay out; "back" finds only the history commands
@@ -55,7 +55,7 @@ describe("EPUB command discovery", () => {
   });
 
   test("chooser filtering stays local and setting descriptions are not search aliases", () => {
-    expect(filterReaderCommands("gruvbox", true, "epub", preferences)).toEqual([]);
+    expect(filterReaderCommands("zathura", true, "epub", preferences)).toEqual([]);
     expect(filterReaderCommands("font", true, "epub", themes)).toEqual([]);
     expect(discover("current")).toEqual([]);
     expect(discover("saved size")).toEqual([]);

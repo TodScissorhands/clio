@@ -224,7 +224,7 @@ async function main(config:any) {
   await createFromIndex(session,'status.pdf — Clio',0);
   await passed('Duplicate explicit creation preserves one native record');
   await clearNativeSelection(session,record,'status.pdf — Clio');
-  for(const theme of ['theme_light','theme_dark','theme_sepia','theme_zathura_dark','theme_gruvbox_dark','theme_solarized_dark','theme_rose_pine_dawn']) {
+  for(const theme of ['theme_light','theme_dark','theme_sepia','theme_umber','theme_zathura_dark']) {
     w.__h1aPdf.command(theme);await sleep(500);await assertPainted(session,record);
     await request({kind:'input',title:'status.pdf — Clio',snapshot:'pdf-'+theme});
   }
@@ -370,7 +370,7 @@ async function epub(config:any) {
     check((await session.resolve(record.anchor)).status==='resolved','EPUB initial resolution');
     await until(()=>api().view.renderer.getContents().some((c:any)=>c.overlayer?.element?.querySelector('[data-highlight-id]')),'Persistent EPUB paint missing');
     await clearNativeSelection(session,record,'status.epub — Clio');
-    for(const theme of ['light','dark','sepia','zathura-dark','gruvbox-dark','solarized-dark','rose-pine-dawn']) {
+    for(const theme of ['light','dark','sepia','umber','zathura-dark']) {
       api().setPreferences({...api().preferences,theme});await sleep(500);await assertPainted(session,record);
       await request({kind:'input',title:'status.epub — Clio',snapshot:'epub-'+theme});
     }
