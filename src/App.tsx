@@ -31,7 +31,7 @@ import { openingSlot, tabWaits, useSlowOpening } from "./workspace/slowOpening";
 import { fullTitle, tabFullTitle } from "./workspace/tabTitles";
 import { useEpubTabs } from "./workspace/useEpubTabs";
 import type { HostedReader } from "./workspace/useEpubTabs";
-import { isKeyRepeat, resolveDocumentKey } from "./reader/interactions";
+import { isKeyRepeat, resolveDirectReaderKey, resolveDocumentKey } from "./reader/interactions";
 import type { ForwardedTabEvent } from "./reader/interactions";
 import type { TabSwitcherSource } from "./reader/TabSwitcher";
 import { currentPaletteSettings, setTabPreview } from "./settings/globalSettings";
@@ -468,7 +468,9 @@ function App() {
         setOpenError("");
         return;
       }
-      const command = resolveDocumentKey(event);
+      // From an error the plain keys open too; in the switcher they are typed.
+      const plain = overEpubSwitcher ? null : resolveDirectReaderKey(event, "epub");
+      const command = resolveDocumentKey(event) ?? (plain === "open_document" || plain === "open_in_new_tab" ? plain : null);
       if (!command) return;
       event.preventDefault();
       if (isKeyRepeat(event)) return;
@@ -476,6 +478,7 @@ function App() {
       epubTabs.setSwitcherQuery(null);
       setOpenError("");
       if (command === "open_document") openDocument(undefined, "replace");
+      else if (command === "open_in_new_tab") openDocument(undefined, "new");
       else if (active !== null) workspace.closeTabId(active);
     };
     window.addEventListener("keydown", onKeyDown, true);

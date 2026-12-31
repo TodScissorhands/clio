@@ -157,7 +157,7 @@ function PdfReaderView({
 }: {
   nightMode: boolean;
   onToggleNightMode: () => void;
-  onOpenDocument: (restoreFocus?: () => void) => void;
+  onOpenDocument: (restoreFocus?: () => void, mode?: "replace" | "new") => void;
   initialSource: PdfReaderOpenRequest | null;
   onInitialSourceConsumed: (request: PdfReaderOpenRequest) => void;
   /** A document committed (its name and the source it opened from) or closed (null). */
@@ -1693,6 +1693,9 @@ function PdfReaderView({
       case "open_document":
         onOpenDocument(focusReader);
         break;
+      case "open_in_new_tab":
+        onOpenDocument(focusReader, "new");
+        break;
       case "close_document":
         closeDocument();
         break;
@@ -2047,7 +2050,7 @@ function PdfReaderView({
     const runAndClose = (id: ReaderCommandId, hint?: { id: string; key: string }) => {
       paletteParentsRef.current = []; setPaletteScreen("root"); setCommandQuery(""); setOverlay(null);
       runReaderCommand(id);
-      if (!["open_document", "search", "goto_page_with_page_number", "recolor_set_lightcolor", "recolor_set_darkcolor"].includes(id)) {
+      if (!["open_document", "open_in_new_tab", "search", "goto_page_with_page_number", "recolor_set_lightcolor", "recolor_set_darkcolor"].includes(id)) {
         focusReader();
       }
       showHint(hint);
@@ -2362,7 +2365,7 @@ function PdfReaderView({
           <ReaderFooter overlay={overlay} commandsHint={commandsHint} live="polite" onCommands={() => openCommandIndex()}
             title={document || tabbed ? { boxRef: onTitleSlot } : null}
             place={<>
-              <span className="status-page">{document ? `Page ${pageNumber} / ${totalPages}` : tabbed ? "" : opening ?? "Ctrl+O Open PDF or EPUB"}</span>
+              <span className="status-page">{document ? `Page ${pageNumber} / ${totalPages}` : tabbed ? "" : opening ?? "o Open PDF or EPUB"}</span>
               {recolorSettings.recolor && <span className="status-preset" title={themeLabel}>
                 · {themeLabel}
               </span>}
