@@ -153,9 +153,9 @@ async function run() {
   const sample = () => { if (!sampling) return; frames++; if (!canvas().length) blanks++; requestAnimationFrame(sample); };
   requestAnimationFrame(sample);
   const looks = new Set<string>();
-  for (let i = 0; i < 4; i++) { await key("ArrowDown", { repeat: i > 0 }, 35); looks.add(layout().dataset.appearance!); }
+  for (let i = 0; i < 4; i++) { await key("ArrowUp", { repeat: i > 0 }, 35); looks.add(layout().dataset.appearance!); }
   await until(() => canvas().every(c => !c.dataset.held) && look() !== page, () => `the last theme shown did not finish: on ${focused()}, themes ${[...looks]}, held ${canvas().map(c => c.dataset.held)}, ${look()} from ${page}`);
-  await key("ArrowUp"); await until(() => canvas().every(c => !c.dataset.held), "the theme did not finish");
+  await key("ArrowDown"); await until(() => canvas().every(c => !c.dataset.held), "the theme did not finish");
   sampling = false;
   check(looks.size >= 3 && blanks === 0, `held arrows: ${looks.size} themes, ${blanks} of ${frames} frames without a page`);
   check(writes.length === 0 && marked() === theme, `shown themes were saved: ${writes}, * on ${marked()}`);

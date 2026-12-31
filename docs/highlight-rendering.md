@@ -30,7 +30,7 @@ EPUB painting registers `clio-highlight:<record-id>` marks directly with Foliate
 
 The existing Foliate patch adds only an opt-in `interactive: false` hit-test exclusion. Default hit testing and search remain unchanged. Persistent marks have no hit target, cursor action or annotation click UI. The patch applies against the pinned clean dependency; no dependency was added.
 
-Both formats use `#E5B94A` at 24% opacity with normal compositing and no pointer events. Native screenshots inspect the actual persistent marks after a separate user-like native click dismisses the browser selection, across the existing preset themes. Arbitrary publisher/custom palettes are not rewritten and no accessibility certification is claimed.
+Both formats use `#E5B94A` at 24% opacity with normal compositing and no pointer events; on a tinted light page (Tan, or a dark enough custom colour), where that yellow is near the page's own colour, at 45% and multiplied, so the mark shows and the ink stays dark (`getHighlightAppearance`). Native screenshots inspect the actual persistent marks after a separate user-like native click dismisses the browser selection, across the existing preset themes. Arbitrary publisher/custom palettes are not rewritten and no accessibility certification is claimed.
 
 ## Verification method
 

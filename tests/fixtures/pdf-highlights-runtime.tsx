@@ -234,6 +234,17 @@ async function run() {
   await press("Escape");
   await until(() => !palette(), "Escape");
   check(!footer(), "the palette's message moved on to the footer");
+  await go(1);
+  // A saved highlight shows on the tinted page too: stronger there, and multiplied so the ink stays dark.
+  for (const [query, opacity, blend] of [["theme: tan", "0.45", "multiply"], ["theme: umber", "0.24", "normal"], ["theme: original", "0.24", "normal"]] as const) {
+    viewer().focus();
+    await press(":", { code: "Semicolon", shiftKey: true });
+    await until(palette, "palette");
+    await type(query); await press("Enter"); await press("Escape");
+    if (palette()) await press("Escape");
+    await until(() => !palette() && document.querySelector("[data-highlight-id]"), `${query}: no mark`);
+    await until(() => { const style = getComputedStyle(document.querySelector("[data-highlight-id]")!); return style.opacity === opacity && style.mixBlendMode === blend; }, `${query}: the mark does not fit the page`);
+  }
   bridge({ passed: true });
 }
 createRoot(document.getElementById("root")!).render(<StrictMode><App /></StrictMode>);

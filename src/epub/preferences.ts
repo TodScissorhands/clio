@@ -1,4 +1,4 @@
-import { DOCUMENT_THEMES } from "../reader/appearance";
+import { DOCUMENT_THEMES, PAST_THEMES } from "../reader/appearance";
 import type { ReaderThemeId } from "../reader/appearance";
 
 export type EpubPreferences = {
@@ -41,7 +41,8 @@ export function normalizeEpubPreferences(input: unknown): EpubPreferences {
     return { ...DEFAULT_EPUB_PREFERENCES };
   }
   const field = (key: keyof EpubPreferences): unknown => Object.prototype.hasOwnProperty.call(value, key) ? value[key] : undefined;
-  const theme = field("theme");
+  const saved = field("theme");
+  const theme = PAST_THEMES.find((past) => past.id === saved)?.now ?? saved;
   const fontFamily = field("fontFamily");
   const fontScale = field("fontScale");
   const lineHeight = field("lineHeight");

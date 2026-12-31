@@ -41,7 +41,7 @@ import {
 import { CHROME_SIZES, currentHints, currentPaletteSettings, currentRecolorSettings, currentWorkspaceSettings, markCommandsSeen, persistChromeSize, persistIdleSettings, persistRecolorSettings, setEpubPlacement, setTabPreview } from "../settings/globalSettings";
 import { EPUB_WINDOW_ALIASES, epubPlacementEntries, epubPlacementName } from "./epubPlacementEntries";
 import type { PdfRecolorSettings } from "../pdf/recolor";
-import { applyPdfTheme, getPdfSearchAppearance, getPdfThemeState } from "../pdf/appearance";
+import { applyPdfTheme, getPdfHighlightAppearance, getPdfSearchAppearance, getPdfThemeState } from "../pdf/appearance";
 import { DOCUMENT_THEMES } from "./appearance";
 import { commandTheme, pdfAdvancedAppearanceCommands, themeCommands } from "./appearanceCommands";
 import {
@@ -460,6 +460,7 @@ function PdfReaderView({
   }, [matches, marksShown]);
   const appearance = getPdfThemeState(recolorSettings);
   const searchAppearance = useMemo(() => getPdfSearchAppearance(shownRecolor), [shownRecolor]);
+  const highlightAppearance = useMemo(() => getPdfHighlightAppearance(shownRecolor), [shownRecolor]);
   const themeLabel = DOCUMENT_THEMES.find((theme) => theme.id === appearance.effective)?.label ?? "Custom";
   const themes = themeCommands("pdf", appearance.effective, appearance.saved, "Saved — recoloring off");
   const advancedAppearance = pdfAdvancedAppearanceCommands();
@@ -2271,6 +2272,8 @@ function PdfReaderView({
           "--recolor-filter": `url(#${recolorFilterId})`,
           "--search-boundary": searchAppearance.boundary,
           "--search-blend": searchAppearance.blend,
+          "--highlight-opacity": highlightAppearance.opacity,
+          "--highlight-blend": highlightAppearance.blend,
         } as React.CSSProperties}
       >
         <div

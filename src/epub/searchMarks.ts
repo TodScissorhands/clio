@@ -1,5 +1,5 @@
 import type { SearchMatch, View } from "foliate-js/view.js";
-import { getSearchAppearance } from "../reader/searchAppearance";
+import { getHighlightAppearance, getSearchAppearance } from "../reader/searchAppearance";
 
 type Content = ReturnType<View["renderer"]["getContents"]>[number];
 type Overlay = NonNullable<Content["overlayer"]>;
@@ -47,10 +47,14 @@ function backgroundOf(doc: Document, page: string): string {
   return page;
 }
 
-/** Draws `marks` over the chapters now loaded and removes every other mark; `null` removes them all. */
+/** Draws `marks` over the chapters now loaded and removes every other mark; `null` removes them all. Saved highlights fit the page here too: this runs for each new chapter and theme. */
 export function syncSearchMarks(view: View, marks: SearchMarks | null, page: string): void {
   for (const { doc, index, overlayer } of view.renderer?.getContents() ?? []) {
     if (!overlayer) continue;
+    const ground = backgroundOf(doc, page);
+    const highlight = getHighlightAppearance(ground);
+    overlayer.element.style.setProperty("--highlight-opacity", highlight.opacity);
+    overlayer.element.style.setProperty("--highlight-blend", highlight.blend);
     const have = drawn.get(overlayer) ?? new Map<string, boolean>();
     drawn.set(overlayer, have);
     const want = new Map<string, boolean>();
@@ -59,7 +63,7 @@ export function syncSearchMarks(view: View, marks: SearchMarks | null, page: str
     });
     for (const [cfi, active] of have) if (want.get(cfi) !== active) { overlayer.remove(PREFIX + cfi); have.delete(cfi); }
     if (!want.size) continue;
-    const { boundary, blend } = getSearchAppearance(backgroundOf(doc, page));
+    const { boundary, blend } = getSearchAppearance(ground);
     overlayer.element.style.setProperty("--search-boundary", boundary);
     overlayer.element.style.setProperty("--search-blend", blend);
     for (const [cfi, active] of want) {
