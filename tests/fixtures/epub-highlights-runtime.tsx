@@ -203,5 +203,15 @@ async function type(text: string) {
   await until(() => bar() === "Nothing to undo", "second undo");
   await press("Escape");
   await until(() => !palette() && !footer(), "Escape");
+  // A saved highlight shows on the tinted page too: stronger there, and multiplied so the ink stays dark.
+  for (const [query, opacity, blend] of [["theme: tan", "0.45", "multiply"], ["theme: umber", "0.24", "normal"], ["theme: original", "0.24", "normal"]] as const) {
+    focusPage();
+    await press(":", { code: "Semicolon", shiftKey: true });
+    await until(palette, "palette");
+    await type(query); await press("Enter"); await press("Escape");
+    if (palette()) await press("Escape");
+    await until(() => !palette() && content(2)?.overlayer?.element.querySelector("[data-highlight-id]"), `${query}: no mark`);
+    await until(() => { const style = getComputedStyle(content(2)?.overlayer?.element.querySelector("[data-highlight-id]")!); return style.opacity === opacity && style.mixBlendMode === blend; }, `${query}: the mark does not fit the page`);
+  }
   bridge({ passed: true });
 })().catch(error => bridge({ passed: false, error: String(error) }));

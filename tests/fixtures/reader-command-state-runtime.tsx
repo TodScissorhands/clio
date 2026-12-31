@@ -65,7 +65,7 @@ const filter = () => document.querySelector<HTMLInputElement>(".command-filter")
 const night = () => document.querySelector<HTMLElement>(".clio-app")!.dataset.nightMode === "true";
 const storageKey = "clio:pdf-recolor-settings";
 const savedSettings = () => JSON.parse(localStorage.getItem(storageKey)!) as PdfRecolorSettings;
-const stockIds = ["light", "dark", "zathura-dark", "gruvbox-dark", "solarized-dark", "rose-pine-dawn", "sepia-warm"] as const;
+const stockIds = ["light", "dark", "zathura-dark", "umber", "sepia-warm"] as const;
 const stockCommand = (id: typeof stockIds[number]) => `theme_${id === "sepia-warm" ? "sepia" : id.replaceAll("-", "_")}` as ReaderCommandId;
 const optionCommands = [
   ["recolor_toggle_keephue", "recolorKeephue"],
@@ -380,8 +380,8 @@ async function indexRoot(format: "pdf" | "epub", width: number, height: number) 
     await native("Up"); check(document.activeElement === filter() && selectedVisible().id !== before, "Native App Up did not move in input focus");
     await native("Down"); check(document.activeElement === filter() && selectedVisible().id === before, "Native App Down did not return selection");
   }
-  await value(filter(), "theme gru");
-  check(rows()[0]?.dataset.key === "theme_gruvbox_dark", "theme alias search lost Gruvbox");
+  await value(filter(), "theme zat");
+  check(rows()[0]?.dataset.key === "theme_zathura_dark", "theme alias search lost Zathura");
   await value(filter(), "");
   // View is a sub-list: a pick applies at once, keeps the list open and moves the current mark.
   await value(filter(), "view"); await key("Enter");
@@ -490,7 +490,7 @@ async function pdfCase(width: number, height: number, dark: boolean, firstCase: 
   await value(filter(), "theme_sepia");
   check(rows().length === 0, "advanced chooser leaked stock theme choices");
   await value(filter(), "");
-  await state("toggle_recolor", true, /sepia/i);
+  await state("toggle_recolor", true, /tan/i);
   for (const [id, preference] of optionCommands) {
     await openPalette(filter()?.value ?? ""); await show(id);
     if (isCurrent(id)) await execute(id);
@@ -501,7 +501,7 @@ async function pdfCase(width: number, height: number, dark: boolean, firstCase: 
   }
   await execute("toggle_recolor");
   await openPalette();
-  await state("toggle_recolor", false, /\boff\b/i, /sepia/i);
+  await state("toggle_recolor", false, /\boff\b/i, /tan/i);
   for (const [id, preference] of optionCommands) {
     await state(id, false, /saved.*on/i, /off/i);
     check(savedSettings()[preference] === true, "turning recoloring off erased a saved option");
@@ -528,7 +528,7 @@ async function pdfCase(width: number, height: number, dark: boolean, firstCase: 
   await state("theme_sepia", true, /current/i);
   await state("theme_original", false);
   check(JSON.stringify(savedSettings()) === JSON.stringify(colorsBeforeOriginal),
-    "Original then r failed to restore the saved Sepia appearance");
+    "Original then r failed to restore the saved Tan appearance");
   await execute("recolor_set_lightcolor");
   const colorInput = document.querySelector<HTMLInputElement>('[aria-label="Background hex color"]')!;
   check(document.activeElement === colorInput, "custom background command did not focus the real color editor");
@@ -638,7 +638,7 @@ async function appearancePersistence() {
     { settings: named("dark", true), theme: "dark" },
     { settings: custom, theme: null },
     { settings: { ...custom, activePreset: "zathura-dark" }, theme: null },
-    { settings: { ...named("gruvbox-dark", false), activePreset: "original", recolorKeephue: true }, theme: null },
+    { settings: { ...named("dark", false), activePreset: "original", recolorKeephue: true }, theme: null },
     { settings: { ...custom, activePreset: "original", recolor: false }, theme: null },
   ];
   for (const { settings, theme } of seeds) {
@@ -716,12 +716,12 @@ async function epubCase(width: number, height: number) {
   await state("continuous_layout", false, /not\s+current/i);
   check(/PageDown/.test((await show("next_page")).querySelector(".command-shortcut")!.textContent!) &&
     /PageUp/.test((await show("previous_page")).querySelector(".command-shortcut")!.textContent!), "EPUB page commands omit their unconditional navigation shortcuts");
-  await value(filter(), "gruvbox");
-  check(rows().some((option) => option.querySelector(".command-label")?.textContent === "Theme: Gruvbox Dark"),
+  await value(filter(), "zathura");
+  check(rows().some((option) => option.querySelector(".command-label")?.textContent === "Theme: Zathura Dark"),
     "EPUB root search lost theme choices");
   await execute("document_appearance", true);
   await state("theme_original", true, /current/i);
-  await state("theme_gruvbox_dark", false, /not\s+current/i);
+  await state("theme_zathura_dark", false, /not\s+current/i);
   await value(filter(), "font");
   check(rows().length === 0, "theme chooser leaked typography commands");
   await value(filter(), "");
@@ -752,12 +752,12 @@ async function epubCase(width: number, height: number) {
   await key("Enter");
   await closePalette();
   await execute("epub_reading_preferences");
-  await value(filter(), "gruvbox");
+  await value(filter(), "zathura");
   check(rows().length === 0, "preference chooser leaked document themes");
   await value(filter(), "");
   await execute("back_to_commands");
-  await value(filter(), "gruvbox");
-  await state("theme_gruvbox_dark", false, /not\s+current/i);
+  await value(filter(), "zathura");
+  await state("theme_zathura_dark", false, /not\s+current/i);
   await value(filter(), "epub_set_font_family");
   check(rows().length > 1 && rows().every((option) => option.hasAttribute("aria-describedby")),
     "root search lost distinct described font choices sharing an action ID");

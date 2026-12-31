@@ -55,7 +55,7 @@ test("a book's conditions on the desktop's colours are for a light page under a 
     if (exitCode !== 0) throw new Error(`WebKit EPUB scheme conditions regression failed:\n${stdout}\n${stderr}`);
     const result = JSON.parse(stdout);
     expect(result.passed).toBe(true);
-    expect(result.cases).toEqual(["original", "light", "sepia", "rose-pine-dawn", "dark", "vertical writing"]);
+    expect(result.cases).toEqual(["original", "light", "sepia", "dark", "vertical writing"]);
   } finally {
     child?.kill();
     server?.stop(true);

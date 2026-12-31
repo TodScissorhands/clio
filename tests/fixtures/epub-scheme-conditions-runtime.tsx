@@ -57,7 +57,7 @@ const open = async (name: string, theme: string) => {
 
 (async () => {
   check(matchMedia("(prefers-color-scheme: dark)").matches, "the desktop is not dark");
-  for (const theme of ["original", "light", "sepia", "rose-pine-dawn", "dark"]) {
+  for (const theme of ["original", "light", "sepia", "dark"]) {
     const { view, docs, dispose } = await open("schemes.epub", theme);
     const back = theme === "dark" ? "original" : theme;
     for (const doc of docs()) (theme === "dark" ? own : light)(doc, `loaded with ${theme}`);

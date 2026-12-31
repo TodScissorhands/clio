@@ -289,7 +289,7 @@ async function run() {
     }
     await choose("epub_reset_typography");
     await until(() => bodyFont() === "20px" && !view.renderer.hasAttribute("max-inline-size"), "Publisher reset did not apply");
-    check(stored().theme === "rose-pine-dawn", "typography reset discarded independent theme");
+    check(stored().theme === DOCUMENT_THEMES.at(-1)!.id, "typography reset discarded independent theme");
     await choose("theme_original");
     await until(() => !first().doc.getElementById("epubjs-inserted-css-clio-reading-preferences-1"), "Original failed to remove owned CSS");
     for (const [name, value, priority] of properties) {
@@ -302,7 +302,7 @@ async function run() {
     await dismiss();
     coverage.push(continuous ? "continuous-typography-reset-anchor" : "paged-typography-reset-anchor");
   }
-  coverage.push("absolute-and-inline-css-exception", "protected-content-and-style-collision", "rapid-preferences-latest-wins", "eight-independent-themes", "reading-start-visibility-positive-and-negative-controls");
+  coverage.push("absolute-and-inline-css-exception", "protected-content-and-style-collision", "rapid-preferences-latest-wins", "independent-themes", "reading-start-visibility-positive-and-negative-controls");
   await command("Font: Sans"); await choose("epub_text_larger"); await choose("epub_text_larger");
   await choose("Reading column: Comfortable"); await choose("Margins: Comfortable");
   await applied("24px"); await dismiss();

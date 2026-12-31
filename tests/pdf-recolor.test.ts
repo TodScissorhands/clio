@@ -58,10 +58,9 @@ describe("Hex color parsing and validation", () => {
 describe("Standard recoloring SVG 4x5 color matrix", () => {
   const presets: PdfRecolorPresetId[] = [
     "zathura-dark",
-    "gruvbox-dark",
-    "solarized-dark",
-    "rose-pine-dawn",
+    "dark",
     "sepia-warm",
+    "umber",
   ];
 
   for (const presetId of presets) {
