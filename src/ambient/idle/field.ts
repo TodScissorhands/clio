@@ -1,5 +1,5 @@
 /**
- * Motion v1: the drifting noise flow field behind the streaks, on the idle screen and in the lab
+ * Motion v1: the drifting noise flow field behind Hair on the idle screen
  * (replaces the wind data of the upstream particle code). The field drifts along a circle in
  * noise space, so its motion loops exactly (default period six minutes) and hours-long runs do
  * not drift away from the tuned look. Node values depend only on the scene position

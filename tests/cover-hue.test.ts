@@ -50,8 +50,8 @@ describe("the hue of a cover", () => {
     for (const bad of [-1, 360, 1.5, NaN, "12", null, undefined]) expect(isHue(bad)).toBe(false);
   });
   test("a book's colour, else the idle metal", () => {
-    expect(chromeVariables(null, "gold")).toEqual(rampVariables("gold"));
-    expect(chromeVariables(200, "gold")["--tab-ground"]).toBe(sheetGround(hueStops(200)));
+    expect(chromeVariables(null, "bronze")).toEqual(rampVariables("bronze"));
+    expect(chromeVariables(200, "bronze")["--tab-ground"]).toBe(sheetGround(hueStops(200)));
     expect(chromeVariables(null, "steel")["--tab-ground"]).toBe(sheetGround(METAL_RAMPS.steel.stops));
   });
 });
