@@ -1,4 +1,3 @@
-export type Bookmark = { id: string; cfi: string; cfiModel: "foliate-html-v1"; label: string };
 export type BookmarkRow = { key: string; label: string; cfi?: string };
 export function bookmarkRows(records: unknown[]): BookmarkRow[] {
   return records.map((record, i) => {

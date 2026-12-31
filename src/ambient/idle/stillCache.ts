@@ -126,8 +126,3 @@ export async function decodeStill(blob: Blob): Promise<CanvasImageSource | null>
     return null;
   }
 }
-
-/** Test hook: forget the in-memory pictures (disk is untouched). */
-export function clearStillMemory() {
-  memory.clear();
-}
