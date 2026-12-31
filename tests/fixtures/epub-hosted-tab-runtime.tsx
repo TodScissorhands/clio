@@ -168,6 +168,16 @@ async function mount(prepared?:FoliateSession){
  const footer=document.querySelector<HTMLElement>('.epub-status')!;
  footer.dispatchEvent(new PointerEvent("pointerover",{bubbles:true}));footer.dispatchEvent(new PointerEvent("pointerout",{bubbles:true}));await sleep();
  check(JSON.stringify(forwarded)==='[{"kind":"footer_hover","inside":true},{"kind":"footer_hover","inside":false}]',`hover ${JSON.stringify(forwarded)}`);
+ // Not with the palette open: the shell's list would take the keyboard from it.
+ area().focus();
+ await press({key:":",code:"Semicolon",shiftKey:true});
+ await until(()=>document.querySelector('.command-filter'),"palette opened for the hover");
+ forwarded.length=0;
+ footer.dispatchEvent(new PointerEvent("pointerover",{bubbles:true}));await sleep();
+ check(!forwarded.some(event=>event.kind==="footer_hover"&&event.inside),`hover under the palette ${JSON.stringify(forwarded)}`);
+ await press({key:"Escape",code:"Escape"});
+ await until(()=>!document.querySelector('.command-palette'),"palette closed after the hover");
+ footer.dispatchEvent(new PointerEvent("pointerout",{bubbles:true}));area().focus();
  // A switch made with no list showing: the full title whispers, then the short one comes back.
  lifecycle!("whisper");
  await until(()=>title()==="Acquisition A","full title whispered");

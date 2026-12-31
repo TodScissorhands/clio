@@ -1610,7 +1610,8 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
         always drawn: whichever of the two webviews draws first, the footer is never empty. */}
     <ReaderFooter className="epub-status" label="EPUB reading status" live="off"
       overlay={overlay} commandsHint={!commandsSeen} onCommands={() => void openMenu("root")}
-      onPointerEnter={tab ? () => forwardTab({ kind: "footer_hover", inside: true }) : undefined}
+      // With an input open (the palette, search) no tab list: it would take the keyboard from the input.
+      onPointerEnter={tab && overlay === null ? () => forwardTab({ kind: "footer_hover", inside: true }) : undefined}
       onPointerLeave={tab ? () => forwardTab({ kind: "footer_hover", inside: false }) : undefined}
       title={{ className: "epub-status__title", text: shownTitle && tabShortTitle(shownTitle), full: shownTitle ? tabFullTitle(shownTitle) : undefined }}
       place={<span className="status-page">{percentPlace(percent)}</span>}

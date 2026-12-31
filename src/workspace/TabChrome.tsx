@@ -65,6 +65,8 @@ type FooterProps = {
    * footer (the shell then shows itself in the reader's place).
    */
   listed?: boolean;
+  /** The pointer may have left the footer unseen (EpubTabStandIn): its hover does not open the list. */
+  pointerUnknown?: boolean;
   /** "Opening …", while a slow document has not appeared yet: in the title's place, without the list. */
   opening?: string | null;
 };
@@ -133,8 +135,9 @@ function useReaderMessage(target: HTMLElement | null): number | null {
  * whisper) and the tab list. Only a mode change (rest and list) crossfades
  * them; a switch changes only text and the lit class.
  */
-export function TabFooter({ target, tabs, activeId, awake, switcher, listed: asked = false, opening = null }: FooterProps) {
-  const [hover, setHover] = useState(false);
+export function TabFooter({ target, tabs, activeId, awake, switcher, listed: asked = false, pointerUnknown = false, opening = null }: FooterProps) {
+  const [entered, setHover] = useState(false);
+  const hover = entered && !pointerUnknown;
   const [whisper, setWhisper] = useState<TabId | null>(null);
   // The planned list, with the tab ids it was planned for.
   const [planned, setPlanned] = useState<{ plan: TabListPlan; ids: TabId[] } | null>(null);
