@@ -28,7 +28,7 @@ This page is the stable orientation. What works today and what is next lives in 
 | Native shell | Tauri v2 (Rust): the window and its webviews, file acquisition, session-authorized IPC commands, atomic JSON stores |
 | Frontend | React 19 and TypeScript, built with Vite |
 | PDF | PDF.js (`pdfjs-dist`), rendered in the application window |
-| EPUB | [Foliate-js](https://github.com/readest/foliate-js), pinned by commit and patched through Bun (`patches/foliate-js-clio.patch`), rendered in a restricted webview of its own inside the main window, one per open book |
+| EPUB | [Foliate-js](https://github.com/readest/foliate-js), pinned by commit and patched through Bun (`patches/foliate-js-clio.patch`), rendered in a restricted webview of its own inside the main window, one per awake book |
 | Web engine (Linux) | WebKitGTK 4.1 via Tauri/wry |
 | Tooling | Bun (install, scripts, tests), Cargo; CI on GitHub Actions with Xvfb |
 
