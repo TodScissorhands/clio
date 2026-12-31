@@ -21,6 +21,5 @@ Needs python3, xdotool, ffmpeg, ImageMagick and dbus-daemon, and `qpdf` for the 
 As of 2026-12-31, until they are fixed:
 
 - `churn`, now and then: of 108 keys pressed 25 ms apart one gets lost, so the number of tabs left is one off.
-- `idle_memory` and `long_session`: the idle screen's art keeps memory each time it comes back.
 - `two_clios`: two Clios saving a highlight at the same moment lose some.
 - `closed_fast`: a page turned, or now and then a setting changed, about 0.1 s before a window-manager close is not saved.

@@ -148,7 +148,8 @@ export function createContoursLayer(ctx: LayerContext): Layer | null {
   let disposed = false;
   let drawnAt: number | null = null; // art time of the frame on screen
   // Releasing the context on dispose fires this too: only a loss while in use is a failure.
-  canvas.addEventListener("webglcontextlost", (e) => { e.preventDefault(); lost = true; if (!disposed) ctx.onLost(); });
+  // Never prevented: that asks WebKit to restore the context, which then keeps its memory for good.
+  canvas.addEventListener("webglcontextlost", () => { lost = true; if (!disposed) ctx.onLost(); });
 
   const draw = (t: number) => {
     if (lost) return;
@@ -248,7 +249,7 @@ export function createHairLayer(ctx: LayerContext): Layer | null {
   el.appendChild(canvas);
   let lost = false;
   let disposed = false;
-  canvas.addEventListener("webglcontextlost", (e) => { e.preventDefault(); lost = true; if (!disposed) ctx.onLost(); });
+  canvas.addEventListener("webglcontextlost", () => { lost = true; if (!disposed) ctx.onLost(); });
 
   const upload = () => {
     const domain = domainOf(extent);
