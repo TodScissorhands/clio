@@ -3,12 +3,13 @@ import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { capToBuffer, outgrows, sceneExtent, SCENE_STEP_CSS } from "../src/ambient/idle/frame";
 import { IDLE_DEFAULTS, IDLE_LIBRARY, IDLE_STYLES, IDLE_THEMES, parseIdleOptions } from "../src/ambient/idle/options";
-import { hairLook } from "../src/ambient/idle/hair";
+import { HAIR_MARGIN, hairLook } from "../src/ambient/idle/hair";
 import { stillKey, STILL_VERSION, validStoredStill } from "../src/ambient/idle/stillCache";
 import { createScheduler } from "../src/ambient/core/scheduler";
 import { createLayerFade, SHOWN_MARGIN_MS } from "../src/ambient/idle/crossfade";
 import { createRichPalette } from "../src/ambient/core/palette";
 import { themeFor } from "../src/ambient/core/themes";
+import { createRng } from "../src/ambient/core/rng";
 import { createDriftField } from "../src/ambient/idle/field";
 
 // Motion v1 idle-screen module (src/ambient/idle): options, the fixed-scene sizing rules and
@@ -95,8 +96,9 @@ describe("window as a frame onto a fixed scene", () => {
   });
 
   test("a larger drift field repeats a smaller one where they overlap", () => {
-    const small = createDriftField(3, 320, 160);
-    const large = createDriftField(3, 960, 480);
+    const shape = hairLook(themeFor("steel", createRichPalette("dark")), 1).field;
+    const small = createDriftField(3, 320, 160, shape, HAIR_MARGIN);
+    const large = createDriftField(3, 960, 480, shape, HAIR_MARGIN);
     small.reset(12.5, 1);
     large.reset(12.5, 1);
     small.update(12.9);
@@ -107,6 +109,54 @@ describe("window as a frame onto a fixed scene", () => {
       expect(large.sample(x, y, b)).toBe(true);
       expect(b[0]).toBeCloseTo(a[0], 6);
       expect(b[1]).toBeCloseTo(a[1], 6);
+    }
+  });
+
+  test("hair's current never closes into an eye, all through its drift", () => {
+    const { field: shape } = hairLook(themeFor("steel", createRichPalette("dark")), 1);
+    const field = createDriftField(1, 1920, 1080, shape, HAIR_MARGIN);
+    const turn = (from: number, to: number) => Math.atan2(Math.sin(to - from), Math.cos(to - from));
+    let eyes = 0;
+    for (let t = 0; t < 360; t += 30) {
+      field.reset(t, 1);
+      field.update(t);
+      const angle = (row: number, col: number) => Math.atan2(field.vy[row * field.cols + col], field.vx[row * field.cols + col]);
+      for (let row = 0; row < field.rows - 1; row++) {
+        for (let col = 0; col < field.cols - 1; col++) {
+          const a = angle(row, col), b = angle(row, col + 1), c = angle(row + 1, col + 1), d = angle(row + 1, col);
+          if (Math.abs(turn(a, b) + turn(b, c) + turn(c, d) + turn(d, a)) > 3) eyes++;
+        }
+      }
+    }
+    expect(eyes).toBe(0);
+  });
+
+  test("hair's strands stay spread out: the current never herds them into a line", () => {
+    const look = hairLook(themeFor("steel", createRichPalette("dark")), 1);
+    const W = 1280, H = 720, dt = 0.2, n = 12000;
+    const rng = createRng(5);
+    for (const seed of [1, 2]) {
+      const field = createDriftField(seed, W, H, look.field, HAIR_MARGIN);
+      field.reset(0, look.drift);
+      const v = new Float32Array(2);
+      const place = () => [rng() * (W + 2 * HAIR_MARGIN) - HAIR_MARGIN, rng() * (H + 2 * HAIR_MARGIN) - HAIR_MARGIN];
+      const strands = Array.from({ length: n }, () => {
+        const life = look.life[0] + rng() * (look.life[1] - look.life[0]);
+        return { at: place(), life, left: rng() * life };
+      });
+      for (let t = dt; t <= 90; t += dt) {
+        field.update(t);
+        for (const s of strands) {
+          s.left -= dt;
+          if (s.left <= 0) { s.at = place(); s.left = s.life; }
+          else if (field.sample(s.at[0], s.at[1], v)) { s.at[0] += v[0] * look.speed * dt; s.at[1] += v[1] * look.speed * dt; }
+        }
+      }
+      const cells = new Array(16 * 9).fill(0);
+      for (const { at: [x, y] } of strands) if (x >= 0 && y >= 0 && x < W && y < H) cells[Math.floor(y / 80) * 16 + Math.floor(x / 80)]++;
+      const mean = cells.reduce((a, b) => a + b) / cells.length;
+      // The field this replaced reached 3 to 8 times the mean.
+      expect(Math.max(...cells) / mean).toBeLessThan(2.3);
     }
   });
 

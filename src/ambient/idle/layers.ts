@@ -15,7 +15,7 @@ import { createDenseFlowEngine } from "../engines/denseFlow";
 import { createContourField, type ContourColours, type ContourField } from "./contourField";
 import { CELL_CSS, createDriftField } from "./field";
 import { capToBuffer, outgrows, sameSize, sceneExtent, type Size } from "./frame";
-import { HAIR_DENSITY, hairLook } from "./hair";
+import { HAIR_DENSITY, HAIR_MARGIN, hairLook } from "./hair";
 import type { IdleStyle } from "./options";
 import { decodeStill, loadStill, saveStill, stillKey } from "./stillCache";
 import { WindGL } from "./windGl";
@@ -74,6 +74,11 @@ export interface Layer {
   dispose(): void;
   info(): Record<string, unknown>;
 }
+
+const smoothstep = (x: number) => {
+  const c = Math.min(1, Math.max(0, x));
+  return c * c * (3 - 2 * c);
+};
 
 const rgb01 = (hex: string): [number, number, number] => {
   const [r, g, b] = parseHex(hex);
@@ -202,22 +207,26 @@ const STAMP_SECONDS = 1 / 60;
 /** A host larger than the scene extent extends it once resizing has paused this long. */
 const EXTEND_DEBOUNCE_MS = 300;
 
-const particleCount = (extent: Size, perPx: number) => Math.round(Math.min(40000, Math.max(1500, extent.width * extent.height * perPx)));
+const particleCount = (area: Size, perPx: number) => Math.round(Math.min(40000, Math.max(1500, area.width * area.height * perPx)));
+/** Where strands live: the scene and the margin around it. */
+const domainOf = (extent: Size): Size => ({ width: extent.width + 2 * HAIR_MARGIN, height: extent.height + 2 * HAIR_MARGIN });
+/** Seconds over which the strands appear on an empty canvas (the first show, a new colour). */
+const APPEAR_S = 3;
 
 /** Hair (WebGL only); null when WebGL is unavailable. */
 export function createHairLayer(ctx: LayerContext): Layer | null {
   const ppc = ctx.devicePixelRatio * PARTICLE_RES;
   let extent = capToBuffer(sceneExtent(ctx.host, ctx.screen), ppc);
-  const count = particleCount(extent, HAIR_DENSITY);
+  const count = particleCount(domainOf(extent), HAIR_DENSITY);
   let look = hairLook(ctx.theme, count);
-  let field = createDriftField(ctx.seed, extent.width, extent.height, look.field);
+  let field = createDriftField(ctx.seed, extent.width, extent.height, look.field, HAIR_MARGIN);
   field.reset(0, look.drift);
   const canvas = sizedCanvas(extent, ppc);
   const gl = canvas.getContext("webgl", GL_ATTRIBUTES);
   if (!gl) return null;
   let wind: WindGL;
   try {
-    wind = new WindGL(gl, createRng(deriveSeed(ctx.seed, 75)), { interpolate: true, trails: "half" });
+    wind = new WindGL(gl, createRng(deriveSeed(ctx.seed, 75)), { trails: "half" });
   } catch {
     loseContext(gl);
     return null;
@@ -229,8 +238,8 @@ export function createHairLayer(ctx: LayerContext): Layer | null {
     wind.pointSize = [Math.max(1, l.widthCss[0] * ppc), Math.max(1, l.widthCss[1] * ppc)];
     wind.antialias = l.antialias;
     wind.particleAlpha = l.alpha;
-    wind.dropRate = l.dropRate;
-    wind.dropRateBump = l.dropRateBump;
+    wind.life = l.life;
+    wind.lifeFade = [l.fadeIn, l.fadeOut];
   };
   wind.numParticles = look.particles;
   wind.clear();
@@ -241,14 +250,19 @@ export function createHairLayer(ctx: LayerContext): Layer | null {
   let disposed = false;
   canvas.addEventListener("webglcontextlost", (e) => { e.preventDefault(); lost = true; if (!disposed) ctx.onLost(); });
 
-  const upload = () => wind.setWind({
-    cols: field.cols, rows: field.rows, vx: field.vx, vy: field.vy,
-    scale: [extent.width / CELL_CSS / field.cols, extent.height / CELL_CSS / field.rows],
-    offset: [1 / field.cols, 1 / field.rows],
-  });
+  const upload = () => {
+    const domain = domainOf(extent);
+    wind.margin = [HAIR_MARGIN / domain.width, HAIR_MARGIN / domain.height];
+    wind.setWind({
+      cols: field.cols, rows: field.rows, vx: field.vx, vy: field.vy,
+      scale: [domain.width / CELL_CSS / field.cols, domain.height / CELL_CSS / field.rows],
+      offset: [1 / field.cols, 1 / field.rows],
+    });
+  };
   const simDt = 1 / SIM_HZ;
   let lastT: number | null = null;
   let simT = 0; // art time of the current particle state
+  let clearT = 0; // art time when the canvas was last empty
   let simAcc = 0; // art time since the current state (interpolation factor × simDt)
   let stampAcc = 0;
   let fadeAcc = 0; // 8-bit trails fade at the simulation rate
@@ -265,15 +279,16 @@ export function createHairLayer(ctx: LayerContext): Layer | null {
     const old = { width: canvas.width, height: canvas.height };
     const next = capToBuffer(sceneExtent(host, extent), ppc);
     if (sameSize(next, extent)) return;
+    const oldDomain = domainOf(extent);
     // Node values depend only on scene position: the larger field repeats the old one where they overlap.
-    const nextField = createDriftField(ctx.seed, next.width, next.height, look.field);
+    const nextField = createDriftField(ctx.seed, next.width, next.height, look.field, HAIR_MARGIN);
     nextField.reset(simT, look.drift);
     nextField.update(simT);
     setCanvasSize(canvas, next, ppc);
     extent = next;
     field = nextField;
     upload();
-    wind.grow(old.width, old.height);
+    wind.grow(old.width, old.height, [oldDomain.width / domainOf(next).width, oldDomain.height / domainOf(next).height]);
     ctx.stats.extends++;
     ctx.stats.resizeMaxMs = Math.max(ctx.stats.resizeMaxMs, performance.now() - started);
   };
@@ -294,8 +309,9 @@ export function createHairLayer(ctx: LayerContext): Layer | null {
         simT += simDt;
         field.update(simT);
         upload();
-        wind.speed = [(look.speed * simDt) / extent.width, (look.speed * simDt) / extent.height];
-        wind.simulate();
+        const domain = domainOf(extent);
+        wind.speed = [(look.speed * simDt) / domain.width, (look.speed * simDt) / domain.height];
+        wind.simulate(simT);
         stepped = true;
       }
       if (simAcc >= simDt) simAcc = 0; // fell far behind: drop the backlog instead of catching up
@@ -314,7 +330,9 @@ export function createHairLayer(ctx: LayerContext): Layer | null {
       if (!drawn && stamps === 0) { wind.presentLatest(); drawn = true; return; } // first frame: the background
       const alphaTo = simAcc / simDt;
       const alphaFrom = stepped ? 0 : Math.max(0, alphaTo - dt / simDt);
-      wind.frame(fade, stamps, alphaFrom, alphaTo, t - dt, t);
+      wind.appear = smoothstep((simT - clearT) / APPEAR_S);
+      // The time drawn: between the previous and the current state, like the positions.
+      wind.frame(fade, stamps, alphaFrom, alphaTo, simT - simDt * (1 - alphaFrom), simT - simDt * (1 - alphaTo));
       drawn = true;
     },
     still() {
@@ -335,6 +353,7 @@ export function createHairLayer(ctx: LayerContext): Layer | null {
       // Old-colour trails would linger for seconds over the new ground: clear them, so the
       // new colours show at once and the same particles draw fresh trails from where they are.
       wind.clear();
+      clearT = simT;
       wind.presentLatest();
       return true;
     },
