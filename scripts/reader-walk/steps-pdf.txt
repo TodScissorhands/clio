@@ -118,6 +118,7 @@ Ctrl+Shift+T right after Ctrl+W | key --delay 30 ctrl+w ctrl+shift+t | same=left
 highlight place | key c ; wait 0.6 ; key g ; type 20 ; key Return ; wait 1 | quiet
 H with nothing selected | key shift+h
 select a word | wait 3.2 ; sh xdotool mousemove 640 400 click --repeat 2 1
+Esc puts the colours away | key Escape
 H highlights it | key shift+h
 3 makes it blue | key 3
 1 makes it yellow again | key 1
@@ -141,8 +142,8 @@ a place that does not exist | key g ; type 99999 ; key Return
 Esc after the error | key Escape | same=page_at_rest
 # The dictionary: a double-clicked word, and one typed in the palette. The page, the selection and the footer stay.
 a word selected | sh xdotool mousemove 640 400 click --repeat 2 1
-d shows its meaning | key d
-Esc closes the meaning | key Escape | same=a_word_selected
+d shows its definition | key d
+Esc closes the definition | key Escape | same=a_word_selected
 d twice shows and closes it | key d ; wait 0.4 ; key d | same=a_word_selected
 d with nothing selected | sh xdotool mousemove 640 400 click 1 ; key d
 # "Commands" in the footer, clicked and left under the pointer: the palette opens and takes what is typed.

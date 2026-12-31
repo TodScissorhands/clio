@@ -34,6 +34,7 @@ import { lookUpWord } from "../platform/dictionary";
 import { isNoteMark, linkBoxes, markBox, noteMarksWithin, readNote } from "./footnotes";
 import type { Note } from "./footnotes";
 import { TextPanel } from "../reader/TextPanel";
+import { createSelectionWatch, HighlightPanel } from "../reader/HighlightPanel";
 import { useLinkHints } from "../reader/HintLetters";
 import { visiblePart } from "../reader/linkHints";
 import type { HintLink } from "../reader/linkHints";
@@ -543,6 +544,9 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   /** This reader's own dictionary command, and no other. */
   const askDictionary = (text: string) => sessionId ? lookUpWord(sessionId, text) : Promise.reject(new Error("No EPUB session"));
   const selectedText = () => epubSelection(viewRef.current?.renderer.getContents().map(({ doc }) => doc) ?? []);
+  // The colours by what is selected.
+  const [selection] = useState(() => createSelectionWatch(() => epubSelection(viewRef.current?.renderer.getContents().map(({ doc }) => doc) ?? [])));
+  useLayoutEffect(selection.update, [selection, overlay, book, mode, preferences]);
   /** `d`, or its command: the meaning of what is selected, or none on the same selection again. */
   const lookUpSelection = async (selection: SelectedText | null) => {
     const view = viewRef.current, session = sessionRef.current;
@@ -644,7 +648,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   const closePanel = () => {
     const had = !!panelRef.current || !!noteAt.current || !!wordAt.current;
     dropPanel();
-    return had;
+    return had || selection.dismiss();
   };
   /** Enter: to the note in the book, as a jump. A meaning has nowhere to go: the key keeps its normal job. */
   const enterPanel = () => {
@@ -807,10 +811,11 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   /** What was selected when the palette opened, for its Look up word; forgotten when it closes. */
   const paletteSelection = useRef<SelectedText | null>(null);
   /** Opens the palette at its root, or a sub-list (inside the open palette, its parent is kept for Back). */
-  const openMenu = async (next: EpubPaletteScreen, typed = "") => {
+  const openMenu = (next: EpubPaletteScreen, typed = "") => {
     if (overlay !== "commands") paletteSelection.current = selectedText();
     if (next === "root") {
-      if (overlay !== "commands" && !await highlights.prepare()) return;
+      // The selection is copied at once and checked behind the open palette: a key typed right after `:` is the palette's.
+      if (overlay !== "commands") void highlights.prepare();
       menuParents.current = []; setMenu("root"); setQuery(typed); setOverlay("commands");
       return;
     }
@@ -868,7 +873,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   };
   const runCommand = (id: ReaderCommandId) => {
     const color = highlightCommandColor(id);
-    if (color !== undefined) { noteRead(); cancelWaiting(); void highlights.highlightSelection(color); return; }
+    if (color !== undefined) { noteRead(); cancelWaiting(); selection.dismiss(); void highlights.highlightSelection(color); return; }
     highlights.invalidateInvocation();
     if (id !== "show_tabs") noteRead();
     hints.drop();
@@ -894,11 +899,11 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
         break;
       }
       case "mark_location": void bookmarkAction("add"); break;
-      case "show_bookmarks": void openMenu("marks"); break;
-      case "show_highlights": void openMenu("highlights"); break;
-      case "go_to_chapter": case "go_to_contents": void openMenu("contents"); break;
+      case "show_bookmarks": openMenu("marks"); break;
+      case "show_highlights": openMenu("highlights"); break;
+      case "go_to_chapter": case "go_to_contents": openMenu("contents"); break;
       // As a tab, the shell's switcher; the browser path has no tabs: the switcher says so.
-      case "show_tabs": if (tab) forwardTab({ kind: "switcher" }); else void openMenu("root", "@"); break;
+      case "show_tabs": if (tab) forwardTab({ kind: "switcher" }); else openMenu("root", "@"); break;
       case "goto_percent": setJumpInput(""); setJumpError(""); setOverlay("jump"); break;
       case "goto_beginning": void goToPercent(0); break;
       case "goto_end": void goToPercent(100); break;
@@ -916,8 +921,8 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       case "look_up_word": void lookUpSelection(selectedText()); break;
       case "history_back": void moveThroughHistory("back"); break;
       case "history_forward": void moveThroughHistory("forward"); break;
-      case "document_appearance": void openMenu("theme"); break;
-      case "epub_reading_preferences": void openMenu("preferences"); break;
+      case "document_appearance": openMenu("theme"); break;
+      case "epub_reading_preferences": openMenu("preferences"); break;
       case "paged_layout": setMode("paged"); break;
       case "continuous_layout": setMode("continuous"); break;
       case "search": highlights.invalidateInvocation(); setOverlay("search"); break;
@@ -1058,7 +1063,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     const themeEntries = themes.filter(command => command.id !== "back_to_commands").map((command): PaletteEntry => ({ ...leaf(command), show: () => showTheme(commandTheme(command.id)) }));
     const preferenceEntries = epubPreferenceMenuCommands(preferences, applied, retained).filter(command => command.id !== "back_to_commands").map(command =>
       command.id === "epub_preference_field"
-        ? commandEntry(command, () => { setPreferenceField(command.value as EpubPreferenceField); void openMenu("preference-field"); })
+        ? commandEntry(command, () => { setPreferenceField(command.value as EpubPreferenceField); openMenu("preference-field"); })
         : leaf(command));
     const fieldEntries = epubPreferenceCommands(preferences, applied, retained, preferenceField).filter(command => command.id !== "back_to_preferences").map(command => leaf(command));
 
@@ -1068,14 +1073,14 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
         open: () => runAndClose("open_document", hint),
         search: () => runAndClose("search", hint),
         page: () => runAndClose("goto_percent", hint),
-        contents: () => void openMenu("contents"),
+        contents: () => openMenu("contents"),
         tabs: () => runAndClose("show_tabs"),
-        marks: () => void openMenu("marks"),
+        marks: () => openMenu("marks"),
         add_mark: () => { closeOverlay(); void bookmarkAction("add"); showHint(hint); },
-        highlights: () => void openMenu("highlights"),
-        theme: () => void openMenu("theme"),
-        size: () => void openMenu("size"),
-        view: () => void openMenu("view"),
+        highlights: () => openMenu("highlights"),
+        theme: () => openMenu("theme"),
+        size: () => openMenu("size"),
+        view: () => openMenu("view"),
         close_tab: () => runAndClose("close_document", hint),
         reopen_tab: () => {},
         light_dark: () => runAndClose("toggle_night_mode", hint),
@@ -1109,7 +1114,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
           })
           // The hint first: "No links on this page" is the news then.
           : command.id === "show_links" ? commandEntry(command, hint => { highlights.invalidateInvocation(); closeOverlay(); showHint(hint); showLinks(); })
-          : command.id === "epub_reading_preferences" ? commandEntry(command, () => void openMenu("preferences"), "Typography")
+          : command.id === "epub_reading_preferences" ? commandEntry(command, () => openMenu("preferences"), "Typography")
             : commandEntry(command, hint => runAndClose(command.id, hint))),
       commandEntry({ id: "highlight_selection", scope: "epub", label: "Highlight selection", shortcut: "", disabled: !highlights.ready || highlights.pending },
         () => { void highlights.create(closeOverlay); }),
@@ -1206,7 +1211,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   const register = useReaderKeyboard({ readerKind: "epub", documentIdentity: book, overlay, searchReady: searchedQuery === typedQuery(searchQuery), matchCount: matches.length, jumpInput, pageCount: 100, epubLayoutMode: mode }, {
     closePanel, enterPanel, stepPanel, hintKey: hints.key, closeOverlay, moveMatch, clearSearch, runSearch: () => void runSearch(), goToPage: percent => void goToPercent(percent), reportInvalidPage: setJumpError,
     runCommand, scrollContinuous: (direction, amount, repeat) => { cancelWaiting(); void scrollContinuous(direction, amount, repeat); },
-    setOverlay: next => { if (next === "commands") { void openMenu("root");return; } highlights.invalidateInvocation(); setOverlay(next); },
+    setOverlay: next => { if (next === "commands") { openMenu("root");return; } highlights.invalidateInvocation(); setOverlay(next); },
     // A tab key takes pictures of this page: what is saved is back on it first.
     forwardTab: tab ? event => { if (!event.kind.startsWith("alt")) endLivePreviews(); forwardTab(event); } : undefined,
   });
@@ -1275,6 +1280,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
         if (event.isTrusted) scrollStart.current = viewRef.current?.lastLocation?.cfi ?? null;
       };
       const unwatchHints = hints.watch(doc);
+      selection.watch(doc, inputListeners.signal);
       doc.addEventListener("wheel", noteScroll, { passive: true, signal: inputListeners.signal });
       doc.addEventListener("touchstart", noteScroll, { passive: true, signal: inputListeners.signal });
       // A press on the page closes the panel; on another mark the click that follows replaces it.
@@ -1333,6 +1339,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       setMounted(owned);
       const { book: opened } = owned;
       void coverHue(() => opened.getCover?.() ?? Promise.resolve(null)).then(found => { if (!alive.aborted) setHue(found); });
+      view.renderer.addEventListener("scroll", () => { if (selection.current()) selection.update(); }, { signal: alive });
       view.addEventListener("external-link", event => event.preventDefault(), { signal: alive });
       view.addEventListener("load", event => {
         if (!alive.aborted) registerDocument((event as CustomEvent<{ doc: Document }>).detail.doc);
@@ -1351,6 +1358,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
         const current = view.lastLocation;
         const live = view.renderer.getContents();
         for (const { doc } of live) registerDocument(doc);
+        selection.update();
         setLocation(statusLabel(current.cfi));
         const progressOperation = session.operation("progress");
         const currentView = view;
@@ -1609,7 +1617,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     {/* As a tab with nothing of its own here, the shell's same footer lies over this one, which is
         always drawn: whichever of the two webviews draws first, the footer is never empty. */}
     <ReaderFooter className="epub-status" label="EPUB reading status" live="off"
-      overlay={overlay} commandsHint={!commandsSeen} onCommands={() => void openMenu("root")}
+      overlay={overlay} commandsHint={!commandsSeen} onCommands={() => openMenu("root")}
       // With an input open (the palette, search) no tab list: it would take the keyboard from the input.
       onPointerEnter={tab && overlay === null ? () => forwardTab({ kind: "footer_hover", inside: true }) : undefined}
       onPointerLeave={tab ? () => forwardTab({ kind: "footer_hover", inside: false }) : undefined}
@@ -1630,6 +1638,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       {panel?.kind === "word" ? <DictionaryEntry entry={panel.entry} /> : panel && panel.note.paragraphs.map((text, index) => <p key={index} dir="auto">
         {index === 0 && panel.note.mark !== null && <span className="text-panel-dim">{panel.note.mark} </span>}{text}</p>)}
     </TextPanel>
+    <HighlightPanel watch={selection} shown={overlay === null && !panel && !hints.showing} onRun={runCommand} />
     {hints.element}
     {palette && <ReaderCommandPalette
       rows={palette.entries.map(entry => entry.row)} listKey={palette.listKey} initialFocus={palette.initialFocus}

@@ -20,13 +20,13 @@ The first release: a desktop reader for PDF and EPUB on Linux. No account, no cl
 ### Your books
 
 - Clio remembers your place, bookmarks (`m`) and highlights (`H`) in every book, also after you move or rename the file.
-- Highlights in five colours: `1` to `5` for yellow, green, blue, red and purple; `H` uses the last one.
+- Highlights in five colours, shown by the text you select: click one, or press `1` to `5` for yellow, green, blue, red and purple; `H` uses the last one.
 - Lists of bookmarks (`M`) and highlights (`a`), with jump, delete and undo. The left and right arrows change a highlight's colour.
 
 ### The window
 
 - PDFs and EPUBs share one window with tabs. `o` opens a book in this tab and `O` in a new one (`Ctrl+O` and `Ctrl+T` do the same). There is no tab bar: hold `Alt` for the list, or press `Ctrl+Tab`.
-- A command palette (`:`) finds commands, settings, chapters, bookmarks, tabs and word meanings.
+- A command palette (`:`) finds commands, settings, chapters, bookmarks, tabs and word definitions.
 - Theme and colour choices show on the page as you move through them; `Escape` puts the old one back.
 - Generative line art while no book is open. You can change it or turn it off.
 

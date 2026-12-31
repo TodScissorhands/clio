@@ -20,8 +20,8 @@ export const MEANING_KEYS = "↵ full entry · esc";
 const QUOTE_LENGTH = 40;
 
 type Spot = Pick<Range, "startContainer" | "startOffset" | "endContainer" | "endOffset">;
-/** Selected text as it was when asked for: its place in the document, and its box in the window's pixels. */
-export type SelectedText = { text: string; spot: Spot; box: PanelRect | null };
+/** Selected text as it was when asked for: its place in the document, and its box and lines in the window's pixels. */
+export type SelectedText = { text: string; spot: Spot; box: PanelRect | null; lines: PanelRect[] };
 /** An answer to show in full, and the text it was asked for. */
 export type WordEntry = { words: DictionaryWord[]; text: string };
 
@@ -36,6 +36,7 @@ function read(selection: Selection, offset: { left: number; top: number }): Sele
       left: offset.left + Math.min(...rects.map(rect => rect.left)), top: offset.top + Math.min(...rects.map(rect => rect.top)),
       right: offset.left + Math.max(...rects.map(rect => rect.right)), bottom: offset.top + Math.max(...rects.map(rect => rect.bottom)),
     } : null,
+    lines: rects.map(rect => ({ left: offset.left + rect.left, top: offset.top + rect.top, right: offset.left + rect.right, bottom: offset.top + rect.bottom })),
   };
 }
 
