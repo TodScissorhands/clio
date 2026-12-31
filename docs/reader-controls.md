@@ -1,12 +1,12 @@
 # Reader controls
 
-Shortcuts apply when the reader receives keyboard input and no editor owns it. Ctrl/Cmd means either Control or Meta for shared commands; PDF Control navigation and zoom specifically require Control. Shift shortcuts require Shift, not Caps Lock. Content-focused EPUB keyboard delivery reaches the router in native X11 and headless-sway tests ([PR #13](https://github.com/TodScissorhands/clio/pull/13)); niri, physical input and IME remain untested; the footer `:` button provides an explicit entry point. See [native input evidence](epub-keyboard-focus.md).
+Shortcuts apply when the reader receives keyboard input and no editor owns it. Ctrl/Cmd means either Control or Meta for shared commands; PDF Control navigation and zoom specifically require Control. Shift shortcuts require Shift, not Caps Lock. Content-focused EPUB keyboard delivery reaches the router in native X11 and headless-sway tests ([PR #13](https://github.com/TodScissorhands/clio/pull/13)); the owner reads on niri, without a recorded check, and IME is untested; the footer `:` button provides an explicit entry point. See [native input evidence](epub-keyboard-focus.md).
 
 ## Clio Index (the palette)
 
 Press `:` (or click the footer's `:`) to open the palette (`b`, `t`, `M` and `a` open it straight at the tab switcher, Contents, Marks and Highlights): a small sheet bottom-left above the footer, with its input in the footer, focused. Type straight away to filter; Enter runs the focused entry ([design](DESIGN.md#commands-and-focus)). With no book open it offers only Open, Reopen and Idle screen.
 
-The root has 14 commands, the key to use next time dim on the right: Open (o), Search (/), Page (g), Contents (t), Tabs (b), Marks (M), Add mark (m), Highlights (a), Theme (r), Size (+ -), View (c), Close tab (Ctrl+W), Reopen (Ctrl+Shift+T), Light/dark (i). In an EPUB tab, Tabs, `b` and `@` open the window's tab switcher; an EPUB in the browser path (no native reader) has no tabs, so there Tabs is disabled and `b` and `@` show "No tabs in this window". Everything else is found by typing: `back`, `forward`, `highlight`, `fit width`, `typography`, `sepia`, `chrome size` and so on. `:marks`, `:contents`, `:toc`, `:back`, `:forward` and `:highlight` still work: type the name after `:`.
+The root has 14 commands, the key to use next time dim on the right: Open (o), Search (/), Page (g), Contents (t), Tabs (b), Marks (M), Add mark (m), Highlights (a), Theme (r), Size (+ -), View (c), Close tab (Ctrl+W), Reopen (Ctrl+Shift+T), Light/dark (i). In an EPUB tab, Tabs, `b` and `@` open the window's tab switcher; an EPUB in the browser path (no native reader) has no tabs, so there Tabs is disabled and `b` and `@` show "No tabs in this window". Everything else is found by typing: `back`, `forward`, `highlight`, `fit width`, `typography`, `tan`, `chrome size` and so on. `:marks`, `:contents`, `:toc`, `:back`, `:forward` and `:highlight` still work: type the name after `:`.
 
 | Input | Shows |
 | --- | --- |
@@ -110,6 +110,8 @@ The same table for both formats. A fitted PDF page is one that fits the window w
 
 "Page" is the logical group: a spread turns as one.
 
+Two known limits: over an EPUB these keys do nothing while the pointer rests on the footer (move it away), and a key pressed in the same instant as a tab switch can go to the book being left.
+
 ## Contents, links and back/forward
 
 Open the contents from the palette: Contents in the root, `#` in the input, or type `contents` / `toc`. Rows are nested; the section being read is marked **Current section** and has focus when the list opens. Type to filter by title, use the arrows to move, Enter to jump, Escape or Backspace (empty filter) to go back. A PDF without an outline shows "No contents".
@@ -130,6 +132,7 @@ Press `f` in either format: every link in view gets a letter, and typing the let
 
 They also go on a click, a scroll, a page move, a resize or a change of zoom or text size, and on leaving the tab. A link that does nothing when clicked gets no letter. With nothing to follow the footer says "No links on this page".
 
+### Back and forward
 
 | Keys | Action |
 | --- | --- |
@@ -154,7 +157,7 @@ It also closes when the page moves, when a list, search or an editor opens, on a
 
 A mark is a link the book marks as a note, or a small one that looks like one: a number, letter or symbol, raised, in brackets or a symbol by itself, with text before it. A plain number that is not raised stays an ordinary link. A note over 4,000 characters, or with a table, math or a picture, is not shown: a click goes to it as any link does, and so does its letter; `f` and Shift+F pass over it. Notes show as plain text. PDFs have no note panel.
 
-## PDF tabs
+## Tabs
 
 PDFs and EPUBs open as tabs in the main window; there is no tab bar ([design](DESIGN.md#document-tabs-workspace-w0)).
 
@@ -171,7 +174,7 @@ PDFs and EPUBs open as tabs in the main window; there is no tab bar ([design](DE
 | Alt (held) | Show the tab list in the footer, each tab as `n:name` by position, the active tab lit like the palette's selected row and `-` on the previous one; past nine tabs the far ones fold into ranges such as `‹1-31` (hovering the footer does the same) |
 | Ctrl+Shift+T | Reopen the last closed tab at its place (up to 10, until the app quits) |
 
-Ctrl+PageUp/PageDown stay page turns. Tab titles come from the file names. Tabs are not restored after a restart. The palette's Close tab and Reopen do the same as Ctrl+W and Ctrl+Shift+T.
+Ctrl+PageUp/PageDown stay page turns. A PDF's tab is named by its file, an EPUB's by the book's own title. Tabs are not restored after a restart. The palette's Close tab and Reopen do the same as Ctrl+W and Ctrl+Shift+T.
 
 ## PDF
 

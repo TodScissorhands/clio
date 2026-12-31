@@ -25,10 +25,10 @@ This page is the stable orientation. What works today and what is next lives in 
 
 | Layer | Technology |
 |---|---|
-| Native shell | Tauri v2 (Rust): windows, file acquisition, session-authorized IPC commands, atomic JSON stores |
+| Native shell | Tauri v2 (Rust): the window and its webviews, file acquisition, session-authorized IPC commands, atomic JSON stores |
 | Frontend | React 19 and TypeScript, built with Vite |
 | PDF | PDF.js (`pdfjs-dist`), rendered in the application window |
-| EPUB | [Foliate-js](https://github.com/readest/foliate-js), pinned by commit and patched through Bun (`patches/foliate-js-clio.patch`), rendered in a separate restricted WebView window |
+| EPUB | [Foliate-js](https://github.com/readest/foliate-js), pinned by commit and patched through Bun (`patches/foliate-js-clio.patch`), rendered in a restricted webview of its own inside the main window, one per open book |
 | Web engine (Linux) | WebKitGTK 4.1 via Tauri/wry |
 | Tooling | Bun (install, scripts, tests), Cargo; CI on GitHub Actions with Xvfb |
 
@@ -41,7 +41,7 @@ This page is the stable orientation. What works today and what is next lives in 
 ## Trust boundaries
 
 - **Application shell:** a Content Security Policy in `src-tauri/tauri.conf.json` (since PR #12).
-- **EPUB reader:** a separate WebView window per session with its own capability set; native commands are authorized only to the live session (`src-tauri/src/epub_session.rs`). Each book is served from its own origin, `clio-epub://<host>/`, only to its own reader webview, with its own CSP (`src-tauri/src/epub_origin.rs`; one shared `clio-epub` origin on Windows). Navigation and new windows out of it are denied.
+- **EPUB reader:** a separate webview per session, shown as a tab in the main window, with its own capability set; native commands are authorized only to the live session (`src-tauri/src/epub_session.rs`). Each book is served from its own origin, `clio-epub://<host>/`, only to its own reader webview, with its own CSP (`src-tauri/src/epub_origin.rs`; one shared `clio-epub` origin on Windows). Navigation and new windows out of it are denied.
 - **Publication documents:** sanitized before display, served with a `script-src 'none'` CSP (`src/epub/foliateSecurity.ts`) inside Foliate's sandboxed frames. In-book links are routed by the reader; external links are inert.
 
 ## Workstreams and worktrees

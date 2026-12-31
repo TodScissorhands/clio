@@ -1,6 +1,6 @@
 # PDF reading-position lifecycle
 
-PDF positions retain the existing canonical-path `{page, offset}` records and IPC boundary. Native transaction/recovery guarantees are described in [reading-position-storage.md](reading-position-storage.md). EPUB authorization, PDF rendering and navigation are unchanged by S3B.
+PDF positions are `{page, offset}` records, by the book's key ([Book identity](reading-position-storage.md#book-identity); by canonical path when the evidence below was recorded). Native transaction/recovery guarantees are described in [reading-position-storage.md](reading-position-storage.md). EPUB authorization, PDF rendering and navigation are unchanged by S3B.
 
 ## Ownership and ordering
 
