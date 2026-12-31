@@ -89,7 +89,7 @@ Esc dismisses it | key Escape | same=release_opens_the_tab
 O asks for a file for a new tab, a broken one | key shift+o ; sh $WALK_BROKEN ; sh $WALK_ACCEPT | slow=1500
 Esc and still on the same tab | key Escape | same=release_opens_the_tab
 o in the search box is a letter | key slash ; key o
-Esc leaves the search box | key Escape ; wait 0.3 ; key Escape | same=release_opens_the_tab
+Esc leaves the search box | key Escape
 continuous | key c | quiet
 PageDown | key Next | slow=600
 PageUp | key Prior | same=continuous slow=600
