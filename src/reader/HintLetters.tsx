@@ -110,5 +110,5 @@ export function useLinkHints(none: () => void) {
     <div className="visually-hidden" role="status">{count ? `${count} link${count === 1 ? "" : "s"}` : ""}</div>
     {showing && <Letters showing={showing} />}
   </>;
-  return { ...useMemo(() => ({ show, drop, key, watch, shown: () => current.current }), [show, drop, key, watch]), element };
+  return { ...useMemo(() => ({ show, drop, key, watch, shown: () => current.current }), [show, drop, key, watch]), element, showing: !!showing };
 }

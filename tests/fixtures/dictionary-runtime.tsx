@@ -136,6 +136,44 @@ const returned = async (to: ReturnType<typeof place>) => { await press("PageUp")
 async function native(payload: object) { w.__snapshotDone = false; bridge(payload); await until(() => w.__snapshotDone, `the runner did not do ${JSON.stringify(payload)}`); }
 const cases: string[] = [];
 
+/** The colours by the double-clicked first word (HighlightPanel). It ends as it began. */
+async function colours(focused: Element | null, start: ReturnType<typeof place>) {
+  const box = () => document.querySelector<HTMLElement>(".highlight-panel");
+  const showing = () => box() && getComputedStyle(box()!).visibility === "visible";
+  const buttons = () => [...box()!.querySelectorAll("button")];
+  const overlaps = () => {
+    const panel = box()!.getBoundingClientRect();
+    return documents().some(doc => {
+      const frame = doc.defaultView!.frameElement?.getBoundingClientRect() ?? { left: 0, top: 0 }, selection = doc.getSelection()!;
+      return selection.rangeCount && [...selection.getRangeAt(0).getClientRects()].some(rect => frame.left + rect.left < panel.right && frame.left + rect.right > panel.left && frame.top + rect.top < panel.bottom && frame.top + rect.bottom > panel.top);
+    });
+  };
+  await until(showing, "no colours by the word");
+  check(buttons().map(button => button.textContent).join() === "1,2,3,4,5,definition" && !overlaps(), "the colours of one word");
+  check(document.activeElement === focused && place() === start, "the colours moved something");
+  // A real click on one: the word stays selected, and the panel has done its job.
+  const third = buttons()[2]!.getBoundingClientRect(), sent = others.length;
+  w.__nativeClickPoint = () => [(third.left + third.width / 2) * devicePixelRatio, (third.top + third.height / 2) * devicePixelRatio];
+  w.__nativeClicked = () => box() ? "pending" : "clicked";
+  await native({ nativeClickKeys: [], clicks: 1 });
+  // This PDF has no session to save in: pdf-highlights-runtime clicks a colour too.
+  if (epub) await until(() => others.slice(sent).some(args => args.includes('"add"') && args.includes('"blue"')), "a click on blue saved nothing");
+  await sleep(100);
+  check(!box() && chosen().trim() === NAMES.first && document.activeElement === focused, "after a colour");
+  // Another selection shows them again, over the text near the footer, and several words have no definition.
+  const which = epub ? "low" : "second", low = found(NAMES[which]).at(-1)!; select(which, low); await until(showing, "no colours by another selection"); check(!overlaps(), "over the low word");
+  const line = low.range.startContainer; line.ownerDocument!.getSelection()!.selectAllChildren(line.parentElement!);
+  await until(() => showing() && !box()!.textContent!.includes("definition"), "a definition for a whole line"); check(!overlaps(), "over the line");
+  await press("Escape"); check(!box() && chosen(), "Escape");
+  select("first"); await until(showing, "no colours after Escape");
+  await press("d"); await until(() => shows("first"), "d"); check(!box(), "the colours with a definition"); await press("Escape");
+  await until(showing, "no colours once the definition closed");
+  await press(":"); await until(input, "the palette"); check(!box(), "the colours with the palette"); await leave();
+  unselect(); await until(() => !box(), "the colours without a selection");
+  select("first"); await until(showing, "the colours again");
+  asked.length = 0; others.length = 0;
+}
+
 async function scenario() {
   const start = place(), before = saves;
   // A real double-click only selects. A real d shows the meaning, and nothing else changes.
@@ -145,6 +183,7 @@ async function scenario() {
   await native({ nativeClickKeys: [], clicks: 2 });
   await sleep(200);
   check(!panel() && !asked.length, "a double-click alone did something");
+  await colours(document.activeElement, start);
   const focused = document.activeElement;
   await native({ nativeClickKeys: ["d"], click: false });
   await until(() => shows("first"), "d on a word");

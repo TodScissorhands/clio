@@ -18,9 +18,13 @@ Your books stay on your computer. Clio has no account, no cloud and no sync.
 
 ![Two pages of Euclid's Elements side by side](docs/images/pdf-spread.webp)
 
-**EPUBs**, with your choice of theme, font, size and spacing. Double-click a word and press `d` to see what it means. The dictionary is built in and works offline.
+**EPUBs**, with your choice of theme, font, size and spacing. Double-click a word and press `d` for its definition. The dictionary is built in and works offline.
 
-![Alice's Adventures in Wonderland on a tan page, with the meaning of the word ferret in a panel at the bottom left](docs/images/epub-dictionary.webp)
+![Alice's Adventures in Wonderland on a tan page, with the definition of the word ferret in a panel at the bottom left](docs/images/epub-dictionary.webp)
+
+**Highlights** come in five colours. Select some words and a small panel shows them: click one, or press its number. Press `a` for a list of all the highlights in the book.
+
+![A page of Alice's Adventures in Wonderland with green, purple and yellow highlights, and the panel of five numbered colours under the selected words](docs/images/epub-highlights.webp)
 
 **Footnotes** open over the page, so you don't lose your place. Click the mark, or press `f` and type its letter.
 
@@ -58,7 +62,7 @@ You can also [build it from source](docs/building.md).
 2. Turn pages with `Space`, `PageDown` or the arrow keys. Press `c` for one continuous scroll.
 3. Press `t` for the contents, `/` to search, or `g` to go to a page (in an EPUB, a percent).
 4. To follow a link, click it, or press `f` and type the letter that shows on it. `Backspace` takes you back, from a link or any other jump.
-5. Select a passage and press `H` to highlight it, or `1` to `5` for yellow, green, blue, red or purple. Press `m` to bookmark the page.
+5. Select a passage and press `H` to highlight it, or pick one of the five colours that show by it (`1` to `5`). Press `m` to bookmark the page.
 6. Press `O` (`Shift+o`) to open another book in a new tab. Hold `Alt` to see the list of tabs.
 7. Close Clio whenever you like. Open the book again and you are where you left off.
 
@@ -79,7 +83,7 @@ For anything else, press `:` and start typing: `theme`, `size`, `fit width`, a p
 | `g` | Go to a page (PDF) or percent (EPUB) |
 | `f` | Put a letter on every link in view, footnote marks too; type the letter to follow the link |
 | `f` / `F` | With a footnote open (EPUB): the next / previous one |
-| `d` | Show the meaning of the selected word |
+| `d` | Show the definition of the selected word |
 | `Backspace` | Back to where you were before a jump |
 | `m` / `M` | Add a bookmark / list bookmarks |
 | `H` / `a` | Highlight the selected text / list highlights |
