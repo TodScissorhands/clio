@@ -554,7 +554,7 @@ The shared command router remains the sole keyboard/repeat owner. Publication sc
 
 ## Local verification prerequisites
 
-Use `bun install --frozen-lockfile` to install the committed frontend dependency versions. The full verification gates are `bunx tsc --noEmit`, `bun run build`, `xvfb-run -a bash scripts/test-webkit-required.sh` (the complete Bun suite), and `cargo test --manifest-path src-tauri/Cargo.toml`.
+Use `bun install --frozen-lockfile` to install the committed frontend dependency versions. [AGENTS.md](../AGENTS.md#implementation-and-verification) lists the full verification gates; `xvfb-run -a bash scripts/test-webkit-required.sh` is the complete Bun suite.
 
 The complete Bun suite requires real WebKitGTK 4.1, Python GObject bindings and an X11 display. Some runtime runners skip when prerequisites are unavailable; Foliate acceptance runners fail instead. Run `xvfb-run -a bash scripts/test-webkit-required.sh` to require that environment and execute the complete Bun suite on a private X server, never your desktop display. A missing native prerequisite is an error, not a passing-but-skipped run.
 
@@ -572,7 +572,7 @@ GitHub Actions runs these checks on Ubuntu with WebKitGTK and Xvfb, plus locked 
 
 ## EPUB preference implementation
 
-Preferences are global to EPUBs, stored in `clio:epub-reading-preferences`, separately from canonical-path CFIs and PDF settings. Foliate applies geometry to its attached session-owned renderer. Typography changes retain the first-visible reading anchor across successive choices until navigation replaces it. Unavailable preference storage does not prevent reading. Fixed/mixed-fixed publications retain Publisher presentation; vertical writing retains Publisher typography/geometry. Saved choices remain available for other books.
+Preferences are global to EPUBs, stored in the `epub` section of `settings.json` (outside the app, in the browser's `localStorage`), separately from positions and PDF settings. Foliate applies geometry to its attached session-owned renderer. Typography changes retain the first-visible reading anchor across successive choices until navigation replaces it. Unavailable preference storage does not prevent reading. Fixed/mixed-fixed publications retain Publisher presentation; vertical writing retains Publisher typography/geometry. Saved choices remain available for other books.
 
 Text-size percentages use each section's original body size. An explicit size sets ordinary paragraphs to that reading size, including pixel/em/rem declarations; Publisher restores their original differences. Foliate owns layout and styles; Clio keeps one bounded prose stylesheet and restores the body font properties it owns. Code, tables, media, declared verse and manual-break/preserved-whitespace blocks are excluded from the paragraph rule. The real WebKit preference regression exercises reflow, repeated choices and exact Publisher reset. Arbitrary publisher CSS is not universally normalized.
 

@@ -9,7 +9,8 @@ The first release: a desktop reader for PDF and EPUB on Linux. No account, no cl
 ### Reading
 
 - PDF: single pages, spreads and continuous scrolling, fit and zoom, recolouring, contents and links.
-- EPUB: paged and continuous layouts, themes and typography settings, contents, and links inside the book. Scripts in a book never run, and each book is kept apart from Clio and from other books.
+- EPUB: paged and continuous layouts, typography settings, contents, and links inside the book. Scripts in a book never run, and each book is kept apart from Clio and from other books.
+- Page themes in both formats: Light, Dark, Tan, Umber and Zathura Dark, besides the book's own colours.
 - Links from the keyboard, in both formats: `f` puts a letter on every link in view, and typing the letter follows it.
 - Footnotes in EPUBs open in a small panel, without leaving the page (a click on the mark, or `f` and its letter). With one open, `f` and `F` go to the next and the previous one.
 - Whole-book search in both formats (`/`, then `n` and `N`).
@@ -36,6 +37,9 @@ The first release: a desktop reader for PDF and EPUB on Linux. No account, no cl
 - An EPUB can reopen a line or so away from where you left it, or up to a picture away in a run of pictures.
 - Tabs are not restored after a restart.
 - Highlights have no notes or export.
+- Over an EPUB, page keys do nothing while the mouse pointer rests on the footer. Over a PDF they work.
+- A key pressed in the same instant as a tab switch can go to the book being left.
+- Two copies of Clio open at once can lose highlights saved at the same moment. A page turned, or a setting changed, right before the window is closed may not be saved.
 - Web links inside EPUBs do not open. Those in PDFs do.
 - Scanned pages without a text layer cannot be searched; there is no OCR.
 - The dictionary is English only and has no names.

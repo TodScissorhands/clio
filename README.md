@@ -20,7 +20,7 @@ Your books stay on your computer. Clio has no account, no cloud and no sync.
 
 **EPUBs**, with your choice of theme, font, size and spacing. Double-click a word and press `d` to see what it means. The dictionary is built in and works offline.
 
-![Alice's Adventures in Wonderland on a sepia page, with the meaning of the word ferret in a panel at the bottom left](docs/images/epub-dictionary.webp)
+![Alice's Adventures in Wonderland on a tan page, with the meaning of the word ferret in a panel at the bottom left](docs/images/epub-dictionary.webp)
 
 **Footnotes** open over the page, so you don't lose your place. Click the mark, or press `f` and type its letter.
 
@@ -28,7 +28,7 @@ Your books stay on your computer. Clio has no account, no cloud and no sync.
 
 **Themes** show on the page as you move through the list. `Enter` keeps one, `Escape` puts the old one back.
 
-![The theme list open over a book, with the Dark theme shown on the page](docs/images/palette-themes.webp)
+![The theme list open over a book, with the dark brown Umber theme shown on the page](docs/images/palette-themes.webp)
 
 **Tabs** hold PDFs and EPUBs together. Hold `Ctrl` and press `Tab` to flip through them by picture.
 
@@ -96,6 +96,8 @@ Clio is young. It is made and tested on Linux only, and these things don't work 
 - Books open from inside Clio only, not by a double-click in a file manager or from the command line.
 - Tabs do not come back after a restart. Your place in each book does, though in an EPUB it can be a line or so off.
 - Highlights have no notes or export.
+- Over an EPUB, page keys do nothing while the mouse pointer rests on the bottom line. Move it away and they work again.
+- A key pressed in the same instant as a tab switch can go to the book you are leaving.
 - Web links in EPUBs do not open. Those in PDFs do.
 - Scanned pages without a text layer cannot be searched.
 - The dictionary is English only and has no names.
