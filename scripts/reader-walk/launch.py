@@ -88,9 +88,21 @@ TEXT = "Reading should feel like nothing at all: the page turns, the eye goes on
 COLOURS = [(0.72, 0.16, 0.14), (0.13, 0.3, 0.68)]
 
 
+def link_annotations(pages):
+    """The links on page 3: to page 20, to page 30 over two lines (one annotation each, as PDF writers make them), and to the web."""
+    def link(left, row, right, action):
+        return f"<< /Type /Annot /Subtype /Link /Border [0 0 0] /Rect [{left} {677 - row * 20} {right} {690 - row * 20}] {action} >>"
+    def to(page):
+        return f"/Dest [{2 + page * 2} 0 R /Fit]"
+    return [link(80, 1, 200, to(20)), link(400, 4, 540, to(30)), link(60, 5, 180, to(30)),
+        link(80, 8, 200, "/A << /S /URI /URI (https://example.invalid/) >>")] if pages >= 30 else []
+
+
 def make_pdf(path, title, pages=80, drawing=0, colour=None):
     """`drawing`: strokes on page 1, to make its first paint slow. `colour`: a band over the top of page 1."""
     objects = [None, None, "<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman >>"]
+    links = link_annotations(pages)
+    first_link = 3 + pages * 2 + 1 + len(range(1, pages + 1, 8)) + 1  # After the pages and the outline.
     for page in range(1, pages + 1):
         lines = [f"BT /F1 24 Tf 60 720 Td ({title}, page {page}) Tj ET"]
         for row in range(30):
@@ -101,13 +113,15 @@ def make_pdf(path, title, pages=80, drawing=0, colour=None):
         if page == 1 and drawing:
             lines.append(f"0.92 G 0.2 w {' '.join(f'{index * 37 % 612} 0 m {index * 91 % 612} 40 l' for index in range(drawing))} S")
         stream = "\n".join(lines)
-        objects.append(f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents {3 + page * 2} 0 R >>")
+        annotations = f" /Annots [{' '.join(f'{first_link + index} 0 R' for index in range(len(links)))}]" if page == 3 and links else ""
+        objects.append(f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents {3 + page * 2} 0 R{annotations} >>")
         objects.append(f"<< /Length {len(stream)} >>\nstream\n{stream}\nendstream")
     outline, chapters = len(objects) + 1, range(1, pages + 1, 8)
     objects.append(f"<< /Type /Outlines /First {outline + 1} 0 R /Last {outline + len(chapters)} 0 R /Count {len(chapters)} >>")
     for index, page in enumerate(chapters):
-        links = (f" /Prev {outline + index} 0 R" if index else "") + (f" /Next {outline + index + 2} 0 R" if index < len(chapters) - 1 else "")
-        objects.append(f"<< /Title (Chapter {index + 1}) /Parent {outline} 0 R{links} /Dest [{2 + page * 2} 0 R /Fit] >>")
+        near = (f" /Prev {outline + index} 0 R" if index else "") + (f" /Next {outline + index + 2} 0 R" if index < len(chapters) - 1 else "")
+        objects.append(f"<< /Title (Chapter {index + 1}) /Parent {outline} 0 R{near} /Dest [{2 + page * 2} 0 R /Fit] >>")
+    objects += links
     objects[0] = f"<< /Type /Catalog /Pages 2 0 R /Outlines {outline} 0 R >>"
     objects[1] = f"<< /Type /Pages /Count {pages} /Kids [{' '.join(f'{2 + page * 2} 0 R' for page in range(1, pages + 1))}] >>"
     data, offsets = b"%PDF-1.4\n", []
@@ -130,8 +144,8 @@ def make_epub(path, title, chapters=20, colour=None):
     page = '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>{0}</title></head><body>{1}</body></html>'
     numbers = range(1, chapters + 1)
     def body(n):
-        # Chapter 1 begins with two note marks; their notes, a short one and one longer than the panel, are at its end.
-        marks = '<p>Two notes: a short one<a epub:type="noteref" href="#n1"><sup>1</sup></a> and a long one<a epub:type="noteref" href="#n2"><sup>2</sup></a>.</p>'
+        # Chapter 1 begins with two note marks and a link to chapter 3; their notes, a short one and one longer than the panel, are at its end.
+        marks = '<p>Two notes: a short one<a epub:type="noteref" href="#n1"><sup>1</sup></a> and a long one<a epub:type="noteref" href="#n2"><sup>2</sup></a>. See <a href="c3.xhtml">chapter 3</a>.</p>'
         notes = f'<p id="n1">1. A short note.</p><p id="n2">2. A long note. {" ".join([TEXT] * 30)}</p>'
         return f"<h1>Chapter {n}</h1>" + (marks if n == 1 else "") + "".join(
             f"<p>{n}.{p} {TEXT if p % 12 != 7 or n % 3 else 'Then the whale rose, white and slow, and the boat was still.'} {TEXT}</p>" for p in range(1, 41)) + (notes if n == 1 else "")

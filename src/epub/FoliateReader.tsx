@@ -596,7 +596,12 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   /** `f` and Shift+F while a note is open, or on its way. */
   const stepPanel = (direction: 1 | -1) => {
     const view = viewRef.current, session = sessionRef.current;
-    if (!view || !session || !noteAt.current) return false;
+    const open = panelRef.current;
+    if (!view || !session || !noteAt.current && open?.kind !== "note") return false;
+    // A meaning on its way would replace the newer note.
+    session.cancelOperation("word");
+    wordAt.current = null;
+    if (!noteAt.current && open?.kind === "note") noteAt.current = open.link;
     if (noteSteps.current && !noteSteps.current.signal.aborted) { noteSteps.current.left.push(direction); return true; }
     const steps: Steps = noteSteps.current = { signal: session.operation("note"), left: [direction] };
     void takeSteps(view, steps);
