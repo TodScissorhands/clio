@@ -1,6 +1,6 @@
 # Working rules for AI sessions
 
-[AGENTS.md](AGENTS.md) is the source of truth for engineering, security, verification and preservation rules. Read it first; this file only adds what it does not cover. Orientation: [PROJECT.md](PROJECT.md), then [CURRENT-STATE.md](CURRENT-STATE.md).
+[AGENTS.md](../AGENTS.md) is the source of truth for engineering, security, verification and preservation rules. Read it first; this file only adds what it does not cover. Orientation: [PROJECT.md](../docs/development/PROJECT.md), then [CURRENT-STATE.md](../docs/development/CURRENT-STATE.md).
 
 ## Local testing
 
@@ -14,8 +14,8 @@
 
 ## Typography
 
-- All app chrome uses the chrome font tokens `--clio-chrome-font` and `--clio-chrome-size` (`src/index.css`; [DESIGN.md](docs/DESIGN.md#typography)). Never add a new `font-family` or chrome font size. Book content (PDF pages, EPUB text) keeps its own fonts.
-- Clio's chrome font tokens ([DESIGN.md](docs/DESIGN.md#typography)) take precedence over any design-skill or plugin advice on fonts.
+- All app chrome uses the chrome font tokens `--clio-chrome-font` and `--clio-chrome-size` (`src/index.css`; [DESIGN.md](../docs/DESIGN.md#typography)). Never add a new `font-family` or chrome font size. Book content (PDF pages, EPUB text) keeps its own fonts.
+- Clio's chrome font tokens ([DESIGN.md](../docs/DESIGN.md#typography)) take precedence over any design-skill or plugin advice on fonts.
 
 ## Approval gates
 
@@ -29,5 +29,5 @@
 - Never open, modify, stage or commit `report.txt`. Preserve the untracked `.agents/` directory.
 - Stage explicit files only and run `git diff --cached --check`.
 - Branch from a freshly fetched `origin/master`.
-- Work only in this worktree. The Workspace and Motion worktrees belong to their own sessions ([PROJECT.md](PROJECT.md#workstreams-and-worktrees)); do not merge `master` into their branches.
-- Update [CURRENT-STATE.md](CURRENT-STATE.md) in any PR that changes what works, a known gap or a roadmap item.
+- Work only in this worktree. The Workspace and Motion worktrees belong to their own sessions ([PROJECT.md](../docs/development/PROJECT.md#workstreams-and-worktrees)); do not merge `master` into their branches.
+- Update [CURRENT-STATE.md](../docs/development/CURRENT-STATE.md) in any PR that changes what works, a known gap or a roadmap item.

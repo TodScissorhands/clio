@@ -2,7 +2,7 @@
 
 Clio is a local-first, keyboard-first desktop reader for PDF and EPUB. The document is the interface: a small reading surface, a 24px status bar and an on-demand command palette (the Clio Index), with no toolbar, sidebar or library chrome.
 
-This page is the stable orientation. What works today and what is next lives in [CURRENT-STATE.md](CURRENT-STATE.md). Planning lives in [docs/ROADMAP.md](docs/ROADMAP.md), interface rules in [docs/DESIGN.md](docs/DESIGN.md), and engineering and security rules in [AGENTS.md](AGENTS.md).
+This page is the stable orientation. What works today and what is next lives in [CURRENT-STATE.md](CURRENT-STATE.md). Planning lives in [ROADMAP.md](../ROADMAP.md), interface rules in [DESIGN.md](../DESIGN.md), and engineering and security rules in [AGENTS.md](../../AGENTS.md).
 
 ## Goals
 
@@ -36,7 +36,7 @@ This page is the stable orientation. What works today and what is next lives in 
 
 ## Architecture in brief
 
-`App.tsx` owns document acquisition and the committed document identity. Each reader (`src/reader/PdfReader.tsx`, `src/epub/FoliateReader.tsx`) owns its renderer lifecycle. `src/reader/interactions.ts` is the single keyboard-command router. Reading positions, bookmarks and highlights are persisted by the Rust side under one key per book, which a moved or renamed file keeps ([Book identity](docs/reading-position-storage.md#book-identity)). Details and invariants: [AGENTS.md](AGENTS.md).
+`App.tsx` owns document acquisition and the committed document identity. Each reader (`src/reader/PdfReader.tsx`, `src/epub/FoliateReader.tsx`) owns its renderer lifecycle. `src/reader/interactions.ts` is the single keyboard-command router. Reading positions, bookmarks and highlights are persisted by the Rust side under one key per book, which a moved or renamed file keeps ([Book identity](../reading-position-storage.md#book-identity)). Details and invariants: [AGENTS.md](../../AGENTS.md).
 
 ## Trust boundaries
 

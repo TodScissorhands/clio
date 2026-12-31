@@ -107,28 +107,14 @@ EPUB files are treated as untrusted: scripts in a book never run, and each book 
 
 Found something broken, or missing something? [Open an issue](https://github.com/TodScissorhands/clio/issues).
 
-## Project documents
-
-**About Clio**
-
-- [CHANGELOG.md](CHANGELOG.md): what changed in each release
-- [PROJECT.md](PROJECT.md): what Clio is, and how it is put together
-- [CURRENT-STATE.md](CURRENT-STATE.md): what works, what doesn't and what is next, in full
-- [ROADMAP.md](docs/ROADMAP.md): plans and priorities
-- [DESIGN.md](docs/DESIGN.md): how the interface looks and behaves, and why
-
-**Using and building it**
+## More
 
 - [Reader controls](docs/reader-controls.md): every key and mouse action
-- [Linux packages](docs/packaging.md): the download files, and how a release is made
-- [Building from source](docs/building.md): build, run and check Clio yourself
-- [AGENTS.md](AGENTS.md): engineering rules and required checks; [CLAUDE.md](CLAUDE.md) adds rules for AI sessions
+- [Changelog](CHANGELOG.md): what changed in each release
+- [Linux packages](docs/packaging.md): more about the download files
+- [Building from source](docs/building.md): build and run Clio yourself
 
-**How it works inside**
-
-- Your books' data: [positions and bookmarks](docs/reading-position-storage.md), [highlight anchoring](docs/highlight-anchoring.md), [anchor acceptance](docs/highlight-native-acceptance.md), [highlight rendering](docs/highlight-rendering.md)
-- PDF: [position lifecycle](docs/pdf-reading-position-lifecycle.md), [pristine canvases](docs/pdf-pristine-lifecycle.md), [progressive opening](docs/pdf-progressive-opening.md), [recolouring](docs/pdf-cooperative-recoloring.md)
-- EPUB: [Foliate integration](docs/foliate-integration-acceptance.md), [keyboard and focus](docs/epub-keyboard-focus.md), [wheel input](docs/epub-wheel-input.md)
+Working on Clio itself? Start with the [development documents](docs/development/README.md).
 
 ## Licence
 
