@@ -99,8 +99,13 @@ test("EPUB: n and Shift+N are search matches, g the percent editor, r the theme,
     expect(resolveDirectReaderKey(letter("f", true, caps), "epub")).toBeNull();
     expect(resolveDirectReaderKey(letter("f", false, caps), "pdf")).toBe("show_links");
     expect(resolveDirectReaderKey(letter("f", true, caps), "pdf")).not.toBe("show_links");
-    // o no longer opens a file in an EPUB; Ctrl+O is routed elsewhere.
-    expect(resolveDirectReaderKey(letter("o", false, caps), "epub")).toBeNull();
+    // o opens in this tab and Shift+O in a new one; Ctrl+O and Ctrl+T are routed elsewhere.
+    for (const kind of ["pdf", "epub"] as const) {
+      expect(resolveDirectReaderKey(letter("o", false, caps), kind)).toBe("open_document");
+      expect(resolveDirectReaderKey(letter("o", true, caps), kind)).toBe("open_in_new_tab");
+      expect(resolveDirectReaderKey(key("o", { ctrl: true }, "KeyO"), kind)).toBeNull();
+      expect(resolveDirectReaderKey(key("o", { alt: true }, "KeyO"), kind)).toBeNull();
+    }
   }
   // Ctrl+F stays search, routed elsewhere.
   expect(resolveDirectReaderKey(key("f", { ctrl: true }, "KeyF"), "epub")).toBeNull();

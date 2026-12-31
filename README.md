@@ -54,12 +54,12 @@ You can also [build it from source](docs/building.md).
 
 ## Your first book
 
-1. Start Clio and press `Ctrl+O`. Choose a PDF or an EPUB.
+1. Start Clio and press `o`. Choose a PDF or an EPUB.
 2. Turn pages with `Space`, `PageDown` or the arrow keys. Press `c` for one continuous scroll.
 3. Press `t` for the contents, `/` to search, or `g` to go to a page (in an EPUB, a percent).
 4. To follow a link, click it, or press `f` and type the letter that shows on it. `Backspace` takes you back, from a link or any other jump.
 5. Select a passage and press `H` to highlight it, or `1` to `5` for yellow, green, blue, red or purple. Press `m` to bookmark the page.
-6. Press `Ctrl+T` to open another book in a new tab. Hold `Alt` to see the list of tabs.
+6. Press `O` (`Shift+o`) to open another book in a new tab. Hold `Alt` to see the list of tabs.
 7. Close Clio whenever you like. Open the book again and you are where you left off.
 
 For anything else, press `:` and start typing: `theme`, `size`, `fit width`, a page number, or a word to look up.
@@ -69,7 +69,7 @@ For anything else, press `:` and start typing: `theme`, `size`, `fit width`, a p
 | Key | Action |
 |---|---|
 | `:` | Find any command |
-| `Ctrl+O` / `Ctrl+T` | Open a book in this tab / in a new tab |
+| `o` / `O` | Open a book in this tab / in a new tab (also `Ctrl+O` / `Ctrl+T`) |
 | `Ctrl+W` / `Ctrl+Shift+T` | Close the tab / reopen the last closed tab |
 | `Ctrl+Tab`, `Alt+1` to `Alt+9` | Next tab, or go to a tab by number (`Alt+9` is the last) |
 | `j` / `k`, `PageDown` / `PageUp` | Move through the book |

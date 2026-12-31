@@ -881,6 +881,8 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
         if (sessionId) void invoke("request_epub_open", { sessionId });
         else onOpenDocument?.();
         break;
+      // The shell's tab key; in the browser path there are no tabs, so it opens in place.
+      case "open_in_new_tab": if (tab) forwardTab({ kind: "new_tab" }); else runCommand("open_document"); break;
       case "next_chapter": case "previous_chapter": {
         if (!view?.lastLocation || jumping.current) break;
         // Spread ownership can differ from the first-visible reading location.

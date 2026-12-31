@@ -12,6 +12,7 @@ export type ReaderCommandId =
   /** In that colour: `1` to `5`. */
   | `highlight_${HighlightColor}`
   | "open_document"
+  | "open_in_new_tab"
   | "close_document"
   | "search"
   | "next_item"
@@ -95,7 +96,8 @@ export const READER_COMMANDS: ReaderCommand[] = [
   { id: "show_bookmarks", shortcut: "M", scope: "pdf", label: "Bookmarks…" },
   { id: "show_highlights", shortcut: "a", scope: "pdf", label: "Highlights…" },
   { id: "show_tabs", shortcut: "b", scope: "pdf", label: "Tabs…" },
-  { id: "open_document", shortcut: "Ctrl+O", label: "Open document" },
+  { id: "open_document", shortcut: "o · Ctrl+O", label: "Open document" },
+  { id: "open_in_new_tab", shortcut: "O · Ctrl+T", label: "Open in new tab" },
   { id: "close_document", shortcut: "Ctrl+W", label: "Close document" },
   { id: "search", shortcut: "/ · Ctrl+F", label: "Search document" },
   { id: "next_item", shortcut: "n · Enter", label: "Next search match" },
@@ -129,7 +131,8 @@ export const EPUB_READER_COMMANDS: ReaderCommand[] = [
   { id: "show_bookmarks", shortcut: "M", scope: "epub", label: "Bookmarks…" },
   { id: "show_highlights", shortcut: "a", scope: "epub", label: "Highlights…" },
   { id: "show_tabs", shortcut: "b", scope: "epub", label: "Tabs…" },
-  { id: "open_document", shortcut: "Ctrl+O", scope: "epub", label: "Open document" },
+  { id: "open_document", shortcut: "o · Ctrl+O", scope: "epub", label: "Open document" },
+  { id: "open_in_new_tab", shortcut: "O · Ctrl+T", scope: "epub", label: "Open in new tab" },
   { id: "close_document", shortcut: "Ctrl+W", scope: "epub", label: "Close document" },
   { id: "go_to_chapter", shortcut: "t", scope: "epub", label: "Go to chapter…" },
   { id: "previous_chapter", shortcut: "[", scope: "epub", label: "Previous chapter" },
@@ -413,9 +416,11 @@ export function resolveDirectReaderKey(
     if (key === "h") return "highlight_selection";
     if (key === "m") return "show_bookmarks";
     if (key === "g") return "goto_end";
+    if (key === "o") return "open_in_new_tab";
     if (kind === "epub" && key === "n") return "previous_item";
     return null;
   }
+  if (key === "o") return "open_document";
   if (key === "a") return "show_highlights";
   if (key === "b") return "show_tabs";
   if (key === "t") return "go_to_contents";

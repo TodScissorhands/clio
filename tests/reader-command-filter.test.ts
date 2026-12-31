@@ -12,6 +12,8 @@ describe("reader command discovery", () => {
     ["zoom_in", "zoom_in"],
     ["goto_page_with_page_number", "goto_page_with_page_number"],
     ["Ctrl+O", "open_document"],
+    ["Ctrl+T", "open_in_new_tab"],
+    ["open in new tab", "open_in_new_tab"],
     ["Shift+Enter", "previous_item"],
   ])("%s finds %s without changing execution identifiers", (query, id) => {
     expect<string[]>(filterReaderCommands(query, true).map((command) => command.id)).toContain(id);
@@ -39,6 +41,7 @@ describe("EPUB command discovery", () => {
     expect(discover("PageDown").map((command) => command.id)).toContain("next_page");
     expect(discover("PageUp").map((command) => command.id)).toContain("previous_page");
     expect(discover("Ctrl+O").map((command) => command.id)).toContain("open_document");
+    expect(discover("open in new tab").map((command) => command.id)).toContain("open_in_new_tab");
     expect(discover("Ctrl+W").map((command) => command.id)).toContain("close_document");
   });
 

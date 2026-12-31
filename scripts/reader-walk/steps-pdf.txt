@@ -83,6 +83,13 @@ Ctrl+Tab previews | hold ctrl ; key Tab | slow=1200
 release opens the tab | release ctrl | slow=1200
 Ctrl+O from the palette, a broken file | key colon ; key ctrl+o ; sh $WALK_BROKEN ; sh $WALK_ACCEPT | slow=1500
 Esc dismisses the error | key Escape | same=release_opens_the_tab
+o asks for a file, a broken one | key o ; sh $WALK_BROKEN ; sh $WALK_ACCEPT | slow=1500
+o over that error asks again | key o ; sh $WALK_BROKEN ; sh $WALK_ACCEPT | slow=1500
+Esc dismisses it | key Escape | same=release_opens_the_tab
+O asks for a file for a new tab, a broken one | key shift+o ; sh $WALK_BROKEN ; sh $WALK_ACCEPT | slow=1500
+Esc and still on the same tab | key Escape | same=release_opens_the_tab
+o in the search box is a letter | key slash ; key o
+Esc leaves the search box | key Escape
 continuous | key c | quiet
 PageDown | key Next | slow=600
 PageUp | key Prior | same=continuous slow=600
@@ -102,7 +109,7 @@ the palette over an error | key ctrl+o ; sh $WALK_BROKEN ; sh $WALK_ACCEPT ; wai
 clean up | key Escape Escape Escape | quiet
 Ctrl+W during an error | key ctrl+o ; sh $WALK_BROKEN ; sh $WALK_ACCEPT ; wait 1 ; key ctrl+w | slow=1200
 # The third book is slow to open: the footer says so while the page stays.
-slow open | key ctrl+t ; sh $WALK_THIRD ; sh $WALK_ACCEPT | secs=4 slow=4000
+slow open, in a new tab with O | key shift+o ; sh $WALK_THIRD ; sh $WALK_ACCEPT | secs=4 slow=4000
 left as | key c ; key g ; type 9 ; key Return ; wait 1 | quiet
 Ctrl+W | key ctrl+w | slow=1200
 it reopens the way it was left | key ctrl+t ; sh $WALK_THIRD ; sh $WALK_ACCEPT | same=left_as secs=4 slow=4000
