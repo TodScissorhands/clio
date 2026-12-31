@@ -36,22 +36,23 @@ type List = { entries: PaletteEntry[]; emptyMessage: string };
  */
 export function usePaletteMeanings(word: string | null, session: () => ReaderSession | null | undefined, ask: AskDictionary) {
   const [answer, setAnswer] = useState<WordEntry | null>(null);
-  const [late, setLate] = useState(false);
+  // The word whose answer is late. Never one for all words: the next word would say "No match" in its first frame.
+  const [late, setLate] = useState<string | null>(null);
   const last = useRef<List | null>(null);
   // Before the paint: the answer is often there for the same frame.
   useLayoutEffect(() => {
-    setLate(false);
+    setLate(null);
     const owner = session();
     if (word === null || !owner) { setAnswer(null); return; }
     const signal = owner.operation("meanings");
-    const timer = setTimeout(() => setLate(true), MEANING_WAIT_MS);
+    const timer = setTimeout(() => setLate(word), MEANING_WAIT_MS);
     guard(signal, ask(word)).then(words => words ?? [], () => []).then(words => {
       if (!signal.aborted) setAnswer({ words, text: word });
     });
     return () => { clearTimeout(timer); owner.cancelOperation("meanings"); };
   }, [word]);
   const current = word !== null && answer?.text === word ? answer : null;
-  const waiting = word !== null && !current && !late;
+  const waiting = word !== null && !current && late !== word;
   return {
     /** Puts the meanings after the commands that match well and before those that only have the letters. */
     join(entries: PaletteEntry[], open: (entry: WordEntry) => void): PaletteEntry[] {

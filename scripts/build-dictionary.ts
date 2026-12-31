@@ -25,7 +25,7 @@
  */
 import { join } from "node:path";
 
-const PARTS = ["noun", "verb", "adjective", "adverb", "pronoun", "preposition", "conjunction", "determiner", "interjection"];
+const PARTS = ["noun", "verb", "adjective", "adverb", "pronoun", "preposition", "conjunction", "determiner", "interjection", "contraction"];
 const FILES = ["noun", "verb", "adj", "adv"];
 const DATA = join(import.meta.dir, "../src-tauri/data");
 
