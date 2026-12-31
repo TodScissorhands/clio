@@ -115,7 +115,6 @@ More documentation:
 - Storage and highlights: [positions and bookmarks](docs/reading-position-storage.md), [highlight anchoring](docs/highlight-anchoring.md), [anchor acceptance](docs/highlight-native-acceptance.md), [highlight rendering](docs/highlight-rendering.md)
 - PDF: [position lifecycle](docs/pdf-reading-position-lifecycle.md), [pristine canvases](docs/pdf-pristine-lifecycle.md), [progressive opening](docs/pdf-progressive-opening.md), [recolouring](docs/pdf-cooperative-recoloring.md)
 - EPUB: [Foliate integration](docs/foliate-integration-acceptance.md), [keyboard and focus](docs/epub-keyboard-focus.md), [wheel input](docs/epub-wheel-input.md)
-- Historical records: [Foliate CI correction](docs/foliate-ci-correction.md), [EPUB reading status](docs/epub-reading-status.md), [trusted-surface prototype](docs/epub-trusted-surface-prototype.md)
 
 ## Licence
 

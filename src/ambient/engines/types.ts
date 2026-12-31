@@ -39,22 +39,3 @@ export interface AmbientEngine {
   /** Optional lab diagnostics (phase, progress); never used for behaviour. */
   describe?(): Record<string, unknown>;
 }
-
-/** Scalar field sampled on a node grid, values nominally in [0, 1]. */
-export interface FieldSource {
-  init(cols: number, rows: number, cellCss: number, seed: number): void;
-  sample(out: Float32Array, t: number): void;
-  dispose(): void;
-}
-
-export function clearSurface(ctx: CanvasRenderingContext2D, palette: AmbientPalette): void {
-  ctx.fillStyle = palette.background;
-  ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
-}
-
-export function applyStroke(ctx: CanvasRenderingContext2D, colour: string, style: EngineStyle): void {
-  ctx.strokeStyle = colour;
-  ctx.lineWidth = style.strokeWidth;
-  ctx.lineCap = "square";
-  ctx.lineJoin = "miter";
-}
