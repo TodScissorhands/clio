@@ -28,7 +28,7 @@ describe("idle screen options", () => {
     expect("sheen" in parseIdleOptions({ sheen: true })).toBe(false);
   });
 
-  test("library: Moving (contours, hair) and Still (dense flow), each named and described; ten metal themes", () => {
+  test("library: Moving (contours, hair) and Still (dense flow), each named and described; five metal themes", () => {
     expect([...IDLE_STYLES]).toEqual(["contours", "hair", "dense"]);
     expect(IDLE_LIBRARY.filter((e) => e.group === "Moving").map((e) => e.id)).toEqual(["contours", "hair"]);
     expect(IDLE_LIBRARY.filter((e) => e.group === "Still").map((e) => e.id)).toEqual(["dense"]);
@@ -36,9 +36,11 @@ describe("idle screen options", () => {
       expect(e.name.length).toBeGreaterThan(2);
       expect(e.description.length).toBeGreaterThan(20);
     }
-    expect(IDLE_THEMES).toHaveLength(10);
+    expect(IDLE_THEMES).toHaveLength(5);
     expect(IDLE_THEMES).not.toContain("mono" as never);
     expect(parseIdleOptions({ theme: "mono" }).theme).toBe("steel");
+    // The five removed before v0.1 become their nearest one.
+    expect(["titanium", "aluminum", "platinum", "gold", "brass"].map((theme) => parseIdleOptions({ theme }).theme)).toEqual(["graphite", "silver", "silver", "bronze", "bronze"]);
     expect(parseIdleOptions({ style: "stills" }).style).toBe("contours"); // the Hobbs still left the library
     expect(parseIdleOptions({ style: "streaks" }).style).toBe("contours"); // so did Streaks, before v0.1
   });

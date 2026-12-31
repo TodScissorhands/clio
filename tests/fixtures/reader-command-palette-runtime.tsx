@@ -686,14 +686,14 @@ async function run() {
   await key("ArrowDown"); await key("Enter");
   check(JSON.stringify(currentIdleSettings()) === JSON.stringify({ enabled: true, style: "hair", theme: themeBefore }), `Hair saved ${JSON.stringify(currentIdleSettings())}`);
   check(document.querySelector(".command-palette") && rows()[1]!.dataset.applied === "true" && !rows()[0]!.dataset.applied, "the palette closed or the mark did not move to Hair");
-  // Colors: 2 × 3 sliding over four columns with the hairline; a pick recolours the sheet at once.
+  // Colors: the five themes in 2 × 3, so nothing slides and there is no hairline; a pick recolours the sheet at once.
   rows()[4]!.click(); await settle();
-  check(shape() === "2x3" && rows().length === 6 && document.querySelector(".command-hairline"), `colors: ${shape()}, ${rows().length} rows, hairline ${!!document.querySelector(".command-hairline")}`);
+  check(shape() === "2x3" && rows().length === 5 && !document.querySelector(".command-hairline"), `colors: ${shape()}, ${rows().length} rows, hairline ${!!document.querySelector(".command-hairline")}`);
   check(document.querySelector(".command-crumb")?.textContent === "colors ›", "colors crumb");
   const sheetColour = () => getComputedStyle(sheet()).borderTopColor;
   const before = sheetColour();
-  for (let i = 0; i < 9; i++) await key("ArrowDown");
-  check(labels().at(-1) === "Copper" && document.querySelector('.command-row[data-focused="true"] .command-label')?.textContent === "Copper", `colors did not slide to Copper: ${labels()}`);
+  for (let i = 0; i < 4; i++) await key("ArrowDown");
+  check(labels().at(-1) === "Copper" && document.querySelector('.command-row[data-focused="true"] .command-label')?.textContent === "Copper", `the arrows did not reach Copper: ${labels()}`);
   await key("Enter");
   check(currentIdleSettings().theme === "copper" && currentIdleSettings().enabled, `Copper saved ${JSON.stringify(currentIdleSettings())}`);
   check(sheetColour() !== before, `the sheet was not recoloured: ${before} → ${sheetColour()}`);

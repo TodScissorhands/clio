@@ -27,10 +27,10 @@ test("a style turns the art on with that style; Off keeps the style and theme", 
   expect(idleScreenEntries(steel)[3]!.settings).toEqual({ enabled: false, style: "hair", theme: "steel" });
 });
 
-test("Colors: the ten themes in order, capitalised, the current one marked; a pick turns the art on", () => {
+test("Colors: the five themes in order, capitalised, the current one marked; a pick turns the art on", () => {
   const rows = idleColorEntries({ enabled: false, style: "hair", theme: "bronze" });
   expect(rows.map(row => row.label)).toEqual(IDLE_THEMES.map(themeName));
-  expect(rows.map(row => row.label)).toEqual(["Graphite", "Steel", "Titanium", "Bronze", "Aluminum", "Silver", "Platinum", "Gold", "Brass", "Copper"]);
+  expect(rows.map(row => row.label)).toEqual(["Graphite", "Steel", "Bronze", "Silver", "Copper"]);
   expect(rows.filter(row => row.current).map(row => row.label)).toEqual(["Bronze"]);
-  expect(rows[7]!.settings).toEqual({ enabled: true, style: "hair", theme: "gold" });
+  expect(rows[4]!.settings).toEqual({ enabled: true, style: "hair", theme: "copper" });
 });

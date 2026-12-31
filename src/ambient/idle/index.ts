@@ -2,7 +2,7 @@
  * Motion v1 idle screen: one self-contained module for Core to mount behind a setting.
  *
  *   const idle = mountIdleScreen(element, { style: "contours", theme: "steel" });
- *   idle.setStyle("hair"); idle.setTheme("gold");
+ *   idle.setStyle("hair"); idle.setTheme("bronze");
  *   idle.wake();                         // host input: resume (smoothly) after settling
  *   await idle.fadeOut("#f7f7f7", 400);  // a book opens: fade to the page colour, then stop
  *   idle.unmount();                      // stops every frame, timer and observer

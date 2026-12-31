@@ -10,17 +10,12 @@
  */
 import { parseHex, type AmbientPalette, type Appearance } from "./palette";
 
-/** Metal ramps (stops at 0, 33, 67 and 100%, light to dark), from the user's palette references; the four suggested first. */
+/** Metal ramps (stops at 0, 33, 67 and 100%, light to dark), from the user's palette references. Five of ten: the others are in the design-library repository. */
 export const METAL_RAMPS = {
   graphite: { label: "Graphite", stops: ["#D3D5D8", "#8A8E93", "#3A3E43", "#040507"] },
   steel: { label: "Steel", stops: ["#D6DEE6", "#8E9CAB", "#4D5A68", "#18202A"] },
-  titanium: { label: "Titanium", stops: ["#E3E1DD", "#ABA7A1", "#686863", "#282926"] },
   bronze: { label: "Bronze", stops: ["#EBCFA8", "#BD8A55", "#7A4F2A", "#2C190B"] },
-  aluminum: { label: "Aluminum", stops: ["#E6EDF4", "#AFBDCB", "#6E7E8F", "#2A3441"] },
   silver: { label: "Silver", stops: ["#FAFAFA", "#CDCDCE", "#8B8B8E", "#2F2F32"] },
-  platinum: { label: "Platinum", stops: ["#F5F1E9", "#D8CDBD", "#A69884", "#5C5040"] },
-  gold: { label: "Gold", stops: ["#F6E7B8", "#DDB866", "#A87B2C", "#4A3210"] },
-  brass: { label: "Brass", stops: ["#ECE2B6", "#C9B26A", "#8C7535", "#3B3014"] },
   copper: { label: "Copper", stops: ["#F4CDB6", "#D98B62", "#9C4F2E", "#3E1A0D"] },
 } as const;
 export type MetalId = keyof typeof METAL_RAMPS;

@@ -159,7 +159,11 @@ describe("idle screen settings", () => {
     expect(normalizeIdleSettings({ enabled: false, style: "hair", theme: "copper", extra: 1 })).toEqual({ enabled: false, style: "hair", theme: "copper" });
     // Streaks, removed before v0.1: living contours, with the saved colour.
     expect(normalizeIdleSettings({ enabled: true, style: "streaks", theme: "copper" })).toEqual({ enabled: true, style: "contours", theme: "copper" });
-    expect(normalizeIdleSettings({ theme: "gold" })).toEqual({ enabled: true, style: "contours", theme: "gold" });
+    expect(normalizeIdleSettings({ theme: "bronze" })).toEqual({ enabled: true, style: "contours", theme: "bronze" });
+    // So do the five colours removed then: each becomes its nearest one.
+    for (const [removed, nearest] of [["titanium", "graphite"], ["aluminum", "silver"], ["platinum", "silver"], ["gold", "bronze"], ["brass", "bronze"]]) {
+      expect(normalizeIdleSettings({ enabled: false, style: "hair", theme: removed })).toEqual({ enabled: false, style: "hair", theme: nearest! as "bronze" });
+    }
   });
 
   test("load from the Rust store; a store without the section, or none at all, gives the defaults", async () => {
@@ -227,7 +231,7 @@ describe("idle screen settings", () => {
     const heard: unknown[] = [];
     const stop = subscribeIdleSettings(settings => heard.push(settings));
     persistIdleSettings({ style: "hair" });
-    persistIdleSettings({ style: "hair", theme: "gold" });
+    persistIdleSettings({ style: "hair", theme: "bronze" });
     persistIdleSettings({ enabled: false, style: "hair", theme: "nope" });
     const last = { enabled: false, style: "hair", theme: "steel" } as const;
     expect(currentIdleSettings()).toEqual(last);

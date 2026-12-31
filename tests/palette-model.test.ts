@@ -144,12 +144,14 @@ describe("the grid", () => {
     expect(hairline(15, { rows: 7, cols: 2 }, 0)).not.toBeNull();
     expect(hairline(14, { rows: 7, cols: 2 }, 0)).toBeNull();
   });
-  test("compact idle lists: at most 3 rows; the root one column, Idle screen and Colors two, Colors sliding", () => {
+  test("compact idle lists: at most 3 rows; the root one column, Idle screen and Colors two, neither sliding", () => {
     expect(sheetShape({ count: 3, filtered: false, compact: "one" })).toEqual({ rows: 3, cols: 1 });
     expect(sheetShape({ count: 6, filtered: false, compact: "two" })).toEqual({ rows: 3, cols: 2 });
-    const colors = sheetShape({ count: 10, filtered: false, compact: "two" });
+    // The three styles, Off and Colors, and the five themes: two columns, no hairline.
+    const colors = sheetShape({ count: 5, filtered: false, compact: "two" });
     expect(colors).toEqual({ rows: 3, cols: 2 });
-    // Ten themes flow into four columns: the hairline shows, and the view slides one column at a time.
+    expect(hairline(5, colors, 0)).toBeNull();
+    // A longer list (ten) would flow into four columns: the hairline shows, and the view slides one column at a time.
     expect(hairline(10, colors, 0)).toEqual({ left: 0, width: 2 / 4 });
     expect(viewStart(6, 0, 10, colors)).toBe(1);
     expect(viewStart(9, 1, 10, colors)).toBe(2);
