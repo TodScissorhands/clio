@@ -1,6 +1,6 @@
 # Linux packages
 
-The Package workflow ([package.yml](../.github/workflows/package.yml)) builds an AppImage, a .deb and an Arch package and publishes nothing. Start it on GitHub under Actions → Package → Run workflow, or with `gh workflow run package.yml --ref <branch>`. It also runs on pull requests that change the packaging files. The files stay on the run's page for 7 days, as `clio-linux-packages` and `clio-arch-package`.
+The Package workflow ([package.yml](../.github/workflows/package.yml)) builds an AppImage, a .deb and an Arch package and publishes nothing. For a version tag the Release workflow ([release.yml](../.github/workflows/release.yml)) runs it and puts the files in a draft release ([below](#making-a-release)). To build without a release, start Package on GitHub under Actions → Package → Run workflow, or with `gh workflow run package.yml --ref <branch>`. It also runs on pull requests that change the packaging files. The files stay on the run's page for 7 days, as `clio-linux-packages` and `clio-arch-package`.
 
 | File | Needs |
 |---|---|
@@ -35,13 +35,43 @@ The script needs an Arch system and an ordinary user. It installs and downloads 
 - **Why it repacks the .deb:** CI has already checked those files. Tauri's own `pacman` target needs newer Tauri crates than Clio's locked ones, and adds a media plugin that Clio does not use.
 - **Why `clio-reader-bin`:** the AUR already has unrelated packages named `clio`, `clio-bin` and `clio-git`. `-bin` marks a package that carries a finished program. The command is still `clio`, so it conflicts with `clio` and `clio-git`, which install the same command.
 
-For a release:
+## Making a release
 
-1. In `packaging/arch/PKGBUILD`, set `pkgver` to the new version and `pkgrel` back to 1.
-2. Take the .deb from the release, not from a build of your own: the checksum must match the file that the PKGBUILD downloads.
-3. Run the script on it.
+Only the owner does this. The workflow never publishes: it stops at a draft that nobody else can see.
 
-The owner uploads the `PKGBUILD` and `.SRCINFO` to the AUR by hand. Nothing here does it.
+1. **Version.** For any version after 0.1.0, set it in `package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` (then run `cargo check --manifest-path src-tauri/Cargo.toml`, which updates `Cargo.lock`) and `packaging/arch/PKGBUILD` (`pkgver`, with `pkgrel` back to 1). Give it a `## <version>` section in [CHANGELOG.md](../CHANGELOG.md). `bash scripts/release-notes.sh <version>` checks all of it and prints the release notes. Versions are plain, like 0.1.0: Arch does not allow the hyphen of 0.2.0-rc.1.
+2. **Merge**, and wait until Verify has passed on `master`.
+3. **Tag** that commit:
+
+   ```sh
+   git fetch origin
+   git tag -a v0.1.0 origin/master -m "Clio 0.1.0"
+   git push origin v0.1.0
+   ```
+
+4. **Wait for the Release workflow.** It requires a commit of `master` that passed Verify, builds and drives the packages, and creates a draft with them, `SHA256SUMS`, the notes and the AUR files.
+5. **Try the draft's files**, not a build of your own, and read the notes. They are under [Releases](https://github.com/TodScissorhands/clio/releases), visible to you only.
+6. **Publish**: open the draft, Edit, Publish release.
+
+If something is wrong before step 6, delete the draft and the tag (`git push origin :refs/tags/v0.1.0`, `git tag -d v0.1.0`), fix it on `master` and start again at step 3. After step 6, make a new version instead: people and the PKGBUILD rely on the published files staying the same.
+
+### The AUR
+
+After publishing, because the PKGBUILD downloads the .deb from the published release. It needs an AUR account with an SSH key. On 2026-12-22 the AUR took [no new accounts](https://linuxundich.de/en/arch-linux-aur-registration-closed/) and gave no date; existing accounts worked. Until then Arch users install the package file from the release.
+
+In an empty folder, with `clio-reader-bin-0.1.0-aur.tar.gz` from the release in it:
+
+```sh
+git -c init.defaultBranch=master clone ssh://aur@aur.archlinux.org/clio-reader-bin.git
+tar -xzf clio-reader-bin-0.1.0-aur.tar.gz -C clio-reader-bin
+cd clio-reader-bin
+makepkg --cleanbuild
+git add PKGBUILD .SRCINFO
+git commit -m "Clio 0.1.0"
+git push origin master
+```
+
+`makepkg` downloads the .deb and checks its checksum, so it shows that the package builds for others. Do not add the files it leaves behind.
 
 ## Licence notices
 
