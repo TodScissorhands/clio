@@ -131,15 +131,21 @@ d with nothing selected | sh xdotool mousemove 640 400 click 1 ; key d
 a word typed in the palette | wait 3.2 ; key colon ; type spleen
 Enter shows its whole entry | key Return
 Esc closes the entry | key Escape | same=page_at_rest
-# Notes (EPUB only): two marks at the top of chapter 1, a short note and one longer than the panel.
-a page with notes | key Home ; wait 1 ; sh xdotool mousemove 640 400 | quiet
-f shows a note | key f
-f again shows the next, a long one | key f
-Esc closes the note | key Escape | same=a_page_with_notes
-f after the last note closes it | key f ; key f ; key f | same=a_page_with_notes
+# Letters on the links (chapter 1: two note marks and a link to chapter 3).
+a page with links | key Home ; wait 1 ; sh xdotool mousemove 640 400 | quiet
+f puts letters on the links | key f
+Esc takes them away | key Escape | same=a_page_with_links
+f and a letter follow a link | key f ; key d | slow=600
+Backspace from the link | key BackSpace | same=a_page_with_links slow=600
+# Notes (EPUB only): a short note and one longer than the panel. The open note's mark is filled.
+f and a mark's letter show its note | key f ; key s
+f shows the next, a long one | key f
+f after the last note leaves it | wait 0.3 ; key f | quiet same=f_shows_the_next,_a_long_one
+Shift+F shows the one before | key shift+f | same=f_and_a_mark's_letter_show_its_note
+Esc closes the note | key Escape | same=a_page_with_links
 click on a mark | sh xdotool mousemove 246 142 click 1
 Enter goes to the note | key Return | slow=600
-Backspace from the note | key BackSpace | same=a_page_with_notes slow=600
-a page with no notes | key Next Next ; wait 1 | quiet
-f with no notes | key f
+Backspace from the note | key BackSpace | same=a_page_with_links slow=600
+a page with no links | key Next Next ; wait 1 | quiet
+f with no links | key f
 Ctrl+W from the palette | key colon ; key ctrl+w | slow=1200

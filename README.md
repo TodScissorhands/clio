@@ -24,6 +24,7 @@ Clio does not update itself. To remove it: `sudo pacman -R clio-reader-bin`, `su
 
 - **PDF:** single pages, spreads and continuous scrolling, fit and zoom, recolouring, text search, contents, and links.
 - **EPUB:** paged and continuous layouts, themes and typography settings, whole-book search, contents, links inside the book, and footnotes read without leaving the page.
+- **Links from the keyboard:** press `f` in either format and type the letter on the link.
 - **Tabs:** PDFs and EPUBs share one window and one tab order. There is no tab bar; hold `Alt` to see the list.
 - **Your place in each book:** Clio remembers the reading position, bookmarks and highlights of every book, also after you move or rename the file or its folder. Copies of one book share them. A file that was edited and moved at once is a new book to Clio.
 - **An offline dictionary:** double-click a word and press `d` for its meanings, or type the word in the palette.
@@ -45,7 +46,8 @@ EPUB files are treated as untrusted: scripts in a book never run, and each book 
 | `t` | Contents |
 | `]` / `[` | Next / previous chapter |
 | `g` | Go to a page (PDF) or percent (EPUB) |
-| `f` | Show the next footnote on the page (EPUB) |
+| `f` | Put a letter on every link in view, footnote marks too; type the letter to follow the link |
+| `f` / `F` | With a footnote open (EPUB): the next / previous one |
 | `d` | Show the meaning of the selected word |
 | `Backspace` | Back to where you were before a jump |
 | `m` / `M` | Add a bookmark / list bookmarks |

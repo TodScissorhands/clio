@@ -135,4 +135,12 @@ d with nothing selected | sh xdotool mousemove 640 400 click 1 ; key d
 a word typed in the palette | wait 3.2 ; key colon ; type spleen
 Enter shows its whole entry | key Return
 Esc closes the entry | key Escape | same=page_at_rest
+# Letters on the links (page 3: one to page 20, one to page 30 over two lines, and a web link, which starts a browser: never pick that one).
+a page with links | wait 3.2 ; key g ; type 3 ; key Return ; wait 1 | quiet
+f puts letters on the links | key f
+Esc takes them away | key Escape | same=a_page_with_links
+f and a letter follow a link | key f ; key a | slow=600
+Backspace from the link | key BackSpace | same=a_page_with_links slow=600
+a page with no links | key Next ; wait 1 | quiet
+f with no links | key f
 Ctrl+W from the palette | key colon ; key ctrl+w | slow=1200
