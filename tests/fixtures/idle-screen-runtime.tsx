@@ -215,12 +215,12 @@ async function run(pdf: Uint8Array) {
 
   // Settings: style and theme change in place; off removes it and keeps it away.
   const current = handles.length - 1;
-  persistIdleSettings({ enabled: true, style: "dense", theme: "gold" });
+  persistIdleSettings({ enabled: true, style: "dense", theme: "bronze" });
   await until(() => count("setStyle", current) === 1 && count("setTheme", current) === 1, () => `style/theme not applied: ${describe()}`);
-  check(backdrops().every(colour => colour === "rgb(74, 50, 16)"), `backdrop did not follow the theme (Gold #4A3210): ${backdrops()}`);
-  check(lastNative() === "#4A3210", `window colour did not follow the theme: ${natives.slice(-3)}`);
+  check(backdrops().every(colour => colour === "rgb(44, 25, 11)"), `backdrop did not follow the theme (Bronze #2C190B): ${backdrops()}`);
+  check(lastNative() === "#2C190B", `window colour did not follow the theme: ${natives.slice(-3)}`);
   check(handles.length - 1 === current && stages().length === 1, "a preference change remounted the idle screen");
-  persistIdleSettings({ enabled: false, style: "dense", theme: "gold" });
+  persistIdleSettings({ enabled: false, style: "dense", theme: "bronze" });
   await until(() => stages().length === 0 && count("unmount", current) === 1, () => `turning it off did not remove it: ${describe()}`);
   check(backdrops().every(colour => colour === "none"), `backdrop stayed after unmount: ${backdrops()}`);
   await followsReader("of the empty reader with the idle screen off");

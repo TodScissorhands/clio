@@ -157,16 +157,22 @@ describe("idle screen settings", () => {
       expect(normalizeIdleSettings(junk)).toEqual(DEFAULT_IDLE_SETTINGS);
     }
     expect(normalizeIdleSettings({ enabled: false, style: "hair", theme: "copper", extra: 1 })).toEqual({ enabled: false, style: "hair", theme: "copper" });
-    expect(normalizeIdleSettings({ theme: "gold" })).toEqual({ enabled: true, style: "contours", theme: "gold" });
+    // Streaks, removed before v0.1: living contours, with the saved colour.
+    expect(normalizeIdleSettings({ enabled: true, style: "streaks", theme: "copper" })).toEqual({ enabled: true, style: "contours", theme: "copper" });
+    expect(normalizeIdleSettings({ theme: "bronze" })).toEqual({ enabled: true, style: "contours", theme: "bronze" });
+    // So do the five colours removed then: each becomes its nearest one.
+    for (const [removed, nearest] of [["titanium", "graphite"], ["aluminum", "silver"], ["platinum", "silver"], ["gold", "bronze"], ["brass", "bronze"]]) {
+      expect(normalizeIdleSettings({ enabled: false, style: "hair", theme: removed })).toEqual({ enabled: false, style: "hair", theme: nearest! as "bronze" });
+    }
   });
 
   test("load from the Rust store; a store without the section, or none at all, gives the defaults", async () => {
     const { backend } = fakeBackend({
       migrate_local_settings: () => ({ imported: [] }),
-      load_settings: () => ({ revision: 2, pdfRecolor: stored, idle: { enabled: false, style: "streaks", theme: "bronze" } }),
+      load_settings: () => ({ revision: 2, pdfRecolor: stored, idle: { enabled: false, style: "hair", theme: "bronze" } }),
     });
     await initGlobalSettings(backend);
-    expect(currentIdleSettings()).toEqual({ enabled: false, style: "streaks", theme: "bronze" });
+    expect(currentIdleSettings()).toEqual({ enabled: false, style: "hair", theme: "bronze" });
     resetGlobalSettingsForTests();
     await initGlobalSettings(fakeBackend({ migrate_local_settings: () => ({}), load_settings: () => ({ revision: 0, pdfRecolor: stored }) }).backend);
     expect(currentIdleSettings()).toEqual(DEFAULT_IDLE_SETTINGS);
@@ -178,14 +184,14 @@ describe("idle screen settings", () => {
   test("listeners subscribed before the store loads hear the loaded settings once, without a save", async () => {
     const { backend, calls } = fakeBackend({
       migrate_local_settings: () => ({ imported: [] }),
-      load_settings: () => ({ revision: 2, pdfRecolor: stored, idle: { enabled: false, style: "streaks", theme: "bronze" } }),
+      load_settings: () => ({ revision: 2, pdfRecolor: stored, idle: { enabled: false, style: "hair", theme: "bronze" } }),
     });
     const heard: unknown[] = [];
     subscribeIdleSettings(settings => heard.push(settings));
     const loading = initGlobalSettings(backend);
     expect(heard).toEqual([]);
     await loading;
-    expect(heard).toEqual([{ enabled: false, style: "streaks", theme: "bronze" }]);
+    expect(heard).toEqual([{ enabled: false, style: "hair", theme: "bronze" }]);
     expect(calls.map(call => call.command)).toEqual(["migrate_local_settings", "load_settings"]);
     // A copy: changing it does not change the stored settings.
     (heard[0] as { enabled: boolean }).enabled = true;
@@ -225,7 +231,7 @@ describe("idle screen settings", () => {
     const heard: unknown[] = [];
     const stop = subscribeIdleSettings(settings => heard.push(settings));
     persistIdleSettings({ style: "hair" });
-    persistIdleSettings({ style: "hair", theme: "gold" });
+    persistIdleSettings({ style: "hair", theme: "bronze" });
     persistIdleSettings({ enabled: false, style: "hair", theme: "nope" });
     const last = { enabled: false, style: "hair", theme: "steel" } as const;
     expect(currentIdleSettings()).toEqual(last);
