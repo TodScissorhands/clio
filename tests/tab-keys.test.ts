@@ -66,6 +66,10 @@ test("plain direct keys work in both readers, with or without Caps Lock", () => 
         expect(resolveDirectReaderKey(letter(l, true, caps), kind)).toBeNull();
       }
       expect(resolveDirectReaderKey(letter("h", true, caps), kind)).toBe("highlight_selection");
+      // The character counts: Shift+1 is `!` on a US layout, and the way to a 1 on a French one.
+      for (const [index, color] of (["yellow", "green", "blue", "red", "purple"] as const).entries()) for (const shift of [false, true])
+        expect(resolveDirectReaderKey({ ...letter(String(index + 1), shift, caps), key: String(index + 1) }, kind)).toBe(`highlight_${color}`);
+      for (const key of ["0", "6", "!"]) expect(resolveDirectReaderKey({ ...letter("1", key === "!", caps), key }, kind)).toBeNull();
       expect(resolveDirectReaderKey(letter("m", true, caps), kind)).toBe("show_bookmarks");
       expect(resolveDirectReaderKey(letter("g", true, caps), kind)).toBe("goto_end");
       // Plain h, m and g keep their meanings: pan, add a bookmark, the page or percent editor.

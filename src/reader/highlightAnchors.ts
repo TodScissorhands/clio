@@ -3,7 +3,7 @@ export type PdfTextSegment = { page: number; start: number; end: number; exact: 
 export type PdfTextAnchor = { model: "pdf-text-offset-v1"; segments: PdfTextSegment[] };
 export type EpubTextAnchor = { model: "epub-cfi-range-v1"; cfiModel: "foliate-html-v1"; cfi: string; exact: string; digest: string };
 export type HighlightAnchor = PdfTextAnchor | EpubTextAnchor;
-export type HighlightRecord = { version: 1; id: string; excerpt: string; anchor: HighlightAnchor; createdAt: number };
+export type HighlightRecord = { version: 1; id: string; excerpt: string; anchor: HighlightAnchor; createdAt: number; /** Not checked: read it with highlightColor. */ color?: unknown };
 export type AnchorResult<T> = { status: "resolved"; value: T } | { status: "unavailable"; reason: string };
 export const unavailable = (reason: string): AnchorResult<never> => ({ status: "unavailable", reason });
 export async function textDigest(text: string): Promise<string> {

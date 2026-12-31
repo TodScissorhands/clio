@@ -1,5 +1,7 @@
 import { flushSync } from "react-dom";
 import { escapeDismisses } from "./useEscapeDismiss";
+import { HIGHLIGHT_COLORS } from "./highlightColors";
+import type { HighlightColor } from "./highlightColors";
 import { changeChromeSize } from "../settings/globalSettings";
 import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 
@@ -7,6 +9,8 @@ export type ReaderOverlay = "search" | "jump" | "commands" | "recolor-color" | n
 export type ReaderKind = "pdf" | "epub";
 export type ReaderCommandId =
   | "highlight_selection"
+  /** In that colour: `1` to `5`. */
+  | `highlight_${HighlightColor}`
   | "open_document"
   | "close_document"
   | "search"
@@ -401,6 +405,8 @@ export function resolveDirectReaderKey(
     const zoom = resolvePdfControlCommand(event);
     return zoom === "zoom_in" ? "epub_text_larger" : zoom === "zoom_out" ? "epub_text_smaller" : null;
   }
+  // The digit itself, so layouts that need Shift for it work too.
+  if (/^[1-5]$/.test(event.key)) return `highlight_${HIGHLIGHT_COLORS[Number(event.key) - 1]!}`;
   const key = event.key.toLowerCase();
   if (kind === "epub" && (event.key === "+" || event.code === "NumpadAdd")) return "epub_text_larger";
   if (kind === "epub" && (event.key === "-" || event.code === "NumpadSubtract")) return "epub_text_smaller";
