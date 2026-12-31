@@ -131,6 +131,10 @@ export async function preparePdfDocument(
   onTask(task);
   const pdf = await task.promise;
   if (!isCurrent()) return null;
+  // PDF.js opens a file with no pages, or a page list it cannot follow; no reader could show it.
+  const readable = pdf.numPages > 0 && await pdf.getPage(1).then(() => true, () => false);
+  if (!isCurrent()) return null;
+  if (!readable) throw new Error("This PDF has no pages that can be read.");
   return { task, pdf, geometry: createPdfPageGeometry(pdf) };
 }
 
