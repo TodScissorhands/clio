@@ -27,7 +27,10 @@ const plugin = {
   name: "h1a1-owned-observation", enforce: "pre" as const,
   transform(source: string, id: string) {
     const sourceId = id.split("?")[0]!;
-    if (sourceId.endsWith("/src/reader/highlightSession.ts")) source=source.replace('return transact({ action: "add", draft: structuredClone(captured) });', "if(window.__h1bHold){window.__h1bAccepted=true;await new Promise(resolve=>{window.__h1bRelease=resolve});if(window.__h1bFail)throw Error('Delayed test-owned save failure')}return transact({ action: 'add', draft: structuredClone(captured) });");
+    if (sourceId.endsWith("/src/reader/highlightSession.ts")) {
+      if (source.split('return transact({ action: "add"').length !== 2) throw Error("Highlight save observation seam changed");
+      source=source.replace('return transact({ action: "add"', "if(window.__h1bHold){window.__h1bAccepted=true;await new Promise(resolve=>{window.__h1bRelease=resolve});if(window.__h1bFail)throw Error('Delayed test-owned save failure')}return transact({ action: \"add\"");
+    }
     if (id.endsWith("/src/App.tsx") && source.split('if (nativeId) await invoke("commit_epub_session", { sessionId: nativeId });').length !== 2) throw Error("Native commit observation seam changed");
     if (id.endsWith("/src/App.tsx")) source=source.replace('if (nativeId) await invoke("commit_epub_session", { sessionId: nativeId });', 'if (nativeId) { await new Promise(resolve=>setTimeout(resolve,700)); await invoke("commit_epub_session", {sessionId:nativeId}); }');
     if (id.endsWith("/src/App.tsx")) source = source.replace("  return (\n    <main", "  window.__h1aApp = {open: openReaderSource, closeTab: () => workspace.closeTabId(workspace.tabs.activeId)};\n  return (\n    <main");
