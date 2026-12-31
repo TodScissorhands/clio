@@ -210,7 +210,7 @@ const EXTEND_DEBOUNCE_MS = 300;
 const particleCount = (area: Size, perPx: number) => Math.round(Math.min(40000, Math.max(1500, area.width * area.height * perPx)));
 /** Where strands live: the scene and the margin around it. */
 const domainOf = (extent: Size): Size => ({ width: extent.width + 2 * HAIR_MARGIN, height: extent.height + 2 * HAIR_MARGIN });
-/** Seconds over which the strands appear on an empty canvas (the first show, a new colour). */
+/** Seconds over which the strands appear on the empty canvas of the first show. */
 const APPEAR_S = 3;
 
 /** Hair (WebGL only); null when WebGL is unavailable. */
@@ -262,7 +262,6 @@ export function createHairLayer(ctx: LayerContext): Layer | null {
   const simDt = 1 / SIM_HZ;
   let lastT: number | null = null;
   let simT = 0; // art time of the current particle state
-  let clearT = 0; // art time when the canvas was last empty
   let simAcc = 0; // art time since the current state (interpolation factor × simDt)
   let stampAcc = 0;
   let fadeAcc = 0; // 8-bit trails fade at the simulation rate
@@ -330,7 +329,7 @@ export function createHairLayer(ctx: LayerContext): Layer | null {
       if (!drawn && stamps === 0) { wind.presentLatest(); drawn = true; return; } // first frame: the background
       const alphaTo = simAcc / simDt;
       const alphaFrom = stepped ? 0 : Math.max(0, alphaTo - dt / simDt);
-      wind.appear = smoothstep((simT - clearT) / APPEAR_S);
+      wind.appear = smoothstep(simT / APPEAR_S);
       // The time drawn: between the previous and the current state, like the positions.
       wind.frame(fade, stamps, alphaFrom, alphaTo, simT - simDt * (1 - alphaFrom), simT - simDt * (1 - alphaTo));
       drawn = true;
@@ -349,11 +348,9 @@ export function createHairLayer(ctx: LayerContext): Layer | null {
     setTheme(theme) {
       if (lost) return false;
       look = hairLook(theme, count);
+      // The trails on screen take the new colours too, so the art never empties for a new theme.
+      wind.recolor(look.colors.map(rgb01));
       applyLook(look);
-      // Old-colour trails would linger for seconds over the new ground: clear them, so the
-      // new colours show at once and the same particles draw fresh trails from where they are.
-      wind.clear();
-      clearT = simT;
       wind.presentLatest();
       return true;
     },

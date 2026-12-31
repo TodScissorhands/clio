@@ -326,8 +326,7 @@ export function mountIdleScreen(host: HTMLElement, options?: unknown): IdleScree
       const layer = layers.incoming ?? layers.current;
       if (!layer || !layer.setTheme(themeOf())) rebuild(false, settings.settingsCrossfadeMs);
       else {
-        // Recoloured in place (contours; particle trails start afresh): wake, as a rebuild does,
-        // so settled art shows the new colours moving rather than an empty or stale frame.
+        // Recoloured in place: wake, as a rebuild does, so settled art shows the new colours moving.
         restartArtClock();
         scheduler.wake();
       }

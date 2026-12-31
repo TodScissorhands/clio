@@ -54,6 +54,7 @@
  *   over the first seconds of a life, goes before the end and moves only while invisible, so
  *   new strands never show as dots. One that leaves the domain waits for its next life.
  * - The particle domain can reach past the canvas (margin), so strands flow in over the edges.
+ * - recolor(): a new theme recolours the trails in place.
  * - grow(): a larger canvas keeps the trails and particle positions in place (scene top-left).
  */
 import type { Rng } from "../core/rng";
@@ -391,6 +392,30 @@ void main() {
     gl_FragColor = vec4(fract(pos * 255.0), floor(pos * 255.0) / 255.0);
 }`;
 
+// Recolour the trails in place (Clio): a trail pixel is a mix of the old inks, so each one takes
+// the same mix of the new inks, weighted by how near it is to each old one.
+const recolorFrag = `precision highp float;
+
+uniform sampler2D u_screen;
+uniform vec3 u_from[4];
+uniform vec3 u_to[4];
+
+varying vec2 v_tex_pos;
+
+void main() {
+    vec4 c = texture2D(u_screen, 1.0 - v_tex_pos); // premultiplied
+    vec3 ink = c.rgb / max(c.a, 1e-4);
+    vec3 sum = vec3(0.0);
+    float total = 0.0;
+    for (int i = 0; i < 4; i++) {
+        vec3 d = ink - u_from[i];
+        float w = 1.0 / (dot(d, d) + 1e-4);
+        sum += u_to[i] * w;
+        total += w;
+    }
+    gl_FragColor = vec4(sum / total * c.a, c.a);
+}`;
+
 // ---- index.js (WindGL) ------------------------------------------------------------------------
 
 export interface WindField {
@@ -452,7 +477,7 @@ export class WindGL {
   life: [number, number] = [14, 26];
   /** Seconds a particle takes to appear at the start of its life, and to go before its end. */
   lifeFade: [number, number] = [6, 4];
-  /** 0 to 1: brightness of every stamp, to bring the particles in on an empty canvas. */
+  /** 0 to 1: brightness of every stamp, to bring the particles in on the empty first canvas. */
   appear = 1;
   /** The part of the particle domain outside the canvas, on each side (fraction of the domain). */
   margin: [number, number] = [0, 0];
@@ -473,6 +498,7 @@ export class WindGL {
   private presentProgram: ProgramWrapper;
   private updateProgram: ProgramWrapper;
   private rescaleProgram: ProgramWrapper | null = null;
+  private recolorProgram: ProgramWrapper | null = null;
   private quadBuffer: WebGLBuffer;
   private framebuffer: WebGLFramebuffer;
   private format: TrailFormat;
@@ -594,6 +620,27 @@ export class WindGL {
     gl.viewport(0, 0, gl.canvas.width, gl.canvas.height);
     gl.disable(gl.BLEND);
     this.present(this.backgroundTexture);
+  }
+
+  /** Change the inks, on screen too: the trails so far take the new colours where they are. */
+  recolor(colors: [number, number, number][]) {
+    const gl = this.gl;
+    this.recolorProgram ??= createProgram(gl, quadVert, recolorFrag);
+    const program = this.recolorProgram;
+    const four = (list: [number, number, number][]) => [0, 1, 2, 3].flatMap((i) => list[Math.min(i, list.length - 1)]);
+    bindFramebuffer(gl, this.framebuffer, this.screenTexture);
+    gl.viewport(0, 0, gl.canvas.width, gl.canvas.height);
+    gl.disable(gl.BLEND);
+    gl.useProgram(program.program);
+    bindAttribute(gl, this.quadBuffer, program.a_pos as number, 2);
+    bindTexture(gl, this.backgroundTexture, 2);
+    gl.uniform1i(program.u_screen as WebGLUniformLocation, 2);
+    gl.uniform3fv(program["u_from[0]"] as WebGLUniformLocation, four(this.colors));
+    gl.uniform3fv(program["u_to[0]"] as WebGLUniformLocation, four(colors));
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+    bindFramebuffer(gl, null);
+    [this.backgroundTexture, this.screenTexture] = [this.screenTexture, this.backgroundTexture];
+    this.colors = colors;
   }
 
   /** Release the GPU objects. */
