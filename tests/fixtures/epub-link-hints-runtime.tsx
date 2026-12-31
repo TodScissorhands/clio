@@ -60,9 +60,11 @@ function click(element: Element) {
 }
 const go = async (href: string) => { await view().goTo(href); await sleep(400); };
 const reading = () => document.querySelector<HTMLElement>('[aria-label="EPUB reading area"]')!;
+const cases: string[] = [];
 const hints = () => [...document.querySelectorAll<HTMLElement>(".link-hint:not([hidden])")];
 const letters = () => hints().map(label => label.textContent).join(" ");
 const IDS = ["m1", "m2", "m3", "m4", "m5", "plain"], ALL = "s a d f j k";
+const top = () => { const found = view().renderer.getContents().flatMap(({ doc }) => doc.getElementById("m1") ?? [])[0]; return found ? lines(found)[0]!.top : NaN; };
 /** Where the lines of an element of the book are, in the window. */
 const lines = (element: Element) => {
   const frame = element.ownerDocument.defaultView!.frameElement!.getBoundingClientRect();
@@ -94,7 +96,7 @@ const show = async (what: string) => { await press("f"); await until(() => lette
 
   for (const flow of ["paged", "continuous"]) {
     if (flow === "continuous") { await press("c"); await until(() => view().renderer.getAttribute("flow") === "scrolled", "continuous"); await sleep(300); }
-    await start(); await go(cfi()!); await go(cfi()!);
+    await start(); await go(cfi()!); await go(cfi()!); reading().focus();
     const here = cfi(), foot = footer(), saves = saved.length, place = () => JSON.stringify(IDS.map(id => lines(mark(id)))), text = place();
     forwarded.length = 0;
 
@@ -103,12 +105,13 @@ const show = async (what: string) => { await press("f"); await until(() => lette
     const area = reading().getBoundingClientRect(), at = hints().map(label => label.getBoundingClientRect());
     IDS.forEach((id, index) => {
       const link = lines(mark(id))[0]!, label = at[index]!;
-      check(Math.abs(label.left - link.left) < 2 && label.top < link.top && Math.abs(label.bottom - link.top) < 8, `${flow}: ${id}'s letter is at ${label.left},${label.bottom}, the link at ${link.left},${link.top}`);
+      // Raised over the link, or at the page's top edge when the link is there.
+      check(Math.abs(label.left - link.left) < 2 && Math.abs(label.bottom - Math.max(link.top, area.top + label.height)) < 8, `${flow}: ${id}'s letter is at ${label.left},${label.bottom}, the link at ${link.left},${link.top}`);
       check(label.left >= area.left && label.top >= area.top && label.right <= area.right && label.bottom <= area.bottom, `${flow}: ${id}'s letter is outside the page`);
       check(!at.some((other, before) => before < index && other.left < label.right && other.right > label.left && other.top < label.bottom && other.bottom > label.top), `${flow}: ${id}'s letter covers another`);
     });
     check(document.querySelector(".link-hints")!.getAttribute("aria-hidden") === "true" && [...document.querySelectorAll('[role="status"]')].some(status => status.textContent === "6 links"), `${flow}: what is announced`);
-    await press("Escape"); check(!letters() && cfi() === here && footer() === foot && document.activeElement === reading() && place() === text, `${flow}: the letters moved something`);
+    await press("Escape"); check(!letters() && cfi() === here && footer() === foot && document.activeElement === reading() && place() === text, `${flow}: the letters moved something: ${describe()}`);
 
     // A mark's letter: its note, with the mark filled. The words stay where they are and nothing is saved.
     await show(flow); await press("s"); await until(() => note() === "1 The first note.", `${flow}: a mark's letter`);
@@ -128,11 +131,13 @@ const show = async (what: string) => { await press("f"); await until(() => lette
 
     // A note that cannot be shown and a plain link are followed as a click does, f and the letter with no wait between; Backspace returns.
     for (const [letter, section] of [["f", 2], ["k", 1]] as const) {
-      await sleep(200);
+      // In Continuous a place comes back with its first line whole: begin where a return lands.
+      await go(cfi()!); await go(cfi()!); reading().focus();
+      const left = top();
       send("keydown", "f"); send("keyup", "f"); const typed = send("keydown", letter); send("keyup", letter);
       check(typed.defaultPrevented, `${flow}: ${letter} reached the page`);
       await until(() => view().renderer.primaryIndex === section && !letters() && !panel(), `${flow}: ${letter} was not followed`);
-      await sleep(300); await press("Backspace"); await until(() => cfi() === here, `${flow}: Backspace after ${letter}`);
+      await sleep(300); await press("Backspace"); await until(() => view().renderer.primaryIndex === 0 && Math.abs(top() - left) < 2, `${flow}: Backspace after ${letter}`);
     }
     check(!forwarded.some(event => event.own_footer), `${flow}: the shell's footer was taken`);
     cases.push(flow);
