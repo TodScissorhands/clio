@@ -51,11 +51,11 @@ Clio is developed in three sibling git worktrees of the same repository. Only Co
 | Workstream | Branch | Folder | Purpose and status |
 |---|---|---|---|
 | **Core** | `master` | `clio/` | The reader itself. The only release line; every PR targets `master`. |
-| **Workspace** | `feature/document-workspace` | `clio-workspace/` | Document Workspace: browser-like tabs and detachable document windows, without Electron. Design and investigation only; implementation is not approved. Context in that branch's `docs/DOCUMENT-WORKSPACE.md`. |
-| **Motion** | `experimental/motion` | `clio-motion/` | Idle-screen generative art (motion lab). Experimental, not production design; work is uncommitted lab code. |
+| **Workspace** | `feature/document-workspace` | `clio-workspace/` | Document Workspace: the decision record for tabs and detachable document windows, without Electron. Tabs were built in Core and ship from `master`; detachable windows are not built and need their own approval. Context in that branch's `docs/DOCUMENT-WORKSPACE.md`. |
+| **Motion** | `experimental/motion` | `clio-motion/` | Idle-screen generative art (motion lab). Version 1 was copied into Core (`src/ambient`) and ships as the idle screen; the branch stays the lab for further experiments. |
 
 How they relate:
 
-- Workspace and Motion both branched from Core at `51efd76` and are not merged back. They are not kept in sync by merging `master` into them.
-- Motion runs in parallel with Core. Workspace implementation waits for the Core foundation items it depends on (see [CURRENT-STATE.md](CURRENT-STATE.md#roadmap-phases)); until then it stays design on paper.
+- Workspace and Motion both branched from Core at `51efd76` and are not merged back; what ships from them was built in or copied into Core by its own PRs. They are not kept in sync by merging `master` into them.
+- Motion runs in parallel with Core. What Core ships from both workstreams is recorded in [CURRENT-STATE.md](CURRENT-STATE.md#roadmap-phases).
 - Each worktree is owned by its own working session. Do not edit, build or run processes in another workstream's worktree.

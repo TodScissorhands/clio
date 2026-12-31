@@ -170,8 +170,15 @@ async function noteCase(mode: string, test: Case, before: string, arrived: () =>
   check(frames().some(frame => frame.contentDocument?.hasFocus()), `${name}: the focus is not in the book ${detail()}`);
   await nativeKeys("Escape");
   await until(() => noteText() === null, `${name}: Escape left the note ${detail()}`);
+  // Letters, the first mark's by its place, then f from note to note.
+  await nativeKeys("f");
+  await until(() => document.querySelector(".link-hint"), `${name}: f showed no letters ${detail()}`);
+  const first = CASES.find(({ kind }) => kind === "note")!, firstMark = findElement(first.id)!;
+  const frame = firstMark.ownerDocument.defaultView!.frameElement!.getBoundingClientRect(), box = firstMark.getBoundingClientRect();
+  const away = (label: Element) => { const at = label.getBoundingClientRect(); return Math.abs(at.left - frame.left - box.left) + Math.abs(at.bottom - frame.top - box.top); };
+  const letter = [...document.querySelectorAll(".link-hint")].sort((a, b) => away(a) - away(b))[0]!.textContent!;
   for (const other of CASES.filter(({ kind }) => kind === "note")) {
-    await nativeKeys("f");
+    await nativeKeys(other === first ? letter : "f");
     await until(() => noteText() === other.note, `${name}: f did not show the note of ${other.id} ${detail()}`);
     if (other.id === test.id) break;
   }

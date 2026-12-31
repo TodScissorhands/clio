@@ -1,5 +1,5 @@
 import { DOCUMENT_THEMES } from "../reader/appearance";
-import { getSearchAppearance } from "../reader/searchAppearance";
+import { getHighlightAppearance, getSearchAppearance } from "../reader/searchAppearance";
 import type { ReaderThemeId } from "../reader/appearance";
 import { isValidHexColor, normalizeHexColor, RECOLOR_PRESETS } from "./recolor";
 import type { PdfRecolorSettings } from "./recolor";
@@ -38,4 +38,8 @@ export function getPdfThemeState(settings: PdfRecolorSettings): {
 
 export function getPdfSearchAppearance(settings: PdfRecolorSettings) {
   return getSearchAppearance(settings.recolor ? settings.recolorLightcolor : "#FFFFFF");
+}
+
+export function getPdfHighlightAppearance(settings: PdfRecolorSettings) {
+  return getHighlightAppearance(settings.recolor ? settings.recolorLightcolor : "#FFFFFF");
 }

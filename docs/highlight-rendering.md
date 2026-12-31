@@ -2,7 +2,7 @@
 
 > **Status:** shipped in `7e779d4`; invocation ownership refactored in PR #11. The acceptance narrative below is a dated record; task-local evidence paths were not retained.
 
-H1A/H1A.1 is committed separately as `51efd76c78dfeb38368357f67012dd3422cd2c56` (27 files). Its schema, canonical-path identity, native capabilities and publication security remain unchanged. H1B is creation/rendering only; there is no annotation index, deletion, note editing or color preference.
+H1A/H1A.1 is committed separately as `51efd76c78dfeb38368357f67012dd3422cd2c56` (27 files). Its schema, canonical-path identity, native capabilities and publication security remain unchanged. H1B was creation and rendering only; the list, deletion and [colours](#colours) came later.
 
 ## Creation
 
@@ -18,7 +18,16 @@ Neither capture nor painting clears or reconstructs the user's selection. Native
 
 - **Jump.** `ReaderHighlightSession.locate` answers with plain data (`page`, `offset`, `top`). For a PDF, `locatePdfAnchor` in `src/pdf/selectionAnchors.ts` validates the first segment and converts its text item's top edge with the page viewport, so no page has to be rendered; when the text no longer matches it is the top of the page. The reader then uses the jump bookmarks use. An EPUB goes to the CFI and checks that the passage's chapter is really shown.
 - **Delete and undo.** `pdf_highlights` and `epub_highlights` take the actions `delete` (with `ids`) and `undo`. Delete matches exact ids of supported records in the session's own document; an unknown id does not write. Undo puts the last removed records back whole, unknown fields included, at their old places, once, and skips one whose id or anchor is there again. The undo step is held in memory by session id, set only after a successful write, and dropped wherever the session's bookmark undo is. Every write reads the file afresh under the lock, so two sessions on one document keep each other's records. A malformed or newer store is never rewritten by either.
-- **One write at a time.** Create, delete and undo share one guard in `useHighlights`, and `pending` keeps the tab awake meanwhile. A first listing that arrives after a delete is ignored.
+- **One write at a time.** Create, delete, colour changes and undo share one guard in `useHighlights`, and `pending` keeps the tab awake meanwhile. A first listing that arrives after a delete is ignored.
+
+## Colours
+
+Yellow `#E5B94A`, green `#3FB24A`, blue `#2F8FF0`, red `#F0432F` and purple `#C04BE0` (`src/reader/highlightColors.ts`), on `1` to `5` in both readers. Text on each keeps at least 4.5:1 on every theme (`tests/reader-appearance.test.ts`).
+
+- **File.** A record has `"color": "blue"`, and `highlights.json` has one `lastColor` for all books, which `H` uses. Both are optional and the version stays 1. A record without a colour, or with one this Clio does not know, is drawn yellow, and its saved value is kept until the reader changes it. An older Clio ignores both fields, draws every highlight yellow and keeps them when it writes.
+- **Change.** The action `color` takes `ids` and `draft.color`. `add` with `draft.color` on an anchor that is already highlighted changes that highlight's colour and adds nothing. Without a colour, `H` on such a passage changes nothing. A change from the page sets `lastColor`; one from the list does not.
+- **Undo.** The undo in memory has at most two steps: the last removal, then the last colour change. Colours tried in a row on one highlight in the list are one step. Undo takes back the colour first; a removal drops a colour step before it. The answer's `undid` says which it was.
+- **Paint.** A colour change repaints the marks in place, without clearing them first.
 
 ## Rendering and ownership
 
@@ -30,7 +39,7 @@ EPUB painting registers `clio-highlight:<record-id>` marks directly with Foliate
 
 The existing Foliate patch adds only an opt-in `interactive: false` hit-test exclusion. Default hit testing and search remain unchanged. Persistent marks have no hit target, cursor action or annotation click UI. The patch applies against the pinned clean dependency; no dependency was added.
 
-Both formats use `#E5B94A` at 24% opacity with normal compositing and no pointer events. Native screenshots inspect the actual persistent marks after a separate user-like native click dismisses the browser selection, across the existing preset themes. Arbitrary publisher/custom palettes are not rewritten and no accessibility certification is claimed.
+Both formats draw the highlight's colour at 24% opacity with normal compositing and no pointer events; on a tinted light page (Tan, or a dark enough custom colour), where yellow is near the page's own colour, at 45% and multiplied, so the mark shows and the ink stays dark (`getHighlightAppearance`). Native screenshots inspect the actual persistent marks after a separate user-like native click dismisses the browser selection, across the existing preset themes. Arbitrary publisher/custom palettes are not rewritten and no accessibility certification is claimed.
 
 ## Verification method
 

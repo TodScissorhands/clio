@@ -516,8 +516,8 @@ async function run() {
   await option("Back to Reading preferences");
   await option("Back to commands");
   await option("Document theme");
-  await option("Sepia");
-  await until(() => doc().defaultView!.getComputedStyle(doc().documentElement).backgroundColor === "rgb(251, 240, 217)", "Document theme applied");
+  await option("Tan");
+  await until(() => doc().defaultView!.getComputedStyle(doc().documentElement).backgroundColor === "rgb(227, 205, 166)", "Document theme applied");
   await option("Back to commands");
   await option("Reading preferences");
   await option("Reset typography and layout to Publisher");

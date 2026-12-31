@@ -10,7 +10,8 @@ The first release: a desktop reader for PDF and EPUB on Linux. No account, no cl
 
 - PDF: single pages, spreads and continuous scrolling, fit and zoom, recolouring, contents and links.
 - EPUB: paged and continuous layouts, themes and typography settings, contents, and links inside the book. Scripts in a book never run, and each book is kept apart from Clio and from other books.
-- Footnotes in EPUBs open in a small panel, without leaving the page (`f`, or a click on the mark).
+- Links from the keyboard, in both formats: `f` puts a letter on every link in view, and typing the letter follows it.
+- Footnotes in EPUBs open in a small panel, without leaving the page (a click on the mark, or `f` and its letter). With one open, `f` and `F` go to the next and the previous one.
 - Whole-book search in both formats (`/`, then `n` and `N`).
 - An offline English dictionary: select a word and press `d`.
 - `Backspace` goes back to where you were before a jump.
@@ -18,7 +19,8 @@ The first release: a desktop reader for PDF and EPUB on Linux. No account, no cl
 ### Your books
 
 - Clio remembers your place, bookmarks (`m`) and highlights (`H`) in every book, also after you move or rename the file.
-- Lists of bookmarks (`M`) and highlights (`a`), with jump, delete and undo.
+- Highlights in five colours: `1` to `5` for yellow, green, blue, red and purple; `H` uses the last one.
+- Lists of bookmarks (`M`) and highlights (`a`), with jump, delete and undo. The left and right arrows change a highlight's colour.
 
 ### The window
 
@@ -33,7 +35,7 @@ The first release: a desktop reader for PDF and EPUB on Linux. No account, no cl
 - Clio cannot be started with a file yet, from the command line or by a double-click in a file manager. Open books from inside Clio with `Ctrl+O`.
 - An EPUB can reopen a line or so away from where you left it, or up to a picture away in a run of pictures.
 - Tabs are not restored after a restart.
-- Highlights have one colour, and no notes or export.
+- Highlights have no notes or export.
 - Web links inside EPUBs do not open. Those in PDFs do.
 - Scanned pages without a text layer cannot be searched; there is no OCR.
 - The dictionary is English only and has no names.

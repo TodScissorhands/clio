@@ -1,121 +1,132 @@
-# Clio
+<p align="center">
+  <img src="src-tauri/icons/128x128@2x.png" width="112" alt="Clio's icon: an olive branch">
+</p>
 
-Clio is a desktop reader for PDF and EPUB. It is local-first: no account, no cloud, no sync. It is driven from the keyboard, and the window shows the page, a thin status bar and nothing else until you ask for it.
+<h1 align="center">Clio</h1>
 
-Clio is developed and tested on Linux (WebKitGTK) only. The first release is v0.1.0; the [changelog](CHANGELOG.md) says what is in each one.
+<p align="center">A quiet reader for PDF and EPUB books on Linux.</p>
 
-<!-- Screenshot: a PDF or EPUB page with the palette open would go here. -->
+![Clio with no book open: flowing contour lines on a dark steel background](docs/images/idle-screen.webp)
+
+Clio shows you the page and very little else. There is one thin line at the bottom of the window, and no toolbars or sidebars. Everything you can do is a key press away, and when you forget the key, press `:` and type what you want.
+
+Your books stay on your computer. Clio has no account, no cloud and no sync.
+
+## A look around
+
+**PDFs**, one page at a time, side by side or as one long scroll.
+
+![Two pages of Euclid's Elements side by side](docs/images/pdf-spread.webp)
+
+**EPUBs**, with your choice of theme, font, size and spacing. Double-click a word and press `d` to see what it means. The dictionary is built in and works offline.
+
+![Alice's Adventures in Wonderland on a sepia page, with the meaning of the word ferret in a panel at the bottom left](docs/images/epub-dictionary.webp)
+
+**Footnotes** open over the page, so you don't lose your place. Click the mark, or press `f` and type its letter.
+
+![A page of Moby-Dick with one of its footnotes in a panel at the bottom left](docs/images/epub-footnote.webp)
+
+**Themes** show on the page as you move through the list. `Enter` keeps one, `Escape` puts the old one back.
+
+![The theme list open over a book, with the Dark theme shown on the page](docs/images/palette-themes.webp)
+
+**Tabs** hold PDFs and EPUBs together. Hold `Ctrl` and press `Tab` to flip through them by picture.
+
+![Pictures of three open books along the bottom of the window](docs/images/tab-previews.webp)
+
+Clio also remembers where you stopped in every book, along with your bookmarks and highlights, even after you move or rename the file. And when no book is open, it draws the slow line art at the top of this page. You can change its style and colours, or turn it off.
 
 ## Install
 
-Download a file for x86-64 Linux from [Releases](https://github.com/TodScissorhands/clio/releases), then, in the download folder:
+Download the file for your system from [Releases](https://github.com/TodScissorhands/clio/releases). All of them are for 64-bit Intel and AMD computers (x86-64). Then open a terminal in your download folder:
 
-| System | File | Command |
+| Your system | File to download | Command |
 |---|---|---|
 | Arch Linux | `clio-reader-bin-…-x86_64.pkg.tar.zst` | `sudo pacman -U ./clio-reader-bin-*-x86_64.pkg.tar.zst` |
 | Ubuntu 24.04, Debian 13 or later | `Clio_…_amd64.deb` | `sudo apt install ./Clio_*_amd64.deb` |
-| Others with glibc 2.39 or newer | `Clio_…_amd64.AppImage` | `chmod +x Clio_*_amd64.AppImage`, then start it |
+| Another recent Linux | `Clio_…_amd64.AppImage` | `chmod +x Clio_*_amd64.AppImage`, then start it |
 
-The AppImage carries its own WebKitGTK, so security fixes for it come only with a new Clio release. It takes `libEGL` and `libGLESv2` from the system's graphics drivers. More on each file, and what to do when it does not start: [Linux packages](docs/packaging.md).
+The AppImage needs glibc 2.39 or newer, for example Fedora 40. If your system has its own package above, prefer that one: it gets security fixes for the web engine with your system's updates, while the AppImage gets them only with a new Clio release. If Clio does not start, see [Linux packages](docs/packaging.md).
 
-Clio does not update itself. To remove it: `sudo pacman -R clio-reader-bin`, `sudo apt remove clio`, or delete the AppImage.
+Clio does not update itself: install a newer file the same way. To remove it, run `sudo pacman -R clio-reader-bin` or `sudo apt remove clio`, or delete the AppImage.
 
-## What works today
+You can also [build it from source](docs/building.md).
 
-- **PDF:** single pages, spreads and continuous scrolling, fit and zoom, recolouring, text search, contents, and links.
-- **EPUB:** paged and continuous layouts, themes and typography settings, whole-book search, contents, links inside the book, and footnotes read without leaving the page.
-- **Tabs:** PDFs and EPUBs share one window and one tab order. There is no tab bar; hold `Alt` to see the list.
-- **Your place in each book:** Clio remembers the reading position, bookmarks and highlights of every book, also after you move or rename the file or its folder. Copies of one book share them. A file that was edited and moved at once is a new book to Clio.
-- **An offline dictionary:** double-click a word and press `d` for its meanings, or type the word in the palette.
-- **A command palette:** press `:` and type to find a command, setting, chapter, bookmark or tab.
-- **An idle screen:** generative line art while no book is open. You can change its style and colours, or turn it off.
+## Your first book
 
-EPUB files are treated as untrusted: scripts in a book never run, and each book is kept apart from the application and from other books.
+1. Start Clio and press `Ctrl+O`. Choose a PDF or an EPUB.
+2. Turn pages with `Space`, `PageDown` or the arrow keys. Press `c` for one continuous scroll.
+3. Press `t` for the contents, `/` to search, or `g` to go to a page (in an EPUB, a percent).
+4. To follow a link, click it, or press `f` and type the letter that shows on it. `Backspace` takes you back, from a link or any other jump.
+5. Select a passage and press `H` to highlight it, or `1` to `5` for yellow, green, blue, red or purple. Press `m` to bookmark the page.
+6. Press `Ctrl+T` to open another book in a new tab. Hold `Alt` to see the list of tabs.
+7. Close Clio whenever you like. Open the book again and you are where you left off.
 
-## Main keys
+For anything else, press `:` and start typing: `theme`, `size`, `fit width`, a page number, or a word to look up.
+
+## Keys
 
 | Key | Action |
 |---|---|
-| `Ctrl+O` / `Ctrl+T` | Open a file in this tab / in a new tab |
+| `:` | Find any command |
+| `Ctrl+O` / `Ctrl+T` | Open a book in this tab / in a new tab |
 | `Ctrl+W` / `Ctrl+Shift+T` | Close the tab / reopen the last closed tab |
 | `Ctrl+Tab`, `Alt+1` to `Alt+9` | Next tab, or go to a tab by number (`Alt+9` is the last) |
-| `:` | Open the command palette |
-| `j` / `k`, `PageDown` / `PageUp` | Move through the document |
+| `j` / `k`, `PageDown` / `PageUp` | Move through the book |
 | `/` | Search; then `n` / `N` for the next / previous match |
 | `t` | Contents |
 | `]` / `[` | Next / previous chapter |
 | `g` | Go to a page (PDF) or percent (EPUB) |
-| `f` | Show the next footnote on the page (EPUB) |
+| `f` | Put a letter on every link in view, footnote marks too; type the letter to follow the link |
+| `f` / `F` | With a footnote open (EPUB): the next / previous one |
 | `d` | Show the meaning of the selected word |
 | `Backspace` | Back to where you were before a jump |
 | `m` / `M` | Add a bookmark / list bookmarks |
 | `H` / `a` | Highlight the selected text / list highlights |
+| `1`–`5` | Highlight in yellow, green, blue, red or purple |
 | `+` / `-` | Zoom (PDF) or text size (EPUB) |
-| `c` / `r` / `i` | Continuous layout / document theme / light or dark interface |
+| `c` / `r` / `i` | Continuous scroll / page theme on or off / light or dark interface |
 
-To highlight, select text and press `H`. In the list (`a`), `Enter` goes to a highlight, `Delete` removes it and `Ctrl+Z` brings it back. The complete list is in [Reader controls](docs/reader-controls.md).
+The complete list is in [Reader controls](docs/reader-controls.md).
 
-## Known limits
+## Good to know
 
-- Scanned PDFs have no searchable text; there is no OCR.
+Clio is young. It is made and tested on Linux only, and these things don't work yet:
+
+- Books open from inside Clio only, not by a double-click in a file manager or from the command line.
+- Tabs do not come back after a restart. Your place in each book does, though in an EPUB it can be a line or so off.
+- Highlights have no notes or export.
+- Web links in EPUBs do not open. Those in PDFs do.
+- Scanned pages without a text layer cannot be searched.
 - The dictionary is English only and has no names.
-- Highlights cannot be coloured, annotated or exported yet.
-- Web links inside EPUBs do not open.
-- Tabs are not restored after a restart.
-- Clio cannot be started with a file from the command line or a file manager; open books from inside it.
-- An EPUB can reopen a line or so away from where you left it.
-- Screen readers and input methods (IME) have not been tested. Windows and macOS have not been tested.
+- Screen readers and input methods (IME) have not been tested.
 
-[CURRENT-STATE.md](CURRENT-STATE.md) has the full, current list.
+EPUB files are treated as untrusted: scripts in a book never run, and each book is kept apart from Clio and from your other books.
 
-## Build and run from source
+Found something broken, or missing something? [Open an issue](https://github.com/TodScissorhands/clio/issues).
 
-On Arch Linux, install the system libraries [Tauri needs](https://v2.tauri.app/start/prerequisites/):
+## Project documents
 
-```sh
-sudo pacman -Syu --needed base-devel git curl unzip openssl webkit2gtk-4.1 \
-  appmenu-gtk-module libappindicator-gtk3 librsvg xdotool
-```
+**About Clio**
 
-You also need a stable [Rust toolchain](https://rustup.rs) and [Bun](https://bun.sh) (CI uses 1.3.14). Then:
+- [CHANGELOG.md](CHANGELOG.md): what changed in each release
+- [PROJECT.md](PROJECT.md): what Clio is, and how it is put together
+- [CURRENT-STATE.md](CURRENT-STATE.md): what works, what doesn't and what is next, in full
+- [ROADMAP.md](docs/ROADMAP.md): plans and priorities
+- [DESIGN.md](docs/DESIGN.md): how the interface looks and behaves, and why
 
-```sh
-git clone https://github.com/TodScissorhands/clio.git
-cd clio
-bun install --frozen-lockfile
-bun run tauri dev
-```
+**Using and building it**
 
-`tauri dev` starts the development server itself. The first run compiles the Rust side and takes a while.
+- [Reader controls](docs/reader-controls.md): every key and mouse action
+- [Linux packages](docs/packaging.md): the download files, and how a release is made
+- [Building from source](docs/building.md): build, run and check Clio yourself
+- [AGENTS.md](AGENTS.md): engineering rules and required checks; [CLAUDE.md](CLAUDE.md) adds rules for AI sessions
 
-For an optimised build without packaging:
+**How it works inside**
 
-```sh
-bun run tauri build --no-bundle
-./src-tauri/target/release/clio
-```
-
-On Ubuntu 24.04, the packages CI installs are listed in [verify.yml](.github/workflows/verify.yml).
-
-## Development
-
-[PROJECT.md](PROJECT.md) explains what Clio is and how it is put together, [CURRENT-STATE.md](CURRENT-STATE.md) what works and what is next, and [AGENTS.md](AGENTS.md) the engineering rules and required checks. For a quick check:
-
-```sh
-bun run typecheck
-bun run build
-cargo test --manifest-path src-tauri/Cargo.toml
-```
-
-The interface tests need WebKitGTK and a virtual display. Do not run a bare `bun test`; follow [AGENTS.md](AGENTS.md#implementation-and-verification) and the [local test prerequisites](docs/foliate-integration-acceptance.md#local-verification-prerequisites).
-
-More documentation:
-
-- Interface and planning: [design](docs/DESIGN.md), [roadmap](docs/ROADMAP.md)
-- Storage and highlights: [positions and bookmarks](docs/reading-position-storage.md), [highlight anchoring](docs/highlight-anchoring.md), [anchor acceptance](docs/highlight-native-acceptance.md), [highlight rendering](docs/highlight-rendering.md)
+- Your books' data: [positions and bookmarks](docs/reading-position-storage.md), [highlight anchoring](docs/highlight-anchoring.md), [anchor acceptance](docs/highlight-native-acceptance.md), [highlight rendering](docs/highlight-rendering.md)
 - PDF: [position lifecycle](docs/pdf-reading-position-lifecycle.md), [pristine canvases](docs/pdf-pristine-lifecycle.md), [progressive opening](docs/pdf-progressive-opening.md), [recolouring](docs/pdf-cooperative-recoloring.md)
 - EPUB: [Foliate integration](docs/foliate-integration-acceptance.md), [keyboard and focus](docs/epub-keyboard-focus.md), [wheel input](docs/epub-wheel-input.md)
-- Historical records: [Foliate CI correction](docs/foliate-ci-correction.md), [EPUB reading status](docs/epub-reading-status.md), [trusted-surface prototype](docs/epub-trusted-surface-prototype.md)
 
 ## Licence
 

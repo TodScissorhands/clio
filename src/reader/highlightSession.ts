@@ -2,6 +2,7 @@ import { authorizeHighlightSession, highlightTransaction } from "../platform/hig
 import type { HighlightRequest } from "../platform/highlights";
 import { unavailable } from "./highlightAnchors";
 import type { AnchorResult, HighlightAnchor } from "./highlightAnchors";
+import type { HighlightColor } from "./highlightColors";
 
 export type CapturedHighlight = { excerpt: string; anchor: HighlightAnchor };
 /** Where a passage is, as a fraction of its page's height: where to scroll to, and its own top edge. */
@@ -9,11 +10,14 @@ export type HighlightPlace = { page: number; offset: number; top: number };
 export type ReaderHighlightSession = {
   capture(): Promise<AnchorResult<CapturedHighlight>>;
   resolve(anchor: HighlightAnchor): Promise<AnchorResult<Range[]>>;
-  add(captured: CapturedHighlight): ReturnType<typeof highlightTransaction>;
+  /** In this colour, or the last one picked. */
+  add(captured: CapturedHighlight, color?: HighlightColor): ReturnType<typeof highlightTransaction>;
   list(): ReturnType<typeof highlightTransaction>;
   /** Removes these records, exactly by id. */
   remove(ids: readonly string[]): ReturnType<typeof highlightTransaction>;
-  /** Puts back what `remove` took last, once. */
+  /** Gives these records a colour. */
+  recolor(ids: readonly string[], color: HighlightColor): ReturnType<typeof highlightTransaction>;
+  /** Takes back the last colour change, then puts back what `remove` took last, each once. */
   undo(): ReturnType<typeof highlightTransaction>;
   /** Where a highlight's passage is (PDF); null once the document has gone. */
   locate(anchor: HighlightAnchor): Promise<HighlightPlace | null>;
@@ -76,13 +80,14 @@ export function createHighlightSession(options: {
         return current()?result:unavailable("Retired reader owner");
       }catch{return unavailable("Range unavailable")}
     },
-    async add(captured) {
+    async add(captured, color) {
       if (!captures.has(captured)) return null;
       // Snapshot before awaiting the retirement barrier; callers cannot mutate IPC data.
-      return transact({ action: "add", draft: structuredClone(captured) });
+      return transact({ action: "add", draft: { ...structuredClone(captured), ...(color ? { color } : {}) } });
     },
     list: () => transact({ action: "list" }),
     remove: ids => transact({ action: "delete", ids: [...ids] }),
+    recolor: (ids, color) => transact({ action: "color", ids: [...ids], color }),
     undo: () => transact({ action: "undo" }),
     async locate(anchor) {
       const place = current() && await options.locate?.(anchor).catch(() => null);

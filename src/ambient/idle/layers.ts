@@ -15,9 +15,9 @@ import { createDenseFlowEngine } from "../engines/denseFlow";
 import { createContourField, type ContourColours, type ContourField } from "./contourField";
 import { CELL_CSS, createDriftField } from "./field";
 import { capToBuffer, outgrows, sameSize, sceneExtent, type Size } from "./frame";
+import { HAIR_DENSITY, hairLook } from "./hair";
 import type { IdleStyle } from "./options";
 import { decodeStill, loadStill, saveStill, stillKey } from "./stillCache";
-import { hairLook, PARTICLE_DENSITY, STREAK_DEFAULTS, themeLook, type StreamLook } from "./streaks";
 import { WindGL } from "./windGl";
 
 export interface LayerContext {
@@ -191,7 +191,7 @@ export function createContoursLayer(ctx: LayerContext): Layer | null {
   };
 }
 
-// ---- Particles: Streaks and Hair ------------------------------------------------------------
+// ---- Particles: Hair ------------------------------------------------------------------------
 
 /** Particle buffers at half the device resolution (the lab default), scaled by CSS. */
 const PARTICLE_RES = 0.5;
@@ -204,16 +204,14 @@ const EXTEND_DEBOUNCE_MS = 300;
 
 const particleCount = (extent: Size, perPx: number) => Math.round(Math.min(40000, Math.max(1500, extent.width * extent.height * perPx)));
 
-/** Streaks or Hair (WebGL only); null when WebGL is unavailable. */
-export function createParticleLayer(ctx: LayerContext, style: "streaks" | "hair"): Layer | null {
+/** Hair (WebGL only); null when WebGL is unavailable. */
+export function createHairLayer(ctx: LayerContext): Layer | null {
   const ppc = ctx.devicePixelRatio * PARTICLE_RES;
   let extent = capToBuffer(sceneExtent(ctx.host, ctx.screen), ppc);
-  const count = particleCount(extent, PARTICLE_DENSITY[style]);
-  const lookOf = (theme: AmbientTheme): StreamLook => (style === "hair" ? hairLook(theme, count) : themeLook(theme, { ...STREAK_DEFAULTS, particles: count }));
-  let look = lookOf(ctx.theme);
-  const drift = STREAK_DEFAULTS.drift;
+  const count = particleCount(extent, HAIR_DENSITY);
+  let look = hairLook(ctx.theme, count);
   let field = createDriftField(ctx.seed, extent.width, extent.height, look.field);
-  field.reset(0, drift);
+  field.reset(0, look.drift);
   const canvas = sizedCanvas(extent, ppc);
   const gl = canvas.getContext("webgl", GL_ATTRIBUTES);
   if (!gl) return null;
@@ -224,7 +222,7 @@ export function createParticleLayer(ctx: LayerContext, style: "streaks" | "hair"
     loseContext(gl);
     return null;
   }
-  const applyLook = (l: StreamLook) => {
+  const applyLook = (l: typeof look) => {
     wind.background = rgb01(l.background);
     wind.colors = l.colors.map(rgb01);
     wind.weights = l.weights;
@@ -233,9 +231,6 @@ export function createParticleLayer(ctx: LayerContext, style: "streaks" | "hair"
     wind.particleAlpha = l.alpha;
     wind.dropRate = l.dropRate;
     wind.dropRateBump = l.dropRateBump;
-    wind.pulsePeriod = l.pulseCss ? l.pulseCss / (l.speed * 0.8) : 0;
-    wind.pulseMin = l.pulseMin ?? 1;
-    wind.dotPeriod = 0;
   };
   wind.numParticles = look.particles;
   wind.clear();
@@ -272,7 +267,7 @@ export function createParticleLayer(ctx: LayerContext, style: "streaks" | "hair"
     if (sameSize(next, extent)) return;
     // Node values depend only on scene position: the larger field repeats the old one where they overlap.
     const nextField = createDriftField(ctx.seed, next.width, next.height, look.field);
-    nextField.reset(simT, drift);
+    nextField.reset(simT, look.drift);
     nextField.update(simT);
     setCanvasSize(canvas, next, ppc);
     extent = next;
@@ -284,7 +279,7 @@ export function createParticleLayer(ctx: LayerContext, style: "streaks" | "hair"
   };
 
   return {
-    style,
+    style: "hair",
     el,
     frame(t) {
       if (lost) return;
@@ -335,7 +330,7 @@ export function createParticleLayer(ctx: LayerContext, style: "streaks" | "hair"
     },
     setTheme(theme) {
       if (lost) return false;
-      look = lookOf(theme);
+      look = hairLook(theme, count);
       applyLook(look);
       // Old-colour trails would linger for seconds over the new ground: clear them, so the
       // new colours show at once and the same particles draw fresh trails from where they are.
@@ -350,7 +345,7 @@ export function createParticleLayer(ctx: LayerContext, style: "streaks" | "hair"
       loseContext(gl);
       el.remove();
     },
-    info: () => ({ style, renderer: "webgl", lost, extent: `${extent.width}x${extent.height}`, buffer: `${canvas.width}x${canvas.height}`, particles: wind.numParticles, trails: wind.byteTrails ? "8-bit" : "half-float" }),
+    info: () => ({ style: "hair", renderer: "webgl", lost, extent: `${extent.width}x${extent.height}`, buffer: `${canvas.width}x${canvas.height}`, particles: wind.numParticles, trails: wind.byteTrails ? "8-bit" : "half-float" }),
   };
 }
 

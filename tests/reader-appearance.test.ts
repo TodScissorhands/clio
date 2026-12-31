@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { DOCUMENT_THEMES } from "../src/reader/appearance";
-import { applyPdfTheme, getPdfSearchAppearance, getPdfThemeState } from "../src/pdf/appearance";
+import { DOCUMENT_THEMES, PAST_THEMES } from "../src/reader/appearance";
+import { HIGHLIGHT_COLORS, HIGHLIGHT_HEX } from "../src/reader/highlightColors";
+import { getHighlightAppearance } from "../src/reader/searchAppearance";
+import { applyPdfTheme, getPdfHighlightAppearance, getPdfSearchAppearance, getPdfThemeState } from "../src/pdf/appearance";
 import {
   DEFAULT_RECOLOR_SETTINGS,
   loadRecolorSettings,
@@ -281,6 +283,25 @@ describe("PDF appearance persistence compatibility", () => {
     }
   });
 
+  test("a theme that is gone, or the Sepia that Tan replaced, loads as its stand-in; changed colours stay", () => {
+    for (const past of PAST_THEMES) {
+      const activePreset = past.id === "sepia" ? "sepia-warm" : past.id;
+      const saved = { ...custom, activePreset, recolorLightcolor: past.background, recolorDarkcolor: past.foreground, recolorKeephue: true };
+      const load = (value: object) => {
+        const state = memoryStorage(JSON.stringify(value));
+        let loaded = custom;
+        withWindow({ localStorage: state.storage }, () => { loaded = loadRecolorSettings(); });
+        expect(state.writes).toEqual([]);
+        return loaded;
+      };
+      expect(load(saved)).toEqual(applyPdfTheme({ ...custom, recolorKeephue: true }, past.now));
+      expect(getPdfThemeState(load({ ...saved, recolor: false }))).toEqual({ effective: "original", saved: past.now, advanced: true });
+      const changed = load({ ...saved, recolorLightcolor: "#123456" });
+      expect(changed).toEqual({ ...custom, activePreset: past.id === "sepia" ? "sepia-warm" : "custom", recolorLightcolor: "#123456", recolorDarkcolor: past.foreground, recolorKeephue: true });
+      expect(getPdfThemeState(changed).effective).toBe("custom");
+    }
+  });
+
   test("uses only the existing PDF key and never changes EPUB preferences or native positions", () => {
     const state = memoryStorage();
     state.data.set("clio:epub-reading-preferences", '{"version":1,"theme":"sepia"}');
@@ -316,16 +337,49 @@ describe("PDF appearance persistence compatibility", () => {
   });
 });
 
+const luminance = (hex: string) => {
+  const channels = parseHexColor(hex).map((value) => value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4);
+  return channels[0]! * .2126 + channels[1]! * .7152 + channels[2]! * .0722;
+};
+const contrast = (a: string, b: string) => {
+  const low = Math.min(luminance(a), luminance(b));
+  const high = Math.max(luminance(a), luminance(b));
+  return (high + .05) / (low + .05);
+};
+
+describe("saved highlights on each theme", () => {
+  test("Tan's are stronger and multiplied; a white and a dark page keep the light tint", () => {
+    const { background } = DOCUMENT_THEMES.find((theme) => theme.id === "sepia")!;
+    expect(getHighlightAppearance(background)).toEqual({ opacity: ".45", blend: "multiply" });
+    for (const page of ["#FFFFFF", ...DOCUMENT_THEMES.flatMap((theme) => theme.background && theme.id !== "sepia" ? [theme.background] : [])]) {
+      expect(getHighlightAppearance(page)).toEqual({ opacity: ".24", blend: "normal" });
+    }
+    expect(getPdfHighlightAppearance(applyPdfTheme(custom, "sepia")).blend).toBe("multiply");
+    expect(getPdfHighlightAppearance(applyPdfTheme(applyPdfTheme(custom, "sepia"), "original")).blend).toBe("normal");
+  });
+  test("text keeps 4.5:1 on every colour, and no two colours look the same", () => {
+    for (const theme of DOCUMENT_THEMES) {
+      const page = theme.background ?? "#FFFFFF";
+      const { opacity, blend } = getHighlightAppearance(page);
+      const paint = (under: string, color: string) => `#${parseHexColor(color).map((value, index) => {
+        const base = parseHexColor(under)[index]!;
+        const mixed = base + ((blend === "multiply" ? base * value : value) - base) * Number(opacity);
+        return Math.round(mixed * 255).toString(16).padStart(2, "0");
+      }).join("")}`;
+      const marks = HIGHLIGHT_COLORS.map((color) => paint(page, HIGHLIGHT_HEX[color]));
+      marks.forEach((mark, index) => {
+        // The mark lies over the ink too.
+        expect(contrast(mark, paint(theme.foreground ?? "#000000", HIGHLIGHT_HEX[HIGHLIGHT_COLORS[index]!]))).toBeGreaterThanOrEqual(4.5);
+        for (const other of [page, ...marks.slice(0, index)]) {
+          const apart = Math.hypot(...parseHexColor(mark).map((value, channel) => (value - parseHexColor(other)[channel]!) * 255));
+          expect(apart).toBeGreaterThan(20);
+        }
+      });
+    }
+  });
+});
+
 describe("PDF search boundary appearance", () => {
-  const luminance = (hex: string) => {
-    const channels = parseHexColor(hex).map((value) => value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4);
-    return channels[0]! * .2126 + channels[1]! * .7152 + channels[2]! * .0722;
-  };
-  const contrast = (a: string, b: string) => {
-    const low = Math.min(luminance(a), luminance(b));
-    const high = Math.max(luminance(a), luminance(b));
-    return (high + .05) / (low + .05);
-  };
   test("selects a ≥3:1 boundary for all stock surfaces and custom midtone boundaries", () => {
     const settings = [
       ...DOCUMENT_THEMES.map((theme) => applyPdfTheme(custom, theme.id)),
@@ -354,5 +408,14 @@ describe("EPUB reader webview colour", () => {
       .map(([, id, red, green, blue]) => [id, `#${red}${green}${blue}`]));
     expect(rust.size).toBe(DOCUMENT_THEMES.length);
     for (const theme of DOCUMENT_THEMES) expect(rust.get(theme.id)).toBe(theme.background ?? "#FFFFFF");
+  });
+
+  test("the store knows the same past themes and stand-ins", async () => {
+    const source = await Bun.file(new URL("../src-tauri/src/settings.rs", import.meta.url)).text();
+    for (const past of PAST_THEMES) {
+      const now = DOCUMENT_THEMES.find((theme) => theme.id === past.now)!;
+      expect(source).toContain(`("${past.id}", "${past.background}", "${past.foreground}", "${past.now}")`);
+      expect(source).toContain(`("${now.id}", "${now.id === "sepia" ? "sepia-warm" : now.id}", "${now.background}", "${now.foreground}")`);
+    }
   });
 });

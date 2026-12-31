@@ -112,12 +112,18 @@ highlight place | key c ; wait 0.6 ; key g ; type 20 ; key Return ; wait 1 | qui
 H with nothing selected | key shift+h
 select a word | wait 3.2 ; sh xdotool mousemove 640 400 click --repeat 2 1
 H highlights it | key shift+h
-highlight on another page | key g ; type 30 ; key Return ; wait 1 ; sh xdotool mousemove 640 400 click --repeat 2 1 ; wait 0.4 ; key shift+h
+3 makes it blue | key 3
+1 makes it yellow again | key 1
+highlight on another page | key g ; type 30 ; key Return ; wait 1 ; sh xdotool mousemove 640 400 click --repeat 2 1 ; wait 0.4 ; key 4
 # A click and then a key must leave no focus box on the page.
 clear the selection | sh xdotool mousemove 640 400 click 1 ; key Shift_L | quiet
 page at rest | wait 3.5 | quiet
 highlights | key a
 Esc closes highlights | key Escape | same=page_at_rest
+Right in highlights changes the colour | key a ; key Right
+and the next colour | key Right
+Ctrl+Z puts the colour back | key ctrl+z
+Esc after the colours | key Escape | same=page_at_rest
 Enter goes to a highlight elsewhere | key a ; key Up ; key Return | slow=600
 Backspace from the highlight | key BackSpace | same=page_at_rest slow=600
 Delete in highlights | key a ; key Delete
@@ -135,4 +141,12 @@ d with nothing selected | sh xdotool mousemove 640 400 click 1 ; key d
 a word typed in the palette | wait 3.2 ; key colon ; type spleen
 Enter shows its whole entry | key Return
 Esc closes the entry | key Escape | same=page_at_rest
+# Letters on the links (page 3: one to page 20, one to page 30 over two lines, and a web link, which starts a browser: never pick that one).
+a page with links | wait 3.2 ; key g ; type 3 ; key Return ; wait 1 | quiet
+f puts letters on the links | key f
+Esc takes them away | key Escape | same=a_page_with_links
+f and a letter follow a link | key f ; key a | slow=600
+Backspace from the link | key BackSpace | same=a_page_with_links slow=600
+a page with no links | key Next ; wait 1 | quiet
+f with no links | key f
 Ctrl+W from the palette | key colon ; key ctrl+w | slow=1200

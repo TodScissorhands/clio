@@ -70,16 +70,16 @@ describe("ranking", () => {
   test("the root shows only the nearest matches: words before the inside of words, before letters in order", () => {
     const row = (label: string, more: object = {}) => ({ row: { key: label, label }, run: () => {}, ...more });
     const entries = [row("Page", { matchOnly: ["goto_page_with_page_number"] }), row("Theme", { aliases: ["themes", "document theme"] }), row("Toggle theme"), row("Fit width"), row("Adjust lightness", { aliases: ["Toggle lightness adjustment"] }),
-      ...["Dark", "Gruvbox Dark", "Sepia"].map(theme => themeChoice(row(`Theme: ${theme}`, { matchOnly: [`theme_${theme.toLowerCase().replace(" ", "_")}`] }), theme))];
+      ...["Dark", "Zathura Dark", "Sepia"].map(theme => themeChoice(row(`Theme: ${theme}`, { matchOnly: [`theme_${theme.toLowerCase().replace(" ", "_")}`] }), theme))];
     const found = (query: string) => rankRoot(query, entries).map(entry => entry.row.label);
     for (const query of ["th", "the", "them", "theme", "Theme "]) expect(found(query)).toEqual(["Theme", "Toggle theme"]);
     expect(found("doc")).toEqual(["Theme"]);
-    expect(found("gruv")).toEqual(["Theme: Gruvbox Dark"]);
+    expect(found("zath")).toEqual(["Theme: Zathura Dark"]);
     expect(found("theme d")[0]).toBe("Theme: Dark");
     expect(found("theme_sepia")).toEqual(["Theme: Sepia"]);
     // Nothing nearer: inside a word, then letters in order.
     expect(found("idth")).toEqual(["Fit width"]);
-    expect(found("grvx")).toEqual(["Theme: Gruvbox Dark"]);
+    expect(found("zthr")).toEqual(["Theme: Zathura Dark"]);
   });
   test("an empty query keeps everything in order", () => {
     expect(rankEntries(" ", ["b", "a"], label).map(r => r.item)).toEqual(["b", "a"]);
@@ -144,12 +144,14 @@ describe("the grid", () => {
     expect(hairline(15, { rows: 7, cols: 2 }, 0)).not.toBeNull();
     expect(hairline(14, { rows: 7, cols: 2 }, 0)).toBeNull();
   });
-  test("compact idle lists: at most 3 rows; the root one column, Idle screen and Colors two, Colors sliding", () => {
+  test("compact idle lists: at most 3 rows; the root one column, Idle screen and Colors two, neither sliding", () => {
     expect(sheetShape({ count: 3, filtered: false, compact: "one" })).toEqual({ rows: 3, cols: 1 });
     expect(sheetShape({ count: 6, filtered: false, compact: "two" })).toEqual({ rows: 3, cols: 2 });
-    const colors = sheetShape({ count: 10, filtered: false, compact: "two" });
+    // The three styles, Off and Colors, and the five themes: two columns, no hairline.
+    const colors = sheetShape({ count: 5, filtered: false, compact: "two" });
     expect(colors).toEqual({ rows: 3, cols: 2 });
-    // Ten themes flow into four columns: the hairline shows, and the view slides one column at a time.
+    expect(hairline(5, colors, 0)).toBeNull();
+    // A longer list (ten) would flow into four columns: the hairline shows, and the view slides one column at a time.
     expect(hairline(10, colors, 0)).toEqual({ left: 0, width: 2 / 4 });
     expect(viewStart(6, 0, 10, colors)).toBe(1);
     expect(viewStart(9, 1, 10, colors)).toBe(2);
@@ -365,11 +367,13 @@ describe("typed names", () => {
       expect(rankPalette("highlight", entries)[0]!.row.key).toBe("highlight_selection");
     }
   });
-  test("Show note is found by note, footnote and endnote, in an EPUB only", () => {
-    const entries = EPUB_READER_COMMANDS.map(command => ({ row: { key: command.id as string, label: command.label! }, run: () => {}, ...commandNames(command) }));
-    for (const typed of ["show note", "footnote", "endnote"]) expect(rankPalette(typed, entries)[0]!.row.key).toBe("show_note");
-    expect(READER_COMMANDS.some(command => command.id === "show_note")).toBe(false);
-    expect(paletteRoot("epub", false).some(entry => (entry.id as string) === "show_note")).toBe(false);
+  test("Follow link is found by its name, links, hints, footnote and endnote, in both formats, and is not on the root", () => {
+    for (const [kind, commands] of [["pdf", READER_COMMANDS], ["epub", EPUB_READER_COMMANDS]] as const) {
+      const entries = commands.map(command => ({ row: { key: command.id as string, label: command.label! }, run: () => {}, ...commandNames(command) }));
+      for (const typed of ["follow link", "links", "hints", "footnote", "endnote"]) expect(rankPalette(typed, entries)[0]!.row.key).toBe("show_links");
+      expect(commands.find(command => command.id === "show_links")!.shortcut).toBe("f");
+      expect(paletteRoot(kind, false).some(entry => (entry.id as string) === "show_links")).toBe(false);
+    }
   });
   test("reopen tab still finds Reopen", () => {
     const entries = paletteRoot("pdf", false).map(entry => ({ row: { key: entry.id, label: entry.label }, run: () => {}, aliases: entry.aliases }));

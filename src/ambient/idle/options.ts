@@ -4,18 +4,17 @@
  */
 import { METAL_RAMPS, type MetalId } from "../core/themes";
 
-export const IDLE_STYLES = ["contours", "streaks", "hair", "dense"] as const;
+export const IDLE_STYLES = ["contours", "hair", "dense"] as const;
 export type IdleStyle = (typeof IDLE_STYLES)[number];
 
 /** The library, grouped, with a name and a one-line description per style. */
 export const IDLE_LIBRARY: readonly { id: IdleStyle; group: "Moving" | "Still"; name: string; description: string }[] = [
   { id: "contours", group: "Moving", name: "Living contours", description: "Contour lines of a slowly drifting terrain; rings are born at the peaks and widen outwards." },
-  { id: "streaks", group: "Moving", name: "Streaks", description: "Short light trails carried along a slow, looping current." },
   { id: "hair", group: "Moving", name: "Hair", description: "Long, soft strands combed by a broad, smooth current." },
   { id: "dense", group: "Still", name: "Dense flow", description: "One still of many fine streamlines, with light and shadow from their spacing." },
 ];
 
-/** The ten metal themes, for every style. */
+/** The five metal themes, for every style. */
 export const IDLE_THEMES = Object.keys(METAL_RAMPS) as MetalId[];
 export type IdleTheme = MetalId;
 
@@ -60,6 +59,10 @@ export const IDLE_DEFAULTS: IdleSettings = {
 
 export const isIdleStyle = (value: unknown): value is IdleStyle => typeof value === "string" && (IDLE_STYLES as readonly string[]).includes(value);
 export const isIdleTheme = (value: unknown): value is IdleTheme => typeof value === "string" && (IDLE_THEMES as readonly string[]).includes(value);
+/** The themes removed before v0.1, each with its nearest one that stayed (mirrored in `settings.rs`). */
+const REMOVED_THEMES = new Map<unknown, IdleTheme>([["titanium", "graphite"], ["aluminum", "silver"], ["platinum", "silver"], ["gold", "bronze"], ["brass", "bronze"]]);
+/** A stored theme: itself, the nearest one for a removed theme, or `fallback`. */
+export const readIdleTheme = (value: unknown, fallback: IdleTheme): IdleTheme => isIdleTheme(value) ? value : REMOVED_THEMES.get(value) ?? fallback;
 const isReducedSetting = (value: unknown): value is ReducedMotionSetting => value === "system" || value === "reduce" || value === "no-preference";
 
 const finiteIn = (value: unknown, min: number, max: number, fallback: number) =>
@@ -69,7 +72,7 @@ export function parseIdleOptions(input: unknown, base: IdleSettings = IDLE_DEFAU
   const o = (typeof input === "object" && input !== null ? input : {}) as Record<string, unknown>;
   return {
     style: isIdleStyle(o.style) ? o.style : base.style,
-    theme: isIdleTheme(o.theme) ? o.theme : base.theme,
+    theme: readIdleTheme(o.theme, base.theme),
     seed: Math.trunc(finiteIn(o.seed, 0, 0xffffffff, base.seed)) >>> 0,
     settleMs: finiteIn(o.settleMs, 0, 86_400_000, base.settleMs),
     pauseOnBattery: typeof o.pauseOnBattery === "boolean" ? o.pauseOnBattery : base.pauseOnBattery,

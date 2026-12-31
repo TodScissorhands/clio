@@ -30,6 +30,8 @@ export type PaletteRow = {
   disabled?: boolean;
   /** Contents nesting. */
   depth?: number;
+  /** A highlight's colour (hex), a bar before the label; `description` has its name. */
+  swatch?: string;
   /** The letters the filter matched in `label`. */
   ranges?: readonly MatchRange[];
   /** The alias the filter found the entry by, shown dim after the name (`Contents · toc`), and its matched letters. */
@@ -83,8 +85,10 @@ type ReaderCommandPaletteProps = {
   switcherFilter?: string;
 };
 
-/** The footer key hint for the Marks and Highlights lists (Delete removes, Ctrl+Z undoes). */
+/** The footer key hint for the Marks list (Delete removes, Ctrl+Z undoes). */
 export const MARK_LIST_KEYS = "↵ go · del remove · ^z undo";
+/** The Highlights list's, where ← → change the focused highlight's colour. */
+export const HIGHLIGHT_LIST_KEYS = "↵ go · ←→ color · del remove · ^z undo";
 
 /** How far a pointer goes over a list, in px, before it takes the focus. */
 const POINTER_MOVE = 4;
@@ -330,6 +334,7 @@ export function ReaderCommandPalette({
               onMouseDown={event => event.preventDefault()}
               onClick={() => { if (!row.disabled) { setFocus(index); onRun(row, index); } }}
             >
+              {row.swatch && <i className="command-swatch" style={{ background: row.swatch }} aria-hidden="true" />}
               <span id={`${rowId}-label`} className={row.meaning ? "command-word" : "command-label"}>{marked(row.label, row.ranges)}</span>
               {row.meaning && <span id={`${rowId}-meaning`} className="command-meaning">
                 <span className="command-part">{row.meaning.part}</span> {row.meaning.definition}</span>}

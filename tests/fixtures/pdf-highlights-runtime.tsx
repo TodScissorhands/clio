@@ -4,9 +4,11 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "../../src/App";
 import type { ReaderFileSource } from "../../src/platform/tauriReaderFiles";
+import { HIGHLIGHT_HEX } from "../../src/reader/highlightColors";
+import { colorStore } from "./highlight-colors";
 import "../../src/index.css";
 
-type Stored = { version: 1; id: string; createdAt: number; excerpt: string; anchor: { segments: { page: number; start: number; end: number }[] } };
+type Stored = { version: 1; id: string; createdAt: number; excerpt: string; color?: string; anchor: { segments: { page: number; start: number; end: number }[] } };
 const w = window as unknown as { __highlightApp: { open: (source: ReaderFileSource) => Promise<void> }; __TAURI_INTERNALS__: unknown;
   webkit: { messageHandlers: { test: { postMessage: (text: string) => void } } } };
 const bridge = (value: object) => w.webkit.messageHandlers.test.postMessage(JSON.stringify(value));
@@ -15,6 +17,7 @@ function check(value: unknown, message: string): asserts value { if (!value) thr
 
 // Rust's side: one session a document, records by path, one undo step a session.
 const sessions = new Map<string, string>(), store = new Map<string, Stored[]>(), undo = new Map<string, [number, Stored][]>();
+const colors = colorStore();
 const actions: string[] = [];
 let next = 0, failing = "";
 w.__TAURI_INTERNALS__ = { invoke: async (command: string, args: { sessionId: string; path: string; action: string; draft?: Pick<Stored, "excerpt" | "anchor">; ids?: string[] }) => {
@@ -28,7 +31,9 @@ w.__TAURI_INTERNALS__ = { invoke: async (command: string, args: { sessionId: str
   if (args.action !== "list") actions.push(args.action);
   if (failing === args.action) throw Error("Storage unavailable");
   let records = store.get(path) ?? [], changed = false;
-  if (args.action === "add") { records = [...records, { version: 1, id: `h${++next}`, createdAt: next, ...args.draft! }]; changed = true; }
+  const colored = colors.apply(records, args);
+  if (colored) { store.set(path, colored.records); return { records: structuredClone(colored.records), changed: true, undid: colored.undid, warning: null }; }
+  if (args.action === "add") { records = [...records, { version: 1, id: `h${++next}`, createdAt: next, ...args.draft!, color: colors.pick(args.draft!) }]; changed = true; }
   if (args.action === "delete") {
     const removed = records.flatMap((record, at): [number, Stored][] => args.ids!.includes(record.id) ? [[at, record]] : []);
     if (removed.length) { undo.set(args.sessionId, removed); records = records.filter(record => !args.ids!.includes(record.id)); changed = true; }
@@ -68,6 +73,11 @@ async function press(key: string, init: KeyboardEventInit = {}, held = 0) {
   await sleep();
 }
 const painted = (id: string) => document.querySelector(`[data-highlight-id="${id}"] > div`);
+/** The colour a highlight is drawn in, by name. */
+const drawn = (id: string) => {
+  const probe = document.createElement("i"), mark = painted(id);
+  return mark && Object.entries(HIGHLIGHT_HEX).find(([, hex]) => { probe.style.color = hex; return probe.style.color === getComputedStyle(mark).backgroundColor; })?.[0];
+};
 const palette = () => document.querySelector(".command-palette");
 const bar = () => document.querySelector(".command-feedback")?.textContent ?? "";
 const rows = () => [...document.querySelectorAll<HTMLElement>('.command-list [role="option"]')];
@@ -117,7 +127,7 @@ async function run() {
   // H saves the selection made now, with nothing opened first.
   select(1, 20, "says something");
   await press("H", { shiftKey: true });
-  await until(() => saved().length === 1 && footer() === "Highlight saved", "H saved nothing");
+  await until(() => saved().length === 1 && footer() === "Highlight saved · yellow", "H saved nothing");
   check(saved()[0]!.excerpt === "says something", "H saved another text");
   await until(() => painted(saved()[0]!.id), "H painted nothing");
   // Selecting it again: the duplicate is not saved. Nothing selected: H says so.
@@ -141,7 +151,35 @@ async function run() {
   await until(() => bar() === "Could not save highlight" && !footer(), "failed save from the palette");
   failing = "";
   await press("Enter");
-  await until(() => !palette() && footer() === "Highlight saved" && saved().length === 2, "save from the palette");
+  await until(() => !palette() && footer() === "Highlight saved · yellow" && saved().length === 2, "save from the palette");
+
+  // The words are still selected: a number changes their colour, with the mark on the page all along.
+  const mark = saved()[0]!.id;
+  let gone = false;
+  const watch = new MutationObserver(() => { gone ||= !painted(mark); });
+  watch.observe(viewer(), { subtree: true, childList: true });
+  select(1, 20, "says something"); await sleep(200);
+  await press("3", { code: "Digit3" });
+  await until(() => footer() === "Color changed · blue" && drawn(mark) === "blue", "3 on a highlighted passage");
+  watch.disconnect();
+  check(!gone && saved().length === 2, "the mark blinked, or was doubled");
+  await press("3", { code: "Digit3" });
+  await until(() => footer() === "Already highlighted", "the same colour again");
+  // From the palette, only with something selected; and `H` is the last one picked.
+  await press(":", { code: "Semicolon", shiftKey: true });
+  await until(palette, "palette");
+  await type("highlight purp");
+  check(rows()[0]?.dataset.key === "highlight_purple" && rows()[0]!.textContent!.endsWith("5"), "no purple in the palette");
+  await press("Enter");
+  await until(() => !palette() && footer() === "Color changed · purple" && drawn(mark) === "purple", "purple from the palette");
+  getSelection()!.removeAllRanges();
+  await press("4", { code: "Digit4" });
+  await until(() => footer() === "Select text first", "4 without a selection");
+  await press(":", { code: "Semicolon", shiftKey: true });
+  await until(palette, "palette");
+  await type("highlight purp");
+  check(!rows().some(row => row.dataset.key?.startsWith("highlight_")), "colours without a selection");
+  await press("Escape"); await until(() => !palette(), "Escape");
 
   // Another page, made before an earlier place on the same page; and one on the turned page.
   for (const [number, row, words] of [[3, 24, "page 3 says"], [3, 12, "something plain"], [4, 15, "something"]] as const) {
@@ -161,7 +199,7 @@ async function run() {
   check(document.querySelector(".command-crumb")?.textContent === "highlights ›", "crumb");
   check(keysOf().join() === [id(1, "Line 5"), id(1, "says something"), id(3, "something plain"), id(3, "page 3 says"), id(4, "something")].join(), `order: ${keysOf()}`);
   check(rows().map(row => row.querySelector(".command-shortcut")?.textContent).join() === "p. 1,p. 1,p. 3,p. 3,p. 4", "right side");
-  check(document.querySelector(".command-keys")?.textContent === "↵ go · del remove · ^z undo", "footer keys");
+  check(document.querySelector(".command-keys")?.textContent === "↵ go · ←→ color · del remove · ^z undo", "footer keys");
   check(focused() === id(3, "something plain"), `opening focus ${focused()}`);
   await type("ypni");
   check(!rows().length && document.querySelector(".command-empty")?.textContent === "No match", "letters in order matched");
@@ -205,6 +243,18 @@ async function run() {
   await press("a"); await until(palette, "list");
   check(focused() === id(3, "page 3 says"), `focus lower on the page: ${focused()}`);
 
+  // ← and → change the focused row's colour, one a press and round the end; Ctrl+Z takes them all back at once.
+  const row = id(3, "page 3 says"), swatch = () => document.querySelector<HTMLElement>(`[data-key="${row}"] .command-swatch`)!.style.background;
+  check(drawn(row) === "purple", "H did not take the last colour");
+  const sheet = keysOf().join(), was = swatch();
+  await press("ArrowRight", {}, 3);
+  await until(() => bar() === "Color changed · yellow" && drawn(row) === "yellow", "→ in the list");
+  check(focused() === row && keysOf().join() === sheet && swatch() !== was, "→ moved the list or left the bar");
+  await press("ArrowLeft"); await press("ArrowLeft");
+  await until(() => drawn(row) === "red" && document.querySelector(`[data-key="${row}"] .command-state`)?.textContent === "red", "← in the list");
+  await press("z", { ctrlKey: true });
+  await until(() => bar() === "Color restored" && drawn(row) === "purple" && swatch() === was, "undo of the colour");
+
   // Delete: a failed one keeps the row and the mark; then row and mark go, held it takes one, and undo brings both back.
   const target = id(3, "page 3 says"), all = keysOf();
   failing = "delete";
@@ -234,6 +284,17 @@ async function run() {
   await press("Escape");
   await until(() => !palette(), "Escape");
   check(!footer(), "the palette's message moved on to the footer");
+  await go(1);
+  // A saved highlight shows on the tinted page too: stronger there, and multiplied so the ink stays dark.
+  for (const [query, opacity, blend] of [["theme: tan", "0.45", "multiply"], ["theme: umber", "0.24", "normal"], ["theme: original", "0.24", "normal"]] as const) {
+    viewer().focus();
+    await press(":", { code: "Semicolon", shiftKey: true });
+    await until(palette, "palette");
+    await type(query); await press("Enter"); await press("Escape");
+    if (palette()) await press("Escape");
+    await until(() => !palette() && document.querySelector("[data-highlight-id]"), `${query}: no mark`);
+    await until(() => { const style = getComputedStyle(document.querySelector("[data-highlight-id]")!); return style.opacity === opacity && style.mixBlendMode === blend; }, `${query}: the mark does not fit the page`);
+  }
   bridge({ passed: true });
 }
 createRoot(document.getElementById("root")!).render(<StrictMode><App /></StrictMode>);

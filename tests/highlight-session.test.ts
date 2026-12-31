@@ -61,6 +61,8 @@ test("remove, undo and locate check the owner before and after, and remove sends
   expect((await removing)?.changed).toBe(true);expect(ready).toBe(true);
   expect((await session.undo())?.changed).toBe(true);
   expect(calls).toEqual([["epub_highlights",{sessionId:"7",action:"delete",draft:null,ids:["a","b"]}],["epub_highlights",{sessionId:"7",action:"undo",draft:null}]]);
+  calls.length=0;await session.recolor(["a"],"blue");
+  expect(calls).toEqual([["epub_highlights",{sessionId:"7",action:"color",draft:{color:"blue"},ids:["a"]}]]);
   expect(await session.locate(draft().anchor)).toEqual({page:3,offset:.5,top:.6});
   hold=true;const late=session.remove(["a"]);await Promise.resolve();await Promise.resolve();await Promise.resolve();
   session.retire();release!({records:[],changed:true});expect(await late).toBeNull();

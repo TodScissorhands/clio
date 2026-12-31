@@ -9,7 +9,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { isTauriRuntime } from "../platform/tauriReaderFiles";
 import { DEFAULT_RECOLOR_SETTINGS, loadRecolorSettings, normalizeRecolorSettings, saveRecolorSettings } from "../pdf/recolor";
 import type { PdfRecolorSettings } from "../pdf/recolor";
-import { isIdleStyle, isIdleTheme } from "../ambient/idle/options";
+import { isIdleStyle, readIdleTheme } from "../ambient/idle/options";
 import type { IdleStyle, IdleTheme } from "../ambient/idle/options";
 
 // Only keys whose last writer has moved to Rust. Rust records each key per
@@ -23,13 +23,13 @@ export type SettingsBackend = (command: string, args?: Record<string, unknown>) 
 export type IdleScreenSettings = { enabled: boolean; style: IdleStyle; theme: IdleTheme };
 export const DEFAULT_IDLE_SETTINGS: IdleScreenSettings = { enabled: true, style: "contours", theme: "steel" };
 
-/** Mirrors `normalize_idle` in Rust: read as unknown, each field falls back on its own. */
+/** Mirrors `normalize_idle` in Rust: read as unknown, each field falls back on its own; a removed theme becomes its nearest one. */
 export function normalizeIdleSettings(input: unknown): IdleScreenSettings {
   const value = (typeof input === "object" && input !== null && !Array.isArray(input) ? input : {}) as Record<string, unknown>;
   return {
     enabled: typeof value.enabled === "boolean" ? value.enabled : DEFAULT_IDLE_SETTINGS.enabled,
     style: isIdleStyle(value.style) ? value.style : DEFAULT_IDLE_SETTINGS.style,
-    theme: isIdleTheme(value.theme) ? value.theme : DEFAULT_IDLE_SETTINGS.theme,
+    theme: readIdleTheme(value.theme, DEFAULT_IDLE_SETTINGS.theme),
   };
 }
 

@@ -7,7 +7,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { assetBody } from "./fixtures/bun-io";
 
-test("footnotes in an EPUB: a click, f, Enter and Escape, the footer, a hostile note and the time it takes, in WebKitGTK", async () => {
+for (const [page, what, cases] of [
+  ["epub-footnotes-runtime", "footnotes in an EPUB: a click, f, Enter and Escape, the footer, a hostile note and the time it takes", ["paged", "continuous", "top-left", "hostile", "speed"]],
+  ["epub-link-hints-runtime", "letters on an EPUB's links: where, their keys, what takes them away, the open note's mark and the time it takes", ["paged", "continuous", "search", "keys", "gone", "many"]],
+] as const) test(`${what}, in WebKitGTK`, async () => {
   const python = Bun.which("python3");
   if (process.platform !== "linux" || !process.env.DISPLAY || !python) {
     throw new Error("EPUB footnotes runtime requires Linux, an X11 DISPLAY (use xvfb-run), and python3");
@@ -27,7 +30,7 @@ test("footnotes in an EPUB: a click, f, Enter and Escape, the footer, a hostile 
       logLevel: "error",
       build: {
         write: false, outDir: directory, emptyOutDir: false,
-        rollupOptions: { input: join(import.meta.dir, "fixtures/epub-footnotes-runtime.html") },
+        rollupOptions: { input: join(import.meta.dir, `fixtures/${page}.html`) },
       },
     });
     if (Array.isArray(built) || !("output" in built)) throw new Error("Expected one EPUB footnotes bundle");
@@ -52,11 +55,11 @@ test("footnotes in an EPUB: a click, f, Enter and Escape, the footer, a hostile 
     const [stdout, stderr, exitCode] = await Promise.all([
       new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited,
     ]);
-    if (exitCode !== 0) throw new Error(`WebKit EPUB footnotes regression failed:\n${stdout}\n${stderr}`);
+    if (exitCode !== 0) throw new Error(`WebKit ${page} regression failed:\n${stdout}\n${stderr}`);
     const result = JSON.parse(stdout);
     expect(result.passed).toBe(true);
-    expect(result.cases).toEqual(["paged", "continuous", "top-left", "hostile", "speed"]);
-    console.info("Click to note, ms:", JSON.stringify(result.times));
+    expect(result.cases).toEqual([...cases]);
+    console.info(`${page}, ms:`, JSON.stringify(result.times));
   } finally {
     child?.kill();
     server?.stop(true);

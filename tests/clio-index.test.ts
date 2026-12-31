@@ -5,7 +5,7 @@ const commands: ReaderCommand[] = [
   { id: "open_document", shortcut: "" },
   { id: "search", shortcut: "", disabled: true },
   { id: "document_appearance", shortcut: "" },
-  { id: "theme_gruvbox_dark", shortcut: "" },
+  { id: "theme_zathura_dark", shortcut: "" },
 ];
 test("Index movement wraps and skips disabled actions in either direction", () => {
   expect(moveIndex(commands, 0, 1)).toBe(2);
@@ -17,12 +17,12 @@ test("Index movement wraps and skips disabled actions in either direction", () =
 test("command aliases resolve exact commands before prefixes and expose ambiguity", () => {
   expect(commandLineMatches("theme", commands).map(c => c.id)).toEqual(["document_appearance"]);
   expect(commandLineMatches("th", commands)).toHaveLength(2);
-  expect(commandLineMatches("theme gru", commands).map(c => c.id)).toEqual(["theme_gruvbox_dark"]);
+  expect(commandLineMatches("theme zat", commands).map(c => c.id)).toEqual(["theme_zathura_dark"]);
   expect(commandLineMatches("invalid", commands)).toEqual([]);
   expect(commandAlias({ id: "continuous_layout", key: "index-layout", shortcut: "" })).toBe("layout");
 });
 test("a command can have more than one alias", () => {
-  const notes: ReaderCommand[] = [...commands, { id: "show_note", shortcut: "f" }];
-  for (const typed of ["footnote", "endnote", "endn"]) expect(commandLineMatches(typed, notes).map(c => c.id)).toEqual(["show_note"]);
-  expect(commandAlias({ id: "show_note", shortcut: "f" })).toBe("footnote");
+  const links: ReaderCommand[] = [...commands, { id: "show_links", shortcut: "f" }];
+  for (const typed of ["links", "hints", "footnote", "endnote", "endn"]) expect(commandLineMatches(typed, links).map(c => c.id)).toEqual(["show_links"]);
+  expect(commandAlias({ id: "show_links", shortcut: "f" })).toBe("links");
 });

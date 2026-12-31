@@ -6,6 +6,8 @@ declare module "foliate-js/view.js" {
     toc?: TOCItem[];
     /** Null when the book has no such file. */
     resolveHref?(href: string): { index: number } | null;
+    /** A web address or another that leaves the book. */
+    isExternal?(href: string): boolean;
     /** A string, or a map of languages to strings. */
     metadata?: { title?: string | Record<string, string> };
     /** The cover image, if the book has one (its media type as the blob's type). */

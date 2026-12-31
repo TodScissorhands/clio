@@ -66,6 +66,10 @@ test("plain direct keys work in both readers, with or without Caps Lock", () => 
         expect(resolveDirectReaderKey(letter(l, true, caps), kind)).toBeNull();
       }
       expect(resolveDirectReaderKey(letter("h", true, caps), kind)).toBe("highlight_selection");
+      // The character counts: Shift+1 is `!` on a US layout, and the way to a 1 on a French one.
+      for (const [index, color] of (["yellow", "green", "blue", "red", "purple"] as const).entries()) for (const shift of [false, true])
+        expect(resolveDirectReaderKey({ ...letter(String(index + 1), shift, caps), key: String(index + 1) }, kind)).toBe(`highlight_${color}`);
+      for (const key of ["0", "6", "!"]) expect(resolveDirectReaderKey({ ...letter("1", key === "!", caps), key }, kind)).toBeNull();
       expect(resolveDirectReaderKey(letter("m", true, caps), kind)).toBe("show_bookmarks");
       expect(resolveDirectReaderKey(letter("g", true, caps), kind)).toBe("goto_end");
       // Plain h, m and g keep their meanings: pan, add a bookmark, the page or percent editor.
@@ -90,10 +94,11 @@ test("EPUB: n and Shift+N are search matches, g the percent editor, r the theme,
     expect(resolveDirectReaderKey(letter("n", true, caps), "epub")).toBe("previous_item");
     expect(resolveDirectReaderKey(letter("g", false, caps), "epub")).toBe("goto_percent");
     expect(resolveDirectReaderKey(letter("r", false, caps), "epub")).toBe("toggle_recolor");
-    // f shows a note; Shift+F is only the PDF's fit spread.
-    expect(resolveDirectReaderKey(letter("f", false, caps), "epub")).toBe("show_note");
+    // f puts letters on the links in both; Shift+F is only the PDF's fit spread.
+    expect(resolveDirectReaderKey(letter("f", false, caps), "epub")).toBe("show_links");
     expect(resolveDirectReaderKey(letter("f", true, caps), "epub")).toBeNull();
-    expect(resolveDirectReaderKey(letter("f", false, caps), "pdf")).toBeNull();
+    expect(resolveDirectReaderKey(letter("f", false, caps), "pdf")).toBe("show_links");
+    expect(resolveDirectReaderKey(letter("f", true, caps), "pdf")).not.toBe("show_links");
     // o no longer opens a file in an EPUB; Ctrl+O is routed elsewhere.
     expect(resolveDirectReaderKey(letter("o", false, caps), "epub")).toBeNull();
   }

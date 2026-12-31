@@ -22,11 +22,25 @@ pub(crate) const SECTIONS: [&str; 6] = ["epub", "pdfRecolor", "idle", "hints", "
 #[derive(Clone, Default)]
 pub struct SettingsLock(pub Arc<Mutex<()>>);
 
-pub(crate) const EPUB_THEMES: [&str; 8] = ["original", "light", "dark", "sepia", "zathura-dark", "gruvbox-dark", "solarized-dark", "rose-pine-dawn"];
+pub(crate) const EPUB_THEMES: [&str; 6] = ["original", "light", "dark", "sepia", "umber", "zathura-dark"];
+/// Mirrors `PAST_THEMES` in `src/reader/appearance.ts`: themes that are
+/// gone, and the Sepia that Tan replaced (it keeps the id `sepia`), which saved
+/// settings can still hold (id, page, text), and the theme that stands in for each.
+const PAST_THEMES: [(&str, &str, &str, &str); 4] = [
+    ("gruvbox-dark", "#282828", "#EBDBB2", "umber"), ("solarized-dark", "#002B36", "#839496", "dark"),
+    ("rose-pine-dawn", "#FAF4ED", "#575279", "sepia"), ("sepia", "#FBF0D9", "#3C3836", "sepia"),
+];
+/// The PDF preset id, page and text colour of each stand-in, as in `DOCUMENT_THEMES`.
+const STAND_INS: [(&str, &str, &str, &str); 3] = [
+    ("dark", "dark", "#1E1E1E", "#E6E6E6"), ("sepia", "sepia-warm", "#E3CDA6", "#3B2C20"),
+    ("umber", "umber", "#241C16", "#D3C0A2"),
+];
 /// Mirror `IDLE_STYLES` and `IDLE_THEMES` in `src/ambient/idle/options.ts`.
-const IDLE_STYLES: [&str; 4] = ["contours", "streaks", "hair", "dense"];
-const IDLE_THEMES: [&str; 10] = ["graphite", "steel", "titanium", "bronze", "aluminum", "silver", "platinum", "gold", "brass", "copper"];
-const PRESETS: [&str; 9] = ["original", "light", "dark", "zathura-dark", "gruvbox-dark", "solarized-dark", "rose-pine-dawn", "sepia-warm", "custom"];
+const IDLE_STYLES: [&str; 3] = ["contours", "hair", "dense"];
+const IDLE_THEMES: [&str; 5] = ["graphite", "steel", "bronze", "silver", "copper"];
+/// The themes removed before v0.1, each with its nearest one that stayed (`REMOVED_THEMES` there).
+const REMOVED_IDLE_THEMES: [(&str, &str); 5] = [("titanium", "graphite"), ("aluminum", "silver"), ("platinum", "silver"), ("gold", "bronze"), ("brass", "bronze")];
+const PRESETS: [&str; 7] = ["original", "light", "dark", "zathura-dark", "sepia-warm", "umber", "custom"];
 
 fn default_epub() -> Value {
     json!({"version":1,"theme":"original","fontFamily":"publisher","fontScale":null,"lineHeight":null,
@@ -89,9 +103,12 @@ pub(crate) fn normalize_epub(input: &Value) -> Value {
         .map(|s| json!(s as u64)).unwrap_or(Value::Null);
     let line_height = value.get("lineHeight").and_then(Value::as_f64)
         .filter(|h| [1.35, 1.6, 1.85].contains(h)).map(|h| json!(h)).unwrap_or(Value::Null);
+    let theme = value.get("theme").and_then(Value::as_str)
+        .and_then(|saved| PAST_THEMES.iter().find(|past| past.0 == saved)).map(|past| json!(past.3))
+        .or_else(|| value.get("theme").cloned());
     json!({
         "version": 1,
-        "theme": choice(value.get("theme"), &EPUB_THEMES, &defaults["theme"]),
+        "theme": choice(theme.as_ref(), &EPUB_THEMES, &defaults["theme"]),
         "fontFamily": choice(value.get("fontFamily"), &["publisher", "serif", "sans"], &defaults["fontFamily"]),
         "fontScale": font_scale,
         "lineHeight": line_height,
@@ -118,7 +135,7 @@ fn hex_color(value: Option<&Value>, fallback: &Value) -> Value {
 pub(crate) fn normalize_pdf_recolor(input: &Value) -> Value {
     let defaults = default_pdf_recolor();
     let Some(value) = input.as_object() else { return defaults };
-    json!({
+    let mut settings = json!({
         "recolor": boolean(value.get("recolor"), &defaults["recolor"]),
         "recolorLightcolor": hex_color(value.get("recolorLightcolor"), &defaults["recolorLightcolor"]),
         "recolorDarkcolor": hex_color(value.get("recolorDarkcolor"), &defaults["recolorDarkcolor"]),
@@ -126,17 +143,37 @@ pub(crate) fn normalize_pdf_recolor(input: &Value) -> Value {
         "recolorReverseVideo": boolean(value.get("recolorReverseVideo"), &defaults["recolorReverseVideo"]),
         "recolorAdjustLightness": boolean(value.get("recolorAdjustLightness"), &defaults["recolorAdjustLightness"]),
         "activePreset": choice(value.get("activePreset"), &PRESETS, &defaults["activePreset"]),
-    })
+    });
+    replace_past_theme(&mut settings, value.get("activePreset").and_then(Value::as_str));
+    settings
 }
 
-/// Mirrors `normalizeIdleSettings` in `src/settings/globalSettings.ts`: each field falls back on its own.
+/// Mirrors `replacePastTheme` in `src/pdf/recolor.ts`: a theme that is gone,
+/// saved with its own colours, becomes the one that stands in for it; colours
+/// someone changed stay, as Custom.
+fn replace_past_theme(settings: &mut Value, saved: Option<&str>) {
+    let Some(past) = PAST_THEMES.iter().find(|past| saved == Some(if past.0 == "sepia" { "sepia-warm" } else { past.0 })) else { return };
+    if settings["recolorLightcolor"] == past.1 && settings["recolorDarkcolor"] == past.2 {
+        let Some(now) = STAND_INS.iter().find(|now| now.0 == past.3) else { return };
+        settings["activePreset"] = json!(now.1);
+        settings["recolorLightcolor"] = json!(now.2);
+        settings["recolorDarkcolor"] = json!(now.3);
+    } else if past.0 != "sepia" {
+        settings["activePreset"] = json!("custom");
+    }
+}
+
+/// Mirrors `normalizeIdleSettings` in `src/settings/globalSettings.ts`: each field falls back on its own;
+/// a removed theme becomes its nearest one.
 pub(crate) fn normalize_idle(input: &Value) -> Value {
     let defaults = default_idle();
     let Some(value) = input.as_object() else { return defaults };
+    let theme = value.get("theme").map(|stored| REMOVED_IDLE_THEMES.iter()
+        .find(|(removed, _)| stored == removed).map_or_else(|| stored.clone(), |(_, nearest)| json!(nearest)));
     json!({
         "enabled": boolean(value.get("enabled"), &defaults["enabled"]),
         "style": choice(value.get("style"), &IDLE_STYLES, &defaults["style"]),
-        "theme": choice(value.get("theme"), &IDLE_THEMES, &defaults["theme"]),
+        "theme": choice(theme.as_ref(), &IDLE_THEMES, &defaults["theme"]),
     })
 }
 
@@ -481,6 +518,25 @@ mod tests {
     }
 
     #[test]
+    fn settings_saved_with_a_removed_theme_load_with_its_stand_in() {
+        for (id, page, text, now) in PAST_THEMES {
+            let epub = normalize_epub(&json!({"version":1,"theme":id,"fontScale":130}));
+            assert_eq!((&epub["theme"], &epub["fontScale"]), (&json!(now), &json!(130)), "{id}");
+            let preset = if id == "sepia" { "sepia-warm" } else { id };
+            let (_, stand_in, new_page, new_text) = STAND_INS.into_iter().find(|entry| entry.0 == now).unwrap();
+            for recolor in [true, false] {
+                let pdf = normalize_pdf_recolor(&json!({"recolor":recolor,"recolorLightcolor":page.to_lowercase(),"recolorDarkcolor":text,"recolorKeephue":true,"activePreset":preset}));
+                assert_eq!(pdf, json!({"recolor":recolor,"recolorLightcolor":new_page,"recolorDarkcolor":new_text,"recolorKeephue":true,
+                    "recolorReverseVideo":false,"recolorAdjustLightness":false,"activePreset":stand_in}), "{id}");
+                assert_eq!(normalize_pdf_recolor(&pdf), pdf);
+            }
+            let changed = normalize_pdf_recolor(&json!({"recolor":true,"recolorLightcolor":"#123456","recolorDarkcolor":text,"activePreset":preset}));
+            assert_eq!(changed["recolorLightcolor"], "#123456", "{id}: changed colours stay");
+            assert_eq!(changed["activePreset"], if id == "sepia" { "sepia-warm" } else { "custom" });
+        }
+    }
+
+    #[test]
     fn missing_store_loads_defaults() {
         let path = temp_store();
         let loaded = load(&path).unwrap();
@@ -649,6 +705,11 @@ mod tests {
             json!({"enabled":false,"style":"hair","theme":"copper"}));
         assert_eq!(normalize_idle(&json!({"enabled":"no","style":"video","theme":"mono"})), default_idle());
         assert_eq!(normalize_idle(&json!({"style":"dense"})), json!({"enabled":true,"style":"dense","theme":"steel"}));
+        // Streaks, removed before v0.1, falls back to living contours; the colour and on/off stay.
+        assert_eq!(normalize_idle(&json!({"enabled":true,"style":"streaks","theme":"bronze"})), json!({"enabled":true,"style":"contours","theme":"bronze"}));
+        for (removed, nearest) in REMOVED_IDLE_THEMES {
+            assert_eq!(normalize_idle(&json!({"enabled":false,"style":"hair","theme":removed})), json!({"enabled":false,"style":"hair","theme":nearest}));
+        }
         for junk in [json!(null), json!(7), json!("contours"), json!([])] { assert_eq!(normalize_idle(&junk), default_idle()); }
     }
 
@@ -656,8 +717,8 @@ mod tests {
     fn idle_section_saves_and_keeps_the_other_sections() {
         let path = temp_store();
         save(&path, "pdfRecolor", &json!({"recolor":true})).unwrap();
-        let saved = save(&path, "idle", &json!({"enabled":false,"style":"streaks","theme":"gold"})).unwrap();
-        assert_eq!(saved["value"], json!({"enabled":false,"style":"streaks","theme":"gold"}));
+        let saved = save(&path, "idle", &json!({"enabled":false,"style":"hair","theme":"bronze"})).unwrap();
+        assert_eq!(saved["value"], json!({"enabled":false,"style":"hair","theme":"bronze"}));
         let loaded = load(&path).unwrap();
         assert_eq!(loaded["idle"], saved["value"]);
         assert_eq!(loaded["pdfRecolor"]["recolor"], true);
@@ -669,6 +730,9 @@ mod tests {
         // A stored invalid idle section loads field by field.
         fs::write(&older, br#"{"version":1,"idle":{"enabled":false,"theme":"neon"}}"#).unwrap();
         assert_eq!(load(&older).unwrap()["idle"], json!({"enabled":false,"style":"contours","theme":"steel"}));
+        // So does one that names the removed Streaks.
+        fs::write(&older, br#"{"version":1,"idle":{"enabled":true,"style":"streaks","theme":"bronze"}}"#).unwrap();
+        assert_eq!(load(&older).unwrap()["idle"], json!({"enabled":true,"style":"contours","theme":"bronze"}));
     }
 
     #[test]

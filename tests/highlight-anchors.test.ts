@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { captureTextSegment, validateTextSegment, isHighlightRecord, sameHighlightAnchor } from "../src/reader/highlightAnchors";
+import { HIGHLIGHT_COLORS, HIGHLIGHT_HEX, highlightColor, nextHighlightColor } from "../src/reader/highlightColors";
 test("raw UTF-16 offsets preserve repeated text, ligatures and combining sequences", async () => {
  const text="same ﬁ e\u0301 😀 same";
  const s=await captureTextSegment(2,text,text.lastIndexOf("same"),text.length);
@@ -38,4 +39,10 @@ test("anchor equality ignores native JSON property order", async () => {
  const reordered=JSON.parse(JSON.stringify(first, Object.keys({model:0,segments:0,digest:0,suffix:0,prefix:0,exact:0,end:0,start:0,page:0})));
  expect(sameHighlightAnchor(first,reordered)).toBe(true);
  reordered.segments[0].start=1;expect(sameHighlightAnchor(first,reordered)).toBe(false);
+});
+test("a record's colour: its own, or yellow for none and for one this version does not know", () => {
+ for(const color of HIGHLIGHT_COLORS)expect(highlightColor({color})).toBe(color);
+ for(const color of [undefined,null,"teal","Yellow",3,{}])expect(highlightColor({color})).toBe("yellow");
+ expect(HIGHLIGHT_HEX.yellow).toBe("#E5B94A");
+ expect([nextHighlightColor("purple",1),nextHighlightColor("yellow",-1),nextHighlightColor("green",1)]).toEqual(["yellow","purple","blue"]);
 });

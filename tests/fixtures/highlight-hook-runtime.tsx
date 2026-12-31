@@ -11,18 +11,18 @@ const bridge = (value: object) => (window as any).webkit.messageHandlers.test.po
 const settle = () => new Promise<void>(resolve => setTimeout(resolve, 20));
 function check(value: unknown, message: string): asserts value { if (!value) throw Error(message); }
 
-type Call = { action: string; ids?: readonly string[]; answer: (result: HighlightResult | Error) => Promise<void> };
+type Call = { action: string; ids?: readonly string[]; color?: string; answer: (result: HighlightResult | Error) => Promise<void> };
 const anchor = (start: number): CapturedHighlight["anchor"] => ({ model: "pdf-text-offset-v1", segments: [{ page: 1, start, end: start + 1, exact: "x", prefix: "", suffix: "", digest: "a".repeat(64) }] });
 const record = (id: string, start: number): HighlightRecord => ({ version: 1, id, createdAt: 0, excerpt: id, anchor: anchor(start) });
 function session() {
   const calls: Call[] = [];
   let selection: number | null = null, holdCapture: Promise<void> | null = null, live = true;
-  const call = (action: string, ids?: readonly string[]) => new Promise<HighlightResult>((resolve, reject) => calls.push({ action, ids,
+  const call = (action: string, ids?: readonly string[], color?: string) => new Promise<HighlightResult>((resolve, reject) => calls.push({ action, ids, color,
     answer: async result => { if (result instanceof Error) reject(result); else resolve(result); await settle(); } }));
   const reader: ReaderHighlightSession = {
     capture: async () => { const at = selection; await holdCapture; return at === null ? unavailable("nothing selected") : { status: "resolved", value: { excerpt: `at ${at}`, anchor: anchor(at) } }; },
     resolve: async () => unavailable(""), resolveVisible: async () => unavailable(""), locate: async () => null,
-    list: () => call("list"), add: () => call("add"), remove: ids => call("delete", ids), undo: () => call("undo"),
+    list: () => call("list"), add: (_captured, color) => call("add", undefined, color), recolor: (ids, color) => call("color", ids, color), remove: ids => call("delete", ids), undo: () => call("undo"),
     isCurrent: () => live, retire: () => { live = false; },
   };
   return { reader, calls, select: (at: number | null) => { selection = at; }, hold: (gate: Promise<void> | null) => { holdCapture = gate; },
@@ -78,6 +78,31 @@ const idle = () => !hook.ready && !hook.pending;
   await a.next("add").answer(new Error("full"));
   check(hook.ready && !hook.pending && closed === 0, "a failed palette save dropped its draft");
   hook.discard(); await settle();
+
+  // H and a number right after it: the number waits for H's save, then changes that highlight; the last number wins.
+  a.select(13); void hook.highlightSelection(); await settle();
+  void hook.highlightSelection("green"); void hook.highlightSelection("blue"); await settle();
+  await a.next("list").answer({ records: [], changed: false });
+  check(!a.calls.some(call => call.color), "a colour did not wait");
+  const plain = a.next("add");
+  check(plain.color === undefined, "H named a colour");
+  await plain.answer({ records: [record("two", 2), record("nine", 9), { ...record("new", 13), color: "red" }], changed: true });
+  await a.next("list").answer({ records: [{ ...record("new", 13), color: "red" }], changed: false });
+  const picked = a.next("add");
+  check(picked.color === "blue", "not the last number");
+  await picked.answer({ records: [record("two", 2), record("nine", 9), { ...record("new", 13), color: "blue" }], changed: true });
+  check(said() === "Color changed" && hook.notice.detail === "· blue" && idle() && !a.calls.length, "the colour after H");
+  // Two quick arrows in the list are two steps, from what the store has.
+  const arrow = () => hook.listKey(new KeyboardEvent("keydown", { key: "ArrowRight" }), "new");
+  check(arrow() && arrow(), "→ is not the list's"); await settle();
+  const one = a.next("color");
+  check(one.color === "red" && one.ids?.join() === "new" && !a.calls.length, "first →");
+  await one.answer({ records: [record("two", 2), record("nine", 9), { ...record("new", 13), color: "red" }], changed: true });
+  const two = a.next("color");
+  check(two.color === "purple", "second →");
+  await two.answer(new Error("full"));
+  check(said() === "Could not change color" && idle(), "failed →");
+  void hook.action("delete", ["new"]); await settle(); await a.next("delete").answer({ records: [record("two", 2), record("nine", 9)], changed: true });
 
   // Something newer (search, the palette) while H still reads the selection: H gives way.
   let release!: () => void;

@@ -7,7 +7,7 @@ import { PdfViewerSurface } from "../../src/pdf/PdfViewerSurface";
 import type { PdfViewerHandle } from "../../src/pdf/PdfViewerSurface";
 import { createPdfLoadingTask } from "../../src/pdf/engine";
 import type { PdfDocument, PdfLoadingTask } from "../../src/pdf/engine";
-import { computeSvgColorMatrix, DEFAULT_RECOLOR_SETTINGS, parseHexColor, recolorImageDataCpu, RecolorShaderRenderer, RECOLOR_PRESETS } from "../../src/pdf/recolor";
+import { computeSvgColorMatrix, DEFAULT_RECOLOR_SETTINGS, parseHexColor, recolorImageDataCpu, RecolorShaderRenderer } from "../../src/pdf/recolor";
 import type { CpuRecolorOptions, PdfRecolorSettings } from "../../src/pdf/recolor";
 import type { ReaderCommandId } from "../../src/reader/interactions";
 import "../../src/index.css";
@@ -79,8 +79,8 @@ CanvasRenderingContext2D.prototype.putImageData = function (...args: [ImageData,
 const root = createRoot(document.getElementById("root")!);
 const tasks: PdfLoadingTask[] = [];
 const plain = { ...DEFAULT_RECOLOR_SETTINGS };
-const gruvbox = RECOLOR_PRESETS["gruvbox-dark"];
-const svg: PdfRecolorSettings = { ...plain, recolor: true, activePreset: "gruvbox-dark", recolorLightcolor: gruvbox.lightColor, recolorDarkcolor: gruvbox.darkColor };
+const gruvbox = { lightColor: "#282828", darkColor: "#EBDBB2" };
+const svg: PdfRecolorSettings = { ...plain, recolor: true, activePreset: "custom", recolorLightcolor: gruvbox.lightColor, recolorDarkcolor: gruvbox.darkColor };
 const pixel = { ...svg, recolorKeephue: true, recolorReverseVideo: true };
 const alternate = { ...pixel, recolorLightcolor: "#10293F", recolorDarkcolor: "#E8C8AA", recolorAdjustLightness: true };
 type Configuration = { pdf: PdfDocument | null; pageNumber: number; scale: number; spread: boolean; continuousScrolling: boolean; recolorSettings: PdfRecolorSettings };
@@ -332,7 +332,7 @@ async function run() {
   await update({ recolorSettings: pixel }); await idle("normal pixel"); pixels(pixel, "A normal pixel Gruvbox");
   cases.push("A Original/SVG/pixel normal consumer pixels");
   const initialLifetimes = window.__detailLifetimes.map((read) => read());
-  check(initialLifetimes.filter((entry) => !entry.disposed && entry.viewer && entry.observing && entry.listeners === 5).length === 1,
+  check(initialLifetimes.filter((entry) => !entry.disposed && entry.viewer && entry.observing && entry.listeners === 6).length === 1,
     "StrictMode left duplicate/missing viewer/listener/observer ownership");
   if (runtime === "development") check(initialLifetimes.some((entry) => entry.disposed), "development StrictMode did not replay the surface effect");
   await highlighted("A initial search/text"); await resourceSample("A settled initial pixel");

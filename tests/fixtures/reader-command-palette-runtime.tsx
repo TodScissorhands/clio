@@ -677,29 +677,29 @@ async function run() {
   check(rows()[1]!.getAttribute("aria-disabled") === "true", "Reopen is not disabled with nothing closed");
   checkPlacement("idle");
   await uncut("idle", "1");
-  // Idle screen: 2 × 3, the current style marked; Streaks runs in place and is saved.
+  // Idle screen: 2 × 3, the current style marked; Hair runs in place and is saved.
   const themeBefore = currentIdleSettings().theme;
   await key("ArrowDown"); await key("ArrowDown"); await key("Enter");
-  check(shape() === "2x3" && JSON.stringify(labels()) === JSON.stringify(["Living contours", "Streaks", "Hair", "Dense flow", "Off", "Colors"]), `idle screen list: ${shape()} ${labels()}`);
+  check(shape() === "2x3" && JSON.stringify(labels()) === JSON.stringify(["Living contours", "Hair", "Dense flow", "Off", "Colors"]), `idle screen list: ${shape()} ${labels()}`);
   check(document.querySelector(".command-crumb")?.textContent === "idle screen ›", `idle crumb: ${document.querySelector(".command-crumb")?.textContent}`);
   check(rows()[0]!.dataset.applied === "true" && !rows()[1]!.dataset.applied, "the current style is not marked");
   await key("ArrowDown"); await key("Enter");
-  check(JSON.stringify(currentIdleSettings()) === JSON.stringify({ enabled: true, style: "streaks", theme: themeBefore }), `Streaks saved ${JSON.stringify(currentIdleSettings())}`);
-  check(document.querySelector(".command-palette") && rows()[1]!.dataset.applied === "true" && !rows()[0]!.dataset.applied, "the palette closed or the mark did not move to Streaks");
-  // Colors: 2 × 3 sliding over four columns with the hairline; a pick recolours the sheet at once.
-  rows()[5]!.click(); await settle();
-  check(shape() === "2x3" && rows().length === 6 && document.querySelector(".command-hairline"), `colors: ${shape()}, ${rows().length} rows, hairline ${!!document.querySelector(".command-hairline")}`);
+  check(JSON.stringify(currentIdleSettings()) === JSON.stringify({ enabled: true, style: "hair", theme: themeBefore }), `Hair saved ${JSON.stringify(currentIdleSettings())}`);
+  check(document.querySelector(".command-palette") && rows()[1]!.dataset.applied === "true" && !rows()[0]!.dataset.applied, "the palette closed or the mark did not move to Hair");
+  // Colors: the five themes in 2 × 3, so nothing slides and there is no hairline; a pick recolours the sheet at once.
+  rows()[4]!.click(); await settle();
+  check(shape() === "2x3" && rows().length === 5 && !document.querySelector(".command-hairline"), `colors: ${shape()}, ${rows().length} rows, hairline ${!!document.querySelector(".command-hairline")}`);
   check(document.querySelector(".command-crumb")?.textContent === "colors ›", "colors crumb");
   const sheetColour = () => getComputedStyle(sheet()).borderTopColor;
   const before = sheetColour();
-  for (let i = 0; i < 9; i++) await key("ArrowDown");
-  check(labels().at(-1) === "Copper" && document.querySelector('.command-row[data-focused="true"] .command-label')?.textContent === "Copper", `colors did not slide to Copper: ${labels()}`);
+  for (let i = 0; i < 4; i++) await key("ArrowDown");
+  check(labels().at(-1) === "Copper" && document.querySelector('.command-row[data-focused="true"] .command-label')?.textContent === "Copper", `the arrows did not reach Copper: ${labels()}`);
   await key("Enter");
   check(currentIdleSettings().theme === "copper" && currentIdleSettings().enabled, `Copper saved ${JSON.stringify(currentIdleSettings())}`);
   check(sheetColour() !== before, `the sheet was not recoloured: ${before} → ${sheetColour()}`);
   // Back one level per Escape: Colors → Idle screen (its Colors row shows Copper) → root.
   await key("Escape");
-  check(shape() === "2x3" && rows()[5]!.querySelector(".command-shortcut")?.textContent === "Copper", `back to the Idle screen list: ${shape()} ${rows()[5]?.textContent}`);
+  check(shape() === "2x3" && rows()[4]!.querySelector(".command-shortcut")?.textContent === "Copper", `back to the Idle screen list: ${shape()} ${rows()[4]?.textContent}`);
   await key("Escape");
   check(shape() === "1x3", `back to the idle root: ${shape()}`);
   persistIdleSettings({ enabled: true, style: "contours", theme: themeBefore });

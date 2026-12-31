@@ -1,5 +1,5 @@
 // Footnotes in the real FoliateReader, hosted as a tab, with Rust's side of its
-// session answered here: a mark's note shows in a panel, `f` steps through the
+// session answered here: a mark's note shows in a panel, `f` and Shift+F step through the
 // notes on the page, and the page, the footer and the shell's footer stay.
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
@@ -59,6 +59,9 @@ function click(element: Element) {
 }
 const go = async (href: string) => { await view().goTo(href); await sleep(400); };
 const reading = () => document.querySelector<HTMLElement>('[aria-label="EPUB reading area"]')!;
+const letters = () => [...document.querySelectorAll(".link-hint")].map(label => label.textContent).join(" ");
+/** The first note on the page by keys: `f` and its mark's letter. */
+const first = async () => { await press("f"); await until(letters, "the letters"); await press("s"); };
 const cases: string[] = [];
 
 (async () => {
@@ -91,26 +94,31 @@ const cases: string[] = [];
     check(panel(), `${flow}: a late change of layout closed the panel`);
     tail.remove(); await sleep(500);
     await press("i"); await press("i"); check(panel(), `${flow}: i closed the panel`);
-    // f goes on from the clicked mark; the note with a picture is passed over; then none is left.
+    // f goes on from the clicked mark; the note with a picture is passed over; then none is left, and the last one stays.
     await press("f"); await until(() => note() === "* The third note.", `${flow}: f after a click`);
-    await press("f"); await until(() => !panel(), `${flow}: f after the last note`);
-    // f from the start, Caps Lock on, a held f not repeating, then Escape, which leaves the next f at the first again.
+    await press("f"); await until(() => note() === "5 The first note.", `${flow}: f over a note that cannot be shown`);
+    await press("f"); await sleep(200); check(note() === "5 The first note." && footer() === foot, `${flow}: f after the last note: ${describe()}`);
+    await press("Escape"); check(!panel() && cfi() === start, `${flow}: Escape after the last note`);
+    // From the first by its letter, Caps Lock on, a held f stepping once, then Escape, which leaves the next f its letters again.
     const held = (type: string, repeat = false) => reading().dispatchEvent(new KeyboardEvent(type, { key: "F", code: "KeyF", repeat, bubbles: true, cancelable: true }));
-    held("keydown"); await until(() => note() === "1 The first note.", `${flow}: f with Caps Lock`);
+    await first(); await until(() => note() === "1 The first note.", `${flow}: the first mark's letter`);
+    held("keydown"); await until(() => note()?.includes("The long note"), `${flow}: f with Caps Lock`);
     held("keydown", true); await sleep(100); held("keyup");
-    check(note() === "1 The first note.", `${flow}: a held f repeated: ${describe()}`);
-    await press("f"); await until(() => note()?.includes("The long note"), `${flow}: the second f`);
+    check(note()?.includes("The long note"), `${flow}: a held f repeated: ${describe()}`);
+    await press("F", { shiftKey: true }); await until(() => note() === "1 The first note.", `${flow}: Shift+F`);
+    await press("F", { shiftKey: true }); await sleep(200); check(note() === "1 The first note.", `${flow}: Shift+F before the first note: ${describe()}`);
     await press("Escape"); check(!panel() && cfi() === start, `${flow}: Escape`);
-    await press("f"); await until(() => note() === "1 The first note.", `${flow}: f after Escape`);
-    // Two quick ones: the second goes on from the first.
-    await press("Escape"); void press("f"); void press("f"); await until(() => note()?.includes("The long note"), `${flow}: two quick f`);
+    await press("F", { shiftKey: true }); await sleep(100); check(!panel() && !letters() && cfi() === start, `${flow}: Shift+F with no note`);
+    // Quick ones: each goes on from the one before, also from a note still being read.
+    click(mark("m1")); void press("f"); void press("f"); await until(() => note() === "* The third note.", `${flow}: two quick f`);
+    await sleep(100); check(note() === "* The third note.", `${flow}: two quick f went too far`);
     // Whatever moves the page or opens closes it.
     await press("PageDown"); await until(() => cfi() !== start && !panel(), `${flow}: a page turn`);
     if (flow === "paged") {
-      await press("f"); await until(() => footer()!.includes("No notes on this page"), "f with no notes");
-      check(!panel(), "a panel with no notes");
+      await press("f"); await until(() => footer()!.includes("No links on this page"), "f with no links");
+      check(!panel() && !letters(), "a panel or letters with no links");
     }
-    await go("c1.xhtml"); await press("f"); await until(panel, `${flow}: f again`);
+    await go("c1.xhtml"); await first(); await until(panel, `${flow}: a note again`);
     await press("t"); await until(() => document.querySelector(".command-palette") && !panel(), `${flow}: the contents over a note`);
     document.querySelector(".command-filter")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
     await until(() => !document.querySelector(".command-palette"), `${flow}: the contents did not close`);
@@ -120,13 +128,13 @@ const cases: string[] = [];
       ["a press on the footer", () => document.querySelector(".epub-status")!.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }))],
       ["larger text", () => press("+")],
     ] as const) {
-      await press("f"); await until(panel, `${flow}: f before ${what}`);
+      await first(); await until(panel, `${flow}: a note before ${what}`);
       void act(); await until(() => !panel(), `${flow}: ${what} left the panel`);
       await sleep(300);
     }
     await press("-"); await go("c1.xhtml");
     // Leaving the tab and coming back: gone before it says it is ready.
-    await press("f"); await until(panel, `${flow}: f before leaving`);
+    await first(); await until(panel, `${flow}: a note before leaving`);
     forwarded.length = 0;
     let shownWithPanel = false;
     lifecycle!("shown:3");
@@ -143,7 +151,8 @@ const cases: string[] = [];
     await press("Backspace"); await until(() => cfi() === here, `${flow}: Backspace from the note`);
     await sleep(300);
     void press("End"); void press("Home"); void press("f");
-    await until(() => note() === "1 The first note.", `${flow}: f during a go`);
+    await until(letters, `${flow}: f during a go`); await press("s");
+    await until(() => note() === "1 The first note.", `${flow}: a letter after a go`);
     await press("Escape"); await sleep(300);
     // A note that cannot be shown is followed; so is an ordinary link.
     click(mark("m4")); await until(() => view().renderer.primaryIndex === 2, `${flow}: a note with a picture was not followed`);

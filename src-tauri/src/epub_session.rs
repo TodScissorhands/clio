@@ -141,10 +141,9 @@ fn shell_target() -> EventTarget {
 /// backdrop the reader puts behind transparent publisher pages). A reader
 /// webview is built with its theme's colour, so the frames before its page
 /// paints are that colour, never WebKit's default white.
-const THEME_BACKDROPS: [(&str, [u8; 3]); 8] = [
+const THEME_BACKDROPS: [(&str, [u8; 3]); 6] = [
     ("original", [0xFF, 0xFF, 0xFF]), ("light", [0xFF, 0xFF, 0xFF]), ("dark", [0x1E, 0x1E, 0x1E]),
-    ("sepia", [0xFB, 0xF0, 0xD9]), ("zathura-dark", [0x14, 0x16, 0x1B]), ("gruvbox-dark", [0x28, 0x28, 0x28]),
-    ("solarized-dark", [0x00, 0x2B, 0x36]), ("rose-pine-dawn", [0xFA, 0xF4, 0xED]),
+    ("sepia", [0xE3, 0xCD, 0xA6]), ("umber", [0x24, 0x1C, 0x16]), ("zathura-dark", [0x14, 0x16, 0x1B]),
 ];
 
 /// The colour a reader webview is built with for the stored EPUB preferences.
@@ -1108,8 +1107,8 @@ mod tests {
     #[test]
     fn a_reader_is_built_with_its_themes_page_colour() {
         let colour = |theme: serde_json::Value| reader_backdrop(&serde_json::json!({ "theme": theme }));
-        assert_eq!(colour("sepia".into()), tauri::window::Color(0xFB, 0xF0, 0xD9, 0xFF));
-        assert_eq!(colour("solarized-dark".into()), tauri::window::Color(0x00, 0x2B, 0x36, 0xFF));
+        assert_eq!(colour("sepia".into()), tauri::window::Color(0xE3, 0xCD, 0xA6, 0xFF));
+        assert_eq!(colour("zathura-dark".into()), tauri::window::Color(0x14, 0x16, 0x1B, 0xFF));
         assert_eq!(colour("original".into()), tauri::window::Color(0xFF, 0xFF, 0xFF, 0xFF), "Original: the white backdrop");
         for junk in [serde_json::json!("Sepia"), serde_json::json!(7), serde_json::Value::Null] {
             assert_eq!(colour(junk), tauri::window::Color(0xFF, 0xFF, 0xFF, 0xFF));

@@ -10,8 +10,6 @@
   color-scheme: light;
   color: #303640;
   --app-bg: #F7F7F7;
-  --surface: #FAFBFC;
-  --border: #d9d9d9;
   --text: #303640;
   --muted: #6f7782;
   --accent: #496A96;
@@ -22,8 +20,6 @@
   color-scheme: dark;
   color: #f5f5f5;
   --app-bg: #000000;
-  --surface: #000000;
-  --border: #353535;
   --text: #f5f5f5;
   --muted: #999;
   --pdf-canvas-bg: #292B30;

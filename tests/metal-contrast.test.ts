@@ -52,7 +52,7 @@ describe("palette and footer text over every metal theme and every book's hue", 
   test("the focused row's key is stop 2 where that reads, and raised only where it does not", () => {
     const raised = Object.entries(METAL_RAMPS).filter(([, { stops }]) => keyTone(stops) !== stops[1]).map(([id]) => id);
     expect(raised.length).toBeLessThan(Object.keys(METAL_RAMPS).length);
-    for (const id of ["bronze", "copper", "platinum", "gold"]) expect(raised).toContain(id);
+    for (const id of ["bronze", "copper"]) expect(raised).toContain(id);
   });
   test("the ground is stop 4 at 60 % in black, near black", () => {
     expect(sheetGround(METAL_RAMPS.steel.stops)).toBe(over(METAL_RAMPS.steel.stops[3], "#000000", 0.6));
