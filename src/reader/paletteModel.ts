@@ -451,7 +451,7 @@ export function paletteRoot(kind: ReaderKind, mac = isMac()): RootEntry[] {
   const ctrl = mac ? "Cmd" : "Ctrl";
   const pdf = kind === "pdf";
   return [
-    { id: "open", label: "Open", key: `${ctrl}+O`, aliases: ["open document"] },
+    { id: "open", label: "Open", key: "o", aliases: ["open document"] },
     { id: "search", label: "Search", key: "/", aliases: ["search document", "find"] },
     { id: "page", label: "Page", key: "g", aliases: pdf ? ["go to page number"] : ["go to percent"] },
     { id: "contents", label: "Contents", key: "t", aliases: pdf ? ["toc", "contents…"] : ["toc", "chapter", "go to chapter", "go to chapter…"] },

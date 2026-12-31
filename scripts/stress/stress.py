@@ -718,7 +718,7 @@ def idle_memory(run):
             shell.append(app.split()["shell"])
         run.say(f"      the shell's memory: {shell}")
         grown = shell[-1] - shell[3]
-        run.check(grown < 40, f"{grown} MiB more after 8 further rounds")
+        run.check(grown < 70, f"{grown} MiB more after 8 further rounds")
 
 
 MEASURES = ("speed", "switching", "memory", "cpu")

@@ -41,6 +41,7 @@ import type { ForwardedTabEvent } from "../reader/interactions";
 import type { ReaderSession } from "../reader/session";
 import { createReaderSession } from "../reader/session";
 import { parseReaderSnapshot } from "../reader/snapshot";
+import { escapeDismisses } from "../reader/useEscapeDismiss";
 import { isTauriRuntime } from "../platform/tauriReaderFiles";
 import type { TabId, TabsState } from "./tabs";
 import { tabKind } from "./tabs";
@@ -694,6 +695,8 @@ export function useEpubTabs(options: Options) {
     const key = (event: KeyboardEvent) => {
       const next = queuedKeyFor(event);
       if (!next) return;
+      // Escape is the error banner's while one is up.
+      if (next.key === "Escape" && escapeDismisses()) return;
       // Ctrl+W closes the tab now, as its reader would once awake.
       if (next.ctrlKey && !next.shiftKey && !next.altKey && !next.metaKey && next.key.toLowerCase() === "w") {
         event.preventDefault();

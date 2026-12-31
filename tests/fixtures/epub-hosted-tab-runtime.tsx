@@ -141,6 +141,14 @@ async function mount(prepared?:FoliateSession){
  await press({key:"o",code:"KeyO",ctrlKey:true});
  await until(()=>opened.length===1,"Ctrl+O did not ask the shell to open");
  check(!kinds().some(kind=>kind!=="read"),`Ctrl+O was forwarded as a tab key ${JSON.stringify(forwarded)}`);
+ // o is Ctrl+O; O asks the shell for a new tab, as Ctrl+T does. Once a press.
+ await fire("keydown",{key:"o",code:"KeyO"});
+ await until(()=>opened.length===2,"o did not ask the shell to open");
+ await press({key:"o",code:"KeyO",repeat:true});
+ check(!kinds().some(kind=>kind!=="read"),`o was forwarded as a tab key ${JSON.stringify(forwarded)}`);
+ await fire("keydown",{key:"O",code:"KeyO",shiftKey:true});
+ await press({key:"O",code:"KeyO",shiftKey:true,repeat:true});
+ check(JSON.stringify(kinds().filter(kind=>kind!=="read"))==='["new_tab"]'&&opened.length===2,`O: ${JSON.stringify(forwarded)}, opened ${opened.length}`);
  // About to be swapped in ("shown:<token>"): ready, with its token, two frames later.
  // Reading: one read per showing, reset when it is shown again.
  forwarded.length=0;

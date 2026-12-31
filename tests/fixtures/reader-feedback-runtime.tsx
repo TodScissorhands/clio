@@ -255,7 +255,7 @@ async function run() {
   document.querySelector<HTMLElement>(".document-viewport")!.focus();
   await resize(420, 600);
   statusLayout();
-  check(document.querySelector(".status-page")!.textContent!.includes("Ctrl+O"), "empty reader lost opening feedback");
+  check(document.querySelector(".status-page")!.textContent!.includes("o Open PDF or EPUB"), "empty reader lost opening feedback");
   document.querySelector<HTMLButtonElement>(".status-commands")!.click();
   await until(() => document.querySelector(".command-palette"), "Index missing");
   await indexFilter();

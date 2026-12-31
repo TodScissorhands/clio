@@ -221,7 +221,7 @@ describe("PDF command setting descriptions", () => {
   test("navigation, file actions and zoom increments have no setting status", () => {
     const states = pdfStates();
     const oneShots: ReaderCommandId[] = [
-      "open_document", "close_document", "search", "next_item", "previous_item",
+      "open_document", "open_in_new_tab", "close_document", "search", "next_item", "previous_item",
       "goto_page_with_page_number", "next_page", "previous_page", "goto_beginning", "goto_end",
       "zoom_in", "zoom_out",
       "paged_layout", "continuous_layout", "select_chapter",

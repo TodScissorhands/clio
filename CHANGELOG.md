@@ -24,7 +24,7 @@ The first release: a desktop reader for PDF and EPUB on Linux. No account, no cl
 
 ### The window
 
-- PDFs and EPUBs share one window with tabs. There is no tab bar: hold `Alt` for the list, or press `Ctrl+Tab`.
+- PDFs and EPUBs share one window with tabs. `o` opens a book in this tab and `O` in a new one (`Ctrl+O` and `Ctrl+T` do the same). There is no tab bar: hold `Alt` for the list, or press `Ctrl+Tab`.
 - A command palette (`:`) finds commands, settings, chapters, bookmarks, tabs and word meanings.
 - Theme and colour choices show on the page as you move through them; `Escape` puts the old one back.
 - Generative line art while no book is open. You can change it or turn it off.
@@ -32,7 +32,7 @@ The first release: a desktop reader for PDF and EPUB on Linux. No account, no cl
 ### Known gaps
 
 - Linux on x86-64 only. Tried by hand on Arch Linux with the niri compositor; other desktops have not been tried by hand.
-- Clio cannot be started with a file yet, from the command line or by a double-click in a file manager. Open books from inside Clio with `Ctrl+O`.
+- Clio cannot be started with a file yet, from the command line or by a double-click in a file manager. Open books from inside Clio with `o`.
 - An EPUB can reopen a line or so away from where you left it, or up to a picture away in a run of pictures.
 - Tabs are not restored after a restart.
 - Highlights have no notes or export.

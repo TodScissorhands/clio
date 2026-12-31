@@ -1408,9 +1408,12 @@ const cases: Record<string, () => Promise<unknown>> = {
         if (fails) failPdf = "/books/picked.pdf";
         portal!.resolve({ status: "picked", path: "/books/picked.pdf" });
         if (fails) {
-          await until(() => sessionFor(a) !== old && screen.kind === "chrome" && screen.session === sessionFor(a), `${when}: A did not wake under the message`);
-          check(document.querySelector(".error-banner")?.textContent?.includes('Could not open "picked.pdf"'), `${when}: no message`);
+          // Escape is the message's, with A awake under it and while A's picture still shows.
+          if (letter === "t") await until(() => sessionFor(a) !== old && screen.kind === "chrome" && screen.session === sessionFor(a), `${when}: A did not wake under the message`);
+          await until(() => document.querySelector(".error-banner")?.textContent?.includes('Could not open "picked.pdf"'), `${when}: no message`);
+          if (letter === "o") check(sessionFor(a) === old && screen.kind === "shell", `${when}: A was awake before its message`);
           await key("Escape");
+          await until(() => !document.querySelector(".error-banner"), `${when}: Escape left the message`, 1000);
           await until(() => woke(old), `${when}: A stayed on its picture`);
           check(pdfReaders() === before, `${when}: the failed reader stayed (${before}, then ${pdfReaders()})`);
           failPdf = null;
@@ -1583,6 +1586,49 @@ const cases: Record<string, () => Promise<unknown>> = {
         evidence[name] = tabCount();
       }
       return evidence;
+    } finally { usePortal = false; portal = null; }
+  },
+  async "P4 o opens in this tab and O in a new one: idle, over a PDF, and over an error in an EPUB tab"() {
+    await portalApp();
+    const plain = async (key: "o" | "O", held = false) => {
+      const from = calls.length; portal = null;
+      const target = () => document.activeElement ?? document.body;
+      const init = { key, code: "KeyO", shiftKey: key === "O", bubbles: true, cancelable: true };
+      target().dispatchEvent(new KeyboardEvent("keydown", init));
+      if (held) for (let i = 0; i < 3; i++) target().dispatchEvent(new KeyboardEvent("keydown", { ...init, repeat: true }));
+      target().dispatchEvent(new KeyboardEvent("keyup", init));
+      await until(() => portal, () => `${key} did not ask for the desktop's picker over ${pageTitle()}, ${tabCount()} tabs, ${document.activeElement?.className}`);
+      await sleep(100);
+      check(count("pick_book_file", from) === 1, `${key} asked for ${count("pick_book_file", from)} pickers`);
+    };
+    const answer = async (name: string, tabs: number) => {
+      portal!.resolve({ status: "picked", path: `/books/${name}` });
+      await until(() => pageTitle() === `${name} — Clio`, `${name} did not open`);
+      await sleep(300);
+      check(tabCount() === tabs, `${name}: ${tabCount()} tabs, not ${tabs}`);
+    };
+    const refuse = async () => {
+      portal!.resolve({ status: "picked", path: "/books/notes.txt" });
+      await until(() => document.body.textContent?.includes("Choose a PDF or EPUB file."), "a wrong choice was not refused");
+    };
+    try {
+      await plain("o", true);
+      await answer("plain-a.pdf", 1);
+      await plain("O");
+      await answer("plain-b.pdf", 2);
+      await plain("o");
+      await answer("plain-c.pdf", 2);
+      const from = calls.length;
+      await openEpub("plain-d.epub", "new");
+      await until(() => readerOnScreen(sessionFor("plain-d.epub")!), "the EPUB was not shown");
+      const tabs = tabCount();
+      check(count("pick_book_file", from) === 0, "an open asked for the picker");
+      await press("t"); await refuse();
+      // The error has the keyboard here, not the EPUB's reader.
+      await plain("o", true); await refuse();
+      await plain("O");
+      await answer("plain-e.pdf", tabs + 1);
+      return { tabs: tabCount() };
     } finally { usePortal = false; portal = null; }
   },
   // Every route ends the spare reader exactly once, and never while a newer open still needs it.
