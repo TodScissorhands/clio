@@ -128,6 +128,13 @@ export const MAX_QUEUED_KEYS = 64;
 const CAPTURE_LIMIT_MS = 1500;
 /** How long a sleeping EPUB tab's Ctrl+Tab tile stays selected before its reader starts to wake. */
 export const PREWAKE_DELAY_MS = 150;
+/**
+ * How long a sleeping EPUB tab is shown before its reader is built. Building
+ * holds the main thread, so without the wait its picture was drawn only with
+ * the live page, 1 to 1.6 s late, and the keys went to the book before it. A
+ * tab passed on the way to another builds nothing.
+ */
+export const WAKE_DELAY_MS = 250;
 /** How many sleeping EPUB tabs' pictures are kept decoded (each about 4 MB at 1280 × 800). */
 export const DECODED_PICTURES = 2;
 /** `waking` for a tab whose reader a Ctrl+Tab pre-wake is building. */
@@ -596,8 +603,8 @@ export function useEpubTabs(options: Options) {
     waking.current.set(id, generation);
     // Its picture is the shell's page until the reader is ready, if it still fits.
     const stored = pictures.current.get(id);
+    queuedKeys.current = { id, keys: [] };
     if (stored && pictureFits(stored, lookNow())) {
-      queuedKeys.current = { id, keys: [] };
       const shown = { id, picture: stored };
       wakePictureRef.current = shown;
       setWakePicture(shown);
@@ -608,6 +615,11 @@ export function useEpubTabs(options: Options) {
     }
     const open = () => isCurrentGeneration(generation) && optionsRef.current.workspace.tabs.tabs.some(other => other.id === id);
     try {
+      if (!prewaking) {
+        await new Promise(resolve => window.setTimeout(resolve, WAKE_DELAY_MS));
+        // Left meanwhile: it stays asleep, and wakes when it is shown again.
+        if (optionsRef.current.workspace.tabs.activeId !== id || !open()) return;
+      }
       // A reader its Ctrl+Tab tile started to wake, if it was built; otherwise a new one.
       const early = prewaking ? await prewokenReader(id) : null;
       if (prewaking) {
@@ -653,25 +665,27 @@ export function useEpubTabs(options: Options) {
     if (!shown) return;
     if (!workspace.tabs.tabs.some(tab => tab.id === shown.id)) { wakePictureRef.current = null; setWakePicture(null); releaseTabPicture(shown.picture); }
   }, [workspace.tabs]);
-  // While the picture is the shell's page, keys the shell does not use wait for the book.
+  // While the shell's page (its picture, or without one the page before) covers
+  // the waking tab, keys the shell does not use wait for the book.
   useEffect(() => {
-    if (!wakePicture || onScreen !== "shell") return;
+    if (!isTauriRuntime() || !activeIsEpub || active === null || onScreen !== "shell") return;
     const key = (event: KeyboardEvent) => {
-      const queued = queuedKeys.current;
-      if (!queued || queued.id !== wakePicture.id) return;
       const next = queuedKeyFor(event);
       if (!next) return;
-      event.preventDefault();
-      // Ctrl+W closes the tab whose picture shows, now, as its reader would once awake.
+      // Ctrl+W closes the tab now, as its reader would once awake.
       if (next.ctrlKey && !next.shiftKey && !next.altKey && !next.metaKey && next.key.toLowerCase() === "w") {
-        if (!event.repeat) optionsRef.current.workspace.closeTabId(wakePicture.id);
+        event.preventDefault();
+        if (!event.repeat) optionsRef.current.workspace.closeTabId(active);
         return;
       }
+      const queued = queuedKeys.current;
+      if (!queued || queued.id !== active) return;
+      event.preventDefault();
       if (queued.keys.length < MAX_QUEUED_KEYS) queued.keys.push(next);
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
-  }, [wakePicture, onScreen]);
+  }, [active, activeIsEpub, onScreen]);
 
   // The shown EPUB tab wakes if it has no reader (and none is being built under the current acquisition).
   useEffect(() => {
@@ -746,7 +760,8 @@ export function useEpubTabs(options: Options) {
       return;
     }
     // Ctrl+W: the next tab shows now; the reader leaves the tabs, so it retires (saving its place) out of sight.
-    if (event.kind === "close") { workspace.closeTabId(id); return; }
+    // Until the swap the reader before has the keyboard, but the tab just chosen is the one to close.
+    if (event.kind === "close") { workspace.closeTabId(workspace.tabs.activeId ?? id); return; }
     if (event.kind === "busy") { workspace.setBusy(id, event.busy); return; }
     // The book's title and tile: kept for its tab whether or not it is shown.
     if (event.kind === "title") {

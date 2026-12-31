@@ -96,6 +96,8 @@ def close_all(run, app, count_ignored=True):
     """Closes tab after tab; a Ctrl+W that does nothing is counted and pressed again. Returns how many tabs there were."""
     count = lost = 0
     while app.title() != "Clio":
+        # An open search field keeps Ctrl+W to itself.
+        app.key("Escape", "Escape")
         before, pressed = app.title(), time.monotonic()
         app.key("ctrl+w")
         while app.title() == before and time.monotonic() - pressed < 4:

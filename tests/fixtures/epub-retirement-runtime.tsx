@@ -9,7 +9,7 @@ import { FoliateReader } from "../../src/epub/FoliateReader";
 import { initGlobalSettings, resetGlobalSettingsForTests, setEpubPlacement } from "../../src/settings/globalSettings";
 import type { ReaderSnapshot } from "../../src/reader/snapshot";
 import { livePicturesForTests } from "../../src/workspace/tabPicture";
-import { PREWAKE_DELAY_MS } from "../../src/workspace/useEpubTabs";
+import { PREWAKE_DELAY_MS, WAKE_DELAY_MS } from "../../src/workspace/useEpubTabs";
 import { IDLE_CROSSFADE_MS } from "../../src/workspace/IdleScreen";
 import { foliateView } from "./foliate-test-reader";
 import "../../src/index.css";
@@ -1277,6 +1277,60 @@ const cases: Record<string, () => Promise<unknown>> = {
       await until(() => !closing.live, "the closed reader did not end");
       return { reopened: sessionFor("shut-a.epub")! };
     } finally { drainSnapshot = null; setEpubPlacement("window"); }
+  },
+  // A sleeping EPUB tab is shown before its reader is built: a tab passed on
+  // the way builds none, and what is pressed meanwhile is for the tab chosen.
+  async "H12 a tab passed on the way builds no reader, and Ctrl+W and keys go to the tab chosen"() {
+    const { creates, awake } = await sleptOnce("pass");
+    const windowKey = (key: string, ctrlKey = false, shiftKey = false) => {
+      const event = new KeyboardEvent("keydown", { key, code: key.length === 1 ? `Key${key.toUpperCase()}` : key, ctrlKey, shiftKey, bubbles: true, cancelable: true });
+      window.dispatchEvent(event);
+      window.dispatchEvent(new KeyboardEvent("keyup", { key, ctrlKey, shiftKey, bubbles: true }));
+      return event.defaultPrevented;
+    };
+    const b = "pass-b.epub", passedOn = () => calls.filter(call => call.command === "show_main_view" && (call.args.keys as unknown[] | undefined)?.length);
+    try {
+      const a = sessionFor("pass-a.epub")!;
+      const built = creates(b).length;
+      await tabKey("2");
+      await tabKey("1");
+      await sleep(WAKE_DELAY_MS + 200);
+      check(creates(b).length === built && !awake(2), "a tab passed on the way was woken");
+      check(readerOnScreen(a), "the tab returned to is not on screen");
+      // The reader on screen still has the keyboard: its Ctrl+W is for the tab just chosen.
+      await tabKey("2");
+      check(pageTitle() === `${b} — Clio` && readerOnScreen(a), "the second tab was not chosen over the first one's page");
+      emit("epub-tab-event", { sessionId: a, event: { kind: "close" } });
+      await until(() => pageTitle() !== `${b} — Clio`, "Ctrl+W did not close the tab chosen");
+      await sleep(WAKE_DELAY_MS + 200);
+      check(readers.get(a)?.live && creates(b).length === built, "Ctrl+W closed the tab left, or the closed tab was woken");
+      // Over a PDF tab's page, with no picture of the waking tab: the shell has the keyboard.
+      await window.__retirementApp.open({ kind: "pdf", path: "/books/pass.pdf", name: "pass.pdf", bytes: (pdfBytes ??= new Uint8Array(await (await fetch("/status.pdf")).arrayBuffer())).slice() }, undefined, "new");
+      await until(() => pageTitle() === "pass.pdf — Clio" && screen.kind === "shell", "the PDF tab was not shown");
+      holdCreate = Promise.withResolvers();
+      windowKey("T", true, true);
+      await until(() => pageTitle() === `${b} — Clio`, "the closed tab was not reopened");
+      check(windowKey("w", true), "Ctrl+W was not taken while the tab woke");
+      await until(() => pageTitle() !== `${b} — Clio`, "Ctrl+W did nothing while the tab woke");
+      holdCreate.resolve(); holdCreate = null;
+      if (pageTitle() !== "pass.pdf — Clio") await tabKey("3"); // A, C, the PDF.
+      await until(() => pageTitle() === "pass.pdf — Clio" && screen.kind === "shell", "the PDF tab was not shown again");
+      const before = passedOn().length;
+      windowKey("T", true, true);
+      await until(() => pageTitle() === `${b} — Clio`, "the closed tab was not reopened again");
+      check(windowKey("PageDown"), "a page key was not kept for the waking tab");
+      await until(() => readerOnScreen(sessionFor(b)!), "the reopened tab did not wake");
+      await until(() => passedOn().length === before + 1, "the page key was not passed on");
+      return { built };
+    } finally { holdCreate?.resolve(); holdCreate = null; setEpubPlacement("window"); }
+  },
+  async "N1 a PDF with no pages is refused in words, and the document on screen stays"() {
+    const bytes = new TextEncoder().encode("%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Count 0 /Kids [] >>\nendobj\ntrailer\n<< /Size 3 /Root 1 0 R >>\n%%EOF");
+    const title = pageTitle();
+    const reason = await window.__retirementApp.open({ kind: "pdf", path: "/books/none.pdf", name: "none.pdf", bytes }, undefined, "new").then(() => null, (cause: Error) => cause.message);
+    check(reason === 'Could not open "none.pdf": This PDF has no pages that can be read.', `refused with ${reason}`);
+    check(pageTitle() === title, `the title became ${pageTitle()}`);
+    return { reason };
   },
   // While the picker is open an empty reader waits; it goes unless a book took it (Rust: spare_reader.rs).
   async "S1 a spare reader starts with the picker and ends with its open"() {
