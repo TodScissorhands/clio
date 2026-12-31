@@ -97,7 +97,7 @@ const evidence: Record<string, unknown> = {};
 async function run(pdf: Uint8Array) {
   // Startup: no book, so the idle screen shows; the empty-state chrome stays on top.
   await idleShown("no idle screen at startup");
-  check(document.title === "Clio" && status().includes("Ctrl+O"), `not the empty reader: ${describe()}`);
+  check(document.title === "Clio" && status().includes("o Open PDF or EPUB"), `not the empty reader: ${describe()}`);
   check(JSON.stringify(calls.find(c => c.call === "mount")!.args[0]) === '{"style":"contours","theme":"steel"}', "default style and theme not requested");
   const bar = shownSlot()!.querySelector<HTMLElement>(".status-bar")!.getBoundingClientRect();
   check(shownSlot()!.querySelector(".status-bar")!.contains(document.elementFromPoint(bar.right - 20, bar.top + bar.height / 2)), "the status bar is covered");

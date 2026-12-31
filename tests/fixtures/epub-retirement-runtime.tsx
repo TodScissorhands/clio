@@ -1373,6 +1373,50 @@ const cases: Record<string, () => Promise<unknown>> = {
       return evidence;
     } finally { usePortal = false; portal = null; }
   },
+  async "P4 o opens in this tab and O in a new one: idle, over a PDF, and over an error in an EPUB tab"() {
+    await portalApp();
+    setEpubPlacement("main");
+    const plain = async (key: "o" | "O", held = false) => {
+      const from = calls.length; portal = null;
+      const target = () => document.activeElement ?? document.body;
+      const init = { key, code: "KeyO", shiftKey: key === "O", bubbles: true, cancelable: true };
+      target().dispatchEvent(new KeyboardEvent("keydown", init));
+      if (held) for (let i = 0; i < 3; i++) target().dispatchEvent(new KeyboardEvent("keydown", { ...init, repeat: true }));
+      target().dispatchEvent(new KeyboardEvent("keyup", init));
+      await until(() => portal, () => `${key} did not ask for the desktop's picker over ${pageTitle()}, ${tabCount()} tabs, ${document.activeElement?.className}`);
+      await sleep(100);
+      check(count("pick_book_file", from) === 1, `${key} asked for ${count("pick_book_file", from)} pickers`);
+    };
+    const answer = async (name: string, tabs: number) => {
+      portal!.resolve({ status: "picked", path: `/books/${name}` });
+      await until(() => pageTitle() === `${name} — Clio`, `${name} did not open`);
+      await sleep(300);
+      check(tabCount() === tabs, `${name}: ${tabCount()} tabs, not ${tabs}`);
+    };
+    const refuse = async () => {
+      portal!.resolve({ status: "picked", path: "/books/notes.txt" });
+      await until(() => document.body.textContent?.includes("Choose a PDF or EPUB file."), "a wrong choice was not refused");
+    };
+    try {
+      await plain("o", true);
+      await answer("plain-a.pdf", 1);
+      await plain("O");
+      await answer("plain-b.pdf", 2);
+      await plain("o");
+      await answer("plain-c.pdf", 2);
+      const from = calls.length;
+      await openEpub("plain-d.epub", "new");
+      await until(() => readerOnScreen(sessionFor("plain-d.epub")!), "the EPUB was not shown");
+      const tabs = tabCount();
+      check(count("pick_book_file", from) === 0, "an open asked for the picker");
+      await press("t"); await refuse();
+      // The error has the keyboard here, not the EPUB's reader.
+      await plain("o", true); await refuse();
+      await plain("O");
+      await answer("plain-e.pdf", tabs + 1);
+      return { tabs: tabCount() };
+    } finally { usePortal = false; portal = null; setEpubPlacement("window"); }
+  },
   // Every route ends the spare reader exactly once, and never while a newer open still needs it.
   async "P3 one spare reader per picker, whichever picker opens"() {
     await portalApp();

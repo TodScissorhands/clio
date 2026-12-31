@@ -666,7 +666,7 @@ async function run() {
     await press({ key: "w", code: "KeyW", ctrlKey: true });
     await until(() => title() !== before, () => `Ctrl+W did not close ${before}: ${describe()}`);
   }
-  await until(() => title() === "Clio" && slots().length === 1 && shownSlot()?.querySelector(".status-page")?.textContent?.includes("Ctrl+O"),
+  await until(() => title() === "Clio" && slots().length === 1 && shownSlot()?.querySelector(".status-page")?.textContent?.includes("o Open PDF or EPUB"),
     () => `closing the last tab did not leave the idle reader: ${describe()}`);
   check(!document.querySelector(".error-banner"), `an error appeared: ${document.querySelector(".error-banner")?.textContent}`);
 

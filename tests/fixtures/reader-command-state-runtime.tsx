@@ -568,7 +568,7 @@ async function pdfLifecycle() {
   check(document.querySelector(".pdfViewer.paged-presentation"), "PDF replacement did not reset actual continuous presentation");
   check(localStorage.getItem(storageKey) === previousRecolor, "PDF replacement changed saved recoloring");
   await execute("close_document");
-  await until(() => !document.querySelector(".pdfViewer .page") && document.querySelector(".status-page")?.textContent?.includes("Ctrl+O"),
+  await until(() => !document.querySelector(".pdfViewer .page") && document.querySelector(".status-page")?.textContent?.includes("o Open PDF or EPUB"),
     "close command did not clear the actual PDF");
   await openFile("feedback.pdf");
   await until(() =>  document.querySelector(".pdfViewer .textLayer")?.textContent?.includes("Feedback PDF"),

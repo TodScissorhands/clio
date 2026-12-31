@@ -315,10 +315,11 @@ describe("the root", () => {
     expect(paletteRoot("epub", false).map(entry => entry.label)).toEqual(order);
   });
   test("every row shows its direct reading key, the same in both formats", () => {
-    const keys = ["Ctrl+O", "/", "g", "t", "b", "M", "m", "a", "r", "+ -", "c", "Ctrl+W", "Ctrl+Shift+T", "i"];
+    const keys = ["o", "/", "g", "t", "b", "M", "m", "a", "r", "+ -", "c", "Ctrl+W", "Ctrl+Shift+T", "i"];
     expect(paletteRoot("pdf", false).map(entry => entry.key)).toEqual(keys);
     expect(paletteRoot("epub", false).map(entry => entry.key)).toEqual(keys);
-    expect(paletteRoot("pdf", true)[0]!.key).toBe("Cmd+O");
+    expect(paletteRoot("pdf", true).find(entry => entry.label === "Close tab")!.key).toBe("Cmd+W");
+    expect(idleRoot(false)[0]!.key).toBe("o");
   });
   test("the idle palette is Open, Reopen and Idle screen; the reader root never has Idle screen", () => {
     expect(idleRoot(false).map(entry => entry.label)).toEqual(["Open", "Reopen", "Idle screen"]);

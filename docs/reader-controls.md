@@ -6,7 +6,7 @@ Shortcuts apply when the reader receives keyboard input and no editor owns it. C
 
 Press `:` (or click the footer's `:`) to open the palette (`b`, `t`, `M` and `a` open it straight at the tab switcher, Contents, Marks and Highlights): a small sheet bottom-left above the footer, with its input in the footer, focused. Type straight away to filter; Enter runs the focused entry ([design](DESIGN.md#commands-and-focus)). With no book open it offers only Open, Reopen and Idle screen.
 
-The root has 14 commands, the key to use next time dim on the right: Open (Ctrl+O), Search (/), Page (g), Contents (t), Tabs (b), Marks (M), Add mark (m), Highlights (a), Theme (r), Size (+ -), View (c), Close tab (Ctrl+W), Reopen (Ctrl+Shift+T), Light/dark (i). In an EPUB tab, Tabs, `b` and `@` open the window's tab switcher; an EPUB in its own window (EPUB window set to Own window) has no tabs, so there Tabs is disabled and `b` and `@` show "No tabs in this window". Everything else is found by typing: `back`, `forward`, `highlight`, `fit width`, `typography`, `sepia`, `chrome size` and so on. `:marks`, `:contents`, `:toc`, `:back`, `:forward` and `:highlight` still work: type the name after `:`.
+The root has 14 commands, the key to use next time dim on the right: Open (o), Search (/), Page (g), Contents (t), Tabs (b), Marks (M), Add mark (m), Highlights (a), Theme (r), Size (+ -), View (c), Close tab (Ctrl+W), Reopen (Ctrl+Shift+T), Light/dark (i). In an EPUB tab, Tabs, `b` and `@` open the window's tab switcher; an EPUB in its own window (EPUB window set to Own window) has no tabs, so there Tabs is disabled and `b` and `@` show "No tabs in this window". Everything else is found by typing: `back`, `forward`, `highlight`, `fit width`, `typography`, `sepia`, `chrome size` and so on. `:marks`, `:contents`, `:toc`, `:back`, `:forward` and `:highlight` still work: type the name after `:`.
 
 | Input | Shows |
 | --- | --- |
@@ -160,8 +160,8 @@ PDFs open as tabs in the main window; there is no tab bar ([design](DESIGN.md#do
 
 | Keys | Action |
 | --- | --- |
-| Ctrl+O | Open a document in the active tab, replacing it |
-| Ctrl+T | Open a document in a new tab (it goes last) |
+| `o`, Ctrl+O | Open a document in the active tab, replacing it |
+| Shift+O, Ctrl+T | Open a document in a new tab (it goes last) |
 | Ctrl+W | Close the tab and go to the tab on its right (on its left if it was last); the last tab leaves the empty reader |
 | Ctrl+1–8 / Alt+1–8 | Go to that tab, in the order the books were opened |
 | Ctrl+9 / Alt+9 | Go to the last tab |
@@ -209,7 +209,7 @@ Search is the same in both formats. It starts at the first line on screen: the p
 
 A book reopens the way it was left: a PDF's zoom, single page or spread, and continuous; an EPUB's Paged or Continuous ([saved view](reading-position-storage.md#saved-view)). A book never opened before starts at fit page, single and paged (an EPUB paged).
 
-There is no plain `o`: an accidental press would open a file dialog mid-read; Ctrl+O opens. `n` is the next search match, as in a PDF; chapters are `]` and `[`.
+`o` and Shift+O open a file, as Ctrl+O and Ctrl+T do, in both formats, on the idle screen and over an error. They are plain letters: in an input they are typed, a held key opens one picker, and Caps Lock alone does not turn `o` into Shift+O. Escape closes the picker and the page has not moved. `n` is the next search match, as in a PDF; chapters are `]` and `[`.
 
 Continuous line motion uses 40 CSS pixels initially and 160 on accepted native repeats, with one movement in flight; input during motion is dropped. Reduced motion disables animation. Continuous wheel scrolling stays native. No paged wheel policy or Ctrl+Wheel font gesture ships; see [wheel limitations](epub-wheel-input.md).
 

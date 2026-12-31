@@ -316,8 +316,13 @@ async function checkModifierRouting() {
           await expectRoute(letter("t"), shiftKey ? [] : ["go_to_contents"]);
           await expectRoute(letter("c"), shiftKey ? [] : ["toggle_continuous_scrolling"]);
           await expectRoute(letter("r"), shiftKey ? [] : ["toggle_recolor"]);
-          // An accidental o opens nothing; Ctrl+O still opens.
-          await expectRoute(letter("o"), []);
+          await expectRoute(letter("o"), [shiftKey ? "open_in_new_tab" : "open_document"]);
+          // In a text field it is a letter.
+          for (const id of ["ordinary-input", "ordinary-textarea"]) {
+            document.getElementById(id)!.focus();
+            await expectRoute(letter("o"), []);
+          }
+          reading();
           await expectRoute(letter("a"), shiftKey ? [] : ["show_highlights"]);
           await expectRoute(letter("b"), shiftKey ? [] : ["show_tabs"]);
           if (document.querySelector(".command-palette")) { updateOverlay(null); await settle(); reading(); }
