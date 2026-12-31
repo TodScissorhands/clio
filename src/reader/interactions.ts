@@ -179,10 +179,6 @@ export function filterReaderCommands(
   });
 }
 
-export function clampCommandIndex(index: number, count: number): number {
-  return Math.max(0, Math.min(index, count - 1));
-}
-
 type ReaderKeyboardState = {
   readerKind: ReaderKind;
   /**

@@ -258,7 +258,6 @@
   --palette-s1: var(--tab-s1, #D6DEE6);
   --palette-s2: var(--tab-s2, #8E9CAB);
   --palette-s3: var(--tab-s3, #4D5A68);
-  --palette-s4: var(--tab-s4, #18202A);
   /* Keys and other quiet text: stop 3 raised to 3:1 on the sheet (themes.ts, quietTone). */
   --palette-quiet: var(--tab-quiet, #576472);
   /* The focused row's key: stop 2 raised to 4.5:1 on that row (keyTone). */
@@ -271,7 +270,6 @@
   --palette-column: calc(177px * var(--clio-chrome-scale));
   --palette-gap: calc(8px * var(--clio-chrome-scale));
   --palette-side: calc(6px * var(--clio-chrome-scale));
-  --palette-pad: calc(3px * var(--clio-chrome-scale));
   --palette-inset: calc(6px * var(--clio-chrome-scale));
   --palette-margin: calc(12px * var(--clio-chrome-scale));
 }
