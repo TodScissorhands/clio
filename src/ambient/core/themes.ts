@@ -78,7 +78,6 @@ function raised(from: string, to: string, ground: string, limit: number): string
   return to;
 }
 export type ThemeId = "mono" | MetalId;
-export const THEME_IDS: readonly ThemeId[] = ["mono", ...(Object.keys(METAL_RAMPS) as MetalId[])];
 
 export interface AmbientTheme {
   id: ThemeId;

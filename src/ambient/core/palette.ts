@@ -26,10 +26,6 @@ export const CHROME_TOKENS: Record<Appearance, ChromeTokens> = {
   dark: { appBg: "#000000", muted: "#999999", accent: "#86a9d2" },
 };
 
-/** Experimental hypothesis: ambient strokes stay at or below ~1.5:1 against --app-bg. */
-export const DEFAULT_TARGET_CONTRAST = 1.3;
-export const MAX_AMBIENT_CONTRAST = 1.5;
-
 type Rgb = [number, number, number];
 
 export function parseHex(hex: string): Rgb {
@@ -60,45 +56,6 @@ export function contrastRatio(a: string, b: string): number {
 
 function mix(from: Rgb, to: Rgb, t: number): Rgb {
   return [0, 1, 2].map((i) => from[i] + (to[i] - from[i]) * t) as Rgb;
-}
-
-/**
- * Mix `ink` toward `background` until the opaque result has (at most) the target contrast.
- * Opaque colours avoid alpha accumulation where strokes overlap.
- */
-export function inkAtContrast(ink: string, background: string, target: number): string {
-  const bg = parseHex(background);
-  const fg = parseHex(ink);
-  const capped = Math.min(target, MAX_AMBIENT_CONTRAST, contrastRatio(ink, background));
-  let lo = 0;
-  let hi = 1;
-  for (let i = 0; i < 24; i++) {
-    const mid = (lo + hi) / 2;
-    if (contrastRatio(toHex(mix(bg, fg, mid)), background) > capped) hi = mid;
-    else lo = mid;
-  }
-  // Rounding to 8-bit may overshoot the cap; step back toward the background if so.
-  let t = lo;
-  let hex = toHex(mix(bg, fg, t));
-  while (contrastRatio(hex, background) > MAX_AMBIENT_CONTRAST && t > 0) {
-    t = Math.max(0, t - 0.01);
-    hex = toHex(mix(bg, fg, t));
-  }
-  return hex;
-}
-
-export function createPalette(appearance: Appearance, targetContrast = DEFAULT_TARGET_CONTRAST): AmbientPalette {
-  const tokens = CHROME_TOKENS[appearance];
-  const stroke = inkAtContrast(tokens.muted, tokens.appBg, targetContrast);
-  const accent = inkAtContrast(tokens.accent, tokens.appBg, targetContrast);
-  return {
-    appearance,
-    background: tokens.appBg,
-    stroke,
-    accent,
-    strokeContrast: contrastRatio(stroke, tokens.appBg),
-    accentContrast: contrastRatio(accent, tokens.appBg),
-  };
 }
 
 /**

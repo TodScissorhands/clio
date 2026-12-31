@@ -118,5 +118,3 @@ export function createDriftField(seed: number, cssWidth: number, cssHeight: numb
     },
   };
 }
-
-export type DriftField = ReturnType<typeof createDriftField>;
