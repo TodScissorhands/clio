@@ -283,9 +283,18 @@ async function scenario() {
     await sleep(3200); forwarded.length = 0;
     select("first"); await press("d"); await until(() => shows("first"), "a meaning before a note");
     click(); await until(() => lines().join().includes("The first note."), "a note over a meaning");
-    check(document.querySelectorAll(".text-panel").length === 1 && panel()!.querySelector(".text-panel-keys")!.textContent === "↵ go to note · esc", "the note's panel");
+    check(document.querySelectorAll(".text-panel").length === 1 && panel()!.querySelector(".text-panel-keys")!.textContent === "f next · F previous · ↵ go to note · esc", "the note's panel");
     select("first"); await press("d"); await until(() => shows("first"), "a meaning over a note");
     await press("Enter"); check(panel() && place() === start, "Enter on a meaning went somewhere"); await press("Escape");
+    // f while a meaning is on its way: letters, or with a note open the next note, and no meaning later.
+    const letters = () => document.querySelectorAll(".link-hint").length;
+    delay = () => 400;
+    select("first"); await press("d"); await press("f"); await until(letters, "f after d"); await sleep(600);
+    check(letters() && !panel(), "a meaning came over the letters"); await press("Escape"); check(!letters(), "Escape left the letters");
+    click(); await until(() => lines().join().includes("The first note."), "a note before d and f");
+    select("first"); await press("d"); await press("f"); await until(() => lines().join().includes("The long note begins."), "d, f with a note open"); await sleep(600);
+    check(lines().join().includes("The long note begins."), "a meaning replaced the newer note"); await press("Escape");
+    delay = () => 0;
     check(!forwarded.some(event => event.own_footer), "the shell's footer was taken");
     check(asked.every(call => call.command === "look_up_epub_word" && call.sessionId === "1"), "another command was used");
     cases.push("notes");
