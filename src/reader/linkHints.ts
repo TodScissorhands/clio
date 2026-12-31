@@ -63,7 +63,7 @@ const RAISED = 0.8;
  * Where each label's top left corner goes: over the start of its link, raised,
  * inside `area`. In a list of links, as a contents page is, a raised label
  * would hide the start of the link over it; there it stands just before its
- * own link. One that would cover an earlier one moves right of it, and at the
+ * own link, or on its start where the area ends. One that would cover an earlier one moves right of it, and at the
  * right edge down a row.
  */
 export function placeHints(links: readonly { box: HintRect }[], sizes: readonly { width: number; height: number }[], area: HintRect): { left: number; top: number }[] {
@@ -72,9 +72,8 @@ export function placeHints(links: readonly { box: HintRect }[], sizes: readonly 
     const { width, height } = sizes[index]!;
     const lastLeft = Math.max(area.left, area.right - width), lastTop = Math.max(area.top, area.bottom - height);
     const listed = links.some(({ box: other }) => other !== box && inList(box, other, height * RAISED));
-    const before = { left: box.left - width - BEFORE_GAP, top: (box.top + box.bottom - height) / 2 };
-    const free = listed && before.left >= area.left
-      && !links.some(({ box: other }) => other !== box && overlap({ ...before, right: before.left + width, bottom: before.top + height }, other));
+    const before = { left: Math.max(box.left - width - BEFORE_GAP, area.left), top: (box.top + box.bottom - height) / 2 };
+    const free = listed && !links.some(({ box: other }) => other !== box && overlap({ ...before, right: before.left + width, bottom: before.top + height }, other));
     const start = free ? before.left : Math.min(Math.max(box.left, area.left), lastLeft);
     let left = start, top = Math.min(Math.max(free ? before.top : box.top - height * RAISED, area.top), lastTop);
     // Each move passes one label at least, so this ends.
@@ -95,9 +94,12 @@ const BEFORE_GAP = 2;
 
 const overlap = (a: HintRect, b: HintRect) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
 
-/** Whether two links stand one over the other with less than `room` between them, so that a raised label has no room. */
+/** How far apart the starts of two rows of one list can be: an indent. Links in lines of text start further apart. */
+const INDENT = 48;
+
+/** Whether two links are rows of one list with less than `room` between them, so that a raised label has no room. */
 function inList(box: HintRect, other: HintRect, room: number): boolean {
-  if (box.left >= other.right || box.right <= other.left) return false;
+  if (Math.abs(box.left - other.left) > INDENT) return false;
   const over = (upper: HintRect, lower: HintRect) => (upper.top + upper.bottom) / 2 < lower.top && lower.top - upper.bottom < room;
   return over(box, other) || over(other, box);
 }

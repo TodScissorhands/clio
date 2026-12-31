@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { inReadingOrder, isNamedAction, mergeNeighbours } from "../src/pdf/links";
 import { hintLabels, hintStep, MAX_HINTS, placeHints, visiblePart } from "../src/reader/linkHints";
 
 const key = (name: string, init: Partial<Record<"ctrlKey" | "metaKey" | "altKey" | "shiftKey", boolean>> = {}) =>
@@ -96,9 +97,34 @@ test("in a list of links a label stands before its own link, not over the one ab
   const row = (left: number, top: number) => ({ box: { left, top, right: left + 100, bottom: top + 14 } });
   const list = [row(40, 20), row(60, 36), row(60, 52)];
   expect(placeHints(list, list.map(() => size), area)).toEqual([{ left: 18, top: 22 }, { left: 38, top: 38 }, { left: 38, top: 54 }]);
-  // No room before them, or another link there: raised as ever.
-  expect(placeHints([row(5, 20), row(5, 36)], [size, size], area).map(at => at.left)).toEqual([5, 5]);
+  // Where the area ends, on the start of its own link; where another link is before it, raised as ever.
+  expect(placeHints([row(5, 20), row(5, 36)], [size, size], area)).toEqual([{ left: 0, top: 22 }, { left: 0, top: 38 }]);
   expect(placeHints([link(40, 20), link(52, 20), link(52, 32)], [size, size, size], area)[1]).toEqual({ left: 52, top: 12 });
   // A line of text between two links leaves room to raise a label.
   expect(placeHints([row(40, 20), row(40, 50)], [size, size], area)).toEqual([{ left: 40, top: 12 }, { left: 40, top: 42 }]);
+});
+
+const pdf = (target: string, left: number, top: number, right: number, bottom = top + 10) => ({ target, box: { left, top, right, bottom } });
+
+test("the links of a PDF page go top to bottom, and left to right in a row", () => {
+  const links = [pdf("c", 100, 12, 140), pdf("d", 10, 30, 40), pdf("a", 10, 14, 40), pdf("b", 50, 10, 90, 24)];
+  expect(inReadingOrder(links).map(link => link.target).join("")).toBe("abcd");
+  expect(links[0]!.target).toBe("c");
+});
+
+test("the parts of one PDF link are one, and two links to one page stay two", () => {
+  const merged = (...links: ReturnType<typeof pdf>[]) => mergeNeighbours(links).map(link => link.box.left);
+  expect(merged(pdf("a", 150, 10, 200), pdf("a", 10, 22, 60))).toEqual([150]);
+  expect(merged(pdf("a", 150, 10, 200), pdf("a", 10, 22, 200), pdf("a", 5, 34, 60))).toEqual([150]);
+  expect(merged(pdf("a", 10, 10, 50), pdf("a", 52, 10, 90))).toEqual([10]);
+  expect(merged(pdf("a", 10, 10, 50), pdf("a", 11, 11, 50))).toEqual([10]);
+  // Another target, a contents row under it, the far end of the row, and a paragraph further on.
+  expect(merged(pdf("a", 150, 10, 200), pdf("b", 10, 22, 60))).toEqual([150, 10]);
+  expect(merged(pdf("a", 10, 10, 90), pdf("a", 10, 22, 90), pdf("a", 30, 34, 90))).toEqual([10, 10, 30]);
+  expect(merged(pdf("a", 10, 10, 50), pdf("a", 150, 10, 190))).toEqual([10, 150]);
+  expect(merged(pdf("a", 150, 10, 200), pdf("a", 10, 60, 60))).toEqual([150, 10]);
+});
+
+test("only the named actions Clio does are links", () => {
+  expect(["NextPage", "GoBack", "Print", "toString", null].map(isNamedAction)).toEqual([true, true, false, false, false]);
 });
