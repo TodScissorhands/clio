@@ -34,7 +34,10 @@ const plugin = {
   },
 };
 
-test("PDF contents, links and back/forward in WebKitGTK", async () => {
+for (const [page, what] of [
+  ["pdf-navigation-runtime", "PDF contents, links and back/forward"],
+  ["pdf-link-hints-runtime", "letters on a PDF's links: where, their keys, what takes them away and the time it takes"],
+] as const) test(`${what} in WebKitGTK`, async () => {
   const python = Bun.which("python3");
   expect(process.env.DISPLAY, "Native WebKitGTK DISPLAY is required").toBeTruthy();
   expect(python).toBeTruthy();
@@ -47,7 +50,7 @@ test("PDF contents, links and back/forward in WebKitGTK", async () => {
     const fixture = Bun.spawnSync([python!, join(import.meta.dir, "fixtures/create-navigation-pdfs.py"), directory]);
     expect(fixture.exitCode).toBe(0);
     const built = await build({ configFile: false, root: join(import.meta.dir, ".."), plugins: [plugin, react()], logLevel: "error",
-      build: { write: false, rollupOptions: { input: join(import.meta.dir, "fixtures/pdf-navigation-runtime.html") } } });
+      build: { write: false, rollupOptions: { input: join(import.meta.dir, `fixtures/${page}.html`) } } });
     if (Array.isArray(built) || !("output" in built)) throw new Error("Expected single bundle");
     const assets = new Map<string, string | Uint8Array>();
     let html = "";
@@ -56,7 +59,7 @@ test("PDF contents, links and back/forward in WebKitGTK", async () => {
       assets.set("/" + output.fileName, content);
       if (output.fileName.endsWith(".html")) html = String(content);
     }
-    for (const name of ["navigation.pdf", "plain.pdf"]) assets.set("/" + name, new Uint8Array(await readFile(join(directory, name))));
+    for (const name of ["navigation.pdf", "plain.pdf", "links.pdf"]) assets.set("/" + name, new Uint8Array(await readFile(join(directory, name))));
     server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
       const path = new URL(request.url).pathname;
       const value = path === "/" ? html : assets.get(path);
@@ -66,7 +69,7 @@ test("PDF contents, links and back/forward in WebKitGTK", async () => {
       env: { ...process.env, GDK_BACKEND: "x11", GDK_SCALE: "1", GDK_DPI_SCALE: "1" }, stdout: "pipe", stderr: "pipe",
     });
     const [stdout, stderr, exit] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
-    console.info("PDF navigation evidence:", stdout);
+    console.info(`${page} evidence:`, stdout);
     if (exit !== 0) throw new Error(`${stdout}\n${stderr}`);
     expect(JSON.parse(stdout).passed).toBe(true);
   } finally {

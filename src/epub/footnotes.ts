@@ -207,9 +207,15 @@ export function noteMarksWithin(doc: Document, area: { left: number; top: number
   });
 }
 
-/** Where a link in a frame is, in the window's own pixels. */
-export function markBox(link: Element): { left: number; top: number; right: number; bottom: number } | null {
-  const frame = link.ownerDocument.defaultView?.frameElement?.getBoundingClientRect();
-  const box = [...link.getClientRects()].find(rect => rect.width > 0 && rect.height > 0);
-  return frame && box ? { left: frame.left + box.left, top: frame.top + box.top, right: frame.left + box.right, bottom: frame.top + box.bottom } : null;
+type Box = { left: number; top: number; right: number; bottom: number };
+
+/** Where the lines of a link in a frame are, in the window's own pixels; a fixed-layout book's frame is drawn at a scale. */
+export function linkBoxes(link: Element): Box[] {
+  const element = link.ownerDocument.defaultView?.frameElement as HTMLElement | null | undefined, frame = element?.getBoundingClientRect();
+  if (!element || !frame) return [];
+  const x = frame.width / element.offsetWidth || 1, y = frame.height / element.offsetHeight || 1;
+  return [...link.getClientRects()].filter(rect => rect.width > 0 && rect.height > 0)
+    .map(box => ({ left: frame.left + box.left * x, top: frame.top + box.top * y, right: frame.left + box.right * x, bottom: frame.top + box.bottom * y }));
 }
+/** Where a note's mark is. */
+export const markBox = (link: Element): Box | null => linkBoxes(link)[0] ?? null;

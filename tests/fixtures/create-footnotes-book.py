@@ -1,5 +1,5 @@
 """Makes footnotes.epub: marks near the top of chapter 1 (one at its bottom left), pages with none, and notes in files of their own.
-c3 is the notes, c4 is about 1 MB of them."""
+c3 is the notes, c4 is about 1 MB of them, c5 has 120 links on one page, after three that lead nowhere."""
 from pathlib import Path
 import sys
 import zipfile
@@ -16,7 +16,7 @@ def fill(name, count):
 
 chapters = [
     '<p>One<a id="m1" epub:type="noteref" href="c3.xhtml#n1">1</a>, two<a id="m2" href="c3.xhtml#n2"><sup>2</sup></a>, three<a id="m3" href="#n3">*</a>, '
-    'a picture<a id="m4" href="c3.xhtml#n4"><sup>4</sup></a>, a <a id="plain" href="c2.xhtml#there">plain link</a>.</p>'
+    'a picture<a id="m4" href="c3.xhtml#n4"><sup>4</sup></a>, last<a id="m5" href="c3.xhtml#n1"><sup>5</sup></a>, a <a id="plain" href="c2.xhtml#there">plain link</a>.</p>'
     + fill("One", 40) + '<p id="n3">* The third note.</p><p>Hostile<a id="mh" href="c3.xhtml#nh"><sup>9</sup></a>, large<a id="mb" href="c4.xhtml#b4000"><sup>7</sup></a>, '
     'large too<a id="mb2" href="c4.xhtml#b4001"><sup>8</sup></a>, and a low one:</p><p>x<a id="low" href="c3.xhtml#n1"><sup>1</sup></a></p>',
     fill("Two", 30) + '<p id="there">There.</p>' + fill("Two", 10),
@@ -26,6 +26,7 @@ chapters = [
     '<li id="nh"><p class="evil" id="evil">Hostile <b>note</b><script>window.top.__hacked=1</script><style>.status-bar{display:none}</style>'
     '<a href="javascript:window.top.__hacked=2">click</a> &lt;img src=x onerror="window.__hacked=3"&gt; &lt;b&gt;bold&lt;/b&gt;</p></li></ol>',
     "<h1>Many</h1>" + "".join(f'<p id="b{n}"><a href="c1.xhtml#m1">{n}</a> Entry {n}. <i>Words</i> {WORDS}{WORDS}</p>' for n in range(5000)),
+    '<p><a href="https://example.org/?q=caf%E9">web</a>, <a href="https://example.org/a#l0">web</a>, <a href="100%25.xhtml">lost</a>, ' + ", ".join(f'<a id="l{n}" href="c2.xhtml#there">entry {n}</a>' for n in range(120)) + "</p>",
 ]
 numbers = range(1, len(chapters) + 1)
 with zipfile.ZipFile(folder / "footnotes.epub", "w", compression=zipfile.ZIP_DEFLATED) as book:

@@ -130,7 +130,7 @@ void (async () => {
   trace.records.set("/purity/A.pdf", { page: 2, offset: 0.35 });
   await open("/purity/A.pdf");
   check(writes.length === 0 && same(stored(), seed), "mount/replay overwrote stored custom settings");
-  check(trace.viewersCreated - trace.viewersDisposed === 1 && trace.listeners === 5, "duplicate live PDF viewer/listeners");
+  check(trace.viewersCreated - trace.viewersDisposed === 1 && trace.listeners === 6, "duplicate live PDF viewer/listeners");
   evidence.mount = { reads, writes: writes.length, setups: trace.surfaceSetups, cleanups: trace.surfaceCleanups,
     viewersCreated: trace.viewersCreated, viewersDisposed: trace.viewersDisposed, listeners: trace.listeners, settings: stored() };
 

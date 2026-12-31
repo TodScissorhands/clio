@@ -332,7 +332,7 @@ async function run() {
   await update({ recolorSettings: pixel }); await idle("normal pixel"); pixels(pixel, "A normal pixel Gruvbox");
   cases.push("A Original/SVG/pixel normal consumer pixels");
   const initialLifetimes = window.__detailLifetimes.map((read) => read());
-  check(initialLifetimes.filter((entry) => !entry.disposed && entry.viewer && entry.observing && entry.listeners === 5).length === 1,
+  check(initialLifetimes.filter((entry) => !entry.disposed && entry.viewer && entry.observing && entry.listeners === 6).length === 1,
     "StrictMode left duplicate/missing viewer/listener/observer ownership");
   if (runtime === "development") check(initialLifetimes.some((entry) => entry.disposed), "development StrictMode did not replay the surface effect");
   await highlighted("A initial search/text"); await resourceSample("A settled initial pixel");

@@ -4,6 +4,7 @@ import type { RefObject } from "react";
 import type { EventBus, PDFViewer as PDFViewerInstance } from "pdfjs-dist/web/pdf_viewer.mjs";
 import type { PdfDocument } from "./engine";
 import { canvasHue, firstPageHue } from "./firstPageHue";
+import { learnPdfLinks } from "./links";
 import type { SearchMatch } from "./search";
 import { loadPdfJsViewer } from "./viewer";
 import type { PdfJsViewerModule } from "./viewer";
@@ -768,12 +769,17 @@ export function PdfViewerSurface({
           pageRenderedRef.current?.(event.pageNumber);
         }
       };
+      const linksRendered = (event: { source?: unknown }) => {
+        const pdf = pdfRef.current;
+        if (!disposed && pdf && viewer?.pdfDocument === pdf) void learnPdfLinks(pdf, event.source);
+      };
       listeners = [
         ["pagechanging", pageChanged],
         ["pagesinit", pagesInitialized],
         ["pagerender", pageRendering],
         ["pagerendered", pageRendered],
         ["textlayerrendered", textRendered],
+        ["annotationlayerrendered", linksRendered],
       ];
       for (const [name, listener] of listeners) eventBus.on(name, listener);
       viewer.setDocument(pdfRef.current);

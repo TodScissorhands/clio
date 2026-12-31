@@ -253,7 +253,8 @@
  * transition or animation.
  */
 .command-palette,
-.text-panel-layer {
+.text-panel-layer,
+.link-hints {
   --palette-s1: var(--tab-s1, #D6DEE6);
   --palette-s2: var(--tab-s2, #8E9CAB);
   --palette-s3: var(--tab-s3, #4D5A68);
@@ -318,11 +319,16 @@
 
 /* The ground, text and rules of a sheet, the palette's and the text panel's. */
 .command-sheet,
-.text-panel {
+.text-panel,
+.link-hint {
   background: var(--palette-ground);
+  color: color-mix(in srgb, var(--palette-s1) 85%, transparent);
+}
+
+.command-sheet,
+.text-panel {
   border-top: 1px solid color-mix(in srgb, var(--palette-s3) 55%, transparent);
   border-right: 1px solid color-mix(in srgb, var(--palette-s3) 55%, transparent);
-  color: color-mix(in srgb, var(--palette-s1) 85%, transparent);
 }
 
 .command-hairline {
@@ -497,6 +503,35 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/*
+ * Letters on the links in view (HintLetters.tsx). The light line around the dark
+ * ground keeps a label apart from a white, a sepia and a dark page.
+ */
+.link-hints {
+  position: fixed;
+  inset: 0;
+  z-index: 9;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.link-hint {
+  position: absolute;
+  top: 0;
+  left: 0;
+  padding: 0 calc(2px * var(--clio-chrome-scale));
+  outline: 1px solid var(--palette-s2);
+  outline-offset: -1px;
+  font-family: var(--clio-chrome-font);
+  font-size: var(--clio-chrome-size);
+  line-height: 1.15;
+  white-space: nowrap;
+}
+
+.link-hint-typed {
+  color: var(--palette-quiet);
 }
 
 /*

@@ -22,7 +22,7 @@ Your books stay on your computer. Clio has no account, no cloud and no sync.
 
 ![Alice's Adventures in Wonderland on a sepia page, with the meaning of the word ferret in a panel at the bottom left](docs/images/epub-dictionary.webp)
 
-**Footnotes** open over the page, so you don't lose your place. Press `f`, or click the mark.
+**Footnotes** open over the page, so you don't lose your place. Click the mark, or press `f` and type its letter.
 
 ![A page of Moby-Dick with one of its footnotes in a panel at the bottom left](docs/images/epub-footnote.webp)
 
@@ -57,7 +57,7 @@ You can also [build it from source](docs/building.md).
 1. Start Clio and press `Ctrl+O`. Choose a PDF or an EPUB.
 2. Turn pages with `Space`, `PageDown` or the arrow keys. Press `c` for one continuous scroll.
 3. Press `t` for the contents, `/` to search, or `g` to go to a page (in an EPUB, a percent).
-4. Followed a link or jumped somewhere? `Backspace` takes you back.
+4. To follow a link, click it, or press `f` and type the letter that shows on it. `Backspace` takes you back, from a link or any other jump.
 5. Select a passage and press `H` to highlight it, or `1` to `5` for yellow, green, blue, red or purple. Press `m` to bookmark the page.
 6. Press `Ctrl+T` to open another book in a new tab. Hold `Alt` to see the list of tabs.
 7. Close Clio whenever you like. Open the book again and you are where you left off.
@@ -77,7 +77,8 @@ For anything else, press `:` and start typing: `theme`, `size`, `fit width`, a p
 | `t` | Contents |
 | `]` / `[` | Next / previous chapter |
 | `g` | Go to a page (PDF) or percent (EPUB) |
-| `f` | Show the next footnote on the page (EPUB) |
+| `f` | Put a letter on every link in view, footnote marks too; type the letter to follow the link |
+| `f` / `F` | With a footnote open (EPUB): the next / previous one |
 | `d` | Show the meaning of the selected word |
 | `Backspace` | Back to where you were before a jump |
 | `m` / `M` | Add a bookmark / list bookmarks |

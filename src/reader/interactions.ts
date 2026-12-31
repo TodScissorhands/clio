@@ -46,7 +46,7 @@ export type ReaderCommandId =
   | "select_contents_entry"
   | "history_back"
   | "history_forward"
-  | "show_note"
+  | "show_links"
   | "look_up_word"
   | "document_appearance"
   | "epub_reading_preferences"
@@ -110,6 +110,7 @@ export const READER_COMMANDS: ReaderCommand[] = [
   { id: "previous_chapter", shortcut: "[", label: "Previous chapter" },
   { id: "history_back", shortcut: "Backspace", label: "Back to previous location" },
   { id: "history_forward", shortcut: "Shift+Backspace", label: "Forward to next location" },
+  { id: "show_links", shortcut: "f", label: "Follow link" },
   { id: "look_up_word", shortcut: "d", label: "Look up word" },
   { id: "zoom_in", shortcut: "+", label: "Zoom in" },
   { id: "zoom_out", shortcut: "-", label: "Zoom out" },
@@ -140,7 +141,7 @@ export const EPUB_READER_COMMANDS: ReaderCommand[] = [
   { id: "goto_end", shortcut: "End · G", scope: "epub", label: "Go to end" },
   { id: "history_back", shortcut: "Backspace", scope: "epub", label: "Back to previous location" },
   { id: "history_forward", shortcut: "Shift+Backspace", scope: "epub", label: "Forward to next location" },
-  { id: "show_note", shortcut: "f", scope: "epub", label: "Show note" },
+  { id: "show_links", shortcut: "f", scope: "epub", label: "Follow link" },
   { id: "look_up_word", shortcut: "d", scope: "epub", label: "Look up word" },
   { id: "next_page", shortcut: "PageDown", scope: "epub", label: "Next page" },
   { id: "previous_page", shortcut: "PageUp", scope: "epub", label: "Previous page" },
@@ -211,6 +212,10 @@ type ReaderKeyboardActions = {
   closePanel?: () => boolean;
   /** Enter with a text panel open: its own action. False when none is open. */
   enterPanel?: () => boolean;
+  /** `f` (1) or Shift+F (-1) with a note open, or on its way: the next or the previous one. False when there is none. */
+  stepPanel?: (direction: 1 | -1) => boolean;
+  /** Sees each key first, for the letters over links (LinkHints). True: it was theirs. */
+  hintKey?: (event: KeyboardEvent) => boolean;
   closeOverlay: () => void;
   moveMatch: (direction: number) => void;
   /** Escape while reading: takes the search marks and count away and stops a running search. False: there was nothing. */
@@ -420,13 +425,13 @@ export function resolveDirectReaderKey(
   if (key === "t") return "go_to_contents";
   if (key === "c") return "toggle_continuous_scrolling";
   if (key === "d") return "look_up_word";
+  if (key === "f") return "show_links";
   if (event.key === "]") return "next_chapter";
   if (event.key === "[") return "previous_chapter";
   if (kind === "epub") {
     if (key === "r") return "toggle_recolor";
     if (key === "g") return "goto_percent";
     if (key === "n") return "next_item";
-    if (key === "f") return "show_note";
     if (event.key === "Home") return "goto_beginning";
     if (event.key === "End") return "goto_end";
   }
@@ -676,6 +681,13 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
       if (event.isComposing || event.keyCode === 229) return;
       const current = latestRef.current;
       if (current.state.active === false) return;
+      // Before the tab keys too: those take the letters away.
+      if (!routedKeyEvents.has(event) && current.actions.hintKey?.(event)) {
+        routedKeyEvents.add(event);
+        event.preventDefault();
+        cancelNavigation();
+        return;
+      }
       if (current.state.shellTabKeys && resolveTabKey(event)) return;
       // Each reader listens on the window. With native input the browser runs
       // React between listeners, so a key that changes the active reader (a
@@ -783,6 +795,10 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
       if (event.key === "Enter" && unmodified && !event.shiftKey) {
         if (!isKeyRepeat(event)) panelEnterRef.current = current.actions.enterPanel?.() ?? false;
         if (panelEnterRef.current) { event.preventDefault(); return; }
+      }
+      if (unmodified && !isKeyRepeat(event) && event.key.toLowerCase() === "f" && current.actions.stepPanel?.(event.shiftKey ? -1 : 1)) {
+        event.preventDefault();
+        return;
       }
       const historyCommand = resolveHistoryKey(event);
       if (historyCommand) {

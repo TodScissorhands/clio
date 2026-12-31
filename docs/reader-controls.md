@@ -116,6 +116,21 @@ Open the contents from the palette: Contents in the root, `#` in the input, or t
 
 Click a link in a PDF to follow it. Links inside the document jump there and keep the current zoom and layout. Web and mail links (`http`, `https`, `mailto`) open in the system browser, never inside Clio; other kinds of link do nothing. EPUB in-book links jump inside the book, except footnote marks, which [show their note](#footnotes-in-an-epub); EPUB external links stay inert.
 
+### Letters on the links
+
+Press `f` in either format: every link in view gets a letter, and typing the letter does what a click on that link does. With more than 14 links every link gets two letters, and the first one leaves only those that still fit (up to 196 links). `Follow link` in the palette (type `links`, `hints`, `footnote` or `endnote`) does the same.
+
+| Input while the letters show | Does |
+| --- | --- |
+| A letter on a link | Follows the link, or narrows to those that start with it |
+| Backspace | Takes back the first of two letters; with none typed, takes the letters away |
+| Escape, or `f` when no label starts with it | Takes the letters away, and nothing else |
+| Another letter; Shift, Ctrl or Caps Lock alone | Nothing |
+| Any other key | Takes the letters away and does its own job |
+
+They also go on a click, a scroll, a page move, a resize or a change of zoom or text size, and on leaving the tab. A link that does nothing when clicked gets no letter. With nothing to follow the footer says "No links on this page".
+
+
 | Keys | Action |
 | --- | --- |
 | Backspace | Back to where you were before the last jump |
@@ -125,19 +140,19 @@ Jumps are: following a link, a contents entry, a bookmark, a search (one entry f
 
 ### Footnotes in an EPUB
 
-Click a footnote mark, or press `f`, to read its note in a small panel at the bottom left, over the page. The page and the footer stay as they are. If the mark is where the panel would be, the panel is at the top left.
+Click a footnote mark, or press `f` and type [its letter](#letters-on-the-links), to read its note in a small panel at the bottom left, over the page. The page and the footer stay as they are. If the mark is where the panel would be, the panel is at the top left. While a note is open its mark is highlighted in the page.
 
 | Input | Does |
 | --- | --- |
 | Click on a mark | Shows its note; another mark replaces it |
-| `f` | The first note on the page, then the next, then closes; after a click it goes on from that mark |
+| `f` / Shift+F | With a note open: the next / previous note on the page. After the last and before the first nothing happens |
 | Wheel over the panel | Scrolls a note longer than the panel; the line on its right edge shows where you are |
 | Enter | Goes to the note in the book; Backspace comes back |
 | Escape, or a press outside the panel | Closes it |
 
-It also closes when the page moves, when a list, search or an editor opens, on a resize or a change of text size, and on leaving the tab. Its text can be selected and copied. `Show note` in the palette (type `note`, `footnote` or `endnote`) does the same as `f`.
+It also closes when the page moves, when a list, search or an editor opens, on a resize or a change of text size, and on leaving the tab. Its text can be selected and copied.
 
-A mark is a link the book marks as a note, or a small one that looks like one: a number, letter or symbol, raised, in brackets or a symbol by itself, with text before it. A plain number that is not raised stays an ordinary link. A note over 4,000 characters, or with a table, math or a picture, is not shown: a click goes to it as any link does, and `f` passes over it (if no note on the page can be shown, `f` goes to the first). Notes show as plain text. PDFs have no note panel.
+A mark is a link the book marks as a note, or a small one that looks like one: a number, letter or symbol, raised, in brackets or a symbol by itself, with text before it. A plain number that is not raised stays an ordinary link. A note over 4,000 characters, or with a table, math or a picture, is not shown: a click goes to it as any link does, and so does its letter; `f` and Shift+F pass over it. Notes show as plain text. PDFs have no note panel.
 
 ## PDF tabs
 
@@ -171,6 +186,7 @@ Ctrl+PageUp/PageDown stay page turns. Tab titles come from the file names. Tabs 
 | `g` | Page-number editor; Enter accepts a whole number in range, invalid input remains editable |
 | `+` / `-`, Ctrl++ / Ctrl+- | Manual zoom, 5% multiplicative steps; Ctrl+= and Control numpad Add/Subtract also work (Ctrl+Alt+= / Ctrl+Alt+- are chrome size) |
 | `=` / `w` / Shift+F | Fit width/page/spread |
+| `f` | [Letters on the links](#letters-on-the-links) in view: type one to follow its link |
 | `r` | Toggle saved document recoloring |
 
 In continuous scrolling, changing to two pages and back keeps the place, on the page it was changed from. Groups are single pages or spreads paired 1–2, 3–4, etc.; narrow windows fall back to single pages and navigation clamps at document ends. Shift+PageUp/PageDown retain ordinary page-key behavior. Keyboard zoom preserves the fit basis, limits and viewport-center anchor. Ctrl++ is zoom; chrome size is Ctrl+Alt+= / Ctrl+Alt+-. Use the palette for view grouping (View; `c` toggles continuous scrolling), document themes and advanced PDF colors (Theme).
@@ -185,7 +201,8 @@ In continuous scrolling, changing to two pages and back keeps the place, on the 
 | `m` | Save a bookmark at the current location |
 | `+` / `-`, Ctrl+= / Ctrl+- | Text size larger/smaller (Ctrl++ and the numpad too; Ctrl+Alt+= / Ctrl+Alt+- are chrome size) |
 | Home / End, `G` | Beginning / end of the book |
-| `f` | Show the first [note](#footnotes-in-an-epub) on the page; again, the next one; after the last, close it. With no notes on the page the footer says "No notes on this page" |
+| `f` | [Letters on the links](#letters-on-the-links) in view, note marks too: type one to follow its link |
+| `f` / Shift+F | With a [note](#footnotes-in-an-epub) open: the next / previous one |
 | `g` | Go to 0–100 %: `g 4 5 Enter` goes to 45 %; `g g` to the beginning |
 
 Search is the same in both formats. It starts at the first line on screen: the page goes to the first match from there as soon as it is found, without waiting for the rest of the book, and past the last one it wraps to the first. The footer says `Searching…` until the match's true number is known, then for example `212 / 640 matches`; the total can still grow. After Escape, and after each `n` or Shift+N, the count shows in the footer for 3 seconds in the title's place (`212 / 640 matches for “hell” · n next`). Backspace returns to where the search began. A search finds the starts of words: `hell` finds hell, hello and hell-bent, not shell. Anything that is no letter or digit ends a word, such as a hyphen, an apostrophe, a quote or a dash, so `shell` also finds star-shells. Two searches match anywhere: one in a script written without spaces, such as Chinese or Japanese, and one that starts with a symbol. When no word in the whole book starts with the query, the matches inside words are shown instead, so a PDF with badly spaced text can still be searched; this is known only once the whole book is read. The matches look the same in both formats: a light fill, and on the current one a stronger fill with a thin line under it. Escape takes them off the page, and `n` or Shift+N shows them again at the next or previous match. While reading, Escape takes away the marks and the count in one press, and stops a search that is still running: the page does not move and the query is kept. After a stopped search `n` or Shift+N searches again, from the match it was at, or from where you are if it had found none. A list, the palette, an input or an error closes first. Opening search again selects the old query, so typing replaces it. A search that comes back with a sleeping tab does not move the page, and its count shows only after `n`.
