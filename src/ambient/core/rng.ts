@@ -12,11 +12,6 @@ export function createRng(seed: number): Rng {
   };
 }
 
-/** Integer in [min, max] inclusive. */
-export function rngInt(rng: Rng, min: number, max: number): number {
-  return min + Math.floor(rng() * (max - min + 1));
-}
-
 /** Derive an independent stream seed so engines sharing a seed do not share sequences. */
 export function deriveSeed(seed: number, salt: number): number {
   return Math.imul((seed >>> 0) ^ Math.imul(salt, 0x9e3779b1), 0x85ebca6b) >>> 0;

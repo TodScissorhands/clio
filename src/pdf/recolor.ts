@@ -1,4 +1,4 @@
-import { DOCUMENT_THEMES } from "../reader/appearance";
+import { DOCUMENT_THEMES, PAST_THEMES } from "../reader/appearance";
 import type { ReaderThemeId } from "../reader/appearance";
 
 export type PdfRecolorPresetId =
@@ -6,10 +6,8 @@ export type PdfRecolorPresetId =
   | "light"
   | "dark"
   | "zathura-dark"
-  | "gruvbox-dark"
-  | "solarized-dark"
-  | "rose-pine-dawn"
   | "sepia-warm"
+  | "umber"
   | "custom";
 
 export type PdfRecolorPreset = {
@@ -66,10 +64,8 @@ export const RECOLOR_PRESETS: Record<PdfRecolorPresetId, PdfRecolorPreset> = {
   light: stockPreset("light"),
   dark: stockPreset("dark"),
   "zathura-dark": stockPreset("zathura-dark"),
-  "gruvbox-dark": stockPreset("gruvbox-dark"),
-  "solarized-dark": stockPreset("solarized-dark"),
-  "rose-pine-dawn": stockPreset("rose-pine-dawn"),
   "sepia-warm": stockPreset("sepia"),
+  umber: stockPreset("umber"),
   custom: {
     id: "custom",
     label: "Custom",
@@ -802,6 +798,17 @@ export function loadRecolorSettings(): PdfRecolorSettings {
   }
 }
 
+/** A theme that is gone, saved with its own colours, becomes the one that stands in for it; colours someone changed stay, as Custom. */
+function replacePastTheme(settings: PdfRecolorSettings, savedId: unknown): PdfRecolorSettings {
+  const past = PAST_THEMES.find((theme) => (theme.id === "sepia" ? "sepia-warm" : theme.id) === savedId);
+  if (!past) return settings;
+  if (settings.recolorLightcolor === past.background && settings.recolorDarkcolor === past.foreground) {
+    const { id, lightColor, darkColor } = stockPreset(past.now);
+    return { ...settings, activePreset: id, recolorLightcolor: lightColor, recolorDarkcolor: darkColor };
+  }
+  return past.id === "sepia" ? settings : { ...settings, activePreset: "custom" };
+}
+
 /** Each field falls back on its own; the Rust store applies the same rules. */
 export function normalizeRecolorSettings(parsed: unknown): PdfRecolorSettings {
   try {
@@ -809,7 +816,7 @@ export function normalizeRecolorSettings(parsed: unknown): PdfRecolorSettings {
       return { ...DEFAULT_RECOLOR_SETTINGS };
     }
     const value = parsed as Record<string, unknown>;
-    return {
+    const settings: PdfRecolorSettings = {
       recolor: typeof value.recolor === "boolean" ? value.recolor : DEFAULT_RECOLOR_SETTINGS.recolor,
       recolorLightcolor: typeof value.recolorLightcolor === "string" && isValidHexColor(value.recolorLightcolor)
         ? normalizeHexColor(value.recolorLightcolor)
@@ -827,6 +834,7 @@ export function normalizeRecolorSettings(parsed: unknown): PdfRecolorSettings {
         ? value.activePreset as PdfRecolorPresetId
         : DEFAULT_RECOLOR_SETTINGS.activePreset,
     };
+    return replacePastTheme(settings, value.activePreset);
   } catch {
     return { ...DEFAULT_RECOLOR_SETTINGS };
   }

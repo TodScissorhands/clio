@@ -51,7 +51,7 @@ export function mountPdfHighlights(root: HTMLElement, records: readonly unknown[
         layer.className = layerClass;
         layer.dataset.highlightId = record.id;
         layer.setAttribute("aria-hidden", "true");
-        Object.assign(layer.style, { position: "absolute", inset: "0", pointerEvents: "none", opacity: ".24" });
+        Object.assign(layer.style, { position: "absolute", inset: "0", pointerEvents: "none", opacity: "var(--highlight-opacity, .24)", mixBlendMode: "var(--highlight-blend, normal)" });
         const bounds = page.getBoundingClientRect();
         for (const rect of range.getClientRects()) {
           if (!rect.width || !rect.height) continue;
@@ -117,8 +117,8 @@ export function mountEpubHighlights(view: View, records: readonly unknown[], own
         if (!range) continue;
         overlayer.add(key, range, (rects, options) => {
           const group = Overlayer.highlight(rects, options);
-          group.style.opacity = ".24";
-          group.style.mixBlendMode = "normal";
+          group.style.opacity = "var(--highlight-opacity, .24)";
+          group.style.mixBlendMode = "var(--highlight-blend, normal)";
           group.style.pointerEvents = "none";
           group.dataset.highlightId = record.id;
           return group;

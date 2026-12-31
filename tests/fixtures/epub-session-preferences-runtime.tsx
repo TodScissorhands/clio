@@ -40,7 +40,7 @@ async function command(name:string){
  await key(':');const input=document.querySelector<HTMLInputElement>('.command-filter')!;
  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(input,name);input.dispatchEvent(new Event('input',{bubbles:true}));await sleep();await key('Enter');await sleep(150);
 }
-const sepiaSurface=()=>[...document.querySelectorAll<HTMLElement>('*')].some(e=>e.style.background.includes('251, 240, 217'));
+const sepiaSurface=()=>[...document.querySelectorAll<HTMLElement>('*')].some(e=>e.style.background.includes('227, 205, 166'));
 (async()=>{
  createRoot(document.getElementById('root')!).render(<StrictMode><FoliateReader sessionId="4"/></StrictMode>);
  await until(()=>document.querySelector('.status-commands'),"reader ready");
@@ -67,7 +67,7 @@ const sepiaSurface=()=>[...document.querySelectorAll<HTMLElement>('*')].some(e=>
   await open();
   check(focused()===marked()&&!!marked(),`opened on ${focused()}, current ${marked()}`);
   const mark=marked(),seen=new Set<string>();
-  for(let step=0;step<4;step++){await key('ArrowDown');seen.add(surface())}
+  for(const arrow of ['ArrowUp','ArrowDown','ArrowDown','ArrowDown']){await key(arrow);seen.add(surface())}
   check(seen.size>=3&&marked()===mark,`arrows showed ${[...seen]}, * on ${marked()}`);
   await settledSessionPreferenceSaves();
   check(saves.length===count,`arrows saved ${JSON.stringify(saves.slice(count))}`);

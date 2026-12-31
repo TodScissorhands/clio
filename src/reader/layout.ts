@@ -26,11 +26,6 @@ export function getPageGroupIndices(pageCount: number, viewMode: ViewMode): numb
   return groups;
 }
 
-export function getPageGroups(pageSizes: PageGeometry[], viewMode: ViewMode): PageSize[][] {
-  return getPageGroupIndices(pageSizes.length, viewMode)
-    .map((group) => group.map((index) => pageSizes[index]).filter((size): size is PageSize => size !== undefined));
-}
-
 export function getAdjacentPageNumber(
   pageNumber: number,
   direction: number,

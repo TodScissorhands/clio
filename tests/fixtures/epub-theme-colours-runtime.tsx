@@ -133,7 +133,7 @@ const ids = DOCUMENT_THEMES.map(theme => theme.id);
   const night = () => document.querySelector<HTMLElement>(".clio-app")!.dataset.nightMode;
   const pick = async (id: string) => { reader().focus(); await press(":"); await type(`theme: ${DOCUMENT_THEMES.find(entry => entry.id === id)!.label}`); await press("Enter"); await press("Escape"); reader().focus(); };
   const light = async (flow: string) => { for (let turn = 0; turn < 2; turn++) {
-    for (const id of ["dark", "original", "gruvbox-dark", "original"]) {
+    for (const id of ["dark", "original", "zathura-dark", "original"]) {
       await pick(id);
       await drawn(id === "original" ? "rgb(255, 255, 255)" : rgb(DOCUMENT_THEMES.find(entry => entry.id === id)!.background!), `${flow}, opened with ${theme}, ${id}, night ${night()}`);
     }
@@ -145,7 +145,7 @@ const ids = DOCUMENT_THEMES.map(theme => theme.id);
   // "theme" finds the list alone, and a theme's own name still finds the theme.
   await press(":");
   for (const typed of ["th", "the", "them", "theme", "themes"]) { await type(typed); check(rows()[0] === "Theme" && focused() === "Theme" && rows().every(row => row === "Theme" || row === "Toggle theme"), `${typed} lists ${rows()}, on ${focused()}`); }
-  await type("gruv"); check(rows().join() === "Theme: Gruvbox Dark", `gruv lists ${rows()}`);
+  await type("zath"); check(rows().join() === "Theme: Zathura Dark", `zath lists ${rows()}`);
 
   for (const flow of ["paged", "continuous"]) {
     if (flow === "continuous") { reader().focus(); await press("c"); await until(() => view().renderer.getAttribute("flow") === "scrolled", "continuous"); await sleep(400); await view().goTo(0); await sleep(300); await light("continuous"); await pick(kept); }
@@ -166,7 +166,7 @@ const ids = DOCUMENT_THEMES.map(theme => theme.id);
 
     // The list shows each theme as the arrows move, and Escape puts the kept one back.
     for (const start of ["dark", "original", "sepia"]) {
-      reader().focus(); await press(":"); await type(`theme: ${start}`); await press("Enter"); kept = start;
+      reader().focus(); await press(":"); await type(`theme: ${DOCUMENT_THEMES.find(entry => entry.id === start)!.label}`); await press("Enter"); kept = start;
       await type("theme"); await press("Enter"); await until(() => document.querySelector(".command-crumb"), "the Theme list");
       for (let up = 0; up < ids.length; up++) await press("ArrowUp");
       for (const [at, theme] of ids.entries()) { if (at) await press("ArrowDown"); await shows(theme, `${flow}, ${start} kept, ${theme} shown`); }

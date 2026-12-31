@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { DOCUMENT_THEMES } from "../src/reader/appearance";
+import { DOCUMENT_THEMES, PAST_THEMES } from "../src/reader/appearance";
 import {
   changeEpubFontSize,
   DEFAULT_EPUB_PREFERENCES,
@@ -13,7 +13,7 @@ import type { EpubPreferences } from "../src/epub/preferences";
 const STORAGE_KEY = "clio:epub-reading-preferences";
 const selected: EpubPreferences = {
   version: 1,
-  theme: "gruvbox-dark",
+  theme: "zathura-dark",
   fontFamily: "sans",
   fontScale: 120,
   lineHeight: 1.6,
@@ -106,6 +106,13 @@ describe("EPUB preference normalization", () => {
         expect(normalizeEpubPreferences({ ...selected, [key]: value })[key]).toBe(value);
       }
     }
+  });
+
+  test("a theme that is gone loads as the one that stands in for it", () => {
+    for (const [saved, theme] of [["gruvbox-dark", "umber"], ["solarized-dark", "dark"], ["rose-pine-dawn", "sepia"]]) {
+      expect<unknown>(normalizeEpubPreferences({ ...selected, theme: saved })).toEqual({ ...selected, theme });
+    }
+    for (const past of PAST_THEMES) expect(normalizeEpubPreferences({ ...selected, theme: past.id }).theme).toBe(past.now);
   });
 
   test("invalid enums fall back only that field, including prototype names and CSS strings", () => {

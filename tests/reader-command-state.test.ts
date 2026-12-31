@@ -23,10 +23,8 @@ const stocks: [PdfRecolorPresetId, ReaderCommandId][] = [
   ["light", "theme_light"],
   ["dark", "theme_dark"],
   ["zathura-dark", "theme_zathura_dark"],
-  ["gruvbox-dark", "theme_gruvbox_dark"],
-  ["solarized-dark", "theme_solarized_dark"],
-  ["rose-pine-dawn", "theme_rose_pine_dawn"],
   ["sepia-warm", "theme_sepia"],
+  ["umber", "theme_umber"],
 ];
 const fits: [PdfState["zoomMode"], ReaderCommandId][] = [
   ["fit-page", "fit_to_page"],
@@ -157,15 +155,15 @@ describe("PDF command setting descriptions", () => {
   });
 
   test("a seeded legacy Original identity remains custom when saved colors are enabled", () => {
-    const original = { ...stockSettings("gruvbox-dark", false), activePreset: "original" as const };
+    const original = { ...stockSettings("dark", false), activePreset: "original" as const };
     const disabled = pdfStates({ recolorSettings: original });
     expect(disabled.theme_original?.active).toBe(true);
-    expect(disabled.theme_gruvbox_dark?.text).not.toMatch(/saved/i);
+    expect(disabled.theme_dark?.text).not.toMatch(/saved/i);
     const enabled = pdfStates({ recolorSettings: { ...original, recolor: true } });
     expect(enabled.toggle_recolor?.active).toBe(true);
     expect(enabled.toggle_recolor?.text).toMatch(/custom/i);
     expect(enabled.theme_original?.active).toBe(false);
-    expect(enabled.theme_gruvbox_dark?.active).toBe(false);
+    expect(enabled.theme_dark?.active).toBe(false);
   });
 
   test("an arbitrary custom color pair has no stock marker", () => {
