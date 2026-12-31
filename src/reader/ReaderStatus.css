@@ -73,7 +73,7 @@
   display: none;
 }
 
-.status-bar:hover .status-commands .status-commands-word,
+.status-bar:hover:not([data-pointer-unknown]) .status-commands .status-commands-word,
 .status-bar[data-commands-hint="true"] .status-commands-word {
   display: inline;
 }
@@ -99,7 +99,7 @@
   cursor: pointer;
 }
 
-.status-commands:hover {
+.status-bar:not([data-pointer-unknown]) .status-commands:hover {
   text-decoration: underline;
   text-underline-offset: 3px;
 }

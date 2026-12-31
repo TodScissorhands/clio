@@ -138,6 +138,10 @@ d with nothing selected | sh xdotool mousemove 640 400 click 1 ; key d
 click on Commands | wait 3.2 ; sh xdotool mousemove 1262 789 ; wait 0.5 ; sh xdotool click 1
 typed after the click | type sepia
 pointer back on the page | key Escape Escape ; sh xdotool mousemove 640 400 ; wait 0.5 | quiet
+# The other order: the pointer leaves the footer while the palette is open, and the title comes back with Escape.
+Commands clicked again | sh xdotool mousemove 1262 789 ; wait 0.5 ; sh xdotool click 1
+pointer on the page under the palette | sh xdotool mousemove 640 400 | quiet
+Esc with the pointer on the page | key Escape | same=page_at_rest
 a word typed in the palette | wait 3.2 ; key colon ; type spleen
 Enter shows its whole entry | key Return
 Esc closes the entry | key Escape | same=page_at_rest

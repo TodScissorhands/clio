@@ -52,6 +52,8 @@ type Props = {
   /** Drawn for the eye only: another footer says the same. */
   hidden?: boolean;
   style?: CSSProperties;
+  /** The pointer may have left unseen: nothing here looks hovered (EpubTabStandIn). */
+  pointerUnknown?: boolean;
   onPointerEnter?: () => void;
   onPointerLeave?: () => void;
 };
@@ -68,7 +70,7 @@ export function MessageParts({ message: { text, detail, detailFirst, error } }: 
 }
 
 export function ReaderFooter({ overlay = null, title, place, search, searchStatus, jump, children, message = null, said, note, commandsHint, onCommands, onCommandsClick,
-  footerRef, className, label, live, hidden, style, onPointerEnter, onPointerLeave }: Props) {
+  footerRef, className, label, live, hidden, style, pointerUnknown, onPointerEnter, onPointerLeave }: Props) {
   const rangeId = useId(), errorId = useId();
   const pressed = useRef(false);
   const words = <><span className="status-commands-word">Commands </span>:</>;
@@ -77,6 +79,7 @@ export function ReaderFooter({ overlay = null, title, place, search, searchStatu
   return (
     <footer ref={footerRef} className={className ? `status-bar ${className}` : "status-bar"} style={style} aria-label={label} aria-live={live}
       aria-hidden={hidden ? true : undefined} data-overlay={overlay ?? undefined} data-commands-hint={commandsHint ? "true" : undefined}
+      data-pointer-unknown={pointerUnknown ? "true" : undefined}
       // The shell's tab title (TabFooter), which lies over this one's box, steps aside for it.
       data-message={shown?.id}
       onPointerEnter={onPointerEnter} onPointerLeave={onPointerLeave}>

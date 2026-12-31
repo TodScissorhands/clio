@@ -491,6 +491,7 @@ function App() {
   const screenPicture = shellPage && workspace.screenKey === null && !epubPictureShown ? workspace.screenPicture : null;
   // The EPUB tab stand-in's footer title box, which the tab footer covers.
   const [standInTitle, setStandInTitle] = useState<HTMLElement | null>(null);
+  const [standInPointerUnknown, setStandInPointerUnknown] = useState(false);
   // The stand-in's tab switcher: the tabs read when it opens, like a PDF reader's.
   const [tabPreview, setTabPreviewState] = useState(() => currentPaletteSettings().tabPreview);
   const standInSwitcher = useMemo((): TabSwitcherSource | null => epubTabs.switcherQuery === null ? null : {
@@ -579,6 +580,7 @@ function App() {
             closeCommittedDocument();
           }} onOpenDocument={openDocument} nightMode={nightMode} onToggleNightMode={toggleNightMode} />}
       {standInTab && <EpubTabStandIn name={standInTab.name} title={standInTab.title} onTitleSlot={setStandInTitle} onFooterLeave={epubTabs.endHover}
+        pointerUnknown={standInPointerUnknown && !epubTabs.hoverAsked} onPointerUnknown={setStandInPointerUnknown}
         location={epubTabs.locationOf(standInTab.id)} onFooterHeight={epubTabs.setFooterHeight} onCommands={epubTabs.openReaderCommands} opening={opening !== null}
         listed={epubTabs.altHeld || epubTabs.hoverAsked || !!workspace.switcher?.visible}
         switcher={standInSwitcher} query={epubTabs.switcherQuery ?? ""} onQueryChange={epubTabs.setSwitcherQuery}
@@ -642,7 +644,8 @@ function App() {
       {!epubInWindow && footer.activeId !== null && <TabFooter
         target={(standInTab ? standInTitle : epubPictureShown ? epubPictureTitle : screenPicture ? pictureTitle : titleSlot) ?? null}
         tabs={footer.tabs} activeId={footer.activeId} awake={footer.awake} switcher={workspace.switcher}
-        opening={opening} listed={epubTabs.altHeld || (!!standInTab && epubTabs.hoverAsked)} />}
+        opening={opening} listed={epubTabs.altHeld || (!!standInTab && epubTabs.hoverAsked)}
+        pointerUnknown={!!standInTab && standInPointerUnknown} />}
       {!epubInWindow && <TabSwitcherTiles switcher={workspace.switcher} awake={workspace.tabs.awake} thumb={workspace.thumb} />}
       <IdleScreen bookOpen={epubInWindow || !!epubPictures.length || !(shellPage && workspace.screenTab === null)} ready={settingsReady} paintSignal={firstPaint}
         transparent={!epubInWindow && epubTabs.onScreen === "epub"}

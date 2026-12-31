@@ -12,13 +12,13 @@
  * footer (search, a message, the palette) there is none here, as a PDF reader
  * drops its title then; only the tab list covers a message there. Nothing here animates.
  */
-import { useLayoutEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ReaderCommandPalette } from "../reader/ReaderCommandPalette";
 import { percentPlace, ReaderFooter } from "../reader/ReaderFooter";
 import type { TabSwitcherSource } from "../reader/TabSwitcher";
 import { currentHints } from "../settings/globalSettings";
 import { tabFullTitle } from "./tabTitles";
-import type { EpubLocation } from "./useEpubTabs";
+import { type EpubLocation, pointerMoved } from "./useEpubTabs";
 
 type Props = {
   name: string;
@@ -28,6 +28,12 @@ type Props = {
   onTitleSlot: (element: HTMLElement | null) => void;
   /** The pointer left the footer (the list it showed for a hovered EPUB footer ends). */
   onFooterLeave: () => void;
+  /**
+   * This footer came back after the reader's own, and the shell has not seen the pointer since: it may have
+   * left over the reader, so what the engine still calls hovered does not count.
+   */
+  pointerUnknown: boolean;
+  onPointerUnknown: (unknown: boolean) => void;
   /** Where the book is, as its reader last said. */
   location: EpubLocation | null;
   /** How tall the footer is in CSS pixels (0: none, the reader's own shows). */
@@ -45,10 +51,11 @@ type Props = {
   onCloseSwitcher: () => void;
 };
 
-export function EpubTabStandIn({ name, title, onTitleSlot, onFooterLeave, location, onFooterHeight, opening, listed, onCommands, switcher, query, onQueryChange, onCloseSwitcher }: Props) {
+export function EpubTabStandIn({ name, title, onTitleSlot, onFooterLeave, pointerUnknown, onPointerUnknown, location, onFooterHeight, opening, listed, onCommands, switcher, query, onQueryChange, onCloseSwitcher }: Props) {
   const [footer, setFooter] = useState<HTMLElement | null>(null);
   // The pointer is on this footer, whose list shows (TabFooter): a message does not take it away.
   const [hovered, setHovered] = useState(false);
+  const returning = useRef(false), pointerAt = useRef<{ x: number; y: number } | null>(null);
   // Whether the reader's message was there before "Opening …": a newer one shows over it.
   const [older, setOlder] = useState({ opening, message: false });
   const message = !!location?.ownFooter && !location.input;
@@ -56,19 +63,31 @@ export function EpubTabStandIn({ name, title, onTitleSlot, onFooterLeave, locati
   else if (older.message && !message) setOlder({ opening, message: false });
   useLayoutEffect(() => {
     if (!footer) { onFooterHeight(0); setHovered(false); return; }
+    if (returning.current) onPointerUnknown(true);
+    returning.current = true;
     const measure = () => onFooterHeight(footer.getBoundingClientRect().height);
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(footer);
     return () => observer.disconnect();
-  }, [footer, onFooterHeight]);
-  const own = !!location?.input || message && !listed && !hovered && !(opening && older.message);
+  }, [footer, onFooterHeight, onPointerUnknown]);
+  // A move the shell sees at a new place says where the pointer is (WebKit repeats the last place by itself).
+  useEffect(() => {
+    const move = (event: PointerEvent) => {
+      const moved = pointerMoved(pointerAt.current, event);
+      pointerAt.current = { x: event.screenX, y: event.screenY };
+      if (moved) onPointerUnknown(false);
+    };
+    window.addEventListener("pointermove", move, true);
+    return () => { window.removeEventListener("pointermove", move, true); onPointerUnknown(false); };
+  }, [onPointerUnknown]);
+  const own = !!location?.input || message && !listed && !(hovered && !pointerUnknown) && !(opening && older.message);
   return (
     <div className="epub-stand-in" aria-label={`${tabFullTitle({ name, title })} (EPUB)`} data-own-footer={own ? "true" : undefined}
       data-overlay={switcher ? "true" : undefined}>
       <div className="epub-stand-in__area" onPointerMove={onFooterLeave} />
       {/* With the tab switcher open its input takes the footer, as a PDF's palette does. */}
-      {!own && <ReaderFooter footerRef={setFooter} className="epub-stand-in__footer" hidden
+      {!own && <ReaderFooter footerRef={setFooter} className="epub-stand-in__footer" hidden pointerUnknown={pointerUnknown}
         onPointerEnter={() => setHovered(true)} onPointerLeave={() => { setHovered(false); onFooterLeave(); }}
         overlay={switcher ? "commands" : null} commandsHint={!currentHints().commandsSeen} onCommandsClick={onCommands}
         title={{ boxRef: onTitleSlot }}

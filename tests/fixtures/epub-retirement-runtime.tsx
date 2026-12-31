@@ -1453,6 +1453,43 @@ const cases: Record<string, () => Promise<unknown>> = {
     await until(() => screen.kind === "chrome" && document.querySelector('.tab-footer[data-mode="list"]'), "the footer's list did not come back");
     return { id };
   },
+  // The palette is the reader's, in its own footer: the pointer goes back to the page over the reader, and
+  // the shell never sees it leave. WebKit then still calls the shell's footer hovered when it comes back.
+  async "H15 the footer shows the title again when the pointer left it while the palette was open"() {
+    readerBackend = null;
+    await mountApp();
+    await initGlobalSettings();
+    await openEpub("left.epub");
+    const id = sessionFor("left.epub")!;
+    await until(() => readerOnScreen(id), "the reader was not shown");
+    const mode = () => document.querySelector(".tab-footer")?.getAttribute("data-mode");
+    const footer = () => document.querySelector<HTMLElement>(".epub-stand-in__footer");
+    const locate = (input: boolean) => emit("epub-tab-event", { sessionId: id, event: { kind: "location", progress: 12, own_footer: input, input } });
+    const move = (x: number) => footer()!.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, screenX: x, screenY: 700 }));
+    const enter = () => footer()!.dispatchEvent(new PointerEvent("pointerenter"));
+    const palette = async (last: number) => {
+      locate(true);
+      await until(() => !footer(), "the shell's footer stayed under the palette");
+      locate(false);
+      await until(footer, "the shell's footer did not come back");
+      enter(); move(last);
+      await sleep(100);
+    };
+    locate(false);
+    await until(() => footer() && mode() === "rest", () => `the title did not show at first: ${mode()}`);
+    enter(); move(500); move(600);
+    await until(() => mode() === "list", "a hover did not show the list");
+    await palette(600);
+    check(mode() === "rest", `after the palette the footer shows its ${mode()}`);
+    // The pointer seen on the footer again, by the shell or by the reader, shows the list.
+    move(610);
+    await until(() => mode() === "list", "the pointer back on the footer did not show the list");
+    await palette(610);
+    check(mode() === "rest", `after the palette again the footer shows its ${mode()}`);
+    emit("epub-tab-event", { sessionId: id, event: { kind: "footer_hover", inside: true } });
+    await until(() => mode() === "list", "a pointer still on the footer did not show the list");
+    return { id };
+  },
   async "N1 a PDF with no pages is refused in words, and the document on screen stays"() {
     const bytes = new TextEncoder().encode("%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Count 0 /Kids [] >>\nendobj\ntrailer\n<< /Size 3 /Root 1 0 R >>\n%%EOF");
     const title = pageTitle();
