@@ -1,8 +1,9 @@
 name: Package
 
 # Builds the Linux packages and leaves them on the run's page (docs/packaging.md).
-# It publishes nothing.
+# It publishes nothing. The Release workflow calls it for a version tag.
 on:
+  workflow_call:
   workflow_dispatch:
   pull_request:
     paths:

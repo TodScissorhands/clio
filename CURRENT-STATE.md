@@ -1,6 +1,6 @@
 # Current state
 
-**As of 2026-12-24**, `master` after PR #45 (landscape tab pictures, 256 × 160 Ctrl+Tab tiles, the preview panel flush beside the switcher sheet, wake pictures freed once used), with the idle settings reaching the idle screen and the metal ramp at startup and a footer tab list that names tabs on both sides. Update this file in every PR that changes what works, what is known broken or where a phase stands.
+**As of 2026-12-31**, `master` after PR #89, being prepared for release as v0.1.0. Update this file in every PR that changes what works, what is known broken or where a phase stands.
 
 Stable orientation: [PROJECT.md](PROJECT.md). Planning detail: [docs/ROADMAP.md](docs/ROADMAP.md).
 
@@ -36,7 +36,7 @@ Stable orientation: [PROJECT.md](PROJECT.md). Planning detail: [docs/ROADMAP.md]
 - The reader walk (`scripts/reader-walk`): `launch.py` starts the release app twice on displays of its own, opens PDFs and EPUBs, presses the reading keys in each, and flags dead keys, flashes, a blank footer, slow steps and wrong endings, with one picture per step. It is run by hand before handing over a visible change, not in CI.
 - Space and Shift+Space page in both formats and layouts, and every direction key turns a paged EPUB or a fitted PDF page ([one table](docs/reader-controls.md#moving-through-a-book)). Escape dismisses an error anywhere, and Ctrl+O and Ctrl+W work with the palette open.
 - Offline English dictionary: select a word in a PDF or an EPUB and press `d` for its meanings in a small panel; a word typed in the palette lists them too ([controls](docs/reader-controls.md#looking-up-a-word)). The lookup is in `src-tauri/src/dictionary.rs`. Tested in WebKitGTK under Xvfb with a stand-in backend (`dictionary-runtime`, both formats), and in the real app by the reader walk.
-- Linux packages: a GitHub Actions run (`.github/workflows/package.yml`) builds an AppImage and a .deb with their licence notices, checks them and drives the AppImage. It also builds an Arch package from the .deb, to be installed and driven in an Arch container. Nothing is published ([packaging](docs/packaging.md)).
+- Linux packages: a GitHub Actions run (`.github/workflows/package.yml`) builds an AppImage and a .deb with their licence notices, checks them and drives the AppImage. It also builds an Arch package from the .deb, to be installed and driven in an Arch container. It publishes nothing. A version tag runs it from the Release workflow, which leaves a draft release for the owner to publish ([packaging](docs/packaging.md#making-a-release)); no tag exists yet, so creating the draft itself has not been run. The changelog is [CHANGELOG.md](CHANGELOG.md).
 
 ## Known gaps
 
@@ -59,6 +59,7 @@ Stable orientation: [PROJECT.md](PROJECT.md). Planning detail: [docs/ROADMAP.md]
 - Navigation history is in memory only: a sleeping tab forgets it, and it is not restored after a restart. Opening a PDF link in the real app (opener plugin, navigation guard) has not been tried by hand on a desktop; the tests answer the opener's call instead.
 - Closing the main window from the window manager (not through Clio) does not wait for a PDF position save: it can lose up to about the last second of movement.
 - No OCR: image-only PDF pages are not searchable.
+- Clio ignores a file named on its command line, so the packages register no file types and a file manager cannot open a book in it.
 - Physical input, screen-reader and cross-platform acceptance have not been done.
 - Idle screen on niri: niri sends no hidden signal (another workspace, scrolled off, under a fullscreen window; the owner measured WebKitWebProcess at about 15 % CPU there until the settle). The unfocused settle (30 s) bounds it; an unseen window that keeps focus still animates until the normal 3-minute settle.
 - Idle screen: an EPUB shown in the shell window (browser path only) has no first-paint signal, so the art crossfades at its commit; the 3 s cap, the instant reduced-motion hand-off and the reduced-motion and no-WebGL stills are not covered by a Clio test; the window-colour calls are tested through a seam, the real Tauri call only by hand (the module's own measurements are on `experimental/motion`); not yet run in the real app on a desktop.
