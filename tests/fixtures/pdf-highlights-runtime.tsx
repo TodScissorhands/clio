@@ -17,6 +17,8 @@ function check(value: unknown, message: string): asserts value { if (!value) thr
 
 // Rust's side: one session a document, records by path, one undo step a session.
 const sessions = new Map<string, string>(), store = new Map<string, Stored[]>(), undo = new Map<string, [number, Stored][]>();
+/** Holds back the native side's word that this selection may be saved. */
+let slow: Promise<void> | null = null;
 const colors = colorStore();
 const actions: string[] = [];
 let next = 0, failing = "";
@@ -27,7 +29,7 @@ w.__TAURI_INTERNALS__ = { invoke: async (command: string, args: { sessionId: str
   if (command !== "pdf_highlights") return null;
   const path = sessions.get(args.sessionId);
   if (!path) throw Error("Closed PDF session");
-  if (args.action === "authorize") return { authorized: true };
+  if (args.action === "authorize") { await slow; return { authorized: true }; }
   if (args.action !== "list") actions.push(args.action);
   if (failing === args.action) throw Error("Storage unavailable");
   let records = store.get(path) ?? [], changed = false;
@@ -159,12 +161,31 @@ async function run() {
   const watch = new MutationObserver(() => { gone ||= !painted(mark); });
   watch.observe(viewer(), { subtree: true, childList: true });
   select(1, 20, "says something"); await sleep(200);
-  await press("3", { code: "Digit3" });
+  // A click on the third colour by the words, where `3` does the same below.
+  await until(() => document.querySelector(".highlight-panel"), "no colours by the selection");
+  document.querySelector<HTMLElement>(".highlight-panel button:nth-child(3)")!.click();
   await until(() => footer() === "Color changed · blue" && drawn(mark) === "blue", "3 on a highlighted passage");
   watch.disconnect();
   check(!gone && saved().length === 2, "the mark blinked, or was doubled");
   await press("3", { code: "Digit3" });
   await until(() => footer() === "Already highlighted", "the same colour again");
+  // The palette opens on the key itself, the native side still to answer; what was selected then can be saved once it has.
+  {
+    let answer!: () => void;
+    const yellow = () => rows().some(row => row.textContent!.includes("Highlight yellow"));
+    slow = new Promise<void>(resolve => { answer = resolve; });
+    viewer().focus(); select(1, 7, "Line 7");
+    await press(":", { code: "Semicolon", shiftKey: true });
+    check(document.activeElement?.matches(".command-filter"), "the palette waited for the native side");
+    await type("highlight yellow");
+    check(!yellow(), "a color before the answer");
+    slow = null; answer();
+    await until(yellow, "no color after the answer");
+    await press("Escape");
+    if (palette()) await press("Escape");
+    await until(() => !palette(), "the palette stayed");
+    select(1, 20, "says something");
+  }
   // From the palette, only with something selected; and `H` is the last one picked.
   await press(":", { code: "Semicolon", shiftKey: true });
   await until(palette, "palette");
@@ -244,7 +265,7 @@ async function run() {
   check(focused() === id(3, "page 3 says"), `focus lower on the page: ${focused()}`);
 
   // ← and → change the focused row's colour, one a press and round the end; Ctrl+Z takes them all back at once.
-  const row = id(3, "page 3 says"), swatch = () => document.querySelector<HTMLElement>(`[data-key="${row}"] .command-swatch`)!.style.background;
+  const row = id(3, "page 3 says"), swatch = () => document.querySelector<HTMLElement>(`[data-key="${row}"] .command-label`)!.style.getPropertyValue("--swatch");
   check(drawn(row) === "purple", "H did not take the last colour");
   const sheet = keysOf().join(), was = swatch();
   await press("ArrowRight", {}, 3);

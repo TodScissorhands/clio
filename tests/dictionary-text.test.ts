@@ -55,7 +55,7 @@ test("nothing found is one line", () => {
 
 test("the same selection is the same place, not the same text", () => {
   const [a, b] = [{}, {}] as Node[];
-  const at = (node: Node, start: number): SelectedText => ({ text: "run", box: null, spot: { startContainer: node, startOffset: start, endContainer: node, endOffset: start + 3 } });
+  const at = (node: Node, start: number): SelectedText => ({ text: "run", box: null, lines: [], spot: { startContainer: node, startOffset: start, endContainer: node, endOffset: start + 3 } });
   expect(sameSelection(at(a!, 0), at(a!, 0))).toBe(true);
   expect(sameSelection(at(a!, 0), at(a!, 9))).toBe(false);
   expect(sameSelection(at(a!, 0), at(b!, 0))).toBe(false);

@@ -92,6 +92,7 @@ import type { SelectedText, WordEntry } from "./dictionary";
 import { DictionaryEntry } from "./DictionaryEntry";
 import { lookUpEntry, usePaletteMeanings } from "./wordLookup";
 import { TextPanel } from "./TextPanel";
+import { createSelectionWatch, HighlightPanel } from "./HighlightPanel";
 import { useLinkHints } from "./HintLetters";
 import { isNamedAction, PDF_NAMED_ACTIONS, visiblePdfLinks } from "../pdf/links";
 import { lookUpWord } from "../platform/dictionary";
@@ -1681,7 +1682,7 @@ function PdfReaderView({
 
   const runReaderCommand = useCallback((command: ReaderCommandId) => {
     const color = highlightCommandColor(command);
-    if (color !== undefined) { void highlights.highlightSelection(color); return; }
+    if (color !== undefined) { selection.dismiss(); void highlights.highlightSelection(color); return; }
     highlights.invalidateInvocation();
     const theme = commandTheme(command);
     if (theme) {
@@ -1819,6 +1820,15 @@ function PdfReaderView({
     if (wordPanelRef.current) { wordPanelRef.current = null; setWordPanel(null); }
   };
   const keepWordPlace = () => { wordPlace.current = viewerRef.current && { left: viewerRef.current.scrollLeft, top: viewerRef.current.scrollTop }; };
+  // The colours by what is selected. A tab that is not shown has none.
+  const [selection] = useState(() => createSelectionWatch(() => pdfSelection(pdfViewerElementRef.current)));
+  useEffect(() => {
+    if (!active) return;
+    const watching = new AbortController();
+    selection.watch(window.document, watching.signal);
+    return () => watching.abort();
+  }, [active, selection]);
+  useLayoutEffect(selection.update, [selection, document, active, overlay, pageNumber, pageScale, effectiveViewMode, continuousScrolling]);
   /** `d`, or its command: the meaning of what is selected, or none on the same selection again. */
   const lookUpSelection = async (selection: SelectedText | null) => {
     const owner = committedRef.current;
@@ -1928,7 +1938,7 @@ function PdfReaderView({
       closePanel: () => {
         const had = !!wordAt.current || !!wordPanelRef.current;
         dropWord();
-        return had;
+        return had || selection.dismiss();
       },
       hintKey: hints.key,
       closeOverlay,
@@ -1999,13 +2009,12 @@ function PdfReaderView({
   /** Opens the palette at its root or, by a direct key, at a list (Back then returns to the page), with `query` typed. */
   function openCommandIndex(screen: PdfPaletteScreen = "root", query = "") {
     if (overlayRef.current !== "commands") paletteSelection.current = pdfSelection(pdfViewerElementRef.current);
-    void highlights.prepare().then(valid => {
-      if (!valid) return;
-      paletteParentsRef.current = [];
-      setPaletteScreen(screen); setCommandQuery(query); setOverlay("commands");
-      // Marks are listed for the ' prefix too.
-      if (documentRef.current) void bookmarks.action("list");
-    });
+    // The selection is copied at once and checked behind the open palette: a key typed right after `:` is the palette's.
+    void highlights.prepare();
+    paletteParentsRef.current = [];
+    setPaletteScreen(screen); setCommandQuery(query); setOverlay("commands");
+    // Marks are listed for the ' prefix too.
+    if (documentRef.current) void bookmarks.action("list");
   }
   // The tab switcher's preview panel (palette.tabPreview), off by default.
   const [tabPreview, setTabPreviewState] = useState(() => currentPaletteSettings().tabPreview);
@@ -2311,7 +2320,7 @@ function PdfReaderView({
           className="document-viewport"
           ref={viewerRef}
           onScroll={event => {
-            notePageScroll(); handleViewportScroll();
+            notePageScroll(); handleViewportScroll(); if (selection.current()) selection.update();
             const place = wordPlace.current, { scrollLeft, scrollTop } = event.currentTarget;
             if (place && event.target === event.currentTarget && (place.left !== scrollLeft || place.top !== scrollTop)) dropWord();
             if (event.target === event.currentTarget && (hintPlace.current.left !== scrollLeft || hintPlace.current.top !== scrollTop)) hints.drop(true);
@@ -2434,6 +2443,8 @@ function PdfReaderView({
           announce={wordPanel ? announcement(wordPanel.entry) : undefined} onClose={dropWord}>
           {wordPanel && <DictionaryEntry entry={wordPanel.entry} />}
         </TextPanel>
+        <HighlightPanel watch={selection} shown={active && overlay === null && !wordPanel && !hints.showing}
+          onRun={id => { if (id === "look_up_word") void lookUpSelection(pdfSelection(pdfViewerElementRef.current)); else runReaderCommand(id); }} />
         {hints.element}
       </section>
     </>

@@ -30,7 +30,7 @@ export type PaletteRow = {
   disabled?: boolean;
   /** Contents nesting. */
   depth?: number;
-  /** A highlight's colour (hex), a bar before the label; `description` has its name. */
+  /** A highlight's colour (hex), behind the label as on the page; `description` has its name. */
   swatch?: string;
   /** The letters the filter matched in `label`. */
   ranges?: readonly MatchRange[];
@@ -334,8 +334,8 @@ export function ReaderCommandPalette({
               onMouseDown={event => event.preventDefault()}
               onClick={() => { if (!row.disabled) { setFocus(index); onRun(row, index); } }}
             >
-              {row.swatch && <i className="command-swatch" style={{ background: row.swatch }} aria-hidden="true" />}
-              <span id={`${rowId}-label`} className={row.meaning ? "command-word" : "command-label"}>{marked(row.label, row.ranges)}</span>
+              <span id={`${rowId}-label`} className={row.meaning ? "command-word" : "command-label"}
+                data-swatch={row.swatch && ""} style={row.swatch ? { "--swatch": row.swatch } as CSSProperties : undefined}>{marked(row.label, row.ranges)}</span>
               {row.meaning && <span id={`${rowId}-meaning`} className="command-meaning">
                 <span className="command-part">{row.meaning.part}</span> {row.meaning.definition}</span>}
               {row.current && <span className="command-current" aria-hidden="true">*</span>}

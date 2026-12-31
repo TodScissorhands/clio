@@ -11,7 +11,7 @@ The root has 14 commands, the key to use next time dim on the right: Open (o), S
 | Input | Shows |
 | --- | --- |
 | text | Commands, ranked: exact name, then prefix, then contains; matches inside a word show only when no word starts with the text, and letters in order only when nothing else matches. `theme` finds the Theme list, and `umber` the theme itself. An entry found by an alias shows it after its name (`Contents · toc`) |
-| a word | Also its [meanings](#looking-up-a-word), after the commands it finds; Enter on one shows the whole entry |
+| a word | Also its [definitions](#looking-up-a-word), after the commands it finds; Enter on one shows the whole entry |
 | `?` text | The prefixes, each with what to type; Enter on one types it |
 | `#` text | Contents (EPUB: chapters), title left, page right |
 | `'` text | Bookmarks |
@@ -68,7 +68,7 @@ Theme, Size, View, typography and colour choices apply at once when picked and k
 | `H` (Shift+H) | Highlight the selection (same as `:highlight`); with nothing selected the footer says "Select text first" |
 | `1` `2` `3` `4` `5` | Highlight the selection in yellow, green, blue, red or purple; on a passage already highlighted, change its colour |
 | `a` | Open the highlights list (native PDF/EPUB) |
-| `d` | Show the [meaning](#looking-up-a-word) of the selected word; again on the same selection, close it. With nothing selected the footer says "Select a word first" |
+| `d` | Show the [definition](#looking-up-a-word) of the selected word; again on the same selection, close it. With nothing selected the footer says "Select a word first" |
 | `b` | Open the tab switcher |
 | `t` | Open the contents (PDF outline, EPUB chapters) |
 | `c` | Toggle continuous: PDF continuous scrolling, EPUB Paged/Continuous |
@@ -81,17 +81,17 @@ Theme, Size, View, typography and colour choices apply at once when picked and k
 
 ### Looking up a word
 
-Double-click a word in a PDF or an EPUB and press `d`: its meanings show in a small panel at the bottom left, over the page, or at the top left when the word is where the panel would be. The page, the selection and the footer stay as they are. A few words can be selected too, up to 200 bytes of text (`ice cream`); more than that says "Select one word". For an inflected word the entry is its base word's, and says so (`run  verb · from “ran”`). Text the dictionary does not have shows "No entry for “…”".
+Double-click a word in a PDF or an EPUB and press `d`: its definitions show in a small panel at the bottom left, over the page, or at the top left when the word is where the panel would be. The page, the selection and the footer stay as they are. A few words can be selected too, up to 200 bytes of text (`ice cream`); more than that says "Select one word". For an inflected word the entry is its base word's, and says so (`run  verb · from “ran”`). Text the dictionary does not have shows "No entry for “…”".
 
-| Keys | With a meaning showing |
+| Keys | With a definition showing |
 | --- | --- |
-| `d` | Close it; with another selection, show that one's meaning instead |
+| `d` | Close it; with another selection, show that one's definition instead |
 | Escape | Close it, and nothing else |
 | wheel | Scroll a long entry |
 
 It also closes when the page moves, on a click outside it, when a list, search or an editor opens, on a resize or a change of zoom or text size, and on leaving the tab. In an EPUB a footnote replaces it, and it replaces a footnote. Its text can be selected and copied.
 
-In the palette, `Look up word` (type `define`, `dictionary` or `meaning`) does the same as `d` for what was selected when the palette opened. Typing any word of three letters or more there lists up to three of its meanings too, and Enter on one shows the whole entry.
+In the palette, `Look up word` (type `define`, `dictionary` or `definition`) does the same as `d` for what was selected when the palette opened. Typing any word of three letters or more there lists up to three of its definitions too, and Enter on one shows the whole entry.
 
 The dictionary is offline and English only, without names, pronunciation or word history. What is looked up is never kept.
 
@@ -254,7 +254,7 @@ Bookmarks persist separately from reading positions; see [storage](reading-posit
 
 Select text and press `H`. Or press `:` (or click the footer's `:`), type `highlight`, then Enter. For a native EPUB selection, the footer `:` button also works where content-focused keyboard delivery is unverified.
 
-**Colours.** `1` to `5` highlight the selection in yellow, green, blue, red or purple, and `H` in the last of these that was picked, in any book (yellow at first). While the words are still selected, or when the same passage is selected again, a number changes the highlight's colour. In the palette, with something selected, `highlight` also finds `Highlight blue` and the others. In the highlights list a bar before each row has its colour; Left and Right change the focused one, and Ctrl+Z takes that back (the colours tried in a row at once), then the last removal. That does not change what `H` uses.
+**Colours.** Selecting text shows the five colours by it, with their numbers: click one or press its number. With one word selected, `definition` (`d`) is there too. The panel goes with the selection; Escape puts it away. `1` to `5` highlight the selection in yellow, green, blue, red or purple, and `H` in the last of these that was picked, in any book (yellow at first). While the words are still selected, or when the same passage is selected again, a number changes the highlight's colour. In the palette, with something selected, `highlight` also finds `Highlight blue` and the others. In the highlights list each row's words are on their colour, as on the page; Left and Right change the focused one, and Ctrl+Z takes that back (the colours tried in a row at once), then the last removal. That does not change what `H` uses.
 
 `a`, or Highlights in the root, lists the document's highlights in its own order: the excerpt, with the page in a PDF and the percent of the book in an EPUB. It opens at the first highlight at or after the place being read. Enter (or a click) goes to the passage, with about two lines above it in a PDF, and Backspace comes back. Delete removes the focused highlight at once and Ctrl+Z brings the last one back, for as long as the document is open. Typing filters by the words of the whole excerpt (exact, prefix or contains, never letters in order); a match far into a long excerpt is shown with `…` in front.
 

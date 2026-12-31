@@ -14,6 +14,8 @@ const sleep = (ms = 60) => new Promise(resolve => setTimeout(resolve, ms));
 function check(value: unknown, message: string): asserts value { if (!value) throw new Error(message); }
 
 let records: Stored[] = [], undo: [number, Stored][] = [], next = 0, failing = "", saves = 0;
+/** Holds back the native side's word that this selection may be saved. */
+let slow: Promise<void> | null = null;
 const colors = colorStore();
 const callbacks = new Map<number, (value: unknown) => void>();
 w.__TAURI_INTERNALS__ = {
@@ -24,7 +26,7 @@ w.__TAURI_INTERNALS__ = {
     if (command === "load_epub_session_position") return { position: null, snapshot: null };
     if (command === "epub_bookmarks") return { records: [], changed: false, warning: null };
     if (command !== "epub_highlights") return;
-    if (args.action === "authorize") return { authorized: true };
+    if (args.action === "authorize") { await slow; return { authorized: true }; }
     if (failing === args.action) throw Error("Storage unavailable");
     let changed = false;
     const colored = colors.apply(records, args);
@@ -241,6 +243,22 @@ async function type(text: string) {
     if (palette()) await press("Escape");
     await until(() => !palette() && content(2)?.overlayer?.element.querySelector("[data-highlight-id]"), `${query}: no mark`);
     await until(() => { const style = getComputedStyle(content(2)?.overlayer?.element.querySelector("[data-highlight-id]")!); return style.opacity === opacity && style.mixBlendMode === blend; }, `${query}: the mark does not fit the page`);
+  }
+  // The palette opens on the key itself, the native side still to answer; what was selected then can be saved once it has.
+  {
+    let answer!: () => void;
+    const yellow = () => rows().some(row => row.textContent!.includes("Highlight yellow"));
+    slow = new Promise<void>(resolve => { answer = resolve; });
+    await view.goTo(2); await sleep(200); focusPage(); select(2, 7, "Paragraph 7");
+    await press(":", { code: "Semicolon", shiftKey: true });
+    check(document.activeElement?.matches(".command-filter"), "the palette waited for the native side");
+    await type("highlight yellow");
+    check(!yellow(), "a color before the answer");
+    slow = null; answer();
+    await until(yellow, "no color after the answer");
+    await press("Escape");
+    if (palette()) await press("Escape");
+    await until(() => !palette(), "the palette stayed");
   }
   bridge({ passed: true });
 })().catch(error => bridge({ passed: false, error: String(error) }));
