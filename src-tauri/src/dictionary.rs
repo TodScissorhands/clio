@@ -29,22 +29,22 @@ const VERB: u8 = 1;
 const ADJECTIVE: u8 = 2;
 const INTERJECTION: u8 = 8;
 /// Parts of speech by their number in the file.
-const PARTS: [&str; 9] = ["noun", "verb", "adjective", "adverb", "pronoun", "preposition", "conjunction", "determiner", "interjection"];
+const PARTS: [&str; 10] = ["noun", "verb", "adjective", "adverb", "pronoun", "preposition", "conjunction", "determiner", "interjection", "contraction"];
 const ANY_PART: u16 = u16::MAX;
 
-/// WordNet's ending rules: a form's ending, its base word's, and the part of
+/// WordNet's ending rules, and `ied` (it lists only some of those forms): a form's ending, its base word's, and the part of
 /// speech the base word must have.
-const ENDINGS: [(u8, &str, &str); 20] = [
+const ENDINGS: [(u8, &str, &str); 21] = [
     (NOUN, "s", ""), (NOUN, "ses", "s"), (NOUN, "xes", "x"), (NOUN, "zes", "z"),
     (NOUN, "ches", "ch"), (NOUN, "shes", "sh"), (NOUN, "men", "man"), (NOUN, "ies", "y"),
     (VERB, "s", ""), (VERB, "ies", "y"), (VERB, "es", "e"), (VERB, "es", ""),
-    (VERB, "ed", "e"), (VERB, "ed", ""), (VERB, "ing", "e"), (VERB, "ing", ""),
+    (VERB, "ed", "e"), (VERB, "ed", ""), (VERB, "ied", "y"), (VERB, "ing", "e"), (VERB, "ing", ""),
     (ADJECTIVE, "er", ""), (ADJECTIVE, "est", ""), (ADJECTIVE, "er", "e"), (ADJECTIVE, "est", "e"),
 ];
 
 /// Everyday words that are only listed as something else (a greeting, uranium,
 /// information technology, an operating room). In capitals they mean that.
-const EVERYDAY: [&str; 9] = ["his", "us", "its", "it", "it's", "tis", "or", "who", "an"];
+const EVERYDAY: [&str; 8] = ["his", "us", "its", "it", "tis", "or", "who", "an"];
 
 /// `base`: found as the base word of an irregular form or an ending, not as spelled.
 #[derive(Debug, PartialEq, Serialize)]
@@ -418,6 +418,29 @@ mod tests {
     }
 
     #[test]
+    fn past_forms_in_ied_find_their_verb() {
+        for (text, expected) in [("remedied", &["remedy"][..]), ("partied", &["party"]), ("carried", &["carry"]), ("tied", &["tied", "tie"]), ("died", &["die"])] {
+            assert_eq!(found(text), expected, "{text}");
+        }
+        for text in ["remedied", "partied"] { let words = look_up(text); assert!(words[0].base && parts(&words[0]) == ["verb"], "{text}"); }
+        // Only a noun here: nothing it could be a past form of.
+        assert!(found("sallied").is_empty());
+    }
+
+    #[test]
+    fn contractions_have_their_own_entries() {
+        for (text, expected) in [("won't", "won't"), ("won\u{2019}t", "won't"), ("You\u{2019}ve", "you've"), ("I\u{2019}m", "I'm"), ("i'd", "I'd"), ("IT'S", "it's"),
+            ("\u{201c}It\u{2019}s,", "it's"), ("he's", "he's"), ("who's", "who's"), ("let's", "let's"), ("CAN'T", "can't"), ("don't", "don't")] {
+            let words = look_up(text);
+            assert_eq!(words.iter().map(|word| (word.word, word.base)).collect::<Vec<_>>(), [(expected, false)], "{text}");
+            assert_eq!(parts(&words[0])[0], "contraction", "{text}");
+        }
+        assert_eq!(look_up("won't")[0].parts[0].meanings[0].definition, "a short form of \u{2018}will not\u{2019}");
+        // Not a contraction: whose it is.
+        assert_eq!(found("dog's"), ["dog"]);
+    }
+
+    #[test]
     fn a_lost_e_comes_first_after_one_short_syllable() {
         for (text, expected) in [
             ("hoping", &["hope", "hop"][..]), ("hoped", &["hope", "hop"]), ("rated", &["rate", "rat"]), ("planed", &["plane", "plan"]),
@@ -444,7 +467,7 @@ mod tests {
 
     #[test]
     fn everyday_words_are_not_their_capitals() {
-        for text in ["his", "us", "its", "it", "it's", "it\u{2019}s", "'tis", "or", "who", "an", "It", "An", "Who", "\u{201c}or,"] { assert!(found(text).is_empty(), "{text}"); }
+        for text in ["his", "us", "its", "it", "'tis", "or", "who", "an", "It", "An", "Who", "\u{201c}or,"] { assert!(found(text).is_empty(), "{text}"); }
         for text in ["IT", "WHO", "OR"] { assert!(!found(text).is_empty(), "{text}"); }
         for (text, capitals) in [("WHO", true), ("I.T.", true), ("Who", false), ("A", false), ("", false), ("ITs", false)] { assert_eq!(in_capitals(text), capitals, "{text}"); }
     }

@@ -265,6 +265,10 @@ async function scenario() {
   for (const text of ["s", "sp", "spl", "sple", "splee", "spleen"]) { type(text); await sleep(30); }
   await until(() => meanings().length === 3, "the meanings after fast typing");
   type("spleena"); await sleep(20); type("spleen"); await until(() => meanings().length === 3, "the meanings again");
+  // With more than the palette's wait between letters: the wait of the word before says nothing of the next one.
+  for (const next of ["spleena", "spleenb"]) {
+    await sleep(160); type(next); await sleep(30); type("spleen"); await until(() => meanings().length === 3, "the meanings after slow typing");
+  }
   check(!wrong.length, `while typing: ${wrong}`);
   seen.disconnect(); type("spleenx"); await until(() => document.querySelector(".command-empty")?.textContent === "No match", "No match");
   delay = () => 400; type("spleen"); await sleep(10); type("spleeny"); await sleep(150); check(document.querySelector(".command-empty")?.textContent === "No match", "No match while a slow answer is awaited");
