@@ -24,6 +24,9 @@ if len(sys.argv) > 3:
     ground = Gdk.RGBA()
     ground.parse(sys.argv[3])
     view.set_background_color(ground)
+if "dark-desktop" in sys.argv[4:]:
+    # What `prefers-color-scheme` says, to the page and to a book.
+    Gtk.Settings.get_default().set_property("gtk-application-prefer-dark-theme", True)
 
 
 def receive(_manager, message):

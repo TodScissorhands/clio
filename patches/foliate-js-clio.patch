@@ -736,18 +736,26 @@
 +    }
 +    async #goToTarget({ index, anchor, select, alignStart = false, hold = false, offset = 0 }) {
          if (this.#pagePreview) await this.#pagePreview
-@@ -4304,2 +4563,4 @@
+@@ -4304,2 +4563,12 @@
  
 +        if (hold) this.#holdPage(index)
++        // The held sections left #views: those now cut off from the destination
++        // would sit next to it with a chapter missing between them.
++        if (this.#held.length) for (const step of [-1, 1]) {
++            let i = index
++            while (i != null && this.#views.has(i)) i = this.#adjacentIndex(step, i)
++            if (i != null) for (const [k] of this.#sortedViews)
++                if (step < 0 ? k <= i : k >= i) this.#destroyView(k)
++        }
 +
          if (this.#views.has(index) && !directionChanged) {
-@@ -4313,3 +4574,4 @@
+@@ -4313,3 +4582,4 @@
              // no-continuous-scroll still fade to hide the page reposition.
 -            const blank = !this.scrolled || this.noContinuousScroll
 +            // An explicit jump never blanks: the page stays, held, or moves at once.
 +            const blank = !hold && (!this.scrolled || this.noContinuousScroll)
              if (blank) this.#container.style.opacity = '0'
-@@ -4317,2 +4579,9 @@
+@@ -4317,2 +4587,9 @@
              this.#primaryIndex = index
 +            // Explicit paged destinations must begin in their own spread.
 +            // A retained half-spread predecessor otherwise paints first and
@@ -757,7 +765,7 @@
 +                    if (i < index) this.#destroyView(i)
 +            }
              this.#syncA11y()
-@@ -4348,6 +4617,10 @@
+@@ -4348,6 +4625,10 @@
              }
 -            if (!this.scrolled) await loadPrev()
 +            if (!this.scrolled && !alignStart) await loadPrev()
@@ -770,7 +778,7 @@
              if (blank) this.#container.style.opacity = '1'
 +            this.#releaseWhenFull()
              if (hasFocus && !isTypingOutside()) this.focusView()
-@@ -4355,3 +4628,6 @@
+@@ -4355,3 +4636,6 @@
              // keep #stabilizing true until fill completes
 -            this.#fillPromise = this.#fillVisibleArea()
 +            this.#fillPromise = (prevAfter ? this.#shown().then(loadPrev) : Promise.resolve())
@@ -778,12 +786,12 @@
 +                .then(() => this.#settleHeld(resolvedAnchor, select))
 +            this.#releaseAfter(this.#fillPromise)
              this.#fillPromise.then(() => { this.#stabilizing = false })
-@@ -4368,3 +4644,3 @@
+@@ -4368,3 +4652,3 @@
                      for (const [i] of this.#views) {
 -                        if (Math.abs(i - index) <= 2) keep.add(i)
 +                        if (Math.abs(i - index) <= 2 && (!alignStart || i > index)) keep.add(i)
                      }
-@@ -4375,6 +4651,6 @@
+@@ -4375,6 +4659,6 @@
              const onLoad = async detail => {
 -                if (oldIndex >= 0 && !this.#views.has(oldIndex))
 +                if (oldIndex >= 0 && !this.#views.has(oldIndex) && !this.#held.some(([i]) => i === oldIndex))
@@ -792,12 +800,12 @@
 -                await yieldToFrame()
 +                await yieldToFrame(this.#unseen)
                  if (this.#views.get(index)?.document !== detail.doc) return
-@@ -4386,3 +4662,3 @@
+@@ -4386,3 +4670,3 @@
                      const data = await section.loadContent?.()
 -                    return { index, src, data, anchor, onLoad, select }
 +                    return { index, src, data, anchor, onLoad, select, alignStart, offset }
                  }).catch(e => {
-@@ -4394,7 +4670,16 @@
+@@ -4394,7 +4678,16 @@
      }
 +    #turnCompletion = null
 +    #destroyed = false
@@ -815,7 +823,7 @@
 +        if (!this.#destroyed && this.#canGoToIndex(resolved.index))
 +            return this.#goTo({ ...resolved, alignStart: !this.scrolled, hold: true })
      }
-@@ -4459,2 +4744,12 @@
+@@ -4459,2 +4752,12 @@
      async #turnPage(dir, distance) {
 +        if (this.#locked || this.#destroyed) return
 +        const turn = this.#performTurn(dir, distance)
@@ -828,20 +836,20 @@
 +    }
 +    async #performTurn(dir, distance) {
          const nativeCommit = this.hasAttribute('data-native-paper-commit')
-@@ -4605,2 +4900,3 @@
+@@ -4605,2 +4908,3 @@
              this.#applyStyles(view.document)
 +            view.refreshBackground()
  
-@@ -4613,2 +4909,4 @@
+@@ -4613,2 +4917,4 @@
          if (primaryView) {
 +            // At once too, or text and page are of two styles for a frame.
 +            this.#replaceBackground()
              requestAnimationFrame(() => this.#replaceBackground())
-@@ -4629,2 +4927,3 @@
+@@ -4629,2 +4935,3 @@
      destroy() {
 +        this.#destroyed = true
          const transition = (this.#vtDrag ?? this.#vtFinishing)?.transition
-@@ -4642,3 +4941,7 @@
+@@ -4642,3 +4949,7 @@
          }
 -        this.#observer.unobserve(this)
 +        if (this.#resizeFrame !== null) cancelAnimationFrame(this.#resizeFrame)
@@ -907,27 +915,26 @@
 - * spans are empty.
 + * between the children of an element bigger than a chunk (a wrapper around the
 + * text), however deep such wrappers nest; an element with no element inside,
-+ * or only words and inline ones, stays whole, and the other chunks it spans
-+ * are empty.
++ * or only words and inline ones, and an <svg> or <math> stay whole, and the
++ * other chunks they span are empty.
   * Returns `{ count, chunkOf, chunk, isEmpty, locate, fraction }`: the chunk of
 - * each top-level element (an array over its children for a cut wrapper), the
 - * HTML of chunk `k` (built on demand), whether chunk `k` holds nothing, the
 + * each top-level element (an array over its children for a cut wrapper, nested
 + * the same way), the HTML of chunk `k` (built on demand), whether chunk `k` holds nothing, the
   * chunk holding an anchor, and the section fraction of a fraction of a chunk.
-@@ -66,19 +90,15 @@
+@@ -66,19 +90,16 @@
          ? node.outerHTML : escapeText(node.textContent)
 -    const top = Array.from(body.childNodes).filter(kept)
 -    const topMarkup = top.map(markupOf)
 -    const limit = topMarkup.reduce((sum, s) => sum + s.length, 0) / count
--
--    // The pieces chunks are made of: top-level nodes, or for a cut wrapper,
--    // its own children. Text goes with the piece before it, so a chunk never
--    // holds text alone.
 +    const total = Array.from(body.childNodes).filter(kept)
 +        .reduce((sum, node) => sum + markupOf(node).length, 0)
 +    const limit = total / count
-+
+ 
+-    // The pieces chunks are made of: top-level nodes, or for a cut wrapper,
+-    // its own children. Text goes with the piece before it, so a chunk never
+-    // holds text alone.
 +    // The pieces chunks are made of: the children of the body, or for a cut
 +    // wrapper, its own children. Text goes with the piece before it, so a chunk
 +    // never holds text alone.
@@ -943,17 +950,18 @@
 -        const unit = { node, markup: topMarkup[i] }
 +    const divide = parent => Array.from(parent.childNodes).filter(kept).map(node => {
 +        const markup = markupOf(node)
-+        if (node.nodeType === 1 && markup.length > limit && node.firstElementChild)
++        if (node.nodeType === 1 && markup.length > limit && node.firstElementChild
++            && node.localName !== 'svg' && node.localName !== 'math')
 +            return { node, kids: divide(node), numbers: node.localName === 'ol' ? listNumbers(node) : null }
 +        const unit = { node, markup }
          units.push(unit)
-@@ -86,3 +106,4 @@
+@@ -86,3 +107,4 @@
      })
 -    const total = units.reduce((sum, unit) => sum + unit.markup.length, 0)
 +    const parts = divide(body)
 +    const length = units.reduce((sum, unit) => sum + unit.markup.length, 0)
      const starts = [] // chunk -> offset of its first piece
-@@ -90,4 +111,5 @@
+@@ -90,4 +112,5 @@
      for (const unit of units) {
 -        if (unit.node.nodeType === 1) {
 -            current = Math.min(count - 1, Math.floor(size / total * count))
@@ -961,7 +969,7 @@
 +            && (starts.length === 0 || !INLINE_ELEMENTS.has(unit.node.localName))) {
 +            current = Math.min(count - 1, Math.floor(size / length * count))
              starts[current] ??= size
-@@ -100,30 +122,44 @@
+@@ -100,30 +123,54 @@
      const holderOf = (node, chunk) => node.nodeType === 1 ? placeholder(node, chunk) : ''
 -    for (const unit of units) unit.holder = holderOf(unit.node, unit.chunk)
 -    const chunkOf = []
@@ -972,7 +980,6 @@
 -            part.holder = holderOf(part.node, kids[0].chunk)
 -            chunkOf.push(kids.map(kid => kid.chunk))
 -        } else if (part.node.nodeType === 1) chunkOf.push(part.chunk)
--    }
 +    const describe = parts => parts.flatMap(part => {
 +        const { node, kids } = part
 +        if (!kids) {
@@ -1000,6 +1007,16 @@
 +        }
 +        return [chunkOf]
 +    })
++    // Words before a wrapper's first element go with that element, not with the
++    // piece before the wrapper: that chunk may have no copy of the wrapper
++    const lead = parts => {
++        for (const { kids } of parts) if (kids) lead(kids)
++        const at = parts.findIndex(({ node }) => node.nodeType === 1)
++        for (const part of parts.slice(0, Math.max(0, at))) part.chunk = firstOf(parts[at])
+     }
++    const firstOf = part => part.kids
++        ? firstOf(part.kids.find(({ node }) => node.nodeType === 1)) : part.chunk
++    lead(parts)
 +    const chunkOf = describe(parts)
  
 -    // The path to the element holding each id, for anchors resolved by id
@@ -1029,12 +1046,12 @@
 +        while (!paths.has(piece)) piece = piece.parentElement
 +        ids.set(el.id, paths.get(piece))
      }
-@@ -131,3 +167,3 @@
+@@ -131,3 +178,3 @@
      const style = doc.createElement('style')
 -    style.textContent = `[${CHUNK_ATTRIBUTE}] { display: none !important; }`
 +    style.textContent = `[${CHUNK_ATTRIBUTE}] { display: none !important; }\n${CUT_STYLE}`
      doc.head.append(style)
-@@ -138,10 +174,15 @@
+@@ -138,10 +185,15 @@
      for (const unit of units) delete unit.node
 -    for (const part of parts) delete part.node
 +    const release = part => {
@@ -1056,7 +1073,7 @@
 +            : part.holder
 +    const chunk = k => prefix + parts.map(part => markup(part, k)).join('') + suffix
  
-@@ -151,6 +192,6 @@
+@@ -151,6 +203,6 @@
          while (end < count && isEmpty(end)) end++
 -        return [starts[k], starts[end] ?? total]
 +        return [starts[k], starts[end] ?? length]
@@ -1065,13 +1082,18 @@
 -        const pos = f * total
 +        const pos = f * length
          let k = Math.min(count - 1, Math.floor(f * count))
-@@ -163,3 +204,3 @@
+@@ -163,3 +215,3 @@
          const [start, end] = bounds(k)
 -        return (start + f * (end - start)) / total
 +        return (start + f * (end - start)) / length
      }
-@@ -191,11 +232,15 @@
-             ? container.childNodes[target.startOffset] ?? container : target
+@@ -189,13 +241,20 @@
+         const container = target?.startContainer
++        // The skeleton's pieces are empty: a CFI into a piece's first text ends
++        // up just after the piece, not in it
++        const past = doc === skeleton && container?.nodeType === 1 && target.startOffset > 0 ? 1 : 0
+         const node = container
+-            ? container.childNodes[target.startOffset] ?? container : target
 -        const el = topLevel(doc, node)
 -        if (!el) return null
 -        const chunks = chunkOf[childIndex(doc.body, el)]
@@ -1081,6 +1103,7 @@
 -        while (child && child.parentNode !== el) child = child.parentNode
 -        while (child && child.nodeType !== 1) child = child.previousSibling
 -        return { chunk: chunks[child ? childIndex(el, child) : 0] }
++            ? container.childNodes[target.startOffset - past] ?? container : target
 +        if (!node || !doc.body.contains(node)) return null
 +        // down through the cut wrappers, to the piece holding the target; text
 +        // and the wrapper itself go with the piece before, or the first one
@@ -1095,7 +1118,7 @@
 +        }
 +        return { chunk: chunks ?? 0 }
      }
-@@ -217,6 +262,7 @@
+@@ -217,6 +276,7 @@
      const pieces = []
 -    if (doc.body) ownChildren(doc.body).forEach((el, t) => {
 -        if (isCut(el)) ownChildren(el).forEach((child, c) => pieces.push([child, [t, c]]))
@@ -1106,7 +1129,7 @@
      })
 +    if (doc.body) collect(doc.body, [])
      const own = ([el]) => !isPlaceholder(el)
-@@ -228,3 +274,3 @@
+@@ -228,3 +288,3 @@
          // back into a wrapper cut across chunks: its last element
 -        if (direction < 0 && el && isCut(el)) el = ownChildren(el).at(-1)
 +        while (direction < 0 && el && isCut(el)) el = ownChildren(el).at(-1)

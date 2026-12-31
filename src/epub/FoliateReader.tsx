@@ -1472,8 +1472,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
           },
           resolve: async (anchor, guard) => {
             if (anchor.model !== "epub-cfi-range-v1") return unavailable("Wrong document format");
-            const result = await resolveEpubAnchor(ownedView, anchor, guard);
-            return result.status === "resolved" ? { status: "resolved", value: [result.value] } : result;
+            return resolveEpubAnchor(ownedView, anchor, guard);
           },
         });
         highlightSessionRef.current = highlightOwner;setHighlightOwner(highlightOwner);

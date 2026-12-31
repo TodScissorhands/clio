@@ -6,6 +6,9 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import type { View } from "foliate-js/view.js";
 import { FoliateReader } from "../../src/epub/FoliateReader";
+import { captureEpubSelection, resolveEpubAnchor } from "../../src/epub/selectionAnchors";
+import { sameHighlightAnchor, textDigest } from "../../src/reader/highlightAnchors";
+import type { EpubTextAnchor, HighlightRecord } from "../../src/reader/highlightAnchors";
 import { splitSection } from "foliate-js/section-chunks.js";
 import "../../src/index.css";
 
@@ -18,6 +21,7 @@ const callbacks = new Map<number, (value: unknown) => void>();
 let nextCallback = 1;
 /** What the reader gave Rust to keep, and what the next one is opened with. */
 const kept: { position?: unknown; snapshot?: unknown } = {};
+let highlights: HighlightRecord[] = [];
 let opened: { position?: unknown; snapshot?: unknown; view?: unknown } = {};
 w.__TAURI_INTERNALS__ = {
   transformCallback: (callback: (value: unknown) => void) => { const id = nextCallback++; callbacks.set(id, callback); return id; },
@@ -31,7 +35,8 @@ w.__TAURI_INTERNALS__ = {
     if (command === "save_epub_session_position") kept.position = { cfi: args.cfi, cfiModel: "foliate-html-v1" };
     if (command === "close_epub_session") kept.snapshot = args.snapshot;
     if (command === "load_epub_session_position") return { position: null, snapshot: null, view: null, ...opened, preferences: null, chrome: null, hosted: false, name: "huge.epub" };
-    if (command === "epub_bookmarks" || command === "epub_highlights") return { records: [], changed: false, warning: null };
+    if (command === "epub_highlights") return { records: highlights, changed: false, warning: null };
+    if (command === "epub_bookmarks") return { records: [], changed: false, warning: null };
     return null;
   },
 };
@@ -61,7 +66,7 @@ async function parts(shape: string, index: number, cut: boolean) {
   await section.load(); const html = await section.loadContent(); section.unload();
   const whole = new DOMParser().parseFromString(html, "text/html"), count = Math.ceil(html.length / (128 * 1024));
   const split = splitSection(html, count);
-  let words = "", largest = 0;
+  let words = "", largest = 0; const paths: number[] = [];
   const number = (item: Element) => { // as the list shows it
     let at = Number(item.parentElement!.getAttribute("start") ?? 1);
     for (const other of item.parentElement!.querySelectorAll(`:scope > li:not(${CHUNK})`)) {
@@ -74,7 +79,7 @@ async function parts(shape: string, index: number, cut: boolean) {
   for (let k = 0; k < count; k++) {
     if (split.isEmpty(k)) continue;
     const part = new DOMParser().parseFromString(split.chunk(k), "text/html");
-    words += part.body.textContent; largest = Math.max(largest, part.body.textContent!.length);
+    words += part.body.textContent; paths.push(part.querySelectorAll(`svg path:not(${CHUNK})`).length); largest = Math.max(largest, part.body.textContent!.length);
     for (const target of part.querySelectorAll(`[id]:not(${CHUNK})`)) {
       const n = Number(target.id.split("-")[1]);
       if (n % 97 && n !== 1200 && n !== 1201) continue;
@@ -85,12 +90,104 @@ async function parts(shape: string, index: number, cut: boolean) {
         check(Array.prototype.indexOf.call(here.parentElement.children, here) === Array.prototype.indexOf.call(there.parentElement!.children, there), `${shape}: ${target.id} has another path in part ${k}`);
     }
   }
+  if (cut) {
+    // A place in the words of a part's last paragraph, the chapter's too, is in that part.
+    const doc = await view().book.sections[index]!.createDocument(), wrong: string[] = []; let asked = 0;
+    for (let k = 0; k < count; k++) {
+      if (split.isEmpty(k)) continue;
+      const own = [...new DOMParser().parseFromString(split.chunk(k), "text/html").querySelectorAll(`[id^="${shape}-"]:not(${CHUNK})`)];
+      if (!own.length) continue;
+      const { id } = own.at(-1)!, range = doc.createRange();
+      range.setStart(wordsOf(doc, id), 2); range.collapse(true); asked += 1;
+      const found = split.locate(view().resolveCFI(view().getCFI(index, range)).anchor).chunk;
+      if (found !== k) wrong.push(`${id} of part ${k} in ${found}`);
+    }
+    check(asked > 3 && !wrong.length, `${shape}: ${wrong.length} of ${asked} last paragraphs are looked for in another part: ${wrong.join(", ")}`);
+  }
+  const drawn = whole.querySelectorAll("svg path").length;
+  check(drawn === (shape === "drawing" ? 9000 : 0), `${shape}: the chapter has ${drawn} paths`);
+  check(paths.filter(Boolean).every(n => n === drawn), `${shape}: a picture of ${drawn} paths is cut into ${paths.filter(Boolean)}`);
   const all = whole.body.textContent!;
   check(words.replace(/\s+/g, " ") === all.replace(/\s+/g, " "), `${shape}: the parts hold ${words.length} letters of ${all.length}`);
   check(cut ? largest < 3 * all.length / count : largest === all.length, `${shape}: the largest of ${count} parts holds ${largest} letters of ${all.length}`);
 }
 
 const SHAPES = [["list", 700, true], ["flat", 1500, true], ["nested", 900, true], ["table", 1000, true], ["single", 1100, false], ["short", 500, false]] as const;
+/** Chapters with no notes: bare words where a part begins, and a picture larger than a part. */
+const OTHERS = [["lead", 3300, true], ["drawing", 300, true]] as const;
+
+/** The text tree a highlight's digest is of, as saved files have it: changed, every highlight made before is lost. */
+const treeText = (doc: Document) => {
+  const visit = (node: Node): unknown => node.nodeType === 3 ? ["text", node.nodeValue] : node.nodeType === 1
+    ? [(node as Element).namespaceURI, (node as Element).localName, Array.from(node.childNodes, visit)] : null;
+  return JSON.stringify(visit(doc.body));
+};
+/** The words of a note, or of a line: the last text in it that is not blank. */
+const wordsOf = (doc: Document, id: string) => {
+  const texts = doc.createTreeWalker(doc.getElementById(id)!, NodeFilter.SHOW_TEXT); let last: Text | null = null;
+  while (texts.nextNode()) if (texts.currentNode.nodeValue!.trim()) last = texts.currentNode as Text;
+  return last!;
+};
+/** A highlight made over the whole chapter, from one note to another. */
+async function wholeAnchor(index: number, from: string, to = from): Promise<EpubTextAnchor> {
+  const doc = await view().book.sections[index]!.createDocument(), range = doc.createRange(), end = wordsOf(doc, to);
+  range.setStart(wordsOf(doc, from), 4); range.setEnd(end, end.length - 4);
+  return { model: "epub-cfi-range-v1", cfiModel: "foliate-html-v1", cfi: view().getCFI(index, range), exact: range.toString(), digest: await textDigest(treeText(doc)) };
+}
+/** The rendered document with an element of its own for this id. */
+const holding = (index: number, id: string) => view().renderer.getContents().find(({ index: i, doc }) => i === index && doc.getElementById(id)?.matches(`:not(${CHUNK})`));
+
+/** Highlights in every shape of chapter: those made over the whole chapter are found and drawn, and a new one is the same. */
+async function highlighting(reopen: () => Promise<void>) {
+  const places: { say: string; index: number; ids: string[]; anchor: EpubTextAnchor }[] = [];
+  for (const [at, [shape, n, cut]] of [...SHAPES, ...OTHERS].entries()) {
+    const index = at + 1, id = `${shape}-${n}`;
+    // One element for the whole chapter: the note is an empty anchor before its words.
+    if (shape === "single") continue;
+    const anchor = await wholeAnchor(index, id);
+    await view().goTo(anchor.cfi); await until(() => holding(index, id), `${shape}: note ${n}`);
+    const { doc } = holding(index, id)!;
+    const found = await resolveEpubAnchor(view(), anchor, () => true);
+    check(found.status === "resolved", `${shape}: a highlight made over the whole chapter: ${JSON.stringify(found)}`);
+    check(found.value.length === 1 && found.value[0]!.startContainer.ownerDocument === doc && found.value[0]!.toString() === anchor.exact, `${shape}: it is found elsewhere: ${found.value.map(String)}`);
+    const selection = doc.getSelection()!, range = doc.createRange(), words = wordsOf(doc, id);
+    range.setStart(words, 4); range.setEnd(words, words.length - 4); selection.removeAllRanges(); selection.addRange(range);
+    const made = await captureEpubSelection(view(), doc, () => true);
+    selection.removeAllRanges();
+    check(made.status === "resolved", `${shape}: no new highlight: ${JSON.stringify(made)}`);
+    check(sameHighlightAnchor(made.value, anchor), `${shape}: a new highlight is not as over the whole chapter: ${made.value.cfi}, not ${anchor.cfi}`);
+    // A part whose words are not the chapter's is refused, as a whole chapter is.
+    const kept = words.nodeValue!; words.nodeValue = kept.replace("note", "vote").replace("page", "cage");
+    const changed = await resolveEpubAnchor(view(), await wholeAnchor(index, id), () => true);
+    words.nodeValue = kept;
+    check(changed.status === "unavailable", `${shape}: a changed part is taken for the chapter's`);
+    places.push({ say: shape, index, ids: [id], anchor });
+    if (!cut) continue;
+    // Over the end of this part, or the start of the chapter's last: each part has its piece.
+    const own = [...doc.querySelectorAll(`[id^="${shape}-"]:not(${CHUNK})`)].map(({ id }) => id), chapter = await view().book.sections[index]!.createDocument();
+    const ids = [...chapter.querySelectorAll(`[id^="${shape}-"]`)].map(({ id }) => id), next = ids.indexOf(own.at(-1)!) + 1 || ids.length;
+    const [first, second] = next < ids.length ? [ids[next - 1]!, ids[next]!] : [ids[ids.indexOf(own[0]!) - 1]!, own[0]!];
+    const across = await wholeAnchor(index, first, second);
+    const pieces = await resolveEpubAnchor(view(), across, () => true);
+    check(pieces.status === "resolved", `${shape}: a highlight across a cut: ${JSON.stringify(pieces)}`);
+    const here = pieces.value.find(piece => piece.startContainer.ownerDocument === doc)?.toString();
+    check(here && here.length < across.exact.length && (next < ids.length ? across.exact.startsWith(here) : across.exact.endsWith(here)), `${shape}: this part has "${here?.slice(0, 60)}" of a highlight across the cut`);
+    places.push({ say: `${shape}, across a cut`, index, ids: [first, second], anchor: across });
+  }
+  highlights = places.map(({ anchor }, at) => ({ version: 1, id: `h${at}`, createdAt: at, excerpt: anchor.exact, anchor }));
+  await reopen();
+  for (const [at, { say, index, ids, anchor }] of places.entries()) {
+    const marks = (id: string) => (holding(index, id)?.overlayer as unknown as { element: SVGElement } | undefined)?.element.querySelectorAll(`[data-highlight-id="h${at}"] rect`).length;
+    for (const id of ids) {
+      const doc = await view().book.sections[index]!.createDocument(), range = doc.createRange();
+      range.selectNodeContents(wordsOf(doc, id)); range.collapse(true);
+      await view().goTo(view().getCFI(index, range));
+      await until(() => marks(id), `${say}: ${id} is not drawn`);
+    }
+    const all = await resolveEpubAnchor(view(), anchor, () => true);
+    check(all.status === "resolved", `${say}: ${JSON.stringify(all)}`);
+  }
+}
 const heard = new Set<string>();
 /** The mark of a shape's note, on the page in front. */
 const mark = (shape: string) => view().renderer.getContents().flatMap(({ doc }) => [...doc.querySelectorAll<HTMLElement>(`a[href^="${shape}.xhtml"], a[href*="/${shape}.xhtml"]`)]).find(link => {
@@ -104,6 +201,39 @@ const mark = (shape: string) => view().renderer.getContents().flatMap(({ doc }) 
   await until(() => lifecycle && view()?.lastLocation && /%$/.test(place()), "reader not ready");
   new MutationObserver(() => { for (const words of ["Opening note…", "Opening…"]) if (footer().includes(words)) heard.add(words); }).observe(document.body, { subtree: true, childList: true, characterData: true });
   document.querySelector<HTMLElement>('[aria-label="EPUB reading area"]')!.focus();
+
+  if (new URLSearchParams(location.search).get("book") === "jumps") {
+    // In continuous no chapter is missing between those laid out, wherever a jump goes from and to.
+    await press("c"); await until(() => flow() === "scrolled", "continuous");
+    const { sections } = view().book as unknown as { sections: { linear?: string }[] };
+    const loaded = () => view().renderer.getContents().map(({ index }) => index);
+    const onScreen = () => view().renderer.getContents().filter(({ doc }) => {
+      const box = doc.defaultView!.frameElement!.getBoundingClientRect(), area = scroller().getBoundingClientRect();
+      return box.bottom > area.top + 1 && box.top < area.bottom - 1;
+    }).map(({ index }) => index);
+    const gaps: string[] = []; let jumps = 0;
+    const jump = async (to: number) => {
+      const before = loaded();
+      await view().goTo(to); jumps += 1;
+      // What is loaded around the destination comes after it.
+      for (let now = "", still = 0; still < 5; await sleep(50)) { const next = String(loaded()); still = next === now ? still + 1 : 0; now = next; }
+      const after = loaded();
+      check(after.includes(to), `${to} is not laid out after a jump to it: ${after}`);
+      const missing = sections.flatMap(({ linear }, i) => linear !== "no" && i > Math.min(...after) && i < Math.max(...after) && !after.includes(i) ? [i] : []);
+      if (missing.length) gaps.push(`${before} to ${to}: ${after} without ${missing}`);
+    };
+    const last = sections.length - 1, ASIDE = 4;
+    check(sections[ASIDE]!.linear === "no" && last === 8, "the book is another one");
+    await jump(1); await jump(0);
+    // The chapters before and after the one out of the reading order are both on the page the jump leaves, and more are loaded beyond them.
+    await jump(ASIDE - 1);
+    check(String(onScreen()) === String([ASIDE - 1, ASIDE + 1]) && Math.min(...loaded()) < ASIDE - 1 && Math.max(...loaded()) > ASIDE + 1 && !loaded().includes(ASIDE), `the jump to ${ASIDE} does not start between its neighbours: ${onScreen()} of ${loaded()}`);
+    await jump(ASIDE);
+    for (let from = 0; from <= last; from++) for (let to = from + 1; to <= last; to++) { await jump(from); await jump(to); }
+    check(!gaps.length, `${gaps.length} of ${jumps} jumps left a gap: ${gaps.join("; ")}`);
+    bridge({ passed: true, cases: ["jumps"] });
+    return;
+  }
 
   if (new URLSearchParams(location.search).get("book") === "pictures") {
     // Part of one picture and the space around it, and no whole word: Backspace returns to the pixel.
@@ -141,7 +271,17 @@ const mark = (shape: string) => view().renderer.getContents().flatMap(({ doc }) 
     return;
   }
 
-  for (const [at, [shape, , cut]] of SHAPES.entries()) if (shape !== "short") await parts(shape, at + 1, cut);
+  if (new URLSearchParams(location.search).get("book") === "highlights") {
+    await highlighting(async () => {
+      lifecycle!("retire"); await until(() => kept.snapshot, "the reader retires");
+      lifecycle = null; open("2");
+      await until(() => lifecycle && view()?.lastLocation && /%$/.test(place()), "reader 2 not ready");
+    });
+    bridge({ passed: true, cases: ["highlights"] });
+    return;
+  }
+
+  for (const [at, [shape, , cut]] of [...SHAPES, ...OTHERS].entries()) if (shape !== "short") await parts(shape, at + 1, cut);
   cases.push("parts");
 
   for (const shownAs of ["paged", "continuous"]) {
