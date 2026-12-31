@@ -23,7 +23,7 @@ export function themeName(theme: string): string {
   return theme.charAt(0).toUpperCase() + theme.slice(1);
 }
 
-/** The Idle screen list: the four styles, Off and Colors, the current one marked. */
+/** The Idle screen list: the three styles, Off and Colors, the current one marked. */
 export function idleScreenEntries(settings: IdleScreenSettings): IdlePaletteEntry[] {
   return [
     ...IDLE_LIBRARY.map(style => ({

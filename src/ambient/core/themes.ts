@@ -1,6 +1,6 @@
 /**
- * Motion v1 themes: one table that every moving style reads (living contours, streaks and the
- * flow-curve stills). Each theme is built from a metal ramp: a dark background, soft
+ * Motion v1 themes: one table that every moving style reads (living contours, hair and the
+ * dense-flow still). Each theme is built from a metal ramp: a dark background, soft
  * low-contrast line colours (interpolated in OKLCH, so the steps keep their lightness and hue
  * evenly) and a rare light glint. Subtle and easy on the eyes, for idle screens. "mono"
  * follows the existing black-and-white light/dark palette.

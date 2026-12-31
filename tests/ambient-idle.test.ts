@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { capToBuffer, outgrows, sceneExtent, SCENE_STEP_CSS } from "../src/ambient/idle/frame";
 import { IDLE_DEFAULTS, IDLE_LIBRARY, IDLE_STYLES, IDLE_THEMES, parseIdleOptions } from "../src/ambient/idle/options";
-import { hairLook, themeLook } from "../src/ambient/idle/streaks";
+import { hairLook } from "../src/ambient/idle/hair";
 import { stillKey, STILL_VERSION, validStoredStill } from "../src/ambient/idle/stillCache";
 import { createScheduler } from "../src/ambient/core/scheduler";
 import { createLayerFade, SHOWN_MARGIN_MS } from "../src/ambient/idle/crossfade";
@@ -28,9 +28,9 @@ describe("idle screen options", () => {
     expect("sheen" in parseIdleOptions({ sheen: true })).toBe(false);
   });
 
-  test("library: Moving (contours, streaks, hair) and Still (dense flow), each named and described; ten metal themes", () => {
-    expect([...IDLE_STYLES]).toEqual(["contours", "streaks", "hair", "dense"]);
-    expect(IDLE_LIBRARY.filter((e) => e.group === "Moving").map((e) => e.id)).toEqual(["contours", "streaks", "hair"]);
+  test("library: Moving (contours, hair) and Still (dense flow), each named and described; ten metal themes", () => {
+    expect([...IDLE_STYLES]).toEqual(["contours", "hair", "dense"]);
+    expect(IDLE_LIBRARY.filter((e) => e.group === "Moving").map((e) => e.id)).toEqual(["contours", "hair"]);
     expect(IDLE_LIBRARY.filter((e) => e.group === "Still").map((e) => e.id)).toEqual(["dense"]);
     for (const e of IDLE_LIBRARY) {
       expect(e.name.length).toBeGreaterThan(2);
@@ -40,6 +40,7 @@ describe("idle screen options", () => {
     expect(IDLE_THEMES).not.toContain("mono" as never);
     expect(parseIdleOptions({ theme: "mono" }).theme).toBe("steel");
     expect(parseIdleOptions({ style: "stills" }).style).toBe("contours"); // the Hobbs still left the library
+    expect(parseIdleOptions({ style: "streaks" }).style).toBe("contours"); // so did Streaks, before v0.1
   });
 
   test("input is read as unknown; invalid values take the defaults", () => {
@@ -107,13 +108,11 @@ describe("window as a frame onto a fixed scene", () => {
     }
   });
 
-  test("streaks and hair take the theme's colours", () => {
+  test("hair takes the theme's colours", () => {
     const theme = themeFor("steel", createRichPalette("dark"));
-    for (const look of [themeLook(theme, { particles: 100, speed: 28, trail: 2.5, width: 1 }), hairLook(theme, 100)]) {
-      expect(look.background).toBe(theme.background);
-      expect(look.weights.reduce((x, y) => x + y, 0)).toBeCloseTo(1, 6);
-    }
-    expect(hairLook(theme, 100).trail).toBeGreaterThan(themeLook(theme, { particles: 100, speed: 28, trail: 2.5, width: 1 }).trail);
+    const look = hairLook(theme, 100);
+    expect(look.background).toBe(theme.background);
+    expect(look.weights.reduce((x, y) => x + y, 0)).toBeCloseTo(1, 6);
   });
 });
 

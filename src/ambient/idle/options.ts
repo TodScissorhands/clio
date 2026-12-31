@@ -4,13 +4,12 @@
  */
 import { METAL_RAMPS, type MetalId } from "../core/themes";
 
-export const IDLE_STYLES = ["contours", "streaks", "hair", "dense"] as const;
+export const IDLE_STYLES = ["contours", "hair", "dense"] as const;
 export type IdleStyle = (typeof IDLE_STYLES)[number];
 
 /** The library, grouped, with a name and a one-line description per style. */
 export const IDLE_LIBRARY: readonly { id: IdleStyle; group: "Moving" | "Still"; name: string; description: string }[] = [
   { id: "contours", group: "Moving", name: "Living contours", description: "Contour lines of a slowly drifting terrain; rings are born at the peaks and widen outwards." },
-  { id: "streaks", group: "Moving", name: "Streaks", description: "Short light trails carried along a slow, looping current." },
   { id: "hair", group: "Moving", name: "Hair", description: "Long, soft strands combed by a broad, smooth current." },
   { id: "dense", group: "Still", name: "Dense flow", description: "One still of many fine streamlines, with light and shadow from their spacing." },
 ];
