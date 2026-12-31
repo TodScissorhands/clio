@@ -88,7 +88,7 @@ export type SlotCallbacks = {
   /** The reader's first page of its current document has rendered. */
   firstPaint: () => void;
   /** The reader's open of its request failed (it shows the error). */
-  openFailed: () => void;
+  openFailed: (message: string) => void;
   /** The reader's empty footer title element, which the shell's tab footer covers (null while a footer input is open). */
   titleSlot: (element: HTMLElement | null) => void;
   /** The reader's document has this hue, or none (firstPageHue.ts). */
@@ -132,6 +132,8 @@ export type WorkspaceTabsOptions = {
   /** Reads a canonical PDF path again (waking a sleeping tab). */
   readPdf: (path: string) => Promise<Uint8Array>;
   onError: (message: string) => void;
+  /** A PDF opening hidden ended without a tab: the tab still shown may have to wake. */
+  onCandidateFailed: () => void;
   /** Every commit (name) and close (null) of a PDF reader. */
   onDocumentChange: (name: string | null) => void;
   /** A reader took ownership of its request's prepared task. */
@@ -611,6 +613,9 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
     return tabs.activeId === null ? null : tabKind(tabs, tabs.activeId);
   }, []);
 
+  /** Whether a PDF is opening hidden, in no tab yet. */
+  const opensHidden = useCallback(() => modelRef.current.slots.some(slot => slot.role === "candidate"), []);
+
   /** A newer acquisition abandons every unfinished Ctrl+T candidate. */
   const discardCandidates = useCallback(() => {
     const current = modelRef.current;
@@ -650,6 +655,7 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
     if (tabId === null) {
       optionsRef.current.onError("Too many tabs are open. Close one and try again.");
       commit({ ...current, slots: current.slots.filter(other => other.key !== key || other.role === "tab") });
+      if (slot.role === "candidate") optionsRef.current.onCandidateFailed();
       return;
     }
     sourceTabs.current.set(source, tabId);
@@ -706,13 +712,20 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
         if (shownSlotKey(current) === key) optionsRef.current.onShownFirstPaint();
         schedulePrewake();
       },
-      openFailed: () => {
+      openFailed: message => {
         const current = modelRef.current;
         const slot = current.slots.find(other => other.key === key);
         if (!slot) return;
+        // A hidden reader goes, and the window shows its error.
+        if (slot.role === "candidate") {
+          commit({ ...current, slots: current.slots.filter(other => other.key !== key) });
+          optionsRef.current.onError(message);
+          optionsRef.current.onCandidateFailed();
+          return;
+        }
         // A failed replacement keeps the committed document, and the idle reader stays
-        // idle; neither is opening any more. A candidate is App's.
-        if (slot.role !== "candidate" && (slot.committed || slot.role !== "tab" || slot.tabId === null)) commit({ ...current, slots: withSlot(current.slots, key, { request: null }) });
+        // idle; neither is opening any more.
+        if (slot.committed || slot.role !== "tab" || slot.tabId === null) commit({ ...current, slots: withSlot(current.slots, key, { request: null }) });
         if (slot.committed || slot.role !== "tab" || slot.tabId === null) return;
         if (slot.tabId !== current.tabs.activeId) {
           // A background wake: its slot goes; the tab wakes again when activated.
@@ -1034,7 +1047,7 @@ export function useWorkspaceTabs(options: WorkspaceTabsOptions) {
     screenSwapped,
     /** The active tab's name for the window title: its book title, else its file name. */
     activeName: (() => { const tab = activeTab(model.tabs); return tab ? tab.title || tab.name : null; })(),
-    open, keepPathless, showPath, hasTabs, activeKind, discardCandidates, callbacks,
+    open, keepPathless, showPath, hasTabs, activeKind, opensHidden, discardCandidates, callbacks,
     /** Retries the active tab's wake if a newer acquisition superseded it and opened nothing. */
     retryActive, flushAll, closeAll, activateNumber, activateNext, reopenClosed, activateId, switcherTabs, resume,
     commitEpub, setEpubLive, setBusy, keepSnapshot, closeTabId, flushTab, forwardedTabKey, endSwitcher, setTitle, setEpubThumb, hasCover,

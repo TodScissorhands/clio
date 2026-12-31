@@ -18,19 +18,17 @@
  * TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
  * THIS SOFTWARE.
  *
- * Changes for Clio (Motion v1 idle screen and the motion lab):
+ * Changes for Clio (Motion v1 idle screen):
  * - TypeScript, one module; shaders inlined as strings.
  * - The wind image is replaced by the lab's drifting noise flow field, uploaded each frame as a
  *   small RGBA8 texture (u, v in [-1, 1]); NEAREST filtering with texel-centre lookups so the
  *   shader's manual bilinear interpolation is exact.
  * - Screen space instead of a map: no EPSG:4326 distortion and no date-line wrap; particles
- *   that leave the screen are dropped to a random position.
+ *   that leave the particle domain wait for their next life.
  * - The speed colour ramp is replaced by ink coverage (alpha from speed); the screen textures
  *   hold coverage and a final pass mixes the theme background and ink, on an opaque canvas.
  * - Particles are drawn over the faded screen with blending, at a configurable point size.
  * - Fade opacity and speed are scaled by frame time; random numbers are seeded.
- * - Substeps: at the lab's ~20 updates/s a particle moves more than a pixel per frame, so each
- *   frame draws and advances the particles several times (points ≤ 0.75 px apart) after one fade.
  * - The particle-state samplers are declared highp: GLSL ES samplers default to lowp, and on
  *   Mesa radeonsi the decoded positions then stall at certain high-byte values (vertical seams).
  * - The draw shader decodes positions at highp (mediump may be 16-bit: ~1 px steps across
@@ -38,30 +36,25 @@
  * - The sin-based rand() is replaced by hash12 from "Hash without Sine" by Dave Hoskins
  *   (https://www.shadertoy.com/view/4djSRW, MIT License, Copyright (c) 2014 David Hoskins):
  *   the original clustered respawn positions along straight lines (visible seams).
- * - Light-trail pulse (off in Clio; the design library's Streaks use it): brightness cycles per
- *   particle along its path.
- * - Per-particle looks (Hair; lab presets): point size (hash of the particle index) with optional
- *   antialiased round points, per-particle colour from a weighted palette (screen textures hold
- *   premultiplied colour), and "dots" that stamp only every N-th step. With the defaults
- *   (one size, one colour, no antialiasing, every step) it draws as before.
+ * - Per-particle looks: point size (hash of the particle index) with optional antialiased
+ *   round points, and per-particle colour from a weighted palette (screen textures
+ *   hold premultiplied colour).
  * - The full-screen passes run at highp: at mediump (16-bit on Mesa radeonsi) the texture
  *   coordinates of some columns round to the neighbouring pixel, so every fade shifted those
  *   columns sideways and trails smeared into short horizontal bars.
  * - The particle update pass uses an unmirrored quad, so a particle keeps its slot (upstream's
  *   shared, mirrored quad swaps particles between slots each update, which is invisible when
- *   all particles look alike but scrambles per-particle width, colour and dot phase).
- * - Higher default drop rate (particles live ~100 frames, as in earth), so they do not collect
- *   along the convergence lines of a noise field.
- * - Pulse and dots run on time, not on a step count: each particle pulses with a period in
- *   seconds and stamps a dot when its own phase crosses a whole period. A step count changed
- *   with frame timing (the dot interval was recomputed from a smoothed frame time each frame),
- *   which reshuffled which particles stamped: dots came in bursts and pauses.
- * - Interpolated mode (idle screen): the particles advance at a fixed simulation rate, and every
- *   display frame fades the trails by that frame's time and stamps the particles at positions
+ *   all particles look alike but scrambles per-particle width, colour and life).
+ * - The particles advance at a fixed simulation rate, and every display frame fades the trails by that frame's time and stamps the particles at positions
  *   interpolated between their last two states (a third state texture). A particle that jumped
  *   (dropped and respawned) is not drawn for that interval. Trails then use half-float
  *   textures where available, so a per-frame fade keeps its length (8-bit rounding shortens
  *   slow fades); otherwise they stay 8-bit and the caller fades at the simulation rate.
+ * - Timed lives: each particle slot has lives of its own length and phase; it appears
+ *   over the first seconds of a life, goes before the end and moves only while invisible, so
+ *   new strands never show as dots. One that leaves the domain waits for its next life.
+ * - The particle domain can reach past the canvas (margin), so strands flow in over the edges.
+ * - recolor(): a new theme recolours the trails in place.
  * - grow(): a larger canvas keeps the trails and particle positions in place (scene top-left).
  */
 import type { Rng } from "../core/rng";
@@ -153,6 +146,24 @@ function bindFramebuffer(gl: WebGLRenderingContext, framebuffer: WebGLFramebuffe
 
 const decode = `vec2 decodePos(vec4 c) { return vec2(c.r / 255.0 + c.b, c.g / 255.0 + c.a); }`;
 
+const hash11 = `// hash11, "Hash without Sine", Copyright (c) 2014 David Hoskins, MIT
+float hash11(float p) {
+    p = fract(p * .1031);
+    p *= p + 33.33;
+    p *= p + p;
+    return fract(p);
+}`;
+
+// Timed lives (Clio): every particle slot runs through lives of its own length, from its own
+// phase, so births and deaths are spread evenly and the shaders agree on them without storing an age.
+const life = `${hash11}
+uniform vec2 u_life; // shortest, longest life in seconds
+float life_length(float slot) { return mix(u_life.x, u_life.y, hash11(slot * 1.91 + 3.7)); }
+// Lives lived up to a time, with the fraction of the current one.
+float life_at(float slot, float time) { return time / life_length(slot) + hash11(slot * 0.73 + 11.3); }
+// Parked: left the scene and its margin; waits there, undrawn, for its next life.
+float parked(vec2 pos) { return float(pos.x <= 0.0 || pos.y <= 0.0 || pos.x >= 0.9998 || pos.y >= 0.9998); }`;
+
 const drawVert = `precision highp float;
 
 attribute float a_index;
@@ -162,54 +173,44 @@ uniform highp sampler2D u_particles_prev;
 uniform float u_particles_res;
 uniform vec2 u_point_size; // min, max diameter (device px)
 uniform float u_rim;       // 1: antialiased round points get a 1 px rim
-uniform float u_interp;    // 1: draw between the previous and current state at u_alpha
-uniform float u_alpha;
+uniform float u_alpha;     // draw at this point between the previous and current state
 uniform float u_jump;      // a move longer than this (scene fraction) is a respawn: not drawn
-uniform float u_time;      // seconds at this stamp, and at the previous stamp
-uniform float u_time_prev;
-uniform float u_dot_period;   // 0: every stamp; T: one dot per T seconds per particle
-uniform float u_pulse_period; // 0: steady; T: brightness cycles every T seconds
-uniform float u_pulse_min;    // lowest brightness of a pulse
+uniform float u_time;      // seconds at this stamp
+uniform vec2 u_life_fade;  // seconds a particle takes to appear, and to go
+uniform float u_appear;    // 0 to 1: all particles, on an empty canvas
+uniform vec2 u_margin;     // the part of the particle domain outside the canvas, per side
 
 varying vec2 v_particle_pos;
 varying float v_size;
 varying float v_pick;
-varying float v_pulse;
+varying float v_strength; // fades the particle in and out
 
-// hash11, "Hash without Sine", Copyright (c) 2014 David Hoskins, MIT
-float hash11(float p) {
-    p = fract(p * .1031);
-    p *= p + 33.33;
-    p *= p + p;
-    return fract(p);
-}
 ${decode}
+${life}
 
 void main() {
-    vec2 uv = vec2(fract(a_index / u_particles_res), floor(a_index / u_particles_res) / u_particles_res);
+    // The texel's centre: at its edge (as upstream) rounding can read the neighbour's position.
+    float row = floor((a_index + 0.5) / u_particles_res);
+    vec2 uv = (vec2(a_index - row * u_particles_res, row) + 0.5) / u_particles_res;
     vec2 pos = decodePos(texture2D(u_particles, uv));
-    float skip = 0.0;
-    if (u_interp > 0.5) {
-        vec2 prev = decodePos(texture2D(u_particles_prev, uv));
-        skip = step(u_jump, distance(prev, pos));
-        pos = mix(prev, pos, u_alpha);
-    }
+    vec2 prev = decodePos(texture2D(u_particles_prev, uv));
+    float skip = max(step(u_jump, distance(prev, pos)), parked(pos));
+    pos = mix(prev, pos, u_alpha);
     v_particle_pos = pos;
 
     float h1 = hash11(a_index + 0.5);
     float h2 = hash11(a_index * 1.37 + 7.1);
     v_pick = h2;
-    // Light-trail look: each particle brightens and dims as it travels, so its trail reads dotted.
-    v_pulse = u_pulse_period > 0.0 ? mix(u_pulse_min, 1.0, 0.5 + 0.5 * cos(6.2831853 * (u_time / u_pulse_period + fract(h1 * 7.13 + h2 * 3.7)))) : 1.0;
+    // In at the start of a life and out before its end, so no particle pops up as a dot. Squared:
+    // stamps overlap into a solid head, so the first seconds must be fainter still.
+    float span = life_length(a_index);
+    float age = fract(life_at(a_index, u_time)) * span;
+    float rise = smoothstep(0.0, u_life_fade.x, age);
+    v_strength = u_appear * rise * rise * (1.0 - smoothstep(span - u_life_fade.y, span, age));
     v_size = mix(u_point_size.x, u_point_size.y, h1 * h1); // skewed towards the thin end
     gl_PointSize = v_size + u_rim;
 
-    if (u_dot_period > 0.0) {
-        // One dot each time this particle's phase crosses a whole period (time-based: steady
-        // whatever the frame timing).
-        float ph = fract(h2 * 7.77 + h1);
-        skip = max(skip, 1.0 - step(0.5, floor(u_time / u_dot_period + ph) - floor(u_time_prev / u_dot_period + ph)));
-    }
+    pos = (pos - u_margin) / (1.0 - 2.0 * u_margin);
     // Skipped particles are moved outside the clip volume (no discard in a vertex shader).
     gl_Position = mix(vec4(2.0 * pos.x - 1.0, 1.0 - 2.0 * pos.y, 0, 1), vec4(4.0, 4.0, 0.0, 1.0), skip);
 }`;
@@ -230,7 +231,7 @@ uniform vec3 u_weights; // cumulative thresholds for colours 0..2 (colour 3 take
 varying vec2 v_particle_pos;
 varying float v_size;
 varying float v_pick;
-varying float v_pulse;
+varying float v_strength; // fades the particle in and out
 
 void main() {
     vec2 velocity = mix(u_wind_min, u_wind_max, texture2D(u_wind, u_wind_offset + v_particle_pos * u_wind_scale).rg);
@@ -241,7 +242,7 @@ void main() {
         cover = clamp(v_size * 0.5 + 0.5 - r, 0.0, 1.0);
     }
     vec3 c = v_pick < u_weights.x ? u_colors[0] : v_pick < u_weights.y ? u_colors[1] : v_pick < u_weights.z ? u_colors[2] : u_colors[3];
-    float a = u_alpha_ink * (0.45 + 0.55 * clamp(speed_t * 1.4, 0.0, 1.0)) * cover * v_pulse;
+    float a = u_alpha_ink * (0.45 + 0.55 * clamp(speed_t * 1.4, 0.0, 1.0)) * cover * v_strength;
     gl_FragColor = vec4(c * a, a); // premultiplied
 }`;
 
@@ -314,10 +315,13 @@ uniform vec2 u_wind_scale;
 uniform vec2 u_wind_offset;
 uniform float u_rand_seed;
 uniform vec2 u_speed;
-uniform float u_drop_rate;
-uniform float u_drop_rate_bump;
+uniform float u_particles_res;
+uniform float u_time;
+uniform float u_time_prev;
 
 varying vec2 v_tex_pos;
+
+${life}
 
 // pseudo-random generator: hash12, "Hash without Sine", Copyright (c) 2014 David Hoskins, MIT
 float rand(vec2 p) {
@@ -345,19 +349,17 @@ void main() {
         color.g / 255.0 + color.a); // decode particle position from pixel RGBA
 
     vec2 velocity = mix(u_wind_min, u_wind_max, lookup_wind(u_wind_offset + pos * u_wind_scale));
-    float speed_t = length(velocity) / length(u_wind_max);
 
     // screen space (y down), no projection: move by speed × frame time
-    pos = pos + velocity * u_speed;
+    pos = pos + velocity * u_speed * (1.0 - parked(pos));
 
     // a random seed to use for the particle drop
     vec2 seed = v_tex_pos * 4096.0 + pos * 113.0 + u_rand_seed * 1000.0;
 
-    // drop rate is a chance a particle will restart at random position, to avoid degeneration;
-    // particles that leave the screen always restart
-    float drop_rate = u_drop_rate + speed_t * u_drop_rate_bump;
-    float outside = float(pos.x < 0.0 || pos.y < 0.0 || pos.x >= 1.0 || pos.y >= 1.0);
-    float drop = max(step(1.0 - drop_rate, rand(seed)), outside);
+    // Only the end of a life moves a particle, while it is invisible: to a random place.
+    vec2 cell = floor(v_tex_pos * u_particles_res);
+    float slot = cell.x + cell.y * u_particles_res;
+    float drop = step(0.5, floor(life_at(slot, u_time)) - floor(life_at(slot, u_time_prev)));
 
     vec2 random_pos = vec2(
         rand(seed + 17.3),
@@ -379,11 +381,39 @@ uniform vec2 u_ratio;
 
 varying vec2 v_tex_pos;
 
+${life}
+
 void main() {
     vec4 color = texture2D(u_particles, v_tex_pos);
-    vec2 pos = vec2(color.r / 255.0 + color.b, color.g / 255.0 + color.a) * u_ratio;
+    vec2 pos = vec2(color.r / 255.0 + color.b, color.g / 255.0 + color.a);
+    // A parked particle stays parked: at the old edge it would now be inside.
+    pos = parked(pos) > 0.5 ? vec2(0.9999) : pos * u_ratio;
     pos = clamp(pos, 0.0, 0.9999);
     gl_FragColor = vec4(fract(pos * 255.0), floor(pos * 255.0) / 255.0);
+}`;
+
+// Recolour the trails in place (Clio): a trail pixel is a mix of the old inks, so each one takes
+// the same mix of the new inks, weighted by how near it is to each old one.
+const recolorFrag = `precision highp float;
+
+uniform sampler2D u_screen;
+uniform vec3 u_from[4];
+uniform vec3 u_to[4];
+
+varying vec2 v_tex_pos;
+
+void main() {
+    vec4 c = texture2D(u_screen, 1.0 - v_tex_pos); // premultiplied
+    vec3 ink = c.rgb / max(c.a, 1e-4);
+    vec3 sum = vec3(0.0);
+    float total = 0.0;
+    for (int i = 0; i < 4; i++) {
+        vec3 d = ink - u_from[i];
+        float w = 1.0 / (dot(d, d) + 1e-4);
+        sum += u_to[i] * w;
+        total += w;
+    }
+    gl_FragColor = vec4(sum / total * c.a, c.a);
 }`;
 
 // ---- index.js (WindGL) ------------------------------------------------------------------------
@@ -400,8 +430,6 @@ export interface WindField {
 }
 
 export interface WindOptions {
-  /** Interpolated mode: `simulate()` at a fixed rate, `frame()` every display frame. */
-  interpolate?: boolean;
   /** Trail precision: "half" (half-float, where renderable with blending) or "byte". */
   trails?: "half" | "byte";
 }
@@ -444,29 +472,24 @@ function createTrailTexture(gl: WebGLRenderingContext, format: TrailFormat, widt
 
 export class WindGL {
   readonly gl: WebGLRenderingContext;
-  fadeOpacity = 0.996; // how fast the particle trails fade on each frame
   speed: [number, number] = [0, 0]; // screen fraction per unit velocity this step
-  dropRate = 0.008; // how often the particles move to a random place
-  dropRateBump = 0.01; // drop rate increase relative to individual particle speed
-  substeps = 1; // lab mode: draw + update passes per frame (speed is per substep)
+  /** Shortest and longest particle life in seconds. */
+  life: [number, number] = [14, 26];
+  /** Seconds a particle takes to appear at the start of its life, and to go before its end. */
+  lifeFade: [number, number] = [6, 4];
+  /** 0 to 1: brightness of every stamp, to bring the particles in on the empty first canvas. */
+  appear = 1;
+  /** The part of the particle domain outside the canvas, on each side (fraction of the domain). */
+  margin: [number, number] = [0, 0];
   pointSize: [number, number] = [1, 1]; // min, max diameter in device px
   antialias = false;
-  /** Seconds of travel between dots per particle (0: continuous strokes). */
-  dotPeriod = 0;
-  /** Seconds per brightness pulse (0: steady). */
-  pulsePeriod = 0;
-  pulseMin = 1;
-  /** Lab mode: time (s) at the end of this frame, and the frame's length (dots and pulse run on it). */
-  time = 0;
-  frameDt = 0;
   particleAlpha = 0.85;
   background: [number, number, number] = [1, 1, 1];
   /** Up to four colours (0–1 RGB) with weights; unused slots repeat the last colour. */
   colors: [number, number, number][] = [[0, 0, 0]];
   weights: number[] = [1];
-  /** Interpolated mode: a move longer than this (scene fraction) in one step is a respawn. */
+  /** A move longer than this (scene fraction) in one step is a respawn. */
   jump = 0.02;
-  readonly interpolate: boolean;
   /** Whether the trails are 8-bit (the caller should then fade at the simulation rate). */
   readonly byteTrails: boolean;
 
@@ -475,6 +498,7 @@ export class WindGL {
   private presentProgram: ProgramWrapper;
   private updateProgram: ProgramWrapper;
   private rescaleProgram: ProgramWrapper | null = null;
+  private recolorProgram: ProgramWrapper | null = null;
   private quadBuffer: WebGLBuffer;
   private framebuffer: WebGLFramebuffer;
   private format: TrailFormat;
@@ -482,17 +506,18 @@ export class WindGL {
   private screenTexture!: WebGLTexture;
   private particleStateTexture0!: WebGLTexture; // current
   private particleStateTexture1!: WebGLTexture; // scratch (next)
-  private particleStatePrev: WebGLTexture | null = null; // interpolated mode: previous state
+  private particleStatePrev: WebGLTexture | null = null; // previous
   private particleIndexBuffer!: WebGLBuffer;
   private particleStateResolution = 0;
   private _numParticles = 0;
   private windTexture: WebGLTexture | null = null;
   private windBytes = new Uint8Array(0);
   private windData: WindField | null = null;
+  private simTime = 0; // time of the current state, and of the one before
+  private simTimePrev = 0;
 
   constructor(gl: WebGLRenderingContext, private readonly rng: Rng, options: WindOptions = {}) {
     this.gl = gl;
-    this.interpolate = options.interpolate ?? false;
     this.format = trailFormat(gl, options.trails ?? "byte");
     this.byteTrails = this.format.byte;
 
@@ -528,7 +553,7 @@ export class WindGL {
     // textures to hold the particle state for the current and the next frame
     this.particleStateTexture0 = createTexture(gl, gl.NEAREST, particleState, particleRes, particleRes);
     this.particleStateTexture1 = createTexture(gl, gl.NEAREST, particleState, particleRes, particleRes);
-    if (this.interpolate) this.particleStatePrev = createTexture(gl, gl.NEAREST, particleState, particleRes, particleRes);
+    this.particleStatePrev = createTexture(gl, gl.NEAREST, particleState, particleRes, particleRes);
 
     const particleIndices = new Float32Array(this._numParticles);
     for (let i = 0; i < this._numParticles; i++) particleIndices[i] = i;
@@ -542,9 +567,10 @@ export class WindGL {
    * The canvas has grown from (oldWidth, oldHeight) to its current size, keeping its top-left
    * corner. The trails are copied into the top-left of new, larger textures and the particle
    * positions are rescaled, so nothing on screen moves. Presents at once, so the resized canvas
-   * never shows an empty frame.
+   * never shows an empty frame. `ratio`: old over new size of the particle domain, where it is
+   * not the canvas.
    */
-  grow(oldWidth: number, oldHeight: number) {
+  grow(oldWidth: number, oldHeight: number, ratio: [number, number] = [oldWidth / this.gl.canvas.width, oldHeight / this.gl.canvas.height]) {
     const gl = this.gl;
     const W = gl.canvas.width, H = gl.canvas.height;
     const old = this.backgroundTexture; // the latest frame (textures swap after each draw)
@@ -561,7 +587,6 @@ export class WindGL {
     gl.deleteTexture(spare);
 
     if (this._numParticles > 0) {
-      const ratio: [number, number] = [oldWidth / W, oldHeight / H];
       this.rescaleState(this.particleStateTexture0, this.particleStateTexture1, ratio);
       [this.particleStateTexture0, this.particleStateTexture1] = [this.particleStateTexture1, this.particleStateTexture0];
       if (this.particleStatePrev) {
@@ -583,6 +608,7 @@ export class WindGL {
     bindTexture(gl, from, 1);
     gl.uniform1i(program.u_particles as WebGLUniformLocation, 1);
     gl.uniform2f(program.u_ratio as WebGLUniformLocation, ...ratio);
+    gl.uniform2f(program.u_life as WebGLUniformLocation, ...this.life);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
     bindFramebuffer(gl, null);
   }
@@ -594,6 +620,27 @@ export class WindGL {
     gl.viewport(0, 0, gl.canvas.width, gl.canvas.height);
     gl.disable(gl.BLEND);
     this.present(this.backgroundTexture);
+  }
+
+  /** Change the inks, on screen too: the trails so far take the new colours where they are. */
+  recolor(colors: [number, number, number][]) {
+    const gl = this.gl;
+    this.recolorProgram ??= createProgram(gl, quadVert, recolorFrag);
+    const program = this.recolorProgram;
+    const four = (list: [number, number, number][]) => [0, 1, 2, 3].flatMap((i) => list[Math.min(i, list.length - 1)]);
+    bindFramebuffer(gl, this.framebuffer, this.screenTexture);
+    gl.viewport(0, 0, gl.canvas.width, gl.canvas.height);
+    gl.disable(gl.BLEND);
+    gl.useProgram(program.program);
+    bindAttribute(gl, this.quadBuffer, program.a_pos as number, 2);
+    bindTexture(gl, this.backgroundTexture, 2);
+    gl.uniform1i(program.u_screen as WebGLUniformLocation, 2);
+    gl.uniform3fv(program["u_from[0]"] as WebGLUniformLocation, four(this.colors));
+    gl.uniform3fv(program["u_to[0]"] as WebGLUniformLocation, four(colors));
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+    bindFramebuffer(gl, null);
+    [this.backgroundTexture, this.screenTexture] = [this.screenTexture, this.backgroundTexture];
+    this.colors = colors;
   }
 
   /** Release the GPU objects. */
@@ -624,42 +671,12 @@ export class WindGL {
     gl.bindTexture(gl.TEXTURE_2D, null);
   }
 
-  /** Lab mode: one fade, `substeps` × (stamp, advance), present. */
-  draw() {
-    const gl = this.gl;
-    if (!this.windTexture || !this.windData) return;
-    gl.disable(gl.DEPTH_TEST);
-    gl.disable(gl.STENCIL_TEST);
-
-    bindTexture(gl, this.windTexture, 0);
-    bindTexture(gl, this.particleStateTexture0, 1);
-
-    // draw the screen into a temporary framebuffer to retain it as the background on the next frame
-    bindFramebuffer(gl, this.framebuffer, this.screenTexture);
-    gl.viewport(0, 0, gl.canvas.width, gl.canvas.height);
-    this.drawTexture(this.backgroundTexture, this.fadeOpacity);
-    const stepDt = this.frameDt / this.substeps;
-    for (let k = 0; k < this.substeps; k++) {
-      if (k > 0) {
-        bindFramebuffer(gl, this.framebuffer, this.screenTexture);
-        gl.viewport(0, 0, gl.canvas.width, gl.canvas.height);
-      }
-      const t = this.time - this.frameDt + (k + 1) * stepDt;
-      this.drawParticles(0, 1, t - stepDt, t);
-      // All but the last update happen here; the last one runs after presenting, as upstream.
-      if (k < this.substeps - 1) {
-        this.updateParticles();
-        bindTexture(gl, this.particleStateTexture0, 1);
-      }
-    }
-    this.finishFrame();
-    this.updateParticles();
-  }
-
-  /** Interpolated mode: advance the particles by one simulation step. */
-  simulate() {
+  /** Advance the particles by one simulation step, to `time` (seconds). */
+  simulate(time: number) {
     const gl = this.gl;
     if (!this.windTexture || !this.windData || !this.particleStatePrev) return;
+    this.simTimePrev = this.simTime;
+    this.simTime = time;
     bindTexture(gl, this.windTexture, 0);
     bindTexture(gl, this.particleStateTexture0, 1);
     // Reads the current state (unit 1) into the scratch texture; afterwards texture 0 is the new
@@ -670,7 +687,7 @@ export class WindGL {
   }
 
   /**
-   * Interpolated mode: one display frame. Fades the trails by `fade` (1: no fade this frame),
+   * One display frame. Fades the trails by `fade` (1: no fade this frame),
    * then stamps the particles `stamps` times (0: fade only) at interpolation factors spread over
    * (alphaFrom, alphaTo] between the previous and current state, at times over (timeFrom, timeTo].
    */
@@ -688,8 +705,7 @@ export class WindGL {
     const n = Math.max(0, Math.floor(stamps));
     for (let k = 1; k <= n; k++) {
       const f = k / n;
-      const tPrev = timeFrom + ((k - 1) / n) * (timeTo - timeFrom);
-      this.drawParticles(1, alphaFrom + f * (alphaTo - alphaFrom), tPrev, timeFrom + f * (timeTo - timeFrom));
+      this.drawParticles(alphaFrom + f * (alphaTo - alphaFrom), timeFrom + f * (timeTo - timeFrom));
     }
     this.finishFrame();
   }
@@ -742,7 +758,7 @@ export class WindGL {
     gl.drawArrays(gl.TRIANGLES, 0, 6);
   }
 
-  private drawParticles(interp: number, alpha: number, timePrev: number, time: number) {
+  private drawParticles(alpha: number, time: number) {
     const gl = this.gl;
     const program = this.drawProgram;
     const wind = this.windData!;
@@ -754,8 +770,7 @@ export class WindGL {
 
     gl.uniform1i(program.u_wind as WebGLUniformLocation, 0);
     gl.uniform1i(program.u_particles as WebGLUniformLocation, 1);
-    gl.uniform1i(program.u_particles_prev as WebGLUniformLocation, interp ? 3 : 1);
-    gl.uniform1f(program.u_interp as WebGLUniformLocation, interp);
+    gl.uniform1i(program.u_particles_prev as WebGLUniformLocation, 3);
     gl.uniform1f(program.u_alpha as WebGLUniformLocation, alpha);
     gl.uniform1f(program.u_jump as WebGLUniformLocation, this.jump);
 
@@ -764,10 +779,10 @@ export class WindGL {
     gl.uniform1f(program.u_rim as WebGLUniformLocation, this.antialias ? 1 : 0);
     gl.uniform1f(program.u_aa as WebGLUniformLocation, this.antialias ? 1 : 0);
     gl.uniform1f(program.u_time as WebGLUniformLocation, time);
-    gl.uniform1f(program.u_time_prev as WebGLUniformLocation, timePrev);
-    gl.uniform1f(program.u_dot_period as WebGLUniformLocation, this.dotPeriod);
-    gl.uniform1f(program.u_pulse_period as WebGLUniformLocation, this.pulsePeriod);
-    gl.uniform1f(program.u_pulse_min as WebGLUniformLocation, this.pulseMin);
+    gl.uniform2f(program.u_life as WebGLUniformLocation, ...this.life);
+    gl.uniform2f(program.u_life_fade as WebGLUniformLocation, ...this.lifeFade);
+    gl.uniform1f(program.u_appear as WebGLUniformLocation, this.appear);
+    gl.uniform2f(program.u_margin as WebGLUniformLocation, ...this.margin);
     gl.uniform1f(program.u_alpha_ink as WebGLUniformLocation, this.particleAlpha);
     const cols = [0, 1, 2, 3].map((i) => this.colors[Math.min(i, this.colors.length - 1)]);
     gl.uniform3fv(program["u_colors[0]"] as WebGLUniformLocation, cols.flat());
@@ -806,8 +821,10 @@ export class WindGL {
     gl.uniform2f(program.u_wind_scale as WebGLUniformLocation, ...wind.scale);
     gl.uniform2f(program.u_wind_offset as WebGLUniformLocation, ...wind.offset);
     gl.uniform2f(program.u_speed as WebGLUniformLocation, ...this.speed);
-    gl.uniform1f(program.u_drop_rate as WebGLUniformLocation, this.dropRate);
-    gl.uniform1f(program.u_drop_rate_bump as WebGLUniformLocation, this.dropRateBump);
+    gl.uniform1f(program.u_particles_res as WebGLUniformLocation, this.particleStateResolution);
+    gl.uniform2f(program.u_life as WebGLUniformLocation, ...this.life);
+    gl.uniform1f(program.u_time as WebGLUniformLocation, this.simTime);
+    gl.uniform1f(program.u_time_prev as WebGLUniformLocation, this.simTimePrev);
 
     gl.drawArrays(gl.TRIANGLES, 0, 6);
     bindFramebuffer(gl, null);

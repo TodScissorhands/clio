@@ -17,8 +17,11 @@ export interface StreamLook {
   widthCss: [number, number];
   antialias: boolean;
   alpha: number;
-  dropRate: number;
-  dropRateBump: number;
+  /** Shortest and longest life of a strand, seconds. */
+  life: [number, number];
+  /** Seconds over which a strand appears, and over which it goes. */
+  fadeIn: number;
+  fadeOut: number;
   particles: number;
   /** CSS px per second at full field strength. */
   speed: number;
@@ -28,6 +31,12 @@ export interface StreamLook {
   drift: number;
   field: FieldShape;
 }
+
+/**
+ * One stream from left to right that sags in broad curves on the left. Picked for seed 1 so that
+ * it keeps that shape, with no closed eye, all through the drift.
+ */
+const HAIR_FIELD: FieldShape = { scaleCss: 1073, stream: [0.97, 0.51], origin: [6.93, -3.93] };
 
 /**
  * Long, soft strands over a smooth, large-scale field (after the lab's Hair preset, itself after
@@ -42,15 +51,22 @@ export function hairLook(theme: AmbientTheme, particles: number): StreamLook {
     widthCss: [1, 3],
     antialias: true,
     alpha: 0.22,
-    dropRate: 0.0012,
-    dropRateBump: 0.002,
+    life: [14, 26],
+    fadeIn: 6,
+    fadeOut: 4,
     particles,
     speed: 20,
     trail: 9,
     drift: 1,
-    field: { scaleCss: 950, detail: 0.15, angleRange: 1.1 },
+    field: HAIR_FIELD,
   };
 }
+
+/**
+ * Strands also live this far outside the scene (CSS px, a multiple of the field's cell), so they
+ * flow in over its edges instead of leaving the upstream ones bare.
+ */
+export const HAIR_MARGIN = 208;
 
 /** Particles per CSS px² (the lab default on a 1440×900 stage). */
 export const HAIR_DENSITY = 7000 / (1440 * 900);

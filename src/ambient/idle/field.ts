@@ -3,42 +3,48 @@
  * (replaces the wind data of the upstream particle code). The field drifts along a circle in
  * noise space, so its motion loops exactly (default period six minutes) and hours-long runs do
  * not drift away from the tuned look. Node values depend only on the scene position
- * ((col - 1) × CELL_CSS from the top-left corner), so a larger field repeats a smaller one
- * exactly where they overlap.
+ * ((col - 1) × CELL_CSS from the top-left corner, less the margin), so a larger field repeats
+ * a smaller one exactly where they overlap.
  */
 import { createNoise3 } from "../core/noise";
-import { createRng, deriveSeed } from "../core/rng";
+import { deriveSeed } from "../core/rng";
 
 export const LOOP_S = 360;
 export const CELL_CSS = 16;
 const KEY_S = 1; // field keyframe spacing (seconds of field time)
-const LOOP_RADIUS = 1.2;
-const FREQ = 1 / 520;
+// How far the drift goes: enough for the curves to sway, and too little for them to close into eyes.
+const LOOP_RADIUS = 0.6;
+const DIFF = 0.02; // finite-difference step, in noise units
 
-/** Field shape: feature size in CSS px, fine-detail weight, and angle range in half-turns. */
+/** Field shape. The current is a steady stream plus the swirls of a drifting noise. */
 export interface FieldShape {
+  /** Size of the large curves, CSS px. */
   scaleCss: number;
-  detail: number;
-  angleRange: number;
+  /** The steady stream, relative to the swirls (x right, y down). */
+  stream: [number, number];
+  /** Where in the noise the scene lies: chosen for its composition. */
+  origin: [number, number];
 }
-export const DEFAULT_FIELD: FieldShape = { scaleCss: 1 / FREQ, detail: 0.4, angleRange: 1.4 };
 
 // ---- Field ----------------------------------------------------------------------------------
 
 /**
- * Drifting flow field on a coarse grid. Keyframes one second apart are computed in row slices
- * while the previous pair is interpolated, so no update recomputes the whole field.
+ * Drifting flow field on a coarse grid, reaching `marginCss` past the scene on every side (a
+ * multiple of CELL_CSS). It is the curl of a potential, so it has no lines that currents run
+ * into from both sides: strands curve around each other and never bunch up. Keyframes one
+ * second apart are computed in row slices while the previous pair is interpolated, so no update
+ * recomputes the whole field.
  */
-export function createDriftField(seed: number, cssWidth: number, cssHeight: number, shape: FieldShape = DEFAULT_FIELD) {
+export function createDriftField(seed: number, cssWidth: number, cssHeight: number, shape: FieldShape, marginCss = 0) {
   const freq = 1 / shape.scaleCss;
-  const detail = shape.detail;
-  const range = Math.PI * shape.angleRange;
-  const cols = Math.ceil(cssWidth / CELL_CSS) + 2;
-  const rows = Math.ceil(cssHeight / CELL_CSS) + 2;
+  const [ox, oy] = shape.origin;
+  const [streamX, streamY] = shape.stream;
+  const margin = marginCss / CELL_CSS;
+  const cols = Math.ceil(cssWidth / CELL_CSS + 2 * margin) + 2;
+  const rows = Math.ceil(cssHeight / CELL_CSS + 2 * margin) + 2;
   const n = cols * rows;
   const noiseA = createNoise3(deriveSeed(seed, 71));
   const noiseB = createNoise3(deriveSeed(seed, 72));
-  const base = createRng(deriveSeed(seed, 73))() * Math.PI * 2;
   // Three keyframes: [k] and [k+1] are interpolated while [k+2] is built.
   const keys = [0, 1, 2].map(() => ({ vx: new Float32Array(n), vy: new Float32Array(n), phase: 0 }));
   const vx = new Float32Array(n);
@@ -48,17 +54,21 @@ export function createDriftField(seed: number, cssWidth: number, cssHeight: numb
 
   const fill = (key: (typeof keys)[number], phase: number, r0: number, r1: number) => {
     const c = Math.cos(phase) * LOOP_RADIUS, s = Math.sin(phase) * LOOP_RADIUS;
+    // Two noise lanes, each walking one axis of the loop circle: the sum repeats exactly.
+    const potential = (x: number, y: number) =>
+      0.71 * (noiseA(x + ox, y + oy, c) + noiseB(x + oy + 40, y - ox - 17, s));
     for (let row = r0; row < r1; row++) {
       for (let col = 0; col < cols; col++) {
-        const x = (col - 1) * CELL_CSS * freq, y = (row - 1) * CELL_CSS * freq;
-        // Two noise lanes, each walking one axis of the loop circle: the sum repeats exactly.
-        const v = 0.71 * (noiseA(x, y, c) + detail * noiseA(x * 2.3, y * 2.3, c + 9)) + 0.71 * (noiseB(x + 40, y - 17, s) + detail * noiseB(x * 2.3 + 40, y * 2.3, s + 9));
-        const a = base + v * range;
-        // Strength varies a little, so some currents run faster than others.
-        const m = 0.55 + 0.45 * Math.abs(noiseA(x * 0.7 + 90, y * 0.7, c * 0.5 + s * 0.5));
+        const x = (col - 1 - margin) * CELL_CSS * freq, y = (row - 1 - margin) * CELL_CSS * freq;
+        const p = potential(x, y);
+        const u = streamX + (potential(x, y + DIFF) - p) / DIFF;
+        const v = streamY - (potential(x + DIFF, y) - p) / DIFF;
+        const speed = Math.hypot(u, v) || 1;
+        // Fast and slow currents, but never still: a strand that does not move is a dot.
+        const m = (0.5 + 0.4 * Math.min(1, speed)) / speed;
         const i = row * cols + col;
-        key.vx[i] = Math.cos(a) * m;
-        key.vy[i] = Math.sin(a) * m;
+        key.vx[i] = u * m;
+        key.vy[i] = v * m;
       }
     }
   };
@@ -82,7 +92,7 @@ export function createDriftField(seed: number, cssWidth: number, cssHeight: numb
     },
     /** Bilinear sample at CSS px (x, y) into out[0..1]; false outside the grid. */
     sample(x: number, y: number, out: Float32Array): boolean {
-      const gx = x / CELL_CSS + 1, gy = y / CELL_CSS + 1;
+      const gx = x / CELL_CSS + 1 + margin, gy = y / CELL_CSS + 1 + margin;
       const cx = Math.floor(gx), cy = Math.floor(gy);
       if (cx < 0 || cy < 0 || cx >= cols - 1 || cy >= rows - 1) return false;
       const u = gx - cx, v = gy - cy, j = cy * cols + cx;
