@@ -3,13 +3,14 @@
 
   python3 scripts/stress/stress.py OUT [--only NAME ...] [--jobs N] [--binary PATH] [--books FOLDER] [--minutes M]
 """
-import argparse, json, random, re, shutil, subprocess, sys, time, traceback
-from concurrent.futures import ProcessPoolExecutor
+import argparse, json, os, random, re, shutil, signal, subprocess, sys, time, traceback
+from multiprocessing import connection, get_context
 from pathlib import Path
 
+sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from app import App, Eye, Failed  # noqa: E402
+from app import CPU, App, Eye, Failed, tied  # noqa: E402
 
 ROOT = HERE.parent.parent
 SCENARIOS = {}
@@ -20,14 +21,19 @@ def scenario(run):
     return run
 
 
+MARK = ".clio-stress"
+
+
 class Run:
     """What a scenario is given: the binary, the books, and where its findings and pictures go."""
 
     def __init__(self, name, options):
         self.name, self.options, self.binary = name, options, str(options.binary)
         self.books, self.out = options.books, options.out / name
-        shutil.rmtree(self.out, ignore_errors=True)
+        if self.out.exists():
+            shutil.rmtree(self.out)  # An earlier run's: main() checked.
         self.out.mkdir(parents=True)
+        (self.out / MARK).touch()
         self.report, self.bad = (self.out / "report.txt").open("w"), 0
 
     def say(self, text):
@@ -363,20 +369,28 @@ def slow(run):
 # ---- files --------------------------------------------------------------------------------------------
 
 def try_files(run, files, limit):
-    good = {".pdf": run.books / "broken/good.pdf", ".epub": run.books / "broken/good.epub"}
-    app = None
-    for number, file in enumerate(files):
-        try:
-            if app is None:
-                app = run.app().__enter__()
-                app.start()
-                for book in good.values():
-                    app.open(book)
-                    shown(app, book)
+    """Tries each file beside two good books. A Clio that failed is replaced for the files left."""
+    left = list(enumerate(files))
+    while left:
+        with run.app() as app:
+            try_with(run, app, left, limit)
+
+
+def try_with(run, app, left, limit):
+    """Tries files from `left` in `app` until one fails or none is left."""
+    good = [run.books / "broken/good.pdf", run.books / "broken/good.epub"]
+    number, file = left[0]
+    try:
+        app.start()
+        for book in good:
+            app.open(book)
+            shown(app, book)
+        while left:
+            number, file = left.pop(0)
             # From the PDF, then from the EPUB: the message shows over either.
             app.key(f"ctrl+{number % 2 + 1}")
             time.sleep(0.5)
-            home, before = list(good.values())[number % 2], app.title()
+            home, before = good[number % 2], app.title()
             idle = app.memory()[0]
             app.pick("ctrl+t", file)
             began, peak = time.monotonic(), 0
@@ -396,20 +410,17 @@ def try_files(run, files, limit):
             app.key("Escape", "Escape")
             if opened:
                 app.key("ctrl+w")
-                app.until(lambda: app.title() in (before, next(iter(good.values())).name) or "Good" in (app.title() or ""), f"{file.name} closes", 15)
+                app.until(lambda: app.title() in (before, good[0].name) or "Good" in (app.title() or ""), f"{file.name} closes", 15)
             app.key(f"ctrl+{number % 2 + 1}")
             time.sleep(0.4)
             shown(app, home, f"the open book after {file.name}")
-        except Failed as cause:
-            run.check(False, f"{file.name}: {cause}")
-            if app and app.alive():
-                run.keep(app, f"failed-{file.name}")
-            if app:
-                app.__exit__()
-            app = None
-    if app:
         stores_whole(run, app)
-        app.__exit__()
+    except Failed as cause:
+        run.check(False, f"{file.name}: {cause}")
+        if left and left[0][1] == file:
+            left.pop(0)
+        if app.alive():
+            run.keep(app, f"failed-{file.name}")
 
 
 @scenario
@@ -869,6 +880,14 @@ def cpu(run):
         run.say(f"      idle screen, untouched for over 3 minutes: {app.cpu(8)} %")
 
 
+def cannot(name):
+    """Why `name` cannot run on this machine, or None."""
+    if name == "slow" and (os.geteuid() or not os.access(CPU / "cgroup.procs", os.W_OK)):
+        return "it needs root and cgroup v1"
+    if name == "full_disk" and os.geteuid():
+        return "it needs root, to mount a small disk"
+
+
 def one(name, options):
     run = Run(name, options)
     began = time.monotonic()
@@ -879,7 +898,39 @@ def one(name, options):
     except Exception:
         run.check(False, "the test itself failed:\n" + traceback.format_exc())
     run.say(f"== {name}: {'all well' if not run.bad else f'{run.bad} wrong'}, {time.monotonic() - began:.0f} s")
-    return name, run.bad
+    return run.bad
+
+
+def alone(name, options):
+    """`one` in a process of its own, which ends cleanly on SIGTERM. Ctrl+C is the parent's to pass on."""
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    tied(signal.SIGTERM)
+    sys.exit(bool(one(name, options)))
+
+
+def run_all(names, options):
+    """Runs the scenarios, `--jobs` at a time; whether each found something wrong. However it ends, nothing stays behind."""
+    left, running, wrong = list(names), {}, {}
+    fork = get_context("fork")
+    try:
+        while left or running:
+            while left and len(running) < options.jobs:
+                name = left.pop(0)
+                process = fork.Process(target=alone, args=(name, options))
+                process.start()
+                running[process.sentinel] = name, process
+            for sentinel in connection.wait(list(running)):
+                name, process = running.pop(sentinel)
+                process.join()
+                wrong[name] = process.exitcode != 0
+    finally:
+        for _, process in running.values():
+            process.terminate()
+        for _, process in running.values():
+            process.join(10)
+            process.kill()
+    return {name: wrong[name] for name in names}
 
 
 def main():
@@ -894,12 +945,25 @@ def main():
     options.out, options.binary, options.books = options.out.resolve(), options.binary.resolve(), options.books.resolve()
     if not options.binary.is_file():
         sys.exit(f"No app at {options.binary}; build it first: bun run tauri build --no-bundle")
+    missing = [tool for tool in ("Xvfb", "xdotool", "ffmpeg", "dbus-daemon", "import", "convert") if not shutil.which(tool)]
+    if missing:
+        sys.exit(f"Missing: {', '.join(missing)}")
+    others = [str(options.out / name) for name in options.only if (options.out / name).exists() and not (options.out / name / MARK).is_file()]
+    if others:
+        sys.exit(f"Not made by this test, so not replaced: {', '.join(others)}. Choose another folder for OUT.")
+    skipped = {name: why for name in options.only if (why := cannot(name))}
     if not options.books.is_dir():
         subprocess.run([sys.executable, "-I", str(HERE / "books.py"), str(options.books)], check=True)
-    with ProcessPoolExecutor(options.jobs) as pool:
-        results = [job.result() for job in [pool.submit(one, name, options) for name in options.only]]
-    print("\n".join(f"{'WRONG' if bad else 'ok   '} {name}" for name, bad in results))
-    sys.exit(any(bad for _, bad in results))
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    try:
+        wrong = run_all([name for name in options.only if name not in skipped], options)
+    except KeyboardInterrupt:
+        sys.exit("Stopped.")
+    for name, bad in wrong.items():
+        print("WRONG" if bad else "ok   ", name)
+    for name, why in skipped.items():
+        print(f"skipped {name}: {why}")
+    sys.exit(any(wrong.values()))
 
 
 if __name__ == "__main__":

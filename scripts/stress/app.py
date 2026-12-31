@@ -1,6 +1,8 @@
 """One real Clio on its own Xvfb display, D-Bus session and data folders, driven with real X11 keys."""
-import importlib.util, json, os, signal, subprocess, tempfile, threading, time
+import ctypes, importlib.util, json, os, signal, subprocess, sys, tempfile, threading, time
 from pathlib import Path
+
+sys.dont_write_bytecode = True
 
 spec = importlib.util.spec_from_file_location("launch", Path(__file__).resolve().parent.parent / "reader-walk/launch.py")
 launch = importlib.util.module_from_spec(spec)
@@ -9,8 +11,16 @@ TICK = os.sysconf("SC_CLK_TCK")
 CPU = Path("/sys/fs/cgroup/cpu")
 
 
+LIBC = ctypes.CDLL(None)
+
+
 class Failed(Exception):
     pass
+
+
+def tied(how=signal.SIGKILL):
+    """In a new process, before it starts: it ends with the test, however the test ends (PR_SET_PDEATHSIG)."""
+    LIBC.prctl(1, how)
 
 
 def descendants(root):
@@ -37,7 +47,7 @@ class Eye:
     def __init__(self, app):
         self.frames, size = [], self.W * self.H
         self.source = subprocess.Popen(["ffmpeg", "-loglevel", "error", "-f", "x11grab", "-framerate", "60", "-draw_mouse", "0", "-video_size", "1280x800", "-i", app.env["DISPLAY"],
-            "-vf", f"scale={self.W}:{self.H}:flags=area", "-pix_fmt", "gray", "-f", "rawvideo", "-"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=app.env)
+            "-vf", f"scale={self.W}:{self.H}:flags=area", "-pix_fmt", "gray", "-f", "rawvideo", "-"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=app.env, preexec_fn=tied)
         def read():
             while len(data := self.source.stdout.read(size)) == size:
                 # The footer's last lines are left out: only the page counts.
@@ -78,34 +88,42 @@ class App:
     """`share`: part of one core the app gets (0.25), or None. `data_size`: its data folder is a disk this big ("1m")."""
 
     def __init__(self, binary, share=None, data_size=None, work=None):
-        self.binary, self.process, self.server, self.bus = binary, None, None, None
+        self.binary, self.process, self.server, self.bus, self.disk, self.group = binary, None, None, None, None, None
         self.folder = None if work else tempfile.TemporaryDirectory(prefix="clio-stress-")
         self.work = Path(work or self.folder.name)
+        try:
+            self.prepare(share, data_size)
+        except BaseException:
+            self.__exit__()
+            raise
+
+    def prepare(self, share, data_size):
+        """Its folders, display, D-Bus session and CPU group."""
         for name in ("home", "data", "config", "cache", "state", "runtime", "shots"):
             (self.work / name).mkdir(exist_ok=True)
         (self.work / "runtime").chmod(0o700)
-        self.disk = self.work / "data" if data_size else None
-        if self.disk:
-            subprocess.run(["mount", "-t", "tmpfs", "-o", f"size={data_size}", "clio-stress", str(self.disk)], check=True)
+        if data_size:
+            subprocess.run(["mount", "-t", "tmpfs", "-o", f"size={data_size}", "clio-stress", str(self.work / "data")], check=True)
+            self.disk = self.work / "data"
         self.store = self.work / "data/io.github.todscissorhands.clio"
         self.log = self.work / "app.log"
         read, write = os.pipe()
         self.server = subprocess.Popen(["Xvfb", "-displayfd", str(write), "-screen", "0", "1280x800x24", "-nolisten", "tcp", "-noreset"],
-            pass_fds=[write], stderr=subprocess.DEVNULL)
+            pass_fds=[write], stderr=subprocess.DEVNULL, preexec_fn=tied)
         os.close(write)
         display = os.fdopen(read).readline().strip()
         (self.work / "bus.conf").write_text(launch.BUS.format(runtime=self.work / "runtime"))
         self.bus = subprocess.Popen(["dbus-daemon", f"--config-file={self.work / 'bus.conf'}", "--print-address", "--nofork"],
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, preexec_fn=tied)
         self.env = {k: v for k, v in os.environ.items() if k not in ("WAYLAND_DISPLAY", "WAYLAND_SOCKET", "AT_SPI_BUS_ADDRESS", "GTK_USE_PORTAL")}
         self.env.update(DISPLAY=f":{display}", DBUS_SESSION_BUS_ADDRESS=self.bus.stdout.readline().strip(), XDG_RUNTIME_DIR=str(self.work / "runtime"),
             HOME=str(self.work / "home"), XDG_DATA_HOME=str(self.work / "data"), XDG_CONFIG_HOME=str(self.work / "config"),
             XDG_CACHE_HOME=str(self.work / "cache"), XDG_STATE_HOME=str(self.work / "state"),
             GDK_BACKEND="x11", GDK_SCALE="1", GDK_DPI_SCALE="1", NO_AT_BRIDGE="1", GSETTINGS_BACKEND="memory")
-        self.group = None
         if share:
-            self.group = CPU / f"clio-stress-{os.getpid()}-{display}"
-            self.group.mkdir()
+            group = CPU / f"clio-stress-{os.getpid()}-{display}"
+            group.mkdir()
+            self.group = group
             (self.group / "cpu.cfs_quota_us").write_text(str(int(100_000 * share)))
         self.shots = 0
 
@@ -115,8 +133,9 @@ class App:
     def __exit__(self, *_):
         self.kill()
         for process in (self.bus, self.server):
-            process.terminate()
-            process.wait()
+            if process:
+                process.terminate()
+                process.wait()
         if self.disk:
             subprocess.run(["umount", "-l", str(self.disk)])
         if self.group:
@@ -132,6 +151,7 @@ class App:
 
     def start(self, fill=True):
         def enter():
+            tied()
             if self.group:
                 (self.group / "cgroup.procs").write_text(str(os.getpid()))
         began = time.monotonic()

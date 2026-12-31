@@ -2,9 +2,10 @@
 
   python3 books.py FOLDER
 """
-import importlib.util, os, subprocess, sys, zipfile, zlib
+import importlib.util, os, subprocess, sys, tempfile, zipfile
 from pathlib import Path
 
+sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location("launch", Path(__file__).resolve().parent.parent / "reader-walk/launch.py")
 launch = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(launch)
@@ -176,4 +177,10 @@ def broken(folder):
 
 if __name__ == "__main__":
     root = Path(sys.argv[1])
-    normal(root / "normal"), links(root / "links"), broken(root / "broken"), big(root / "big")
+    if root.exists():
+        sys.exit(f"{root} is already there")
+    # Under its own name only once complete: an interrupted run leaves nothing a later one would use.
+    with tempfile.TemporaryDirectory(prefix=f"{root.name}-", dir=root.parent) as part:
+        made = Path(part) / "books"
+        normal(made / "normal"), links(made / "links"), broken(made / "broken"), big(made / "big")
+        made.rename(root)
