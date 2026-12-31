@@ -24,8 +24,10 @@ pub struct SettingsLock(pub Arc<Mutex<()>>);
 
 pub(crate) const EPUB_THEMES: [&str; 8] = ["original", "light", "dark", "sepia", "zathura-dark", "gruvbox-dark", "solarized-dark", "rose-pine-dawn"];
 /// Mirror `IDLE_STYLES` and `IDLE_THEMES` in `src/ambient/idle/options.ts`.
-const IDLE_STYLES: [&str; 4] = ["contours", "streaks", "hair", "dense"];
-const IDLE_THEMES: [&str; 10] = ["graphite", "steel", "titanium", "bronze", "aluminum", "silver", "platinum", "gold", "brass", "copper"];
+const IDLE_STYLES: [&str; 3] = ["contours", "hair", "dense"];
+const IDLE_THEMES: [&str; 5] = ["graphite", "steel", "bronze", "silver", "copper"];
+/// The themes removed before v0.1, each with its nearest one that stayed (`REMOVED_THEMES` there).
+const REMOVED_IDLE_THEMES: [(&str, &str); 5] = [("titanium", "graphite"), ("aluminum", "silver"), ("platinum", "silver"), ("gold", "bronze"), ("brass", "bronze")];
 const PRESETS: [&str; 9] = ["original", "light", "dark", "zathura-dark", "gruvbox-dark", "solarized-dark", "rose-pine-dawn", "sepia-warm", "custom"];
 
 fn default_epub() -> Value {
@@ -139,14 +141,17 @@ pub(crate) fn normalize_pdf_recolor(input: &Value) -> Value {
     })
 }
 
-/// Mirrors `normalizeIdleSettings` in `src/settings/globalSettings.ts`: each field falls back on its own.
+/// Mirrors `normalizeIdleSettings` in `src/settings/globalSettings.ts`: each field falls back on its own;
+/// a removed theme becomes its nearest one.
 pub(crate) fn normalize_idle(input: &Value) -> Value {
     let defaults = default_idle();
     let Some(value) = input.as_object() else { return defaults };
+    let theme = value.get("theme").map(|stored| REMOVED_IDLE_THEMES.iter()
+        .find(|(removed, _)| stored == removed).map_or_else(|| stored.clone(), |(_, nearest)| json!(nearest)));
     json!({
         "enabled": boolean(value.get("enabled"), &defaults["enabled"]),
         "style": choice(value.get("style"), &IDLE_STYLES, &defaults["style"]),
-        "theme": choice(value.get("theme"), &IDLE_THEMES, &defaults["theme"]),
+        "theme": choice(theme.as_ref(), &IDLE_THEMES, &defaults["theme"]),
     })
 }
 
@@ -667,6 +672,11 @@ mod tests {
             json!({"enabled":false,"style":"hair","theme":"copper"}));
         assert_eq!(normalize_idle(&json!({"enabled":"no","style":"video","theme":"mono"})), default_idle());
         assert_eq!(normalize_idle(&json!({"style":"dense"})), json!({"enabled":true,"style":"dense","theme":"steel"}));
+        // Streaks, removed before v0.1, falls back to living contours; the colour and on/off stay.
+        assert_eq!(normalize_idle(&json!({"enabled":true,"style":"streaks","theme":"bronze"})), json!({"enabled":true,"style":"contours","theme":"bronze"}));
+        for (removed, nearest) in REMOVED_IDLE_THEMES {
+            assert_eq!(normalize_idle(&json!({"enabled":false,"style":"hair","theme":removed})), json!({"enabled":false,"style":"hair","theme":nearest}));
+        }
         for junk in [json!(null), json!(7), json!("contours"), json!([])] { assert_eq!(normalize_idle(&junk), default_idle()); }
     }
 
@@ -674,8 +684,8 @@ mod tests {
     fn idle_section_saves_and_keeps_the_other_sections() {
         let path = temp_store();
         save(&path, "pdfRecolor", &json!({"recolor":true})).unwrap();
-        let saved = save(&path, "idle", &json!({"enabled":false,"style":"streaks","theme":"gold"})).unwrap();
-        assert_eq!(saved["value"], json!({"enabled":false,"style":"streaks","theme":"gold"}));
+        let saved = save(&path, "idle", &json!({"enabled":false,"style":"hair","theme":"bronze"})).unwrap();
+        assert_eq!(saved["value"], json!({"enabled":false,"style":"hair","theme":"bronze"}));
         let loaded = load(&path).unwrap();
         assert_eq!(loaded["idle"], saved["value"]);
         assert_eq!(loaded["pdfRecolor"]["recolor"], true);
@@ -687,6 +697,9 @@ mod tests {
         // A stored invalid idle section loads field by field.
         fs::write(&older, br#"{"version":1,"idle":{"enabled":false,"theme":"neon"}}"#).unwrap();
         assert_eq!(load(&older).unwrap()["idle"], json!({"enabled":false,"style":"contours","theme":"steel"}));
+        // So does one that names the removed Streaks.
+        fs::write(&older, br#"{"version":1,"idle":{"enabled":true,"style":"streaks","theme":"bronze"}}"#).unwrap();
+        assert_eq!(load(&older).unwrap()["idle"], json!({"enabled":true,"style":"contours","theme":"bronze"}));
     }
 
     #[test]
