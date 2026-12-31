@@ -1,0 +1,133 @@
+name: Release
+
+# A version tag builds and checks the packages and leaves a DRAFT release, which
+# only the owner publishes (docs/packaging.md). On a pull request that changes
+# these files it does everything except creating the draft.
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - packaging/release-notes.md
+      - scripts/release-notes.sh
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    name: Check the version and the commit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Require the same version everywhere and a changelog section
+        id: version
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            version=${GITHUB_REF_NAME#v}
+          else
+            version=$(jq -r .version src-tauri/tauri.conf.json)
+          fi
+          bash scripts/release-notes.sh "$version" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Require a commit of master that passed Verify
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          commit=$(git rev-parse HEAD)
+          git merge-base --is-ancestor "$commit" origin/master || { echo "$commit is not on master." >&2; exit 1; }
+          passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/verify.yml/runs?head_sha=$commit&event=push&branch=master&status=success" --jq .total_count)
+          (( passed > 0 )) || { echo "Verify has not passed on $commit. Wait until it has, then re-run this job." >&2; exit 1; }
+
+  packages:
+    name: Packages
+    needs: check
+    uses: ./.github/workflows/package.yml
+
+  files:
+    name: Collect the release's files
+    needs: [check, packages]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: clio-linux-packages
+          path: linux
+      - uses: actions/download-artifact@v4
+        with:
+          name: clio-arch-package
+          path: arch
+
+      - name: Collect them and write the checksums
+        # The names are those the release notes and the PKGBUILD use.
+        run: |
+          mkdir -p release/files
+          bash scripts/release-notes.sh "$VERSION" > release/notes.md
+          cp "linux/Clio_${VERSION}_amd64.AppImage" "linux/Clio_${VERSION}_amd64.deb" linux/ubuntu-packages.txt \
+            "arch/clio-reader-bin-$VERSION-1-x86_64.pkg.tar.zst" release/files/
+          tar -czf "release/files/clio-reader-bin-$VERSION-aur.tar.gz" --owner=0 --group=0 -C arch PKGBUILD .SRCINFO
+          cd release/files
+          deb=$(sha256sum < "Clio_${VERSION}_amd64.deb" | cut -d' ' -f1)
+          for file in PKGBUILD .SRCINFO; do
+            grep -qF "$deb" "$GITHUB_WORKSPACE/arch/$file" || { echo "$file does not have the .deb's checksum." >&2; exit 1; }
+          done
+          sha256sum -- * > ../SHA256SUMS
+          mv ../SHA256SUMS .
+          sha256sum --check SHA256SUMS
+          ls -l
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: clio-release
+          path: release/
+          if-no-files-found: error
+          retention-days: 7
+
+  draft:
+    name: Create the draft release
+    if: github.ref_type == 'tag'
+    needs: [check, files]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: clio-release
+          path: release
+
+      - name: Create the draft
+        # GitHub would accept a second draft for the same tag.
+        run: |
+          found=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[] | select(.tag_name == env.TAG) | .html_url')
+          if [[ -n "$found" ]]; then
+            echo "$TAG already has a release: $found. If it is a draft, delete it and re-run this job." >&2
+            exit 1
+          fi
+          gh release create "$TAG" release/files/* --draft --verify-tag \
+            --title "Clio ${{ needs.check.outputs.version }}" --notes-file release/notes.md
