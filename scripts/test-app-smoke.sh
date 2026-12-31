@@ -27,6 +27,8 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/clio-smoke.XXXXXX")
 server=
 finish() {
   if [[ -n "$server" ]]; then kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true; fi
+  # WebKit's own processes can outlive the app for a moment and still write here.
+  for _ in 1 2 3 4 5; do rm -rf -- "$work" 2>/dev/null && return; sleep 1; done
   rm -rf -- "$work"
 }
 trap finish EXIT
