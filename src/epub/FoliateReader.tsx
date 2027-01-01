@@ -1594,7 +1594,9 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   // With a word selected this footer shows, for its `definition`: the shell's has none.
   const colorsShown = overlay === null && !panel && !hints.showing;
   const wordSelected = useSelectedWord(selection) && colorsShown;
-  const ownFooter = overlay !== null || messages.any || searchAsked || wordSelected;
+  // And while its entry shows: the shell's would come under the pointer that clicked `definition`, and take the keyboard, Escape with it.
+  const wordFooter = wordSelected || panel?.kind === "word";
+  const ownFooter = overlay !== null || messages.any || searchAsked || wordFooter;
   const percent = progress === null ? null : Math.round(progress * 100);
   useEffect(() => {
     if (!tab) return;
@@ -1622,7 +1624,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     <ReaderFooter className="epub-status" label="EPUB reading status" live="off"
       overlay={overlay} commandsHint={!commandsSeen} onCommands={() => openMenu("root")}
       // With an input open (the palette, search) no tab list: it would take the keyboard from the input. Nor over `definition`, which it would hide.
-      onPointerEnter={tab && overlay === null && !wordSelected ? () => forwardTab({ kind: "footer_hover", inside: true }) : undefined}
+      onPointerEnter={tab && overlay === null && !wordFooter ? () => forwardTab({ kind: "footer_hover", inside: true }) : undefined}
       onPointerLeave={tab ? () => forwardTab({ kind: "footer_hover", inside: false }) : undefined}
       title={{ className: "epub-status__title", text: shownTitle && tabShortTitle(shownTitle), full: shownTitle ? tabFullTitle(shownTitle) : undefined }}
       place={<span className="status-page">{percentPlace(percent)}</span>}

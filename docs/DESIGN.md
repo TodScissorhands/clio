@@ -109,7 +109,7 @@ Selecting text with the pointer or the keyboard shows the five colours by it (`s
 - **Place.** Centred under the last selected line, or over the first when there is no room or more of the selection is there. It stays on the page where the page is wide enough, and never lies over selected text or the footer; with no free place it does not show, and the keys still work. It follows the text when the page scrolls.
 - **When.** Only once the pointer is let go. It goes with the selection, and while the palette, an input, the text panel or link letters show. A colour or Escape puts it away for that selection, which stays, so another number still changes the colour.
 - **Look.** No box, line or animation. The words under the branch fade into the page's own colour (thin layers of it, not a blur, whose first use holds WebKitGTK for most of a second), and the numbers are the chrome font at the chrome size, black on leaves light enough for it on every theme. The drawing is `src/reader/highlightBranch.ts`. It is the one drawn ornament in the reader; nothing else takes after it.
-- **Footer.** Over an EPUB tab the shell's footer gives way to the reader's own while `definition` shows, as it does for a message, and the pointer on it then opens no tab list.
+- **Footer.** Over an EPUB tab the shell's footer gives way to the reader's own while `definition` or the word's entry shows, as it does for a message, and the pointer on it then opens no tab list: the shell's would come under the pointer that clicked `definition` and take the keyboard. `definition` goes when the word leaves the view.
 - **Focus.** It takes none, and a click keeps the selection.
 
 ### Dictionary

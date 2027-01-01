@@ -36,7 +36,7 @@ const WORDS: Record<string, unknown[]> = {
 const NAMES = epub ? { first: "page", second: "eye", unknown: "tool", low: "eye" } : { first: "Target", second: "Navigation", unknown: "line", low: "Deep" };
 let delay: (text: string) => number = () => 0, fault: "refused" | "bad" | null = null;
 const asked: { command: string; text: string; sessionId?: string }[] = [], others: string[] = [];
-const forwarded: { kind: string; own_footer?: boolean }[] = [];
+const forwarded: { kind: string; own_footer?: boolean; inside?: boolean }[] = [];
 let saves = 0;
 let lifecycle: ((message: string) => void) | null = null;
 const callbacks = new Map<number, (value: unknown) => void>();
@@ -172,7 +172,13 @@ async function colours(focused: Element | null, start: ReturnType<typeof place>)
   await until(() => showing() && !key(), "a definition for a whole line"); check(!overlaps(), "over the line");
   await press("Escape"); check(!box() && chosen(), "Escape");
   // The footer's word does what `d` does.
-  select("first"); await until(key, "no definition in the footer"); await click(key()!); await until(() => shows("first"), "a click on definition"); check(!key(), "the key beside its definition"); await press("Escape"); await press("Escape");
+  select("first"); await until(key, "no definition in the footer");
+  // A message keeps the reader's own footer too.
+  await until(() => !document.querySelector(".status-message"), "the message stayed"); await sleep(100); forwarded.length = 0;
+  await click(key()!); await until(() => shows("first"), "a click on definition"); check(!key(), "the key beside its definition"); await sleep(100);
+  // The shell's footer would come under the pointer there, open its tab list and take the keyboard.
+  check(!forwarded.some(event => event.own_footer === false || event.kind === "footer_hover" && event.inside), `the shell's footer came under the pointer: ${JSON.stringify(forwarded)}`);
+  await press("Escape"); check(!panel(), "Escape with the pointer on the footer"); await press("Escape");
   unselect(); await sleep();
   select("first"); await until(showing, "no colours after Escape");
   await press("d"); await until(() => shows("first"), "d"); check(!box(), "the colours with a definition"); await press("Escape");
@@ -251,6 +257,10 @@ async function scenario() {
   check(shows("second") && !states.some(text => text.startsWith("leaf")), "a slow first answer came back");
   await press("Escape");
   states.length = 0;
+  // The footer's `definition` goes with the word's page.
+  const key = () => document.querySelector(".status-bar .status-key");
+  unselect(); await sleep(); select("first"); await until(key, "no definition before a page turn");
+  await turned("with a word selected"); check(!key(), "definition for a word on another page"); await returned(start); unselect(); await sleep();
   select("first"); await press("d"); await turned("during a lookup"); await sleep(500);
   check(!states.length, "a panel after a page turn");
   await returned(start);
@@ -329,12 +339,13 @@ async function scenario() {
   cases.push("palette");
 
   if (epub) {
-    // One panel for notes and meanings: the newer one wins, and the shell's footer stays throughout.
+    // One panel for notes and meanings: the newer one wins. A note leaves the shell's footer where it is.
     const mark = documents()[0]!.getElementById("m1")!, Pointer = mark.ownerDocument.defaultView!.PointerEvent, Mouse = mark.ownerDocument.defaultView!.MouseEvent;
     const click = () => { mark.dispatchEvent(new Pointer("pointerdown", { bubbles: true, cancelable: true })); mark.dispatchEvent(new Mouse("click", { bubbles: true, cancelable: true })); };
     await sleep(3200); forwarded.length = 0;
     select("first"); await press("d"); await until(() => shows("first"), "a meaning before a note");
-    click(); await until(() => lines().join().includes("The first note."), "a note over a meaning");
+    click(); await until(() => lines().join().includes("The first note."), "a note over a meaning"); await sleep(100);
+    check(forwarded.findLast(event => event.kind === "location")?.own_footer !== true, "a note took the shell's footer");
     check(document.querySelectorAll(".text-panel").length === 1 && panel()!.querySelector(".text-panel-keys")!.textContent === "f next · F previous · ↵ go to note · esc", "the note's panel");
     select("first"); await press("d"); await until(() => shows("first"), "a meaning over a note");
     await press("Enter"); check(panel() && place() === start, "Enter on a meaning went somewhere"); await press("Escape");
@@ -347,7 +358,6 @@ async function scenario() {
     select("first"); await press("d"); await press("f"); await until(() => lines().join().includes("The long note begins."), "d, f with a note open"); await sleep(600);
     check(lines().join().includes("The long note begins."), "a meaning replaced the newer note"); await press("Escape");
     delay = () => 0;
-    check(!forwarded.some(event => event.own_footer), "the shell's footer was taken");
     check(asked.every(call => call.command === "look_up_epub_word" && call.sessionId === "1"), "another command was used");
     cases.push("notes");
   } else check(asked.every(call => call.command === "look_up_word"), "another command was used");

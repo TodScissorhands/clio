@@ -129,9 +129,12 @@ export function HighlightPanel({ watch, shown, page, onRun }: { watch: Selection
   </div>;
 }
 
-/** Whether one word is selected that `d` would look up, for the footer. */
+/** Not turned or scrolled away. */
+const inView = (line: PanelRect) => line.right > 0 && line.left < window.innerWidth && line.bottom > 0 && line.top < window.innerHeight;
+
+/** Whether one word is selected, in view, that `d` would look up, for the footer. */
 export function useSelectedWord(watch: SelectionWatch): boolean {
-  const read = () => { const selection = watch.current(); return !!selection && isWord(selection.text); };
+  const read = () => { const selection = watch.current(); return !!selection && isWord(selection.text) && selection.lines.some(inView); };
   return useSyncExternalStore(watch.subscribe, read);
 }
 
