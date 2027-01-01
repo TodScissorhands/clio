@@ -25,7 +25,11 @@
  *   leaves a picture of its page (capture_epub_tab). When its tab is shown
  *   again, the picture is the shell's page at once, if it still fits the
  *   window and the look (EPUB preferences, light/dark, chrome size); the live
- *   page swaps in when ready. Keys pressed meanwhile go to the reader then.
+ *   page swaps in when ready.
+ * - Keys pressed while the window changes tabs are for the tab chosen, in order
+ *   and once (keyHandover.ts), wherever the keyboard was: an EPUB tab's wait
+ *   here until its reader has the keyboard, and it is always told when it has
+ *   (`keys`, also empty); another tab's are played in the shell.
  *   A picture that does not fit is not shown: the current document stays.
  *   The likeliest to come back (the last two left, and the Ctrl+Tab
  *   selection) are kept decoded, so they show without decoding.
@@ -37,7 +41,10 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { isKeyRepeat } from "../reader/interactions";
 import type { ForwardedTabEvent } from "../reader/interactions";
+import { MAX_QUEUED_KEYS, playKey, queuedKeyFor } from "../reader/keyHandover";
+import type { QueuedKey } from "../reader/keyHandover";
 import type { ReaderSession } from "../reader/session";
 import { createReaderSession } from "../reader/session";
 import { parseReaderSnapshot } from "../reader/snapshot";
@@ -125,10 +132,6 @@ type Options = {
   lookKey: () => string;
 };
 
-/** A key pressed while a waking EPUB tab's picture showed (QueuedKey in epub_session.rs). */
-export type QueuedKey = { key: string; code: string; shiftKey: boolean; ctrlKey: boolean; altKey: boolean; metaKey: boolean };
-/** At most this many are passed on (MAX_QUEUED_KEYS in epub_session.rs). */
-export const MAX_QUEUED_KEYS = 64;
 /** How long a reader's picture may take before it retires without one. */
 const CAPTURE_LIMIT_MS = 1500;
 /** How long a sleeping EPUB tab's Ctrl+Tab tile stays selected before its reader starts to wake. */
@@ -148,18 +151,6 @@ const PREWOKEN = -1;
 const TILE_LIMIT_MS = 500;
 
 /**
- * Whether a key the shell did not use while a waking EPUB tab's picture was
- * up belongs to the book: not a lone modifier, nor a key the reader's own
- * shortcuts would not see (IME composition).
- */
-export function queuedKeyFor(event: KeyboardEvent): QueuedKey | null {
-  if (event.defaultPrevented || event.isComposing) return null;
-  if (["Control", "Shift", "Alt", "Meta", "AltGraph", "CapsLock", "Dead", "Unidentified", "Process"].includes(event.key)) return null;
-  if (!event.key || event.key.length > 32 || event.code.length > 32) return null;
-  return { key: event.key, code: event.code, shiftKey: event.shiftKey, ctrlKey: event.ctrlKey, altKey: event.altKey, metaKey: event.metaKey };
-}
-
-/**
  * Whether a pointer move over the shell is a real move: not the first one
  * since the shell was shown (`last` null: WebKit's synthetic move under a still
  * pointer), and not to the place it already was.
@@ -169,6 +160,10 @@ export function pointerMoved(last: { x: number; y: number } | null, event: { scr
 }
 
 const TOO_MANY_TABS = "Too many tabs are open. Close one and try again.";
+
+/** How long after a swap the reader that left the screen is still heard: what it sent before the keyboard moved. */
+const LAST_WORDS_MS = 1000;
+const closesTab = (key: QueuedKey) => key.ctrlKey && !key.shiftKey && !key.altKey && !key.metaKey && key.key.toLowerCase() === "w";
 
 export function useEpubTabs(options: Options) {
   const optionsRef = useRef(options);
@@ -198,8 +193,12 @@ export function useEpubTabs(options: Options) {
 
   const active = workspace.tabs.activeId;
   const activeIsEpub = active !== null && tabKind(workspace.tabs, active) === "epub";
-  /** The shell must be shown in the active EPUB's place: some tab chrome or an error is up. */
-  const chromeUp = !!workspace.switcher?.visible || altHeld || hoverAsked || switcherQuery !== null || options.error;
+  /**
+   * The shell must lie over the active EPUB with the keyboard: some tab chrome
+   * or an error is up. Not for the list a hover shows: that is in the shell's
+   * footer, which is there without it, and the keys stay the book's.
+   */
+  const chromeUp = !!workspace.switcher?.visible || altHeld || switcherQuery !== null || options.error;
   const chromeUpRef = useRef(chromeUp);
   chromeUpRef.current = chromeUp;
 
@@ -260,8 +259,16 @@ export function useEpubTabs(options: Options) {
     setDrawnPicture(picture);
     if (wakePictureRef.current?.picture === picture) holdPicture(null);
   };
-  // Keys pressed while the picture was up, for the reader once it is on screen.
+  // Keys pressed since EPUB tab `id` was chosen, for its reader once it has the keyboard.
   const queuedKeys = useRef<{ id: TabId; keys: QueuedKey[] } | null>(null);
+  // Keys the reader being left passed on: whose they are is known once the tab key before them is done.
+  const passedKeys = useRef<QueuedKey[]>([]);
+  // Bumped when such a key, or a tab key that may change tabs, arrived from a reader.
+  const [handovers, setHandovers] = useState(0);
+  // The waking tab whose picture and keys are set up (`cover`).
+  const covered = useRef<TabId | null>(null);
+  // The reader that was on screen before the one (or the shell) that is, and when it went: its last messages arrive after the swap.
+  const left = useRef<{ session: string; at: number } | null>(null);
   /** Frees `picture` unless it is the one shown. */
   const releaseUnlessShown = (picture: TabPicture) => {
     if (wakePictureRef.current?.picture !== picture && heldPictureRef.current?.picture !== picture) releaseTabPicture(picture);
@@ -339,8 +346,10 @@ export function useEpubTabs(options: Options) {
     if (!isTauriRuntime()) return;
     const unlisten = listen<{ request: number | null; screen: MainScreen }>("main-view-swapped", ({ payload }) => {
       // At once, not at the next render: a reader key that arrives now goes by what is on screen.
+      const before = screenSessionRef.current;
       swappedRef.current = payload.screen;
       screenSessionRef.current = payload.screen.kind === "shell" ? null : payload.screen.session;
+      if (before !== null && before !== screenSessionRef.current) left.current = { session: before, at: performance.now() };
       setSwapped(payload.screen);
       setArriving(null);
       if (payload.screen.kind !== "shell") { optionsRef.current.onSwapped(); holdPictureRef.current(null); }
@@ -362,6 +371,24 @@ export function useEpubTabs(options: Options) {
     return () => { void unlisten.then(stop => stop()); void unlistenArriving.then(stop => stop()); void unlistenLook.then(stop => stop()); };
   }, []);
 
+  /** Tells reader `nativeId`, on screen alone, that it has the keyboard, with the keys pressed for its tab `id` before that. */
+  const passKeys = (id: TabId, nativeId: string) => {
+    const queued = queuedKeys.current;
+    queuedKeys.current = null;
+    void invoke("show_main_view", { target: nativeId, request: requestedRef.current?.request ?? 0, keys: queued?.id === id ? queued.keys : [] })
+      .catch((cause: unknown) => console.warn("Keys pressed before the book had the keyboard were not passed on", cause));
+  };
+  /** Keeps `key` for EPUB tab `id`, the active one, until its reader has the keyboard. */
+  const keepKey = (id: TabId, key: QueuedKey) => {
+    if (queuedKeys.current?.id !== id) queuedKeys.current = { id, keys: [] };
+    if (queuedKeys.current.keys.length < MAX_QUEUED_KEYS) queuedKeys.current.keys.push(key);
+  };
+  /** The active EPUB tab's reader, if it is on screen alone, with the keyboard, and nothing else is asked for. */
+  const settledReader = () => {
+    const id = optionsRef.current.workspace.tabs.activeId, screen = swappedRef.current, asked = requestedRef.current;
+    if (id === null || screen.kind !== "reader" || readers.current.get(id)?.nativeId !== screen.session) return null;
+    return !asked || asked.target === screen.session && !asked.chrome ? { id, nativeId: screen.session } : null;
+  };
   /**
    * Reader `nativeId` is on screen alone: a picture shown while its tab woke
    * goes (freed a little later, as a PDF tab's), and the keys pressed
@@ -369,13 +396,10 @@ export function useEpubTabs(options: Options) {
    */
   const readerShown = (nativeId: string) => {
     const id = tabFor(nativeId);
-    if (id === null) return;
-    const queued = queuedKeys.current;
-    queuedKeys.current = null;
-    if (queued?.id === id && queued.keys.length) {
-      void invoke("show_main_view", { target: nativeId, request: requestedRef.current?.request ?? 0, keys: queued.keys })
-        .catch((cause: unknown) => console.warn("Keys pressed while the book woke were not passed on", cause));
-    }
+    // Passed on the way to another tab: that one's keys wait on.
+    if (id === null || id !== optionsRef.current.workspace.tabs.activeId) return;
+    covered.current = null;
+    passKeys(id, nativeId);
     const shown = wakePictureRef.current;
     if (shown?.id !== id) return;
     wakePictureRef.current = null;
@@ -395,11 +419,11 @@ export function useEpubTabs(options: Options) {
   const openReaderCommands = useCallback(() => {
     const screen = swappedRef.current;
     if (!isTauriRuntime() || screen.kind === "shell") return;
-    // The pointer that clicked is on the footer, whose tab list keeps the keyboard in the shell: the list goes, for the palette.
+    // The pointer that clicked is on the footer: its tab list goes, for the palette.
     setHoverAsked(false);
     const key: QueuedKey = { key: ":", code: "Semicolon", shiftKey: true, ctrlKey: false, altKey: false, metaKey: false };
     if (screen.kind === "chrome") {
-      // The shell is over the reader (the footer's tab list, or an error, just dismissed): the key waits until the reader has the keyboard.
+      // The shell is over the reader (the Alt list, or an error, just dismissed): the key waits until the reader has the keyboard.
       const id = tabFor(screen.session);
       if (id !== null) queuedKeys.current = { id, keys: [key] };
       return;
@@ -603,7 +627,8 @@ export function useEpubTabs(options: Options) {
   /** Until tab `id`'s reader is ready its picture is the shell's page, if it still fits, and its keys are kept. */
   const cover = (id: TabId) => {
     chosenAt.current = performance.now();
-    queuedKeys.current = { id, keys: [] };
+    covered.current = id;
+    if (queuedKeys.current?.id !== id) queuedKeys.current = { id, keys: [] };
     const stored = pictures.current.get(id);
     if (stored && pictureFits(stored, lookNow())) {
       // Drawn anew, unless it is on the page already (left and chosen again while it woke).
@@ -632,7 +657,7 @@ export function useEpubTabs(options: Options) {
     let generation = prewaking ? PREWOKEN : acquire(keepError);
     waking.current.set(id, generation);
     // A retry keeps the keys pressed since the tab was chosen.
-    if (queuedKeys.current?.id !== id) cover(id);
+    if (covered.current !== id) cover(id);
     const open = () => isCurrentGeneration(generation) && optionsRef.current.workspace.tabs.tabs.some(other => other.id === id);
     try {
       if (!prewaking) {
@@ -680,6 +705,7 @@ export function useEpubTabs(options: Options) {
       else if (pictures.current.get(shown.id) !== shown.picture) releaseUnlessShown(shown.picture);
     }
     if (!activeIsEpub) holdPicture(null);
+    if (covered.current !== active) covered.current = null;
     if (queuedKeys.current && queuedKeys.current.id !== active) queuedKeys.current = null;
   }, [active]);
   // A failed wake (the tab closes) or one superseded leaves no picture up.
@@ -688,29 +714,33 @@ export function useEpubTabs(options: Options) {
     if (!shown) return;
     if (!workspace.tabs.tabs.some(tab => tab.id === shown.id)) { wakePictureRef.current = null; setWakePicture(null); releaseTabPicture(shown.picture); }
   }, [workspace.tabs]);
-  // While the shell's page (its picture, or without one the page before) covers
-  // the waking tab, keys the shell does not use wait for the book.
+  // Until the active EPUB tab's reader has the keyboard (its picture, the page
+  // before, or chrome just ended is on screen), keys the shell does not use wait for the book.
   useEffect(() => {
-    if (!isTauriRuntime() || !activeIsEpub || active === null || onScreen !== "shell") return;
+    if (!isTauriRuntime() || !activeIsEpub || active === null) return;
     const key = (event: KeyboardEvent) => {
+      // Tab chrome over the reader: its keys are its own.
+      if (swappedRef.current.kind === "chrome" && chromeUpRef.current) return;
       const next = queuedKeyFor(event);
       if (!next) return;
       // Escape is the error banner's while one is up.
       if (next.key === "Escape" && escapeDismisses()) return;
       // Ctrl+W closes the tab now, as its reader would once awake.
-      if (next.ctrlKey && !next.shiftKey && !next.altKey && !next.metaKey && next.key.toLowerCase() === "w") {
+      if (closesTab(next)) {
         event.preventDefault();
-        if (!event.repeat) optionsRef.current.workspace.closeTabId(active);
+        if (!isKeyRepeat(event)) optionsRef.current.workspace.closeTabId(active);
         return;
       }
-      const queued = queuedKeys.current;
-      if (!queued || queued.id !== active) return;
       event.preventDefault();
-      if (queued.keys.length < MAX_QUEUED_KEYS) queued.keys.push(next);
+      if (isKeyRepeat(event)) return;
+      keepKey(active, next);
+      // The keyboard moved while this one was on its way here.
+      const reader = settledReader();
+      if (reader) passKeys(reader.id, reader.nativeId);
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
-  }, [active, activeIsEpub, onScreen]);
+  }, [active, activeIsEpub]);
 
   // The shown EPUB tab wakes if it has no reader (and none is being built under the current acquisition).
   const [retries, setRetries] = useState(0);
@@ -722,7 +752,7 @@ export function useEpubTabs(options: Options) {
     const building = waking.current.get(active);
     if (building !== undefined && (building === PREWOKEN || optionsRef.current.isCurrentGeneration(building))) {
       // Left and chosen again while it wakes: leaving it dropped its picture and its keys.
-      if (queuedKeys.current?.id !== active) cover(active);
+      if (covered.current !== active) cover(active);
       return;
     }
     const retry = last.active === active && last.retries !== retries;
@@ -730,6 +760,20 @@ export function useEpubTabs(options: Options) {
     if (last.active === active && (retry ? optionsRef.current.opensHidden() : optionsRef.current.picking())) return;
     void wake(active, retry);
   }, [active, activeIsEpub, readersVersion, retries]);
+  // After the switch and the wake above: a reader passed keys on, or a tab key that may have changed nothing.
+  useEffect(() => {
+    if (!handovers) return;
+    const keys = passedKeys.current.splice(0);
+    // Into the tab switcher the key before them opened, if it did.
+    if (activeIsEpub && active !== null && switcherQuery === null) {
+      for (const key of keys) keepKey(active, key);
+      const reader = settledReader();
+      if (reader) passKeys(reader.id, reader.nativeId);
+    } else {
+      // That, a PDF tab or no tab: the shell's own page.
+      void (async () => { for (const key of keys) await playKey(key); })();
+    }
+  }, [handovers]);
   /** Wakes the shown EPUB tab if its wake was ended (by the picker). By state: a tab opened just now counts. */
   const retryActive = useCallback(() => setRetries(count => count + 1), []);
 
@@ -780,14 +824,28 @@ export function useEpubTabs(options: Options) {
   /**
    * What a hosted reader forwarded (epub-tab-event). Only the active tab's
    * reader is heard, or the reader on screen (during a swap it still has the
-   * keyboard: a second Ctrl+Tab is not lost). A closed tab's reader is heard
-   * for tab keys alone.
+   * keyboard: a second Ctrl+Tab is not lost), and for LAST_WORDS_MS the one
+   * before it: its last keys arrive after the swap. A closed tab's reader is
+   * heard for keys alone.
    */
   const tabEvent = useCallback((nativeId: string, event: ForwardedTabEvent) => {
     // A release is a release, whichever reader had the keyboard (it may have left the awake set since).
     if (event.kind === "alt_up") { setAltHeld(false); return; }
     const id = tabFor(nativeId);
     const { workspace } = optionsRef.current;
+    const justLeft = left.current?.session === nativeId && performance.now() - left.current.at < LAST_WORDS_MS;
+    const tabKey = event.kind === "relative" || event.kind === "number" || event.kind === "move" || event.kind === "new_tab" || event.kind === "reopen_closed_tab"
+      || event.kind === "cancel" || event.kind === "ctrl_up";
+    // The keys after a tab key are for the tab it chose, and the reader waits to hear if that is its own.
+    if (event.kind === "key") {
+      if (nativeId !== screenSessionRef.current && !justLeft) return;
+      const { kind: _, ...key } = event;
+      if (closesTab(key)) { if (workspace.tabs.activeId !== null) workspace.closeTabId(workspace.tabs.activeId); return; }
+      if (passedKeys.current.length < MAX_QUEUED_KEYS) passedKeys.current.push(key);
+      setHandovers(count => count + 1);
+      return;
+    }
+    if (event.kind === "number" || event.kind === "ctrl_up" || event.kind === "reopen_closed_tab" || event.kind === "close") setHandovers(count => count + 1);
     if (id === null) {
       // Its tab was just closed (Ctrl+W), but until the swap it had the
       // keyboard: a tab key pressed then is for the tab that took its place,
@@ -827,7 +885,7 @@ export function useEpubTabs(options: Options) {
       });
       return;
     }
-    if (id !== workspace.tabs.activeId && nativeId !== screenSessionRef.current) return;
+    if (id !== workspace.tabs.activeId && nativeId !== screenSessionRef.current && !(justLeft && tabKey)) return;
     switch (event.kind) {
       case "relative": case "number": case "move": case "new_tab": case "reopen_closed_tab":
         workspace.forwardedTabKey(event); return;
@@ -835,9 +893,8 @@ export function useEpubTabs(options: Options) {
       case "ctrl_up": workspace.endSwitcher(false); return;
       case "switcher": workspace.endSwitcher(true); setSwitcherQuery("@"); return;
       case "alt_down": setAltHeld(true); return;
-      // The shell coming over the reader takes the pointer from it, which then
-      // sees it leave: only the stand-in's own footer ends the hover.
-      case "footer_hover": if (event.inside) setHoverAsked(true); return;
+      // On the shell's footer, when that lies over the reader's, the list is the shell's own hover (TabFooter).
+      case "footer_hover": setHoverAsked(event.inside); return;
       case "read": if (id === workspace.tabs.activeId) workspace.noteInteraction(); return;
       case "ready": return; // Rust's, for the swap.
     }

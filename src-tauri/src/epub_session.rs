@@ -198,9 +198,9 @@ fn main_view<R: Runtime>(app: &AppHandle<R>, target: Option<&str>) -> Result<Web
 /// screen stays until the next is ready. `request` numbers the shell's
 /// requests; `ready` says the shell drew what request `request` asked for.
 /// With `whisper` the reader whispers its full title once it is on screen (a
-/// switch made with no tab list showing). `keys` are keys pressed while the
-/// shell showed the tab's picture (it was waking): they go to that reader,
-/// in order, only if it is the one on screen alone (otherwise refused).
+/// switch made with no tab list showing). `keys` tells the reader on screen
+/// alone (any other is refused) that it has the keyboard, with the keys pressed
+/// for its tab before that, in order (often none).
 /// `footer` only sets how tall the shell's footer over a reader is, in CSS
 /// pixels (0 while the reader shows its own): the shell takes the pointer there.
 #[tauri::command]
@@ -210,7 +210,7 @@ pub fn show_main_view(app: AppHandle, webview: Webview, target: Option<String>, 
     drop(main_view(&app, target.as_deref())?);
     // The height of the shell's footer over a reader; nothing else changes.
     if let Some(footer) = footer { return super::main_view::set_footer(&app, footer); }
-    if let Some(keys) = keys.filter(|keys| !keys.is_empty()) {
+    if let Some(keys) = keys {
         let id = target.as_deref().ok_or("Keys go to a reader")?;
         if keys.len() > MAX_QUEUED_KEYS || keys.iter().any(|key| !key.valid()) { return Err("Invalid keys".into()); }
         if !super::main_view::on_screen(&app, id) { return Err("That reader is not on screen".into()); }
@@ -266,10 +266,13 @@ pub struct QueuedKey {
 }
 
 impl QueuedKey {
-    fn valid(&self) -> bool {
-        let short = |text: &str| !text.is_empty() && text.chars().count() <= 32 && !text.chars().any(char::is_control);
-        short(&self.key) && (self.code.is_empty() || short(&self.code))
-    }
+    fn valid(&self) -> bool { valid_key(&self.key, &self.code) }
+}
+
+/// A key and code as the browser names them: short and printable (`code` may be empty).
+fn valid_key(key: &str, code: &str) -> bool {
+    let short = |text: &str| !text.is_empty() && text.chars().count() <= 32 && !text.chars().any(char::is_control);
+    short(key) && (code.is_empty() || short(code))
 }
 
 /// A closed reader kept on screen until the swap: now it goes.
@@ -416,6 +419,9 @@ pub enum TabEvent {
     /// Ctrl+W: the shell closes this reader's tab at once and shows the next
     /// one, then retires the reader out of sight (it saves its place first).
     Close,
+    /// A key pressed after a tab key, before the keyboard moved to the tab
+    /// chosen: the shell plays it there (`keyHandover.ts`).
+    Key { key: String, code: String, #[serde(rename = "shiftKey")] shift_key: bool, #[serde(rename = "ctrlKey")] ctrl_key: bool, #[serde(rename = "altKey")] alt_key: bool, #[serde(rename = "metaKey")] meta_key: bool },
     /// Two frames drawn after it was told "shown:<token>": the swap may go
     /// (main_view.rs). Rust takes it; the shell never sees it.
     Ready { shown: u64 },
@@ -459,6 +465,7 @@ impl TabEvent {
         match self {
             TabEvent::Relative { direction } | TabEvent::Move { direction } => *direction == 1 || *direction == -1,
             TabEvent::Number { digit } => (1..=9).contains(digit),
+            TabEvent::Key { key, code, .. } => valid_key(key, code),
             TabEvent::Location { progress, .. } => progress.is_none_or(|progress| progress <= 100),
             TabEvent::Tint { hue } => hue.is_none_or(|hue| hue <= 359),
             TabEvent::Title { title } =>
@@ -470,11 +477,11 @@ impl TabEvent {
         }
     }
 
-    /// The tab keys, which a reader still passes on after its session closed,
+    /// The tab keys and the keys after them, which a reader still passes on after its session closed,
     /// for as long as it is on screen (it has the keyboard until the swap).
     fn is_tab_key(&self) -> bool {
         matches!(self, TabEvent::Relative { .. } | TabEvent::Number { .. } | TabEvent::Move { .. } | TabEvent::NewTab | TabEvent::ReopenClosedTab
-            | TabEvent::Cancel | TabEvent::CtrlUp | TabEvent::AltUp | TabEvent::Close)
+            | TabEvent::Cancel | TabEvent::CtrlUp | TabEvent::AltUp | TabEvent::Close | TabEvent::Key { .. })
     }
 }
 
@@ -1146,11 +1153,12 @@ mod tests {
     fn a_closed_reader_passes_on_only_tab_keys() {
         let sessions = Sessions::default();
         let send = |caller: &str, event| forwarded(&sessions, false, caller, "7", event);
-        for key in [TabEvent::ReopenClosedTab, TabEvent::NewTab, TabEvent::Relative { direction: 1 }, TabEvent::Number { digit: 2 }, TabEvent::CtrlUp, TabEvent::Close] {
+        let key = |key: &str| TabEvent::Key { key: key.into(), code: "".into(), shift_key: false, ctrl_key: false, alt_key: false, meta_key: false };
+        for key in [TabEvent::ReopenClosedTab, TabEvent::NewTab, TabEvent::Relative { direction: 1 }, TabEvent::Number { digit: 2 }, TabEvent::CtrlUp, TabEvent::Close, key("PageDown")] {
             assert!(send("epub-7", key.clone()).is_ok(), "{key:?} right after Ctrl+W");
             assert!(send("epub-8", key).is_err(), "another reader");
         }
-        assert!(send("epub-7", TabEvent::Number { digit: 0 }).is_err());
+        for bad in [TabEvent::Number { digit: 0 }, key(""), key("\u{7}"), key(&"x".repeat(33))] { assert!(send("epub-7", bad.clone()).is_err(), "{bad:?}"); }
         for other in [TabEvent::Busy { busy: true }, TabEvent::Switcher, TabEvent::Read, TabEvent::NoCover, TabEvent::Tint { hue: Some(12) }, TabEvent::Title { title: "x".into() },
             TabEvent::Ready { shown: 1 }, TabEvent::Location { progress: None, own_footer: false, input: false }] {
             assert!(send("epub-7", other.clone()).is_err(), "{other:?}");
@@ -1166,6 +1174,9 @@ mod tests {
         assert_eq!(parse(serde_json::json!({"kind":"location","progress":12,"own_footer":true,"input":false})).unwrap(),
             TabEvent::Location { progress: Some(12), own_footer: true, input: false });
         assert_eq!(parse(serde_json::json!({"kind":"commands_seen"})).unwrap(), TabEvent::CommandsSeen);
+        assert_eq!(parse(serde_json::json!({"kind":"key","key":"J","code":"KeyJ","shiftKey":true,"ctrlKey":false,"altKey":false,"metaKey":false})).unwrap(),
+            TabEvent::Key { key: "J".into(), code: "KeyJ".into(), shift_key: true, ctrl_key: false, alt_key: false, meta_key: false });
+        assert!(parse(serde_json::json!({"kind":"key","key":"j","code":"KeyJ"})).is_err());
         assert!(parse(serde_json::json!({"kind":"location","progress":300,"own_footer":false,"input":false})).is_err(), "a percent is a u8");
         assert!(parse(serde_json::json!({"kind":"location","progress":null,"own_footer":false,"input":false,"html":"<b>"})).is_err());
         for junk in [serde_json::json!({"kind":"open","path":"/etc/passwd"}), serde_json::json!({"kind":"number","digit":3,"path":"/x"}),

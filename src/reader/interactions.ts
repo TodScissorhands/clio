@@ -1,4 +1,6 @@
 import { flushSync } from "react-dom";
+import { isPlayingKey } from "./keyHandover";
+import type { QueuedKey } from "./keyHandover";
 import { escapeDismisses } from "./useEscapeDismiss";
 import { HIGHLIGHT_COLORS } from "./highlightColors";
 import type { HighlightColor } from "./highlightColors";
@@ -215,6 +217,8 @@ type ReaderKeyboardActions = {
   stepPanel?: (direction: 1 | -1) => boolean;
   /** Sees each key first, for the letters over links (LinkHints). True: it was theirs. */
   hintKey?: (event: KeyboardEvent) => boolean;
+  /** Takes a key pressed while the main window changes tabs (keyHandover.ts). True: it is not this reader's now. Tab keys are never asked. */
+  handoverKey?: (event: KeyboardEvent) => boolean;
   closeOverlay: () => void;
   moveMatch: (direction: number) => void;
   /** Escape while reading: takes the search marks and count away and stops a running search. False: there was nothing. */
@@ -223,7 +227,8 @@ type ReaderKeyboardActions = {
   /** The Go to editor's number: a PDF page, or a percent of an EPUB. */
   goToPage: (page: number) => void;
   reportInvalidPage?: (message: string) => void;
-  runCommand: (command: ReaderCommandId) => void;
+  /** `repeat`: a held key's repeat. */
+  runCommand: (command: ReaderCommandId, repeat?: boolean) => void;
   scrollContinuous?: (direction: -1 | 1, amount: "page" | "line", repeat: boolean) => void;
   scrollPdfContinuous?: (direction: PdfPanDirection) => void;
   /** Continuous PDF: a screen on or back; `repeat` for a held key's repeats. */
@@ -470,6 +475,8 @@ export type ForwardedTabEvent =
   | { kind: "close" }
   // Ready to be swapped in, for the showing told with this token (Rust takes it).
   | { kind: "ready"; shown: number }
+  // Pressed here after a tab key, before the keyboard moved: for the tab chosen (keyHandover.ts).
+  | ({ kind: "key" } & QueuedKey)
   // Where the book is, for the shell's footer over it (Rust checks the percent); `own_footer`: the
   // reader shows its own instead, `input`: with an open input or the palette.
   | { kind: "location"; progress: number | null; own_footer: boolean; input: boolean }
@@ -632,6 +639,8 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
   const heldNavigationKeysRef = useRef(new Map<string, RepeatNavigationAction>());
   // A forwarded Ctrl+Tab is held: its Ctrl release (or Escape) is forwarded too.
   const forwardedSwitchRef = useRef(false);
+  // Ctrl went down in this page. Released here without that, it was held through a tab change, maybe for a Ctrl+Tab that the page before forwarded.
+  const ctrlHereRef = useRef(false);
   // A held Enter that a text panel took: its repeats must not open a link with focus.
   const panelEnterRef = useRef(false);
   const pendingNavigationRef = useRef<{ code: string; action: RepeatNavigationAction } | null>(null);
@@ -671,17 +680,28 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
             // Finish this one keyboard step before processing another input event.
             const command = pending.action.command;
             flushSync(() => current.actions.runCommand(command));
-          } else current.actions.runCommand(pending.action.command);
+          } else current.actions.runCommand(pending.action.command, true);
         }
         else if (pending.action.kind === "pdf-action") performPdfNavigation(pending.action.action, current.actions);
         else performPdfKey(pending.action.key, pending.action.shiftKey, current.actions);
       });
     };
 
+    /** What key `code`, still down, does; a played key is a press of its own, whatever is held. */
+    const heldPress = (code: string) => isPlayingKey() ? undefined : heldNavigationKeysRef.current.get(code);
+
     function onKeyDown(event: KeyboardEvent) {
       if (event.isComposing || event.keyCode === 229) return;
       const current = latestRef.current;
+      if (event.key === "Control") ctrlHereRef.current = true;
       if (current.state.active === false) return;
+      if (!routedKeyEvents.has(event) && current.actions.handoverKey && !resolveTabKey(event)
+        && !(forwardedSwitchRef.current && event.key === "Escape") && current.actions.handoverKey(event)) {
+        routedKeyEvents.add(event);
+        event.preventDefault();
+        cancelNavigation();
+        return;
+      }
       // Before the tab keys too: those take the letters away.
       if (!routedKeyEvents.has(event) && current.actions.hintKey?.(event)) {
         routedKeyEvents.add(event);
@@ -859,7 +879,7 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
         event.preventDefault();
         const code = event.code || event.key;
         const repeatAction: RepeatNavigationAction = { kind: "command", command: navigationCommand };
-        const heldAction = heldNavigationKeysRef.current.get(code);
+        const heldAction = heldPress(code);
         if (isKeyRepeat(event) && !heldAction) return;
         if (heldAction) {
           queueNavigationRepeat(code, heldAction);
@@ -905,7 +925,7 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
           const command: ReaderCommandId = action.direction > 0 ? "next_page" : "previous_page";
           const code = event.code || event.key;
           const repeatAction: RepeatNavigationAction = { kind: "command", command };
-          const heldAction = heldNavigationKeysRef.current.get(code);
+          const heldAction = heldPress(code);
           if (isKeyRepeat(event) && !heldAction) return;
           if (heldAction) {
             queueNavigationRepeat(code, heldAction);
@@ -925,7 +945,7 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
         const repeatAction: RepeatNavigationAction = controlAction
           ? { kind: "pdf-action", action: controlAction }
           : { kind: "pdf-key", key: readingKey(event), shiftKey: event.shiftKey };
-        const heldAction = heldNavigationKeysRef.current.get(code);
+        const heldAction = heldPress(code);
         if (isKeyRepeat(event) && !heldAction) return;
         if (heldAction) {
           queueNavigationRepeat(code, heldAction);
@@ -944,7 +964,7 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
         const command: ReaderCommandId = zoomInKey ? "zoom_in" : "zoom_out";
         const code = event.code || event.key;
         const repeatAction: RepeatNavigationAction = { kind: "command", command };
-        const heldAction = heldNavigationKeysRef.current.get(code);
+        const heldAction = heldPress(code);
         if (isKeyRepeat(event) && !heldAction) return;
         if (heldAction) {
           queueNavigationRepeat(code, heldAction);
@@ -983,7 +1003,9 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
       const forwardTab = latestRef.current.actions.forwardTab;
       if (forwardTab) {
         if (event.key === "Alt") forwardTab({ kind: "alt_up" });
-        if (forwardedSwitchRef.current && (event.key === "Control" || !event.ctrlKey)) {
+        const heldHere = ctrlHereRef.current;
+        if (event.key === "Control") ctrlHereRef.current = false;
+        if (forwardedSwitchRef.current && (event.key === "Control" || !event.ctrlKey) || event.key === "Control" && !heldHere) {
           forwardedSwitchRef.current = false;
           forwardTab({ kind: "ctrl_up" });
         }
@@ -1010,7 +1032,7 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
     document.addEventListener("visibilitychange", onVisibilityChange);
     // Focus left (the shell came to the front for the Ctrl+Tab previews): the
     // shell sees the Ctrl release now, so this reader forwards none.
-    const onBlur = () => { forwardedSwitchRef.current = false; cancelNavigation(); };
+    const onBlur = () => { forwardedSwitchRef.current = false; ctrlHereRef.current = false; cancelNavigation(); };
     window.addEventListener("blur", onBlur);
     return () => {
       unregisterDocument();
