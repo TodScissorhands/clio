@@ -721,6 +721,22 @@ def idle_memory(run):
         run.check(grown < 70, f"{grown} MiB more after 8 further rounds")
 
 
+@scenario
+def picker_memory(run):
+    """The GTK file dialog opened and cancelled 30 times with no book: the app's own process must not grow."""
+    with run.app() as app:
+        app.start()
+        sizes = []
+        for turn in range(30):
+            app.cancel_picker()
+            if turn % 5 == 4:
+                time.sleep(0.5)
+                sizes.append(app.split()["app"])
+        run.say(f"      the app's memory, every 5 dialogs: {sizes}")
+        grown = sizes[-1] - sizes[1]
+        run.check(grown < 10, f"{grown} MiB more after 20 further dialogs")
+
+
 MEASURES = ("speed", "switching", "memory", "cpu")
 
 

@@ -239,8 +239,8 @@ class App:
             time.sleep(0.03)
         raise Failed(f"timed out after {seconds} s: {what} (title {self.title()!r})")
 
-    def pick(self, keys, path, slow=1, act=None):
-        """Opens the picker with `keys` and gives it `path`; returns once the picker closed. `act` makes the last press."""
+    def open_picker(self, keys="ctrl+t", slow=1):
+        """Opens the picker with `keys` and gives it the keyboard."""
         def asked():
             self.key(keys)
             end = time.monotonic() + 2 * slow
@@ -250,6 +250,17 @@ class App:
                 time.sleep(0.03)
         self.xdo("windowfocus", "--sync", self.until(asked, f"{keys} opens the picker", 20 * slow))
         time.sleep(0.4 * slow)
+
+    def cancel_picker(self):
+        """Opens the picker and closes it with nothing chosen."""
+        self.open_picker()
+        self.key("Escape")
+        self.until(lambda: not self.picker(), "Escape closes the picker")
+        self.focus()
+
+    def pick(self, keys, path, slow=1, act=None):
+        """Opens the picker with `keys` and gives it `path`; returns once the picker closed. `act` makes the last press."""
+        self.open_picker(keys, slow)
         for _ in range(3):
             self.key("ctrl+l")
             time.sleep(0.8 * slow)

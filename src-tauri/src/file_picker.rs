@@ -1,6 +1,8 @@
 //! The desktop's own file picker, asked for through the xdg-desktop-portal
 //! service (Linux). Clio does not know which picker answers. When none can,
-//! [`pick_book_file`] says so and the shell opens the dialog plugin's instead.
+//! [`pick_book_file`] says so and the shell asks again for the GTK dialog. That is
+//! Clio's own, not the dialog plugin's (for other systems): the plugin's never
+//! frees its GTK dialog, 1 MiB or more at each open.
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -24,14 +26,49 @@ pub enum PickedFile {
     Unavailable,
 }
 
-/// Asks the desktop for a book. The shell keeps this to one call at a time.
+/// Asks for a book: the desktop's picker, or with `dialog` the GTK dialog. The shell keeps this to one call at a time.
 #[tauri::command]
-pub async fn pick_book_file(app: AppHandle, webview: Webview) -> Result<PickedFile, String> {
+pub async fn pick_book_file(app: AppHandle, webview: Webview, dialog: bool) -> Result<PickedFile, String> {
     super::caller::require_shell(super::caller::webview_label(&webview), "open the file picker")?;
     #[cfg(target_os = "linux")]
-    return super::blocking_io(move || Ok(portal::pick(&app))).await;
+    return super::blocking_io(move || Ok(if dialog { gtk_dialog::pick(&app) } else { portal::pick(&app) })).await;
     #[cfg(not(target_os = "linux"))]
-    { let _ = app; Ok(PickedFile::Unavailable) }
+    { let _ = (app, dialog); Ok(PickedFile::Unavailable) }
+}
+
+#[cfg(target_os = "linux")]
+mod gtk_dialog {
+    use super::PickedFile;
+    use gtk::prelude::*;
+    use std::{cell::RefCell, rc::Rc, sync::mpsc};
+    use tauri::{AppHandle, Runtime};
+
+    /// Blocks its (worker) thread until the dialog, on the main thread, answers.
+    pub(super) fn pick<R: Runtime>(app: &AppHandle<R>) -> PickedFile {
+        let (answer, answered) = mpsc::channel();
+        if let Err(error) = app.run_on_main_thread(move || show(answer)) {
+            eprintln!("The file dialog did not open: {error}");
+            return PickedFile::Unavailable;
+        }
+        answered.recv().unwrap_or(PickedFile::Cancelled)
+    }
+
+    fn show(answer: mpsc::Sender<PickedFile>) {
+        let dialog = gtk::FileChooserNative::new(Some("Open a book"), gtk::Window::NONE, gtk::FileChooserAction::Open, None, None);
+        let filter = gtk::FileFilter::new();
+        filter.set_name(Some("Documents"));
+        for pattern in ["*.pdf", "*.epub"] { filter.add_pattern(pattern); }
+        dialog.add_filter(filter);
+        // GTK holds no reference to a native dialog: this is the only one, and the answer drops it, which frees it.
+        let held = Rc::new(RefCell::new(Some(dialog.clone())));
+        dialog.connect_response(move |_, response| {
+            let Some(dialog) = held.take() else { return };
+            let path = (response == gtk::ResponseType::Accept).then(|| dialog.filename()).flatten();
+            dialog.destroy();
+            let _ = answer.send(path.map_or(PickedFile::Cancelled, |path| PickedFile::Picked { path }));
+        });
+        dialog.show();
+    }
 }
 
 #[cfg(target_os = "linux")]
