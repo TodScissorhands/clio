@@ -37,7 +37,7 @@ export type SelectionWatch = ReturnType<typeof createSelectionWatch>;
 
 /** The selection once it is made: nothing while the pointer still draws it, or after `dismiss` until another is made. */
 export function createSelectionWatch(read: () => SelectedText | null) {
-  let current: SelectedText | null = null, dismissed: SelectedText | null = null, pressed = false, frame = 0;
+  let current: SelectedText | null = null, dismissed: SelectedText | null = null, pressed = false, panelShown = false, frame = 0;
   const listeners = new Set<() => void>();
   const set = (next: SelectedText | null) => { if (next !== current) { current = next; for (const listener of listeners) listener(); } };
   /** Reads it again, on the next frame: it changed, or the page moved under it. */
@@ -67,12 +67,15 @@ export function createSelectionWatch(read: () => SelectedText | null) {
       doc.addEventListener("pointermove", event => { if (!event.buttons) released(); }, options);
       signal.addEventListener("abort", () => { pressed = false; update(); }, { once: true });
     },
-    /** Puts it away for this selection. False when none shows. */
+    /** The panel found a place, or not (HighlightPanel). */
+    placed(shown: boolean) { panelShown = shown; },
+    /** Puts it away for this selection. False when nothing of it was to be seen (scrolled away), so Escape does its next job. */
     dismiss() {
       if (!current) return false;
+      const seen = panelShown || wordInView(current);
       dismissed = current;
       set(null);
-      return true;
+      return seen;
     },
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     current: () => current,
@@ -96,8 +99,10 @@ export function HighlightPanel({ watch, shown, page, onRun }: { watch: Selection
   // Placed before it is painted.
   useLayoutEffect(() => {
     const area = layer.current?.getBoundingClientRect(), box = panel.current;
-    setPlace(lines && area && box ? placeByLines(lines, { width: box.offsetWidth, height: box.offsetHeight }, area, under?.box) : null);
-  }, [lines]);
+    const next = lines && area && box ? placeByLines(lines, { width: box.offsetWidth, height: box.offsetHeight }, area, under?.box) : null;
+    setPlace(next);
+    watch.placed(next !== null);
+  }, [lines, watch]);
   useLayoutEffect(() => {
     window.addEventListener("resize", watch.update);
     return () => window.removeEventListener("resize", watch.update);
@@ -131,10 +136,12 @@ export function HighlightPanel({ watch, shown, page, onRun }: { watch: Selection
 
 /** Not turned or scrolled away. */
 const inView = (line: PanelRect) => line.right > 0 && line.left < window.innerWidth && line.bottom > 0 && line.top < window.innerHeight;
+/** One word in view: the footer shows `definition` for it. */
+const wordInView = (selection: SelectedText) => isWord(selection.text) && selection.lines.some(inView);
 
 /** Whether one word is selected, in view, that `d` would look up, for the footer. */
 export function useSelectedWord(watch: SelectionWatch): boolean {
-  const read = () => { const selection = watch.current(); return !!selection && isWord(selection.text) && selection.lines.some(inView); };
+  const read = () => { const selection = watch.current(); return !!selection && wordInView(selection); };
   return useSyncExternalStore(watch.subscribe, read);
 }
 

@@ -2,6 +2,13 @@
 
 What changed in each release of Clio, for people who use it. The release workflow puts a version's section at the top of its release notes ([packaging](docs/packaging.md#making-a-release)).
 
+## Unreleased
+
+- Keys pressed while you change tabs are no longer lost: they act on the tab you chose, in the order you pressed them.
+- Pressing a page key several times quickly in a paged EPUB turns that many pages.
+- Page keys work over an EPUB while the pointer rests on the footer.
+- Escape no longer needs an extra press when the words you selected are scrolled away.
+
 ## 0.1.0
 
 The first release: a desktop reader for PDF and EPUB on Linux. No account, no cloud, no sync.

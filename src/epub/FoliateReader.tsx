@@ -48,6 +48,7 @@ import { applyEpubPreferenceCommand, commandTheme, epubPreferenceCommands, epubP
 import type { EpubPreferenceField } from "../reader/appearanceCommands";
 import { getEpubCommandStates } from "../reader/commandState";
 import { EPUB_READER_COMMANDS, useReaderKeyboard } from "../reader/interactions";
+import { createKeyHandover, parseQueuedKeys } from "../reader/keyHandover";
 import type { ForwardedTabEvent, ReaderCommand, ReaderCommandId, ReaderOverlay } from "../reader/interactions";
 import { tabFullTitle, tabShortTitle, WHISPER_MS } from "../workspace/tabTitles";
 import { thumbSize } from "../workspace/tabPicture";
@@ -148,23 +149,6 @@ function visibleLinks(view: View): { area: DOMRect; links: (HintLink & { link: E
 type Going = { view: View; next: number | null; done: Promise<void> };
 /** The longest a reader about to be shown waits for its percent, which the shell's footer shows with it. */
 const PROGRESS_WAIT_MS = 200;
-/**
- * Plays keys the shell queued while this tab's picture showed (useEpubTabs),
- * in order, as a press and release each, to the focused element: the reader's
- * own key handling takes them as if typed now.
- */
-export function replayQueuedKeys(json: string, target: EventTarget | null = document.activeElement ?? document.body): void {
-  let keys: unknown;
-  try { keys = JSON.parse(json); } catch { return; }
-  if (!Array.isArray(keys) || !target) return;
-  for (const key of keys) {
-    if (!key || typeof key !== "object" || typeof key.key !== "string" || typeof key.code !== "string") continue;
-    const init: KeyboardEventInit = { key: key.key, code: key.code, shiftKey: !!key.shiftKey, ctrlKey: !!key.ctrlKey, altKey: !!key.altKey, metaKey: !!key.metaKey, bubbles: true, cancelable: true, composed: true };
-    target.dispatchEvent(new KeyboardEvent("keydown", init));
-    target.dispatchEvent(new KeyboardEvent("keyup", init));
-  }
-}
-
 const OPENING = { source: "opening" as const, message: { text: "Opening publication…" } };
 
 /** The query as searched for: no spaces around it, single ones inside, as in a PDF. */
@@ -227,7 +211,14 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
   const forwardTab = useCallback((event: ForwardedTabEvent) => {
     if (!sessionId) return;
     void invoke("forward_epub_tab_event", { sessionId, event }).catch((error: unknown) => console.warn("A tab event was not forwarded", error));
+    // These may show another tab, or the tab switcher: the next keys are for it, unless the shell says they stay here.
+    if (event.kind === "switcher" || event.kind === "number" || event.kind === "ctrl_up" || event.kind === "reopen_closed_tab" || event.kind === "close") handover.leaving();
   }, [sessionId]);
+  const [handover] = useState(() => createKeyHandover(key => forwardTab({ kind: "key", ...key })));
+  useEffect(() => {
+    window.addEventListener("blur", handover.left);
+    return () => window.removeEventListener("blur", handover.left);
+  }, [handover]);
   /** Scrolling, clicking or a command: this tab was read (the shell's awake rules), once per showing. */
   const noteRead = useCallback(() => {
     if (!tab || readSent.current) return;
@@ -241,6 +232,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     const shown = /^shown:(\d+)$/.exec(message);
     if (shown) {
       readSent.current = false;
+      handover.arriving();
       // Ready for the swap (main_view.rs): committed, then two frames drawn
       // after being told, so its page is current when it comes to the front.
       const token = Number(shown[1]);
@@ -262,8 +254,8 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       }
     }
     if (message === "whisper" && shownTitle) messages.post("whisper", tabFullTitle(shownTitle), WHISPER_MS);
-    // Keys pressed while the shell showed this tab's picture (it was waking), now that it is on screen.
-    if (message.startsWith("keys:")) replayQueuedKeys(message.slice(5));
+    // This reader has the keyboard; with the keys pressed for it before that.
+    if (message.startsWith("keys:")) handover.settled(parseQueuedKeys(message.slice(5)));
   };
   // The palette's list: the root, or a sub-list opened from it (parents kept for Back).
   const [menu, setMenu] = useState<EpubPaletteScreen>("root");
@@ -408,11 +400,32 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       queuePosition(view);
     }
   };
+  /** Turns a page in Paged; Foliate drops a turn asked for during another, so presses made meanwhile follow it. A held key's repeats do not pile up. */
+  const turnPages = async (direction: number, repeat: boolean) => {
+    const view = viewRef.current;
+    if (!view) return;
+    if (keyboardMovement.current === view) {
+      if (!repeat) queuedPages.current += direction;
+      return;
+    }
+    keyboardMovement.current = view;
+    queuedPages.current = 0;
+    try { await turnPage(direction); await turnQueued(view); }
+    finally { if (keyboardMovement.current === view) keyboardMovement.current = null; }
+  };
+  /** The page presses made during a movement, each its full distance. */
+  const turnQueued = async (view: View) => {
+    const flow = view.renderer.getAttribute("flow");
+    while (queuedPages.current && viewRef.current === view && view.renderer.getAttribute("flow") === flow) {
+      const next = Math.sign(queuedPages.current);
+      queuedPages.current -= next;
+      await turnPage(next);
+    }
+  };
   const scrollContinuous = async (direction: number, amount: "line" | "page", repeat: boolean) => {
     const view = viewRef.current;
     if (!view || mode !== "continuous") return;
     if (keyboardMovement.current === view) {
-      // Page presses made while it moves follow it, each its full distance; a held key's repeats do not pile up.
       if (amount === "page" && !repeat) queuedPages.current += direction;
       return;
     }
@@ -426,11 +439,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       // Drop a held key's repeats while moving; only fresh page presses follow on.
       // Keep taps fine; accepted native repeats cover four lines per animation.
       await turnPage(direction, amount === "line" ? (repeat ? 160 : 40) : undefined);
-      while (queuedPages.current && viewRef.current === view && view.renderer.getAttribute("flow") === "scrolled") {
-        const next = Math.sign(queuedPages.current);
-        queuedPages.current -= next;
-        await turnPage(next);
-      }
+      await turnQueued(view);
     } finally {
       if (animated === null) renderer.removeAttribute("animated");
       else renderer.setAttribute("animated", animated);
@@ -871,7 +880,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     go.done = landed.catch(() => {});
     await landed;
   };
-  const runCommand = (id: ReaderCommandId) => {
+  const runCommand = (id: ReaderCommandId, repeat = false) => {
     const color = highlightCommandColor(id);
     if (color !== undefined) { noteRead(); cancelWaiting(); selection.dismiss(); void highlights.highlightSelection(color); return; }
     highlights.invalidateInvocation();
@@ -880,8 +889,8 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     if (id !== "look_up_word") cancelWaiting();
     const view = viewRef.current;
     switch (id) {
-      case "next_page": void turnPage(1); break;
-      case "previous_page": void turnPage(-1); break;
+      case "next_page": void turnPages(1, repeat); break;
+      case "previous_page": void turnPages(-1, repeat); break;
       case "open_document":
         if (sessionId) void invoke("request_epub_open", { sessionId });
         else onOpenDocument?.();
@@ -1209,7 +1218,7 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     if (menu === "root" && query.trimStart().startsWith("'") && !marksListed.current) { marksListed.current = true; void bookmarkAction("list"); }
   }, [overlay, menu, query]);
   const register = useReaderKeyboard({ readerKind: "epub", documentIdentity: book, overlay, searchReady: searchedQuery === typedQuery(searchQuery), matchCount: matches.length, jumpInput, pageCount: 100, epubLayoutMode: mode }, {
-    closePanel, enterPanel, stepPanel, hintKey: hints.key, closeOverlay, moveMatch, clearSearch, runSearch: () => void runSearch(), goToPage: percent => void goToPercent(percent), reportInvalidPage: setJumpError,
+    closePanel, enterPanel, stepPanel, hintKey: hints.key, handoverKey: tab ? handover.take : undefined, closeOverlay, moveMatch, clearSearch, runSearch: () => void runSearch(), goToPage: percent => void goToPercent(percent), reportInvalidPage: setJumpError,
     runCommand, scrollContinuous: (direction, amount, repeat) => { cancelWaiting(); void scrollContinuous(direction, amount, repeat); },
     setOverlay: next => { if (next === "commands") { openMenu("root");return; } highlights.invalidateInvocation(); setOverlay(next); },
     // A tab key takes pictures of this page: what is saved is back on it first.

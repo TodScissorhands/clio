@@ -161,7 +161,7 @@ test("a press is a repeat only if this page saw the key go down since it last go
 });
 
 test("keys pressed while a waking EPUB tab's picture shows wait for its book, but not lone modifiers or used keys", async () => {
-  const { queuedKeyFor } = await import("../src/workspace/useEpubTabs");
+  const { queuedKeyFor } = await import("../src/reader/keyHandover");
   const event = (key: string, code: string, extra: Partial<KeyboardEvent> = {}) =>
     ({ key, code, shiftKey: false, ctrlKey: false, altKey: false, metaKey: false, defaultPrevented: false, isComposing: false, ...extra }) as KeyboardEvent;
   expect(queuedKeyFor(event("PageDown", "PageDown"))).toEqual({ key: "PageDown", code: "PageDown", shiftKey: false, ctrlKey: false, altKey: false, metaKey: false });

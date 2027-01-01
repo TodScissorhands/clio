@@ -266,6 +266,30 @@ try:
 
     key("ctrl+2")
     until(lambda: title() == one_title, "Ctrl+2 shows the EPUB")
+
+    # The keyboard moves from book to book a moment after the tab key. A key pressed around then is not lost
+    # (each gap hits another part of the change), and goes to the book chosen.
+    for gap in (0, 0.03, 0.06, 0.09, 0.12, 0.15, 0.18, 0.21):
+        # The book left just after its Control was pressed swallowed the first key when it was back.
+        xdo("key", "ctrl+3", "sleep", str(gap), "key", "ctrl+2", "sleep", "0.3", "key", "ctrl+3")
+        until(lambda: title() == two_title, f"Ctrl+3 back after {gap} s shows the second EPUB", 5)
+        xdo("key", "ctrl+3", "sleep", str(gap), "key", "ctrl+2")
+        until(lambda: title() == one_title, f"Ctrl+2 {gap} s after Ctrl+3 shows the EPUB", 5)
+        time.sleep(0.3)
+    step("a tab key pressed while the tabs change is not lost")
+    key("ctrl+3"); moves(two, "PageDown moves the second EPUB")
+    left, chosen = position(two), position(one)
+    xdo("key", "--delay", "0", "ctrl+2", "Next")
+    until(lambda: position(one) != chosen, "PageDown right after Ctrl+2 moves the EPUB chosen", 5)
+    assert position(two) == left, "PageDown right after Ctrl+2 moved the EPUB left"
+    step("a page key right after a tab key turns the book chosen")
+
+    _, _, width, height = (int(line.split("=")[1]) for line in xdo("getwindowgeometry", "--shell", main_window()).splitlines() if line.split("=")[0] in ("X", "Y", "WIDTH", "HEIGHT"))
+    for y in (height // 2, height - 10):
+        xdo("mousemove", "--window", main_window(), str(width // 2), str(y)); time.sleep(0.5)
+    moves(one, "PageDown moves the EPUB with the pointer on the footer")
+    xdo("mousemove", "--window", main_window(), str(width // 2), str(height // 2)); time.sleep(0.5)
+    step("the pointer on the footer leaves the keyboard with the EPUB")
     open_with("ctrl+o", BOOKS / "broken.pdf")
     time.sleep(1.5)
     assert title() == one_title, f"a broken PDF replaced the EPUB: {title()!r}"

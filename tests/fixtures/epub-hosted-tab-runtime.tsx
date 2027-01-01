@@ -12,6 +12,7 @@ import { prepareFoliateSession } from "../../src/epub/foliateSession";
 import type { FoliateSession } from "../../src/epub/foliateSession";
 import { ReaderFooter } from "../../src/reader/ReaderFooter";
 import { useChromeVariables } from "../../src/workspace/bookTint";
+import { foliateView } from "./foliate-test-reader";
 import "../../src/index.css";
 const w=window as any;
 const bridge=(v:object)=>w.webkit.messageHandlers.test.postMessage(JSON.stringify(v));
@@ -21,14 +22,16 @@ const until=async(f:()=>unknown,m:string)=>{for(let i=0;i<200;i++){if(f())return
 const fire=async(type:"keydown"|"keyup",init:KeyboardEventInit)=>{(document.activeElement??document.body).dispatchEvent(new KeyboardEvent(type,{bubbles:true,cancelable:true,...init}));await sleep(40)};
 const press=async(init:KeyboardEventInit)=>{await fire("keydown",init);await fire("keyup",init)};
 const NAME="A Rather Long Book Title For The Footer.epub";
-let closed=0;
+let closed=0,answers=true;
 const forwarded:any[]=[];const opened:string[]=[];
 let lifecycle:((message:string)=>void)|null=null;
 const callbacks=new Map<number,(value:unknown)=>void>();let nextCallback=1;
 w.__TAURI_INTERNALS__={transformCallback:(callback:(value:unknown)=>void)=>{const id=nextCallback++;callbacks.set(id,callback);return id},unregisterCallback:(id:number)=>callbacks.delete(id),invoke:async(cmd:string,args:any)=>{
  if(cmd==="ready_epub_session"){const id=args.lifecycle?.id;let index=0;lifecycle=message=>callbacks.get(id)?.({message,index:index++});queueMicrotask(()=>lifecycle!("committed"));return}
  if(cmd==="load_epub_session_position")return {position:null,snapshot:null,preferences:null,chrome:null,name:NAME};
- if(cmd==="forward_epub_tab_event"){check(args.sessionId==="5","forwarded for another session");forwarded.push(args.event);return}
+ if(cmd==="forward_epub_tab_event"){check(args.sessionId==="5","forwarded for another session");forwarded.push(args.event);
+  // The shell answers a key that may change tabs: here none does.
+  if(answers&&["number","ctrl_up","reopen_closed_tab","close","switcher"].includes(args.event.kind))queueMicrotask(()=>lifecycle?.("keys:[]"));return}
  if(cmd==="close_epub_session"){closed++;return}
  if(cmd==="request_epub_open"){opened.push(args.sessionId);return}
  if(cmd==="epub_bookmarks"||cmd==="epub_highlights")return {records:[],changed:false,warning:null};
@@ -88,6 +91,7 @@ async function mount(prepared?:FoliateSession){
  check(JSON.stringify(forwarded)==='[{"kind":"relative","direction":1},{"kind":"relative","direction":1},{"kind":"ctrl_up"}]',`Ctrl+Tab forwarded ${JSON.stringify(forwarded)}`);
  forwarded.length=0;
  // Ctrl+Shift+Tab then Escape cancels; the Escape does not reach the reader.
+ await fire("keydown",{key:"Control",code:"ControlLeft",ctrlKey:true});
  await fire("keydown",{key:"Tab",code:"Tab",ctrlKey:true,shiftKey:true});
  await fire("keydown",{key:"Escape",code:"Escape",ctrlKey:true});
  await fire("keyup",{key:"Control",code:"ControlLeft"});
@@ -200,6 +204,37 @@ async function mount(prepared?:FoliateSession){
   check(colours('.shell-footer')===colours('.epub-status')&&!colours('.epub-status').startsWith("rgb(0, 0, 0)"),`footers differ: ${colours('.shell-footer')} / ${colours('.epub-status')}`);
   shell.unmount();other.remove();w.fetch=nativeFetch;
  }
+ // A lone modifier counts as used, in the page and in the book: WebKitGTK lets the key after an unused one go unseen when the keyboard has moved.
+ for(const target of [document.body,foliateView()!.renderer.getContents()[0]!.doc.body])for(const key of ["Control","Shift","Alt","Meta"]){
+  const view=target.ownerDocument.defaultView as any;
+  const event=new view.KeyboardEvent("keydown",{key,bubbles:true,cancelable:true});
+  target.dispatchEvent(event);target.dispatchEvent(new view.KeyboardEvent("keyup",{key,bubbles:true}));
+  check(event.defaultPrevented,`${key} alone was not claimed`);
+ }
+ // Keys pressed after a tab key are the shell's to give, until it answers; typed ones too, each once.
+ {
+  await mount();answers=false;
+  const typed=()=>document.querySelector<HTMLInputElement>('.status-input')?.value;
+  const passedOn=()=>forwarded.filter(event=>event.kind==="key").map(event=>event.key).join("");
+  await press({key:"3",code:"Digit3",ctrlKey:true});
+  for(const key of ["/","b","o"])await press({key,code:key==="/"?"Slash":`Key${key.toUpperCase()}`});
+  check(passedOn()==="/bo"&&typed()===undefined&&!kinds().includes("switcher"),`after a tab key ${JSON.stringify(forwarded)}`);
+  // Shown again, and pressed before the shell's keys came: those first, then its own.
+  lifecycle!("shown:9");await sleep();
+  await press({key:"k",code:"KeyK"});
+  check(passedOn()==="/bo"&&typed()===undefined,`a key was not held ${JSON.stringify(forwarded)}`);
+  const sent=(key:string)=>({key,code:"",shiftKey:false,ctrlKey:false,altKey:false,metaKey:false});
+  lifecycle!(`keys:${JSON.stringify(["/","b","o","o"].map(sent))}`);
+  await until(()=>typed()==="book",`typed ${typed()}`);await sleep(600);
+  check(typed()==="book"&&passedOn()==="/bo",`played twice: ${typed()}`);
+  await press({key:"Escape",code:"Escape"});await sleep();
+  check(typed()===undefined,"the keys did not stay the book's");
+  // Ctrl released here, pressed elsewhere: it may end a Ctrl+Tab from the page before.
+  forwarded.length=0;
+  await fire("keyup",{key:"Control",code:"ControlLeft"});
+  check(kinds().join()==="ctrl_up",`a strange Ctrl release ${JSON.stringify(forwarded)}`);
+  lifecycle!("keys:[]");answers=true;
+ }
  // The browser path (no native reader): nothing is forwarded, and b says there are no tabs.
  await mount(await prepareFoliateSession(new File([await (await fetch("/publication")).arrayBuffer()],NAME),new AbortController().signal));
  await until(()=>title()==="Acquisition A","the browser path's footer does not name its book");
@@ -208,5 +243,5 @@ async function mount(prepared?:FoliateSession){
  await press({key:"b",code:"KeyB"});
  await until(()=>document.body.textContent?.includes("No tabs in this window"),"b in the browser path lost its message");
  check(forwarded.length===0,`the browser path forwarded ${JSON.stringify(forwarded)}`);
- bridge({passed:true,cases:['short-title','ctrl-tab-hold-release','escape-cancels','tab-keys-once','alt-at-once','alt-held-five-times','location-to-shell','own-footer-for-search','ready-with-token','b-and-at-to-shell','ctrl-o-own','read-once-per-showing','footer-hover','whisper','tint-and-same-footer','browser-path-forwards-nothing'],errors:[]});
+ bridge({passed:true,cases:['short-title','ctrl-tab-hold-release','escape-cancels','tab-keys-once','alt-at-once','alt-held-five-times','location-to-shell','own-footer-for-search','ready-with-token','b-and-at-to-shell','ctrl-o-own','read-once-per-showing','keys-handed-over','footer-hover','whisper','tint-and-same-footer','browser-path-forwards-nothing'],errors:[]});
 })().catch(e=>bridge({passed:false,error:String(e),forwarded:forwarded.slice(0,30)}));

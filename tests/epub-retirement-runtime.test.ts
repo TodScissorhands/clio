@@ -49,7 +49,7 @@ test("native App and EPUB reader keep pending opens and drain retired readers in
       const value = path === "/" ? html : assets.get(path);
       return new Response(assetBody(value), { status: value === undefined ? 404 : 200, headers: { "content-type": path === "/" ? "text/html" : /\.(js|mjs)$/.test(path) ? "application/javascript" : path.endsWith(".css") ? "text/css" : "application/octet-stream" } });
     } });
-    child = Bun.spawn([python!, join(import.meta.dir, "fixtures/run-palette-webkit.py"), `http://127.0.0.1:${server.port}/`], {
+    child = Bun.spawn([python!, join(import.meta.dir, "fixtures/run-palette-webkit.py"), `http://127.0.0.1:${server.port}/`, "110"], {
       env: { ...process.env, GDK_BACKEND: "x11", GDK_SCALE: "1", GDK_DPI_SCALE: "1" }, stdout: "pipe", stderr: "pipe",
     });
     const [stdout, stderr, exit] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
@@ -60,4 +60,4 @@ test("native App and EPUB reader keep pending opens and drain retired readers in
     child?.kill(); server?.stop(true);
     await rm(directory, { recursive: true, force: true });
   }
-}, 120_000);
+}, 150_000);

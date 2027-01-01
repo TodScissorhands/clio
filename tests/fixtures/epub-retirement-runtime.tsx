@@ -248,7 +248,7 @@ async function openPdf(name: string) {
 /** The idle screen's art is mounted (its host element always is). */
 const idleArt = () => (document.querySelector(".idle-screen-host")?.childElementCount ?? 0) > 0;
 /** What the shell last asked the main window to show (show_main_view): a reader's session, or itself (null). */
-const shownCalls = () => calls.filter(call => call.command === "show_main_view" && !call.args.ready && call.args.footer === undefined).map(call => call.args as { target: string | null; whisper?: boolean; chrome?: boolean });
+const shownCalls = () => calls.filter(call => call.command === "show_main_view" && !call.args.ready && !call.args.keys && call.args.footer === undefined).map(call => call.args as { target: string | null; whisper?: boolean; chrome?: boolean });
 const lastShown = () => shownCalls().at(-1)?.target ?? null;
 /** The shell asked to come over reader `id` with its chrome. */
 const chromeOver = (id: string) => { const last = shownCalls().at(-1); return last?.target === id && last.chrome === true; };
@@ -517,6 +517,12 @@ const cases: Record<string, () => Promise<unknown>> = {
     const pageDown = { key: "PageDown", code: "PageDown", shiftKey: false, ctrlKey: false, altKey: false, metaKey: false };
     reader.send(`keys:${JSON.stringify([pageDown])}`);
     await until(() => foliateView()!.lastLocation!.cfi !== start, "the queued key did not turn the page");
+    // Three at once turn three pages: each waits for the turn before it.
+    const pages = () => foliateView()!.renderer.page!;
+    await sleep(300);
+    const at = pages();
+    reader.send(`keys:${JSON.stringify([pageDown, pageDown, pageDown])}`);
+    await until(() => pages() === at + 3, () => `three queued keys turned ${pages() - at} pages`);
     reader.send("retire");
     await until(() => named("close_epub_session", "24").length === 1, "reader did not close");
     return { moved: true };
@@ -664,9 +670,10 @@ const cases: Record<string, () => Promise<unknown>> = {
     // The reader has the keyboard and forwards Ctrl+1.
     emit("epub-tab-event", { sessionId: id, event: { kind: "number", digit: 1 } });
     await until(() => document.title === "status.pdf — Clio", "a forwarded Ctrl+1 did not switch");
-    // A forwarded key from a reader that is neither active nor on screen is ignored.
+    // A forwarded key from a reader that is neither active nor on screen is ignored, once its last messages are in (H16).
     await until(() => screen.kind === "shell", "the PDF was not swapped in");
     check(shellReadies.at(-1)?.painted, "the shell said it was ready before its page painted");
+    await sleep(1100);
     emit("epub-tab-event", { sessionId: id, event: { kind: "number", digit: 2 } });
     await sleep(200);
     check(document.title === "status.pdf — Clio", "a hidden reader switched tabs");
@@ -1089,8 +1096,8 @@ const cases: Record<string, () => Promise<unknown>> = {
       await until(() => sessionFor("pic-a.epub") !== a, "the sleeping tab got no new reader");
       const again = sessionFor("pic-a.epub")!;
       await until(() => readerOnScreen(again), () => `the woken reader was not swapped in: ${diag()}`);
-      await until(() => calls.some(call => call.command === "show_main_view" && call.args.keys), "the keys pressed meanwhile were not passed on");
-      const passed = calls.find(call => call.command === "show_main_view" && call.args.keys)!.args as { target: string; keys: { key: string }[] };
+      await until(() => calls.some(call => call.command === "show_main_view" && call.args.target === again && call.args.keys), "the keys pressed meanwhile were not passed on");
+      const passed = calls.find(call => call.command === "show_main_view" && call.args.target === again && call.args.keys)!.args as { target: string; keys: { key: string }[] };
       check(passed.target === again && passed.keys.length === 2 && passed.keys.every(key => key.key === "PageDown"), `passed on ${JSON.stringify(passed)}`);
       await until(() => !document.querySelector(".epub-wake-picture"), "the picture stayed after the swap");
       // The woken tab's picture is freed; the tab that went to sleep for it left one.
@@ -1350,7 +1357,7 @@ const cases: Record<string, () => Promise<unknown>> = {
       window.dispatchEvent(event);
       return event.defaultPrevented;
     };
-    const passed = (from: number) => calls.slice(from).filter(call => call.command === "show_main_view" && call.args.keys).map(call => `${call.args.target}:${(call.args.keys as unknown[]).length}`).join();
+    const passed = (from: number) => calls.slice(from).filter(call => call.command === "show_main_view" && (call.args.keys as unknown[] | undefined)?.length).map(call => `${call.args.target}:${(call.args.keys as unknown[]).length}`).join();
     const woke = (old: string) => sessionFor(a) !== old && readerOnScreen(sessionFor(a)!);
     const pdfReaders = () => document.querySelectorAll("[data-slot-key]").length;
     const seen: string[] = [];
@@ -1428,32 +1435,37 @@ const cases: Record<string, () => Promise<unknown>> = {
       return { seen };
     } finally { holdCreate?.resolve(); holdCreate = null; failCreate = null; failPdf = null; capturePixels = false; usePortal = false; portal = null; }
   },
-  // The pointer on the footer shows its tab list, with the keyboard in the shell: a click there on
-  // "Commands" opens the reader's palette all the same, before the pointer leaves.
-  async "H14 a click on Commands in the footer opens the reader's palette under a still pointer"() {
+  // The pointer on the footer shows its tab list, and the book keeps the keyboard; a click there on
+  // "Commands" opens the reader's palette.
+  async "H14 the tab list under a still pointer leaves the keyboard with the book"() {
     readerBackend = null;
     await mountApp();
     await initGlobalSettings();
     await openEpub("commands.epub");
     const id = sessionFor("commands.epub")!;
     await until(() => readerOnScreen(id), "the reader was not shown");
-    const passed = (from: number) => calls.slice(from).filter(call => call.command === "show_main_view" && call.args.keys)
+    const passed = (from: number) => calls.slice(from).filter(call => call.command === "show_main_view" && (call.args.keys as unknown[] | undefined)?.length)
       .map(call => `${call.args.target}:${(call.args.keys as { key: string }[]).map(key => key.key).join("")}`).join();
-    // Once with the list up, once with the shell still on its way over the reader.
-    for (const listed of [true, false]) {
-      const from = calls.length, when = listed ? "with the list up" : "as the list comes";
-      emit("epub-tab-event", { sessionId: id, event: { kind: "footer_hover", inside: true } });
-      await until(() => chromeOver(id) && document.querySelector(".epub-stand-in__footer .status-commands"), `${when}: the footer's list was not asked for`);
-      if (listed) await until(() => screen.kind === "chrome" && document.querySelector('.tab-footer[data-mode="list"]'), "the footer's list did not show");
-      document.querySelector<HTMLElement>(".epub-stand-in__footer .status-commands")!.click();
-      await until(() => passed(from) === `${id}::`, () => `${when}: the click did not reach the reader: ${passed(from)}`);
-      await until(() => readerOnScreen(id) && !chromeOver(id), `${when}: the reader did not get the keyboard`);
-      await sleep(200);
-      check(readerOnScreen(id) && passed(from) === `${id}::`, `${when}: the reader lost the keyboard, or the key came twice: ${passed(from)}`);
+    const mode = () => document.querySelector(".tab-footer")?.getAttribute("data-mode");
+    const hover = (inside: boolean) => emit("epub-tab-event", { sessionId: id, event: { kind: "footer_hover", inside } });
+    for (const message of [false, true]) {
+      const when = message ? "over a message" : "at rest";
+      emit("epub-tab-event", { sessionId: id, event: { kind: "location", progress: 12, own_footer: message, input: false } });
+      hover(true);
+      await until(() => mode() === "list" && document.querySelector(".epub-stand-in__footer"), `${when}: the footer's list did not show`);
+      await sleep(150);
+      check(readerOnScreen(id) && !chromeOver(id), `${when}: the list took the keyboard from the book`);
+      hover(false);
+      await until(() => mode() !== "list", `${when}: the list stayed when the pointer left`);
     }
-    // The next hover shows the list again.
-    emit("epub-tab-event", { sessionId: id, event: { kind: "footer_hover", inside: true } });
-    await until(() => screen.kind === "chrome" && document.querySelector('.tab-footer[data-mode="list"]'), "the footer's list did not come back");
+    emit("epub-tab-event", { sessionId: id, event: { kind: "location", progress: 12, own_footer: false, input: false } });
+    hover(true);
+    await until(() => mode() === "list" && document.querySelector(".epub-stand-in__footer .status-commands"), "the footer's list did not come back");
+    const from = calls.length;
+    document.querySelector<HTMLElement>(".epub-stand-in__footer .status-commands")!.click();
+    await until(() => passed(from) === `${id}::`, () => `the click did not reach the reader: ${passed(from)}`);
+    await sleep(200);
+    check(readerOnScreen(id) && !chromeOver(id) && passed(from) === `${id}::`, `the reader lost the keyboard, or the key came twice: ${passed(from)}`);
     return { id };
   },
   // The palette is the reader's, in its own footer: the pointer goes back to the page over the reader, and
@@ -1492,6 +1504,58 @@ const cases: Record<string, () => Promise<unknown>> = {
     emit("epub-tab-event", { sessionId: id, event: { kind: "footer_hover", inside: true } });
     await until(() => mode() === "list", "a pointer still on the footer did not show the list");
     return { id };
+  },
+  // The keyboard moves with the page, a moment after the tab key. Keys pressed meanwhile arrive from the book being
+  // left, some just after the swap, or in the shell: they are for the tab chosen, in order, once.
+  async "H16 keys pressed while the tab changes go to the tab chosen, also just after the swap"() {
+    readerBackend = null;
+    await mountApp();
+    await initGlobalSettings();
+    await openPdf("between.pdf");
+    const names = ["between-a.epub", "between-b.epub"] as const;
+    for (const name of names) { await openEpub(name, "new"); await until(() => readerOnScreen(sessionFor(name)!), `${name} was not shown`); await read(sessionFor(name)!); }
+    const [a, b] = names.map(name => sessionFor(name)!) as [string, string];
+    const from = (session: string, event: object) => emit("epub-tab-event", { sessionId: session, event });
+    const keyOf = (name: string) => ({ kind: "key", key: name, code: name, shiftKey: false, ctrlKey: false, altKey: false, metaKey: false });
+    const told = (since: number) => calls.slice(since).filter(call => call.command === "show_main_view" && call.args.keys)
+      .map(call => `${call.args.target}:${(call.args.keys as { key: string }[]).map(key => key.key).join(" ")}`).join();
+    const place = () => document.querySelector('.workspace-slot[data-shown="true"] .status-page')?.textContent ?? "";
+    // To another book that is awake: the keys wait until it has the keyboard, and it is told that it has.
+    let since = calls.length;
+    from(b, { kind: "number", digit: 2 }); from(b, keyOf("PageDown")); from(b, keyOf("End"));
+    await until(() => readerOnScreen(a), "Ctrl+2 did not show the first EPUB");
+    from(b, keyOf("PageUp"));
+    await until(() => told(since) === `${a}:PageDown End,${a}:PageUp`, () => `to an EPUB: ${told(since)}`);
+    // The tab it is on already: the book is told that the keys stay its own.
+    since = calls.length;
+    from(a, { kind: "number", digit: 2 }); from(a, keyOf("PageDown"));
+    await until(() => told(since).endsWith(`${a}:PageDown`), () => `to the same tab: ${told(since)}`);
+    // To a PDF: played there.
+    since = calls.length;
+    const first = place();
+    from(a, { kind: "number", digit: 1 }); from(a, keyOf("PageDown"));
+    await until(() => screen.kind === "shell" && place() !== first && place().startsWith("Page 2"), () => `to a PDF: "${place()}"`);
+    // Pressed just before the swap, heard just after it: Ctrl+3 was lost there.
+    from(a, { kind: "number", digit: 3 });
+    await until(() => pageTitle() === `${names[1]} — Clio` && readerOnScreen(b), "a tab key heard just after the swap was lost");
+    check(!told(since).includes("PageDown"), `the PDF's key went to a book too: ${told(since)}`);
+    // In the shell, on the way from a PDF to an awake book.
+    await tabKey("1");
+    from(b, { kind: "number", digit: 1 });
+    await until(() => screen.kind === "shell" && pageTitle() === "between.pdf — Clio", "the PDF was not shown again");
+    since = calls.length;
+    holdReady = Promise.withResolvers();
+    await tabKey("2"); await key("PageDown"); await key("End");
+    check(told(since) === "" && place().startsWith("Page 2"), `a key was used before the book was there: ${told(since)}, ${place()}`);
+    holdReady.resolve(); holdReady = null;
+    await until(() => told(since) === `${a}:PageDown End`, () => `from a PDF: ${told(since)}`);
+    // A book that left the screen long ago says nothing.
+    await sleep(1100);
+    since = calls.length;
+    from(b, keyOf("PageDown")); from(b, { kind: "number", digit: 1 });
+    await sleep(200);
+    check(readerOnScreen(a) && !told(since).includes("PageDown"), `a book out of sight was heard: ${told(since)}`);
+    return { told: true };
   },
   async "N1 a PDF with no pages is refused in words, and the document on screen stays"() {
     const bytes = new TextEncoder().encode("%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Count 0 /Kids [] >>\nendobj\ntrailer\n<< /Size 3 /Root 1 0 R >>\n%%EOF");
