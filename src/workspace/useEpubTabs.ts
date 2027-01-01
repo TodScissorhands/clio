@@ -43,7 +43,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { isKeyRepeat } from "../reader/interactions";
 import type { ForwardedTabEvent } from "../reader/interactions";
-import { MAX_QUEUED_KEYS, playKey, queuedKeyFor } from "../reader/keyHandover";
+import { claimModifiers, MAX_QUEUED_KEYS, playKey, queuedKeyFor } from "../reader/keyHandover";
 import type { QueuedKey } from "../reader/keyHandover";
 import type { ReaderSession } from "../reader/session";
 import { createReaderSession } from "../reader/session";
@@ -927,6 +927,8 @@ export function useEpubTabs(options: Options) {
       window.removeEventListener("blur", blur);
     };
   }, [altHeld, hoverAsked, !!workspace.switcher]);
+  // Also with no reader in the shell's page (the idle screen, a waking book's picture).
+  useEffect(() => claimModifiers(window), []);
   // Alt alone, pressed or released in the shell itself (a reader forwards its
   // own). One state for both, kept across switches between PDFs, readers and
   // wake pictures: while it is held the shell keeps the keyboard (chromeUp),

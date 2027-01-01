@@ -21,13 +21,28 @@ export const MAX_QUEUED_KEYS = 64;
 /** How long a reader that has the keyboard waits for the shell's keys before it plays its own. */
 export const HANDOVER_LIMIT_MS = 500;
 
+const MODIFIERS = ["Control", "Shift", "Alt", "Meta", "AltGraph", "CapsLock"];
+
+/**
+ * Says a lone modifier pressed in `target` was used. WebKitGTK sends a key a
+ * page did not use on to the widget with the keyboard, and lets the next key
+ * through that one unseen. When the keyboard has moved to another book in
+ * between, the first page keeps that mark, and swallows the first key
+ * pressed when it is shown again.
+ */
+export function claimModifiers(target: Window): () => void {
+  const claim = (event: KeyboardEvent) => { if (MODIFIERS.includes(event.key)) event.preventDefault(); };
+  target.addEventListener("keydown", claim, true);
+  return () => target.removeEventListener("keydown", claim, true);
+}
+
 /**
  * The key to pass on, or null for one that stays where it is: a lone modifier,
  * or a key the reader's own shortcuts would not see (IME composition).
  */
 export function queuedKeyFor(event: KeyboardEvent): QueuedKey | null {
   if (event.defaultPrevented || event.isComposing) return null;
-  if (["Control", "Shift", "Alt", "Meta", "AltGraph", "CapsLock", "Dead", "Unidentified", "Process"].includes(event.key)) return null;
+  if ([...MODIFIERS, "Dead", "Unidentified", "Process"].includes(event.key)) return null;
   if (!event.key || event.key.length > 32 || event.code.length > 32) return null;
   return { key: event.key, code: event.code, shiftKey: event.shiftKey, ctrlKey: event.ctrlKey, altKey: event.altKey, metaKey: event.metaKey };
 }

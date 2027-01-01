@@ -12,6 +12,7 @@ import { prepareFoliateSession } from "../../src/epub/foliateSession";
 import type { FoliateSession } from "../../src/epub/foliateSession";
 import { ReaderFooter } from "../../src/reader/ReaderFooter";
 import { useChromeVariables } from "../../src/workspace/bookTint";
+import { foliateView } from "./foliate-test-reader";
 import "../../src/index.css";
 const w=window as any;
 const bridge=(v:object)=>w.webkit.messageHandlers.test.postMessage(JSON.stringify(v));
@@ -202,6 +203,13 @@ async function mount(prepared?:FoliateSession){
   const colours=(selector:string)=>{const footer=document.querySelector<HTMLElement>(selector)!;return [getComputedStyle(footer).backgroundColor,...["","[class*=title]",".status-commands"].map(part=>getComputedStyle(part?footer.querySelector(part)??footer:footer).color)].join(" | ")};
   check(colours('.shell-footer')===colours('.epub-status')&&!colours('.epub-status').startsWith("rgb(0, 0, 0)"),`footers differ: ${colours('.shell-footer')} / ${colours('.epub-status')}`);
   shell.unmount();other.remove();w.fetch=nativeFetch;
+ }
+ // A lone modifier counts as used, in the page and in the book: WebKitGTK lets the key after an unused one go unseen when the keyboard has moved.
+ for(const target of [document.body,foliateView()!.renderer.getContents()[0]!.doc.body])for(const key of ["Control","Shift","Alt","Meta"]){
+  const view=target.ownerDocument.defaultView as any;
+  const event=new view.KeyboardEvent("keydown",{key,bubbles:true,cancelable:true});
+  target.dispatchEvent(event);target.dispatchEvent(new view.KeyboardEvent("keyup",{key,bubbles:true}));
+  check(event.defaultPrevented,`${key} alone was not claimed`);
  }
  // Keys pressed after a tab key are the shell's to give, until it answers; typed ones too, each once.
  {

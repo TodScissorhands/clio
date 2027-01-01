@@ -270,6 +270,9 @@ try:
     # The keyboard moves from book to book a moment after the tab key. A key pressed around then is not lost
     # (each gap hits another part of the change), and goes to the book chosen.
     for gap in (0, 0.03, 0.06, 0.09, 0.12, 0.15, 0.18, 0.21):
+        # The book left just after its Control was pressed swallowed the first key when it was back.
+        xdo("key", "ctrl+3", "sleep", str(gap), "key", "ctrl+2", "sleep", "0.3", "key", "ctrl+3")
+        until(lambda: title() == two_title, f"Ctrl+3 back after {gap} s shows the second EPUB", 5)
         xdo("key", "ctrl+3", "sleep", str(gap), "key", "ctrl+2")
         until(lambda: title() == one_title, f"Ctrl+2 {gap} s after Ctrl+3 shows the EPUB", 5)
         time.sleep(0.3)

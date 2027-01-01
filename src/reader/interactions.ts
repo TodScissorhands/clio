@@ -1,5 +1,5 @@
 import { flushSync } from "react-dom";
-import { isPlayingKey } from "./keyHandover";
+import { claimModifiers, isPlayingKey } from "./keyHandover";
 import type { QueuedKey } from "./keyHandover";
 import { escapeDismisses } from "./useEscapeDismiss";
 import { HIGHLIGHT_COLORS } from "./highlightColors";
@@ -626,11 +626,13 @@ export function useReaderKeyboard(state: ReaderKeyboardState, actions: ReaderKey
     const eventTarget = target.defaultView;
     if (!eventTarget) return () => {};
     trackKeyRepeats(eventTarget);
+    const releaseModifiers = claimModifiers(eventTarget);
     const onKeyDown = (event: KeyboardEvent) => keyDownHandlerRef.current(event);
     const onKeyUp = (event: KeyboardEvent) => keyUpHandlerRef.current(event);
     eventTarget.addEventListener("keydown", onKeyDown, true);
     eventTarget.addEventListener("keyup", onKeyUp, true);
     return () => {
+      releaseModifiers();
       eventTarget.removeEventListener("keydown", onKeyDown, true);
       eventTarget.removeEventListener("keyup", onKeyUp, true);
     };
