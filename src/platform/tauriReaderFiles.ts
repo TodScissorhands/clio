@@ -13,9 +13,10 @@ export function isTauriRuntime(): boolean {
 
 type PickedFile = { status: "picked"; path: string } | { status: "cancelled" } | { status: "unavailable" };
 
-/** The desktop's own picker (file_picker.rs), or the dialog plugin's when there is none. */
+/** The desktop's own picker, or Clio's GTK dialog when there is none (file_picker.rs); off Linux, the dialog plugin's. */
 async function pickPath(): Promise<string | null> {
-  const picked = await invoke<PickedFile>("pick_book_file");
+  let picked = await invoke<PickedFile>("pick_book_file", { dialog: false });
+  if (picked.status === "unavailable") picked = await invoke<PickedFile>("pick_book_file", { dialog: true });
   if (picked.status === "picked") return picked.path;
   if (picked.status === "cancelled") return null;
   return openNativeDialog({

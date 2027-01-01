@@ -31,7 +31,7 @@ let nextCallback = 1;
 let nativeGeneration = 0;
 let nextSession = 1;
 let dialog: Held<string | null> | null = null;
-/** The desktop's picker (pick_book_file): none by default, so the dialog plugin's opens; `usePortal` holds each request in `portal`. */
+/** The desktop's picker (pick_book_file): none by default, so Clio's GTK dialog opens (`dialog`); `usePortal` holds each request in `portal`. */
 type PickedFile = { status: "picked"; path: string } | { status: "cancelled" } | { status: "unavailable" };
 let usePortal = false;
 let portal: Held<PickedFile> | null = null;
@@ -176,6 +176,10 @@ runtime.__TAURI_INTERNALS__ = {
         for (const reader of [...readers.values()]) if (!reader.committed) destroyReader(reader);
         return ++nativeGeneration;
       case "pick_book_file":
+        if (args.dialog) {
+          dialog = Promise.withResolvers();
+          return dialog.promise.then((path): PickedFile => path === null ? { status: "cancelled" } : { status: "picked", path });
+        }
         if (!usePortal) return { status: "unavailable" };
         portal = Promise.withResolvers(); return portal.promise;
       case "plugin:dialog|open": dialog = Promise.withResolvers(); return dialog.promise;
