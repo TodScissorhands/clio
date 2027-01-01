@@ -24,7 +24,7 @@ Your books stay on your computer. Clio has no account, no cloud and no sync.
 
 **Highlights** come in five colours. Select some words and an olive branch shows them, a leaf for each: click one, or press its number. Press `a` for a list of all the highlights in the book.
 
-![A page of Alice's Adventures in Wonderland with green, purple and yellow highlights, and the panel of five numbered colours under the selected words](docs/images/epub-highlights.webp)
+![A page of Alice's Adventures in Wonderland with green, purple and yellow highlights, and an olive branch with five numbered, coloured leaves under the selected words](docs/images/epub-highlights.webp)
 
 **Footnotes** open over the page, so you don't lose your place. Click the mark, or press `f` and type its letter.
 
