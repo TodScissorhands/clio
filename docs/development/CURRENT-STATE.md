@@ -1,6 +1,6 @@
 # Current state
 
-**As of 2026-12-31**, `master` after PR #111, being prepared for release as v0.1.0. Update this file in every PR that changes what works, what is known broken or where a phase stands.
+**As of 2026-12-31**, `master` after PR #113, being prepared for release as v0.1.0. Update this file in every PR that changes what works, what is known broken or where a phase stands.
 
 Stable orientation: [PROJECT.md](PROJECT.md). Planning detail: [ROADMAP.md](../ROADMAP.md).
 
