@@ -1,3 +1,4 @@
+mod battery;
 mod caller;
 mod highlights;
 mod epub_session;
@@ -561,6 +562,7 @@ pub fn run() {
             epub_session::capture_epub_tab,
             epub_session::forward_epub_tab_event,
             file_picker::pick_book_file,
+            battery::on_battery,
             dictionary::look_up_word,
             dictionary::look_up_epub_word,
             canonicalize_pdf_path,
@@ -1266,7 +1268,7 @@ mod tests {
 mod command_authorization {
     use std::collections::BTreeSet;
 
-    const SOURCES: [(&str, &str); 7] = [
+    const SOURCES: [(&str, &str); 8] = [
         ("lib.rs", include_str!("lib.rs")),
         ("settings.rs", include_str!("settings.rs")),
         ("pdf_bookmarks.rs", include_str!("pdf_bookmarks.rs")),
@@ -1274,6 +1276,7 @@ mod command_authorization {
         ("reading_views.rs", include_str!("reading_views.rs")),
         ("file_picker.rs", include_str!("file_picker.rs")),
         ("dictionary.rs", include_str!("dictionary.rs")),
+        ("battery.rs", include_str!("battery.rs")),
     ];
     // Built with concat! so this module's own text never matches them.
     const COMMAND: &str = concat!("#[tauri", "::command]");
@@ -1359,7 +1362,7 @@ mod command_authorization {
         let reader = capability_commands(include_str!("../capabilities/epub-reader.json"));
         let defined: BTreeSet<_> = commands().into_iter().map(|(_, name, _, _)| name).collect();
         assert_eq!(defined, handler(), "every defined command is registered, and only those");
-        assert_eq!((shell.len(), reader.len()), (26, 13), "the command lists were read");
+        assert_eq!((shell.len(), reader.len()), (27, 13), "the command lists were read");
         for name in &defined {
             assert!(shell.contains(*name) ^ reader.contains(*name), "{name} must be in exactly one capability");
         }
@@ -1382,7 +1385,7 @@ mod command_authorization {
             }
             checked += 1;
         }
-        assert_eq!(checked, 39);
+        assert_eq!(checked, 40);
     }
 
     #[test]

@@ -134,6 +134,8 @@ mod tests {
             "allow-capture-epub-tab",
             // The offline dictionary, for PDFs.
             "allow-look-up-word",
+            // One yes or no, for the idle art.
+            "allow-on-battery",
             "core:default", "core:window:allow-set-title",
             // The idle screen colours the shell window and webview behind its art.
             "core:window:allow-set-background-color", "core:webview:allow-set-webview-background-color",

@@ -188,6 +188,43 @@ describe("settle easing", () => {
   });
 });
 
+describe("holding still on battery", () => {
+  test("eases out from the speed it had, holds, and hands the speed back", async () => {
+    const { createHold, EASE_OUT_MS } = await import("../src/ambient/idle/index");
+    const end = EASE_OUT_MS / 1000;
+    const hold = createHold();
+    expect(hold.limit(1, 0.7)).toBe(0.7); // plugged in: the art's own speed
+    expect(hold.want(true, 0.7)).toBe(false);
+    expect(hold.limit(10, 1)).toBeCloseTo(0.7, 6); // no step at the start, even if the art's own speed rises
+    let previous = 0.7;
+    for (let t = 10; t < 10 + end; t += 0.033) {
+      hold.want(true, previous); // asked again on every frame: still the same ease-out
+      const speed = hold.limit(t, 1);
+      expect(speed).toBeLessThanOrEqual(previous + 1e-9);
+      expect(hold.held).toBe(false);
+      previous = speed;
+    }
+    expect(hold.limit(10 + end, 1)).toBe(0);
+    expect(hold.held).toBe(true);
+    expect(hold.want(false, 0)).toBe(true);
+    expect(hold.held).toBe(false);
+    expect(hold.want(false, 0)).toBe(false);
+    expect(hold.limit(20, 0.3)).toBe(0.3);
+  });
+
+  test("standing still already, it holds at once; a settle in between still ends at zero", async () => {
+    const { createHold } = await import("../src/ambient/idle/index");
+    const mounted = createHold();
+    mounted.want(true, 0);
+    expect(mounted.limit(0, 0.9)).toBe(0);
+    expect(mounted.held).toBe(true);
+    const settling = createHold();
+    settling.want(true, 1);
+    settling.limit(0, 1);
+    expect(settling.limit(0.5, 0.1)).toBe(0.1);
+  });
+});
+
 describe("still cache", () => {
   test("keys separate style, theme, size, resolution and seed, and carry the version", () => {
     const base = { style: "dense", theme: "steel", width: 1920, height: 1088, pixelsPerCss: 2, seed: 1 };

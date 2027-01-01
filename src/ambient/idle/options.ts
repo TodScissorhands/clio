@@ -27,7 +27,7 @@ export interface IdleSettings {
   seed: number;
   /** Time without input before the motion eases to a stop and holds as a still; 0 never settles. */
   settleMs: number;
-  /** Animated styles pause on battery power, where the platform reports it. */
+  /** Animated styles hold still on battery power, where the host or the platform reports it. */
   pauseOnBattery: boolean;
   /**
    * Crossfade in ms for the first show and for a new still when the window outgrows it

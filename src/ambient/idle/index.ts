@@ -4,6 +4,7 @@
  *   const idle = mountIdleScreen(element, { style: "contours", theme: "steel" });
  *   idle.setStyle("hair"); idle.setTheme("bronze");
  *   idle.wake();                         // host input: resume (smoothly) after settling
+ *   idle.setOnBattery(true);             // hold still until the charger is back
  *   await idle.fadeOut("#f7f7f7", 400);  // a book opens: fade to the page colour, then stop
  *   idle.unmount();                      // stops every frame, timer and observer
  *
@@ -22,9 +23,12 @@
  * shows more or less of the same scene and never restarts it (see frame.ts and layers.ts).
  *
  * Pausing has one owner, the core scheduler: zero frames while the document is hidden, the
- * art settled or finished, the host off screen, or on battery (animated styles, where
- * reported). Losing focus does not pause it (idleSchedulerOptions): the idle screen is the
- * window's whole content, meant to be seen beside other windows. But some compositors (niri)
+ * art settled or finished, or the host off screen. On battery (`setOnBattery`, or the
+ * platform's own report) a moving style eases to a stop as it does when it settles, and then
+ * holds with zero frames: input does not wake it, a new style still shows (Hair first grows
+ * into a full picture), and the charger eases it back from the same picture. Losing focus does
+ * not pause it (idleSchedulerOptions): the idle screen is the window's whole content, meant to
+ * be seen beside other windows. But some compositors (niri)
  * never report a window hidden when it is on another workspace, scrolled off or covered, so
  * an unfocused idle screen settles after UNFOCUSED_SETTLE_MS instead of `settleMs` (whichever
  * comes sooner), and focus wakes it like any other wake. The stage is aria-hidden, takes no
@@ -63,6 +67,37 @@ export function artSpeed(sinceWake: number, from: number, settle: number): numbe
   return Math.min(easeIn, easeOut);
 }
 
+/**
+ * Holding still on battery: `want` starts an ease-out from the speed at that moment, and ending
+ * it leaves the art clock to ease back in. Where the art stands still already (just mounted,
+ * settled), it holds at once. Times are field time in seconds.
+ */
+export function createHold() {
+  let from: number | null = null;
+  let since: number | null = null;
+  let held = false;
+  return {
+    /** The art stands still and stays so. */
+    get held() { return held; },
+    /** Returns true when this call ended a hold, begun or complete. */
+    want(hold: boolean, speed: number): boolean {
+      if (hold) { from ??= speed; return false; }
+      const ended = from !== null;
+      from = since = null;
+      held = false;
+      return ended;
+    },
+    /** The speed to use at `t`, never above `speed`. */
+    limit(t: number, speed: number): number {
+      if (from === null) return speed;
+      since ??= t;
+      const left = from * (1 - smoothstep((t - since) / (EASE_OUT_MS / 1000)));
+      held = left <= 0;
+      return Math.min(speed, left);
+    },
+  };
+}
+
 export interface IdleState {
   requested: IdleStyle;
   /** The style actually shown: the dense still under reduced motion or without WebGL. */
@@ -72,6 +107,8 @@ export interface IdleState {
   reducedMotion: boolean;
   offscreen: boolean;
   onBattery: boolean;
+  /** Standing still because of the battery. */
+  held: boolean;
   fadedOut: boolean;
   artTime: number;
   artSpeed: number;
@@ -85,6 +122,8 @@ export interface IdleScreen {
   setTheme(theme: IdleTheme): void;
   /** Host signal (input): restart the settle period; after settling, ease the motion back in. */
   wake(): void;
+  /** Host signal: the computer runs on its battery. Moving styles hold still until it does not. */
+  setOnBattery(onBattery: boolean): void;
   /**
    * Soft hand-off: fades the art to `toColor` (any CSS colour) over `ms` (at once under reduced
    * motion), then stops all frames. Resolves when the fade is complete. Unmount afterwards.
@@ -139,6 +178,7 @@ export function mountIdleScreen(host: HTMLElement, options?: unknown): IdleScree
   let hostSize: Size = { width: host.clientWidth, height: host.clientHeight };
   let offscreen = false;
   let battery: BatteryLike | null = null;
+  let hostOnBattery = false;
   let reduced = false;
   let fade: { overlay: HTMLElement; promise: Promise<void>; timer: ReturnType<typeof setTimeout> | null } | null = null;
 
@@ -148,8 +188,10 @@ export function mountIdleScreen(host: HTMLElement, options?: unknown): IdleScree
   let lastFieldT: number | null = null;
   let wakeAt: number | null = null; // field time of the last wake (set on the next frame)
   let speedFrom = 0; // speed when the last wake happened
+  const hold = createHold();
 
   const live = (): Layer[] => layers.live();
+  const onBattery = () => hostOnBattery || battery?.charging === false;
   const effectiveStyle = (): IdleStyle => (reduced || webglFailed ? "dense" : settings.style);
 
   const context = (): LayerContext => ({
@@ -238,8 +280,9 @@ export function mountIdleScreen(host: HTMLElement, options?: unknown): IdleScree
     },
     onFrame(t) {
       const started = performance.now();
+      if (hold.want(settings.pauseOnBattery && onBattery() && live().every((l) => l.grown()), speed)) restartArtClock();
       if (wakeAt === null) wakeAt = t;
-      speed = artSpeed(t - wakeAt, speedFrom, settleSeconds());
+      speed = hold.limit(t, artSpeed(t - wakeAt, speedFrom, settleSeconds()));
       if (lastFieldT !== null) artTime += Math.max(0, t - lastFieldT) * speed;
       lastFieldT = t;
       for (const layer of live()) layer.frame(artTime);
@@ -251,7 +294,7 @@ export function mountIdleScreen(host: HTMLElement, options?: unknown): IdleScree
       for (const layer of live()) layer.still(artTime);
       promote();
     },
-    isFinished: () => layers.incoming === null && layers.outgoingCount === 0 && live().every((l) => l.finished()),
+    isFinished: () => layers.incoming === null && layers.outgoingCount === 0 && (hold.held || live().every((l) => l.finished())),
     prepareStill: {
       ready: () => live().every((l) => l.stillReady?.() ?? true),
       step: () => {
@@ -283,9 +326,20 @@ export function mountIdleScreen(host: HTMLElement, options?: unknown): IdleScree
 
   const syncRunning = () => {
     if (disposed || fade) return;
-    const onBattery = settings.pauseOnBattery && battery?.charging === false && effectiveStyle() !== "dense";
-    if (offscreen || onBattery) scheduler.stop();
-    else scheduler.start();
+    if (offscreen) scheduler.stop();
+    else {
+      scheduler.start();
+      scheduler.wake(); // the charger may have come back meanwhile; still held, it stops again
+    }
+  };
+  /** The next frame starts or ends the hold; a charger wakes settled art, as input would. */
+  let wasOnBattery = false;
+  const batteryChanged = () => {
+    if (disposed || fade || onBattery() === wasOnBattery) return;
+    wasOnBattery = onBattery();
+    if (wasOnBattery) return;
+    restartArtClock();
+    scheduler.wake();
   };
   const intersection = typeof IntersectionObserver === "function"
     ? new IntersectionObserver((entries) => {
@@ -297,15 +351,14 @@ export function mountIdleScreen(host: HTMLElement, options?: unknown): IdleScree
     : null;
   intersection?.observe(host);
 
-  const onCharging = () => syncRunning();
   const nav = navigator as Navigator & { getBattery?: () => Promise<BatteryLike> };
   if (typeof nav.getBattery === "function") {
     nav.getBattery().then((b) => {
       if (disposed) return;
       battery = b;
-      b.addEventListener("chargingchange", onCharging);
-      syncRunning();
-    }, () => { /* unavailable: never pause for battery */ });
+      b.addEventListener("chargingchange", batteryChanged);
+      batteryChanged();
+    }, () => { /* unavailable: never hold for the battery */ });
   }
 
   layers.begin(build(), settings.crossfadeMs);
@@ -332,9 +385,13 @@ export function mountIdleScreen(host: HTMLElement, options?: unknown): IdleScree
       }
     },
     wake() {
-      if (disposed || fade) return;
+      if (disposed || fade || hold.held) return;
       restartArtClock();
       scheduler.wake();
+    },
+    setOnBattery(value) {
+      hostOnBattery = value;
+      batteryChanged();
     },
     fadeOut(toColor, ms) {
       if (disposed) return Promise.resolve();
@@ -369,7 +426,7 @@ export function mountIdleScreen(host: HTMLElement, options?: unknown): IdleScree
       scheduler.dispose();
       resizeObserver.disconnect();
       intersection?.disconnect();
-      battery?.removeEventListener("chargingchange", onCharging);
+      battery?.removeEventListener("chargingchange", batteryChanged);
       if (fade?.timer) { clearTimeout(fade.timer); fade.timer = null; }
       layers.dispose();
       stage.remove();
@@ -384,7 +441,8 @@ export function mountIdleScreen(host: HTMLElement, options?: unknown): IdleScree
         theme: settings.theme,
         reducedMotion: reduced,
         offscreen,
-        onBattery: battery?.charging === false,
+        onBattery: onBattery(),
+        held: hold.held,
         fadedOut: fade !== null && fade.timer === null,
         artTime: Math.round(artTime * 1000) / 1000,
         artSpeed: Math.round(speed * 1000) / 1000,
