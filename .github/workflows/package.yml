@@ -168,6 +168,56 @@ jobs:
         run: |
           APPIMAGE_EXTRACT_AND_RUN=1 bash scripts/test-app-smoke.sh packages/*.AppImage
 
+  debian:
+    name: Install the .deb on Debian 13 and drive it
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    container:
+      image: debian:13
+      # WebKit needs more shared memory than Docker's 64 MB.
+      options: --shm-size=1g
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Install the test's own tools
+        # Not WebKitGTK or GTK: the package has to bring them.
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends xvfb xdotool dbus-daemon python3 fonts-dejavu-core
+          if dpkg-query -W libwebkit2gtk-4.1-0 || dpkg-query -W libgtk-3-0t64; then
+            echo "WebKitGTK or GTK is installed already, so this job would not prove the dependencies." >&2
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: clio-linux-packages
+          path: packages
+
+      - name: Install the package with its dependencies
+        # Without the recommended packages, which apt adds by default: what Clio
+        # cannot do without has to be a dependency.
+        run: |
+          apt-get install -y --no-install-recommends ./packages/*.deb
+          dpkg-query -W clio libwebkit2gtk-4.1-0 libgtk-3-0t64 libc6
+          dpkg --verify clio
+          ldd /usr/bin/clio | tee ldd.txt
+          if grep 'not found' ldd.txt; then echo "The package lacks a dependency." >&2; exit 1; fi
+
+      - name: Drive the installed program
+        run: bash scripts/test-app-smoke.sh /usr/bin/clio
+
+      - name: Remove the package
+        run: |
+          apt-get remove -y clio
+          for path in /usr/bin/clio /usr/lib/Clio /usr/share/applications/Clio.desktop; do
+            if [[ -e "$path" ]]; then echo "$path is still there." >&2; exit 1; fi
+          done
+
   arch:
     name: Build the Arch package, install it and drive it
     needs: build

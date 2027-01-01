@@ -81,4 +81,5 @@ git push origin master
 
 - `scripts/check-packages.sh` looks inside the files: names, menu entry, dependencies, notices, which libraries the AppImage must and must not carry, and whether the Arch package holds the .deb's program. It fails for a build with uncommitted changes.
 - A second job runs the [app smoke test](../scripts/test-app-smoke.sh) on the AppImage, on a machine where WebKitGTK is not installed.
-- A third job, in an Arch container, builds the Arch package, installs it with pacman, runs `namcap` and the app smoke test on it, and removes it. Arch changes daily, so this job can fail without a change to Clio; it prints the WebKitGTK and glibc versions it ran with.
+- A third job, in a Debian 13 container, installs the .deb with apt, runs the app smoke test on it, and removes it. It leaves out the packages apt only recommends, so a missing dependency shows.
+- A fourth job, in an Arch container, builds the Arch package, installs it with pacman, runs `namcap` and the app smoke test on it, and removes it. Arch changes daily, so this job can fail without a change to Clio; it prints the WebKitGTK and glibc versions it ran with.
