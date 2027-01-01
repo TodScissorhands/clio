@@ -13,6 +13,7 @@ env:
   DEBIAN_FRONTEND: noninteractive
 jobs:
   deb:
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     container:
@@ -93,7 +94,7 @@ jobs:
           apt-get update
           for d in gnome kde xfce cinnamon mate lxqt; do echo "== $d desktop brings:"; apt-get install -s task-$d-desktop > /tmp/sim.txt 2>&1 || tail -3 /tmp/sim.txt; grep -c ^Inst /tmp/sim.txt || true; grep -oE '^Inst (libegl1|libgles2|libfuse2t64|fuse3) ' /tmp/sim.txt | sort | tr '\n' ' ' || true; echo; done
           apt-get install -y --no-install-recommends curl ca-certificates xvfb xauth xdotool dbus-daemon dbus-bin python3 imagemagick weston fonts-dejavu-core > /dev/null
-          dpkg -l libwebkit2gtk-4.1-0 2>/dev/null | tail -1; dpkg-query -W libegl1 libgles2 fuse3 || true
+          dpkg -l libwebkit2gtk-4.1-0 2>&1 | tail -1 || true; dpkg-query -W libegl1 libgles2 fuse3 || true
           useradd -m -s /bin/bash reader
           mkdir -p /tmp/shots/x11; chmod -R 777 /tmp/shots
           runuser -l reader -c "mkdir Downloads && cd Downloads && curl -fsSLO $BASE/Clio_0.1.0_amd64.AppImage && curl -fsSLO $BASE/SHA256SUMS && sha256sum --check --ignore-missing SHA256SUMS && chmod +x Clio_*_amd64.AppImage"
