@@ -15,7 +15,7 @@ jobs:
   deb:
     if: false
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 40
     container:
       image: debian:13
       options: --shm-size=1g
@@ -85,7 +85,7 @@ jobs:
 
   appimage:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 40
     container:
       image: debian:13
       options: --shm-size=1g --device /dev/fuse --cap-add SYS_ADMIN --security-opt apparmor:unconfined
@@ -98,14 +98,16 @@ jobs:
           useradd -m -s /bin/bash reader
           mkdir -p /tmp/shots/x11; chmod -R 777 /tmp/shots
           runuser -l reader -c "mkdir Downloads && cd Downloads && curl -fsSLO $BASE/Clio_0.1.0_amd64.AppImage && curl -fsSLO $BASE/SHA256SUMS && sha256sum --check --ignore-missing SHA256SUMS && chmod +x Clio_*_amd64.AppImage"
-      - name: Start without fuse3, then with it, before adding libgles2
+      - name: What the AppImage lacks on a bare Debian, and on a full GNOME desktop
         run: |
-          try() { runuser -l reader -c 'cd Downloads; timeout 15 xvfb-run -a dbus-run-session -- ./Clio_0.1.0_amd64.AppImage 2>&1 | tail -15; echo "exit ${PIPESTATUS[0]} (124 = was still running)"'; }
-          echo "--- as is"; try
-          apt-get install -y --no-install-recommends fuse3 > /dev/null; ls -l /dev/fuse; chmod 666 /dev/fuse
-          echo "--- with fuse3"; try
-          apt-get install -y --no-install-recommends libegl1 libgles2 > /dev/null
-          echo "--- with the graphics libraries too"; try
+          cd /tmp && /home/reader/Downloads/*.AppImage --appimage-extract > /dev/null
+          missing() { find squashfs-root/usr -type f \( -name '*.so' -o -name '*.so.*' -o -name 'WebKit*Process' -o -name clio \) -exec env LD_LIBRARY_PATH=$PWD/squashfs-root/usr/lib ldd {} + 2>/dev/null | grep 'not found' | sort -u | awk '{print $1}' || true; }
+          missing > bare.txt; echo "bare lacks:"; cat bare.txt
+          for d in kde xfce cinnamon mate lxqt; do apt-get install -s task-$d-desktop > sim-$d.txt 2>&1; done
+          apt-get install -y task-gnome-desktop > /tmp/gnome.txt 2>&1 || tail -30 /tmp/gnome.txt
+          echo "GNOME lacks:"; missing
+          while read -r l; do pkg=$(dpkg -S "*/$l" | grep -v ^diversion | cut -d: -f1 | sort -u | head -1); echo "$l = $pkg; not brought by: $(for d in kde xfce cinnamon mate lxqt; do grep -q "^Inst $pkg " sim-$d.txt || echo $d; done | xargs)"; done < bare.txt
+          dpkg-query -W fuse3 libgles2 libgpg-error0 gnome-shell; chmod 666 /dev/fuse
       - uses: actions/checkout@v4
       - name: Smoke test
         run: |
