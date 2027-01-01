@@ -140,7 +140,9 @@ const cases: string[] = [];
 async function colours(focused: Element | null, start: ReturnType<typeof place>) {
   const box = () => document.querySelector<HTMLElement>(".highlight-panel");
   const showing = () => box() && getComputedStyle(box()!).visibility === "visible";
-  const buttons = () => [...box()!.querySelectorAll("button")];
+  /** `definition`, in the footer. */
+  const key = () => document.querySelector<HTMLElement>(".status-bar .status-key");
+  const buttons = () => [...box()!.querySelectorAll("[data-color]")];
   const overlaps = () => {
     const panel = box()!.getBoundingClientRect();
     return documents().some(doc => {
@@ -149,22 +151,29 @@ async function colours(focused: Element | null, start: ReturnType<typeof place>)
     });
   };
   await until(showing, "no colours by the word");
-  check(buttons().map(button => button.textContent).join() === "1,2,3,4,5,definition" && !overlaps(), "the colours of one word");
+  check(buttons().map(button => button.textContent).join() === "1,2,3,4,5" && key()?.textContent === "definition" && !overlaps(), "the colours of one word");
   check(document.activeElement === focused && place() === start, "the colours moved something");
   // A real click on one: the word stays selected, and the panel has done its job.
-  const third = buttons()[2]!.getBoundingClientRect(), sent = others.length;
-  w.__nativeClickPoint = () => [(third.left + third.width / 2) * devicePixelRatio, (third.top + third.height / 2) * devicePixelRatio];
-  w.__nativeClicked = () => box() ? "pending" : "clicked";
-  await native({ nativeClickKeys: [], clicks: 1 });
+  const click = async (on: Element) => {
+    const at = on.getBoundingClientRect();
+    w.__nativeClickPoint = () => [(at.left + at.width / 2) * devicePixelRatio, (at.top + at.height / 2) * devicePixelRatio];
+    w.__nativeClicked = () => box() ? "pending" : "clicked";
+    await native({ nativeClickKeys: [], clicks: 1 });
+  };
+  const sent = others.length;
+  await click(buttons()[2]!);
   // This PDF has no session to save in: pdf-highlights-runtime clicks a colour too.
   if (epub) await until(() => others.slice(sent).some(args => args.includes('"add"') && args.includes('"blue"')), "a click on blue saved nothing");
   await sleep(100);
-  check(!box() && chosen().trim() === NAMES.first && document.activeElement === focused, "after a colour");
+  check(!box() && !key() && chosen().trim() === NAMES.first && document.activeElement === focused, "after a colour");
   // Another selection shows them again, over the text near the footer, and several words have no definition.
   const which = epub ? "low" : "second", low = found(NAMES[which]).at(-1)!; select(which, low); await until(showing, "no colours by another selection"); check(!overlaps(), "over the low word");
   const line = low.range.startContainer; line.ownerDocument!.getSelection()!.selectAllChildren(line.parentElement!);
-  await until(() => showing() && !box()!.textContent!.includes("definition"), "a definition for a whole line"); check(!overlaps(), "over the line");
+  await until(() => showing() && !key(), "a definition for a whole line"); check(!overlaps(), "over the line");
   await press("Escape"); check(!box() && chosen(), "Escape");
+  // The footer's word does what `d` does.
+  select("first"); await until(key, "no definition in the footer"); await click(key()!); await until(() => shows("first"), "a click on definition"); check(!key(), "the key beside its definition"); await press("Escape"); await press("Escape");
+  unselect(); await sleep();
   select("first"); await until(showing, "no colours after Escape");
   await press("d"); await until(() => shows("first"), "d"); check(!box(), "the colours with a definition"); await press("Escape");
   await until(showing, "no colours once the definition closed");

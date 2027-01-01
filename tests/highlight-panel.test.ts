@@ -14,6 +14,9 @@ test("the colours go under the last selected line, else over the first, never ov
   // From the foot of one column to the head of the next, over whose lines it would lie.
   expect(placeByLines([line(50, 560, 450), line(550, 40, 950), line(550, 60, 950)], size, area)).toEqual({ left: 650, top: 85 });
   expect(placeByLines([line(550, 40, 950), line(550, 70, 950), line(550, 45, 950)], size, area)).toEqual({ left: 650, top: 5 });
+  // On a page narrower than the window it stays on the page, if that holds it.
+  expect(placeByLines([line(300, 100, 340)], size, area, { ...area, left: 280, right: 720 })!.left).toBe(288);
+  expect(placeByLines([line(300, 100, 340)], size, area, { ...area, left: 280, right: 400 })!.left).toBe(220);
   // Everything is selected, or the lines are out of view.
   expect(placeByLines(Array.from({ length: 30 }, (_, at) => line(0, at * 20, 1000)), size, area)).toBeNull();
   expect(placeByLines([line(400, 700, 600)], size, area)).toBeNull();

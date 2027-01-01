@@ -22,7 +22,7 @@ Your books stay on your computer. Clio has no account, no cloud and no sync.
 
 ![Alice's Adventures in Wonderland on a tan page, with the definition of the word ferret in a panel at the bottom left](docs/images/epub-dictionary.webp)
 
-**Highlights** come in five colours. Select some words and a small panel shows them: click one, or press its number. Press `a` for a list of all the highlights in the book.
+**Highlights** come in five colours. Select some words and an olive branch shows them, a leaf for each: click one, or press its number. Press `a` for a list of all the highlights in the book.
 
 ![A page of Alice's Adventures in Wonderland with green, purple and yellow highlights, and the panel of five numbered colours under the selected words](docs/images/epub-highlights.webp)
 

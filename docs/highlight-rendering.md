@@ -22,7 +22,7 @@ Neither capture nor painting clears or reconstructs the user's selection. Native
 
 ## Colours
 
-Yellow `#E5B94A`, green `#3FB24A`, blue `#2F8FF0`, red `#F0432F` and purple `#C04BE0` (`src/reader/highlightColors.ts`), on `1` to `5` in both readers, and in the small panel by the selected text ([Colour panel](DESIGN.md#colour-panel)). In the list each excerpt lies on its colour. Text on each keeps at least 4.5:1 on every theme (`tests/reader-appearance.test.ts`).
+Yellow `#E5B94A`, green `#3FB24A`, blue `#2F8FF0`, red `#F0432F` and purple `#C04BE0` (`src/reader/highlightColors.ts`), on `1` to `5` in both readers, and on the olive branch by the selected text ([Colour panel](DESIGN.md#colour-panel)). In the list each excerpt lies on its colour. Text on each keeps at least 4.5:1 on every theme (`tests/reader-appearance.test.ts`).
 
 - **File.** A record has `"color": "blue"`, and `highlights.json` has one `lastColor` for all books, which `H` uses. Both are optional and the version stays 1. A record without a colour, or with one this Clio does not know, is drawn yellow, and its saved value is kept until the reader changes it. An older Clio ignores both fields, draws every highlight yellow and keeps them when it writes.
 - **Change.** The action `color` takes `ids` and `draft.color`. `add` with `draft.color` on an anchor that is already highlighted changes that highlight's colour and adds nothing. Without a colour, `H` on such a passage changes nothing. A change from the page sets `lastColor`; one from the list does not.

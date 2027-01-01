@@ -23,7 +23,7 @@ import { MESSAGE_MS, failure, messageText, useFooterMessages, useSearchMessage }
 import { percentPlace, ReaderFooter } from "../reader/ReaderFooter";
 import { chromeVariables } from "../ambient/core/coverHue";
 import { collapse, compare } from "foliate-js/epubcfi.js";
-import { syncNoteMark, syncSearchMarks } from "./searchMarks";
+import { backgroundOf, syncNoteMark, syncSearchMarks } from "./searchMarks";
 import type { EpubMatch, SearchMarks } from "./searchMarks";
 import { textBefore } from "./textBefore";
 import { announcement, epubSelection, paletteWord, sameSelection } from "../reader/dictionary";
@@ -34,7 +34,7 @@ import { lookUpWord } from "../platform/dictionary";
 import { isNoteMark, linkBoxes, markBox, noteMarksWithin, readNote } from "./footnotes";
 import type { Note } from "./footnotes";
 import { TextPanel } from "../reader/TextPanel";
-import { createSelectionWatch, HighlightPanel } from "../reader/HighlightPanel";
+import { createSelectionWatch, DefinitionKey, HighlightPanel, useSelectedWord } from "../reader/HighlightPanel";
 import { useLinkHints } from "../reader/HintLetters";
 import { visiblePart } from "../reader/linkHints";
 import type { HintLink } from "../reader/linkHints";
@@ -1591,7 +1591,10 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
     }, COVER_IDLE_MS);
     return () => window.clearTimeout(timer);
   }, [tab, book, shownCount, forwardTab]);
-  const ownFooter = overlay !== null || messages.any || searchAsked;
+  // With a word selected this footer shows, for its `definition`: the shell's has none.
+  const colorsShown = overlay === null && !panel && !hints.showing;
+  const wordSelected = useSelectedWord(selection) && colorsShown;
+  const ownFooter = overlay !== null || messages.any || searchAsked || wordSelected;
   const percent = progress === null ? null : Math.round(progress * 100);
   useEffect(() => {
     if (!tab) return;
@@ -1618,8 +1621,8 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
         always drawn: whichever of the two webviews draws first, the footer is never empty. */}
     <ReaderFooter className="epub-status" label="EPUB reading status" live="off"
       overlay={overlay} commandsHint={!commandsSeen} onCommands={() => openMenu("root")}
-      // With an input open (the palette, search) no tab list: it would take the keyboard from the input.
-      onPointerEnter={tab && overlay === null ? () => forwardTab({ kind: "footer_hover", inside: true }) : undefined}
+      // With an input open (the palette, search) no tab list: it would take the keyboard from the input. Nor over `definition`, which it would hide.
+      onPointerEnter={tab && overlay === null && !wordSelected ? () => forwardTab({ kind: "footer_hover", inside: true }) : undefined}
       onPointerLeave={tab ? () => forwardTab({ kind: "footer_hover", inside: false }) : undefined}
       title={{ className: "epub-status__title", text: shownTitle && tabShortTitle(shownTitle), full: shownTitle ? tabFullTitle(shownTitle) : undefined }}
       place={<span className="status-page">{percentPlace(percent)}</span>}
@@ -1631,14 +1634,19 @@ export function FoliateReader({ sessionId, canonicalPath, prepared, onClose, onO
       searchStatus={searchStatus(searchState)}
       jump={{ inputRef: jumpInputRef, value: jumpInput, onChange: value => { setJumpInput(value); setJumpError(""); },
         label: "Percent of the book", range: "0–100 %", error: jumpError }}
-      message={messages.shown} said={messages.said} note={messages.besideInput} />
+      message={messages.shown} said={messages.said} note={messages.besideInput}
+      keyHint={<DefinitionKey watch={selection} shown={colorsShown} onRun={() => runCommand("look_up_word")} />} />
     {overlay === "search" && snippet && <div className="visually-hidden" role="status">{snippet}</div>}
     <TextPanel contentKey={panel?.id} lastLine={panel?.kind === "word" ? "esc" : `${panel?.others ? "f next · F previous · " : ""}↵ go to note · esc`} maxShare={panel?.kind === "word" ? 0.4 : 0.5} avoid={panel?.avoid}
       announce={panel?.kind === "word" ? announcement(panel.entry) : undefined} onClose={() => dropPanel()}>
       {panel?.kind === "word" ? <DictionaryEntry entry={panel.entry} /> : panel && panel.note.paragraphs.map((text, index) => <p key={index} dir="auto">
         {index === 0 && panel.note.mark !== null && <span className="text-panel-dim">{panel.note.mark} </span>}{text}</p>)}
     </TextPanel>
-    <HighlightPanel watch={selection} shown={overlay === null && !panel && !hints.showing} onRun={runCommand} />
+    <HighlightPanel watch={selection} shown={colorsShown} onRun={runCommand}
+      page={() => {
+        const selected = viewRef.current?.renderer.getContents().find(({ doc }) => doc.getSelection()?.isCollapsed === false);
+        return { ground: selected ? backgroundOf(selected.doc, backdrop) : backdrop };
+      }} />
     {hints.element}
     {palette && <ReaderCommandPalette
       rows={palette.entries.map(entry => entry.row)} listKey={palette.listKey} initialFocus={palette.initialFocus}

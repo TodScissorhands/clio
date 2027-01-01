@@ -140,6 +140,8 @@ Esc after the error | key Escape | same=page_at_rest
 a word selected | sh xdotool mousemove 240 380 click --repeat 2 1
 d shows its definition | key d
 Esc closes the definition | key Escape | same=a_word_selected
+a click on definition shows it | sh xdotool mousemove 1170 788 click 1
+Esc closes it again | sh xdotool mousemove 640 400 ; key Escape | same=a_word_selected
 d twice shows and closes it | key d ; wait 0.4 ; key d | same=a_word_selected
 d with nothing selected | sh xdotool mousemove 640 400 click 1 ; key d
 # "Commands" in the footer, clicked and left under the pointer: the palette opens and takes what is typed.

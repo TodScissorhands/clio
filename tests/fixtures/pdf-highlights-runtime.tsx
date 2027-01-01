@@ -163,7 +163,7 @@ async function run() {
   select(1, 20, "says something"); await sleep(200);
   // A click on the third colour by the words, where `3` does the same below.
   await until(() => document.querySelector(".highlight-panel"), "no colours by the selection");
-  document.querySelector<HTMLElement>(".highlight-panel button:nth-child(3)")!.click();
+  document.querySelector('.highlight-panel [data-color="blue"]')!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
   await until(() => footer() === "Color changed · blue" && drawn(mark) === "blue", "3 on a highlighted passage");
   watch.disconnect();
   check(!gone && saved().length === 2, "the mark blinked, or was doubled");

@@ -318,7 +318,6 @@
 /* The ground, text and rules of a sheet, the palette's and the text panel's. */
 .command-sheet,
 .text-panel,
-.highlight-panel,
 .link-hint {
   background: var(--palette-ground);
   color: color-mix(in srgb, var(--palette-s1) 85%, transparent);
@@ -545,37 +544,61 @@
   pointer-events: none;
 }
 
-/* The colours by the selected text (HighlightPanel.tsx). */
+/* The colours by the selected text (HighlightPanel.tsx): an olive branch, with no box. The words under it fade into the page's own colour. */
 .highlight-panel {
   position: absolute;
-  display: flex;
-  gap: calc(4px * var(--clio-chrome-scale));
-  padding: calc(4px * var(--clio-chrome-scale));
-  border: 1px solid color-mix(in srgb, var(--palette-s3) 55%, transparent);
-  white-space: nowrap;
+  padding: calc(6px * var(--clio-chrome-scale)) 0;
   pointer-events: auto;
 }
 
-.highlight-panel button {
-  min-width: calc(24px * var(--clio-chrome-scale));
-  height: calc(22px * var(--clio-chrome-scale));
-  padding: 0;
-  border: 0;
-  border-radius: 0;
-  color: #000;
-  font: inherit;
+/* 11 / 13 of the drawing's box: its numbers are the chrome size. */
+.highlight-panel svg {
+  display: block;
+  width: calc(184px * var(--clio-chrome-scale));
+  overflow: visible;
+}
+
+.highlight-stem {
+  fill: none;
+  stroke: var(--silver);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+}
+
+.highlight-silver {
+  fill: var(--silver);
+}
+
+.highlight-branch-fade {
+  fill: var(--page-ground);
+  stroke: var(--page-ground);
+}
+
+.highlight-branch-fade path {
+  stroke: inherit;
+  stroke-width: inherit;
+  stroke-linejoin: round;
+}
+
+.highlight-leaf {
+  fill: color-mix(in srgb, var(--leaf) 84%, #fff);
   cursor: pointer;
 }
 
-.highlight-panel .highlight-panel-word {
-  padding: 0 calc(4px * var(--clio-chrome-scale));
-  background: none;
-  color: var(--palette-s2);
+.highlight-leaf:hover {
+  fill: var(--leaf);
 }
 
-.highlight-panel-word b {
-  color: var(--palette-s1);
-  font-weight: inherit;
+.highlight-leaf-shade {
+  fill: rgb(0 0 0 / 10%);
+}
+
+.highlight-leaf text {
+  fill: #000;
+  font-family: var(--clio-chrome-font);
+  font-size: 13px;
+  text-anchor: middle;
+  dominant-baseline: central;
 }
 
 .text-panel {

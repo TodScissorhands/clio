@@ -37,6 +37,8 @@ type Props = {
   message?: FooterPost | null;
   /** What a screen reader is told, once. */
   said?: string;
+  /** A key that does something now, before the place. */
+  keyHint?: ReactNode;
   /** Beside an open input. */
   note?: FooterMessage;
   /** The palette was never opened: the word Commands shows, not only on hover. */
@@ -69,7 +71,7 @@ export function MessageParts({ message: { text, detail, detailFirst, error } }: 
   return <>{detailFirst && dim}{detailFirst && dim && " "}<span className={error ? "message-text message-error" : "message-text"}>{text}</span>{!detailFirst && dim && " "}{!detailFirst && dim}</>;
 }
 
-export function ReaderFooter({ overlay = null, title, place, search, searchStatus, jump, children, message = null, said, note, commandsHint, onCommands, onCommandsClick,
+export function ReaderFooter({ overlay = null, title, place, search, searchStatus, jump, children, message = null, said, keyHint, note, commandsHint, onCommands, onCommandsClick,
   footerRef, className, label, live, hidden, style, pointerUnknown, onPointerEnter, onPointerLeave }: Props) {
   const rangeId = useId(), errorId = useId();
   const pressed = useRef(false);
@@ -109,6 +111,7 @@ export function ReaderFooter({ overlay = null, title, place, search, searchStatu
         {children}
         {note && <span className="status-feedback" aria-hidden="true"><MessageParts message={note} /></span>}
       </span>}
+      {overlay === null && keyHint}
       {(title || !shown) && <span className="status-document">{place}</span>}
       <span className="visually-hidden" role="status">{said}</span>
       {overlay === null ? (onCommandsClick
