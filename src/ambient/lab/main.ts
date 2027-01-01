@@ -10,7 +10,9 @@ import { createPalette, createRichPalette, parseHex, type AmbientPalette } from 
 import { createScheduler, type Scheduler, type SchedulerState } from "../core/scheduler";
 import { createDenseFlowEngine } from "../engines/denseFlow";
 import { createFlowCurvesEngine } from "../engines/flowCurves";
+import { createStageMotion, type StageMotion } from "./motion";
 import { createStreamEngine } from "./stream/engine";
+import { STREAM_PRESETS } from "./stream/presets";
 import { themeFor, themeInks, themePalette, type AmbientTheme } from "../core/themes";
 import { createFlowFieldEngine } from "../engines/flowField";
 import { createPageTextureField } from "../engines/pageTextureField";
@@ -24,7 +26,7 @@ import { configQuery, crossfadeMs, loadLabConfig, persistableConfig, STORAGE_KEY
 import { FrameCostRecorder, measureInk } from "./metrics";
 
 /** Settings that require a new generator engine; anything else is applied in place. */
-const GENERATOR_KEYS: readonly (keyof LabConfig)[] = ["engine", "appearance", "seed", "viewport", "res", "dirs", "interp", "shift", "accent", "contrast", "ink", "attractors", "quiet", "render", "cstart", "cdistort", "srender", "particles", "sspeed", "trail", "lwidth", "drift", "smode", "isolines", "isowidth", "theme", "ramp"];
+const GENERATOR_KEYS: readonly (keyof LabConfig)[] = ["engine", "appearance", "seed", "viewport", "res", "dirs", "interp", "shift", "accent", "contrast", "ink", "attractors", "quiet", "render", "cstart", "cdistort", "srender", "particles", "sspeed", "trail", "lwidth", "drift", "spreset", "smode", "isolines", "isowidth", "theme", "ramp"];
 /** Update rate while a media source is showing: the scheduler only tracks pause state then. */
 const MEDIA_SCHEDULER_HZ = 1;
 /** Visible pauses dissolve into the still; hidden or reduced-motion pauses are instant. */
@@ -41,7 +43,7 @@ function createEngine(config: LabConfig): AmbientEngine {
   }
   if (config.engine === "stream") {
     return createStreamEngine(
-      { renderer: config.srender, particles: config.particles, speed: config.sspeed, trail: config.trail, width: config.lwidth, drift: config.drift, theme: themeOf(config), fullRamp: config.ramp === "full", mode: config.smode, contourDensity: config.isolines, contourWidth: config.isowidth },
+      { renderer: config.srender, particles: config.particles, speed: config.sspeed, trail: config.trail, width: config.lwidth, drift: config.drift, theme: themeOf(config), fullRamp: config.ramp === "full", look: config.spreset !== "default" ? STREAM_PRESETS[config.spreset] : undefined, mode: config.smode, contourDensity: config.isolines, contourWidth: config.isowidth },
       document.getElementById("layer-generator") as HTMLElement,
     );
   }
@@ -193,6 +195,35 @@ const objectUrls: Partial<Record<Slot, string>> = {};
 const mediaGeneration: Record<Slot, number> = { image: 0, video: 0 };
 const appliedMedia: Record<Slot, string | null> = { image: null, video: null };
 
+// ---- Motion modes over the finished flow-curves still (lab) ----
+const motionSurfaces = {
+  under: document.getElementById("motion-under") as HTMLCanvasElement,
+  ink: document.getElementById("motion-ink") as HTMLCanvasElement,
+  over: document.getElementById("motion-over") as HTMLCanvasElement,
+};
+const MOTION_KEYS: readonly (keyof LabConfig)[] = ["motion", "glints", "glen", "gspeed", "damping", "tlines"];
+let motion: StageMotion | null = null;
+let motionLastT: number | null = null;
+
+function disposeMotion() {
+  motion?.dispose();
+  motion = null;
+  motionLastT = null;
+}
+
+/** Created once the still is finished; it then lives inside the stage loop. */
+function motionFor(): StageMotion | null {
+  if (config.engine !== "curves" || config.motion === "none" || !engine?.finished?.()) return null;
+  if (!motion) {
+    const { width, height } = stageSize();
+    motion = createStageMotion(
+      { mode: config.motion, glints: config.glints, glintLengthCss: config.glen, glintSpeedCss: config.gspeed, damping: config.damping, tideLines: config.tlines },
+      { stage: ctx!, ...motionSurfaces }, config.seed, width, height, canvas.width / width, palette, config.cdistort,
+    );
+  }
+  return motion;
+}
+
 // ---- Battery (lab): moving lines pause on battery power, where the platform reports it ----
 type BatteryLike = EventTarget & { charging: boolean };
 const power = { api: "checking", charging: null as boolean | null, paused: false };
@@ -242,18 +273,26 @@ const scheduler: Scheduler = createScheduler({
     const started = performance.now();
     engine.update(t);
     engine.draw(ctx);
+    const moving = motionFor();
+    if (moving) {
+      moving.frame(t, motionLastT === null ? 0 : Math.min(0.25, t - motionLastT));
+      motionLastT = t;
+    }
     if (config.readback) ctx.getImageData(0, 0, 1, 1);
     const ended = performance.now();
     const after = String(engine.describe?.().phase ?? "");
-    recorder.record(ended - started, ended, after === phase ? phase : `${phase}→${after}`);
-    checkCurvesBudget(ended - started, `${after}${engine.describe?.().lastAction ? `:${engine.describe?.().lastAction}` : ""}`);
+    const label = moving ? `motion:${config.motion}:${moving.stats.phase}${moving.stats.step ? `:${moving.stats.step}` : ""}` : after === phase ? phase : `${phase}→${after}`;
+    recorder.record(ended - started, ended, label);
+    // Only updates that build the still count towards its resolution fallback (not holding, not motion).
+    if (!moving && phase !== "hold") checkCurvesBudget(ended - started, `${after}${engine.describe?.().lastAction ? `:${engine.describe?.().lastAction}` : ""}`);
     if (ended - lastReadout > 250) renderReadout();
   },
   onStill(t) {
     if (config.source === "generator") engine?.still(ctx, t);
+    motion?.onStillRedrawn();
   },
   // A finished still (flow curves) stops the ticks; a new build or another source wakes them.
-  isFinished: () => config.source === "generator" && (engine?.finished?.() ?? false),
+  isFinished: () => config.source === "generator" && (engine?.finished?.() ?? false) && (config.engine !== "curves" || config.motion === "none"),
   prepareStill: {
     ready: () => config.source !== "generator" || !engine?.prepareStill || (engine.stillReady?.() ?? true),
     step: () => {
@@ -267,6 +306,9 @@ const scheduler: Scheduler = createScheduler({
   },
   onStateChange(state) {
     syncMedia(state);
+    // Under reduced motion only the still shows; the overlays hold their last frame otherwise.
+    motion?.setVisible(!state.reducedMotion);
+    if (!state.running) motionLastT = null; // no catch-up step after a pause
     pausedAtCallbacks = state.running ? null : (pausedAtCallbacks ?? state.scheduledCallbacks);
     renderReadout();
   },
@@ -331,6 +373,7 @@ function rebuildGenerator() {
   canvas.width = Math.max(1, Math.round(width * pixelsPerCss));
   canvas.height = Math.max(1, Math.round(height * pixelsPerCss));
   engine?.dispose();
+  disposeMotion();
   // Moving lines draw trails on a transparent stage canvas over the theme background.
   canvas.style.background = config.engine === "stream" ? palette.background : "";
   canvas.style.visibility = "visible";
@@ -404,6 +447,10 @@ function applyConfig(previous: LabConfig | null) {
   const changed = (k: keyof LabConfig) => !previous || previous[k] !== config[k];
   layout();
   syncBatteryPause();
+  if (MOTION_KEYS.some(changed) && !GENERATOR_KEYS.some(changed)) {
+    disposeMotion();
+    if (config.engine === "curves") scheduler.wake(); // a finished still ticks again for motion
+  }
   if (GENERATOR_KEYS.some(changed)) {
     // A new curves configuration starts again at 1×.
     if (config.engine === "curves") Object.assign(curvesRes, { res: 1, fellBack: false, reason: "", slow: [] });
@@ -568,6 +615,7 @@ window.addEventListener("resize", () => {
   canPlay: (types: string[]) => Object.fromEntries(types.map((t) => [t, videoElement.canPlayType(t)])),
   mediaElements: () => mediaElements,
   getPower: () => ({ ...power }),
+  getMotion: () => (motion ? { ...motion.stats } : null),
   getCurvesRes: () => ({ res: curvesRes.res, fellBack: curvesRes.fellBack, reason: curvesRes.reason, slow: curvesRes.slow.slice() }),
   getImage: () => ({ ...imageSource.getState(), imgDisplay: imageElement.style.display, frozenDisplay: frozenCanvas.style.display, info: imageInfo, note: imageNote }),
   getStage: () => ({

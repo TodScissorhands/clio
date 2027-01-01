@@ -42,6 +42,13 @@ export interface LabConfig {
   /** Flow curves engine: start points and angle distortion. */
   cstart: "pack" | "grid" | "random";
   cdistort: "quantize" | "warp" | "none";
+  /** Moving mode over the finished flow-curves still, and its parameters (lab only). */
+  motion: "none" | "currents" | "ripple" | "tide";
+  glints: number;
+  glen: number;
+  gspeed: number;
+  damping: number;
+  tlines: boolean;
   /** Moving lines ("stream" engine, panel label "flow — moving lines"): renderer and parameters. */
   srender: "canvas" | "webgl";
   particles: number;
@@ -53,6 +60,8 @@ export interface LabConfig {
   bpause: boolean;
   /** Update rate for the moving lines (the lab's `hz` applies to the other engines). */
   shz: number;
+  /** Look preset for the moving lines (after Tyler Hobbs' flow fields); "default" follows the theme. */
+  spreset: "default" | "hair" | "ink" | "dots";
   /** Moving-lines mode: particle "lines", or living "contours" (WebGL isolines of an evolving field). */
   smode: "lines" | "contours";
   /** Contours: levels per unit of field value, and line width in CSS px. */
@@ -102,6 +111,12 @@ export const DEFAULTS: LabConfig = {
   render: "lines",
   cstart: "pack",
   cdistort: "quantize",
+  motion: "none",
+  glints: 150,
+  glen: 48,
+  gspeed: 18,
+  damping: 0.97,
+  tlines: true,
   srender: "webgl",
   particles: 0,
   sspeed: 28,
@@ -110,6 +125,7 @@ export const DEFAULTS: LabConfig = {
   drift: 1,
   bpause: true,
   shz: 15,
+  spreset: "default",
   smode: "lines",
   isolines: 50,
   isowidth: 0.9,
@@ -176,6 +192,12 @@ export function parseLabConfig(get: (key: string) => string | null): LabConfig {
     render: pick("render", ["lines", "ascii", "ascii-contour"] as const, DEFAULTS.render),
     cstart: pick("cstart", ["pack", "grid", "random"] as const, DEFAULTS.cstart),
     cdistort: pick("cdistort", ["quantize", "warp", "none"] as const, DEFAULTS.cdistort),
+    motion: pick("motion", ["none", "currents", "ripple", "tide"] as const, DEFAULTS.motion),
+    glints: Math.trunc(clamp("glints", DEFAULTS.glints, 0, 600)),
+    glen: clamp("glen", DEFAULTS.glen, 8, 200),
+    gspeed: clamp("gspeed", DEFAULTS.gspeed, 2, 120),
+    damping: clamp("damping", DEFAULTS.damping, 0.8, 0.995),
+    tlines: bool("tlines", DEFAULTS.tlines),
     srender: pick("srender", ["canvas", "webgl"] as const, DEFAULTS.srender),
     particles: Math.trunc(clamp("particles", DEFAULTS.particles, 0, 200000)),
     sspeed: clamp("sspeed", DEFAULTS.sspeed, 2, 200),
@@ -184,6 +206,7 @@ export function parseLabConfig(get: (key: string) => string | null): LabConfig {
     drift: clamp("drift", DEFAULTS.drift, 0, 8),
     bpause: bool("bpause", DEFAULTS.bpause),
     shz: clamp("shz", DEFAULTS.shz, 1, 30),
+    spreset: pick("spreset", ["default", "hair", "ink", "dots"] as const, DEFAULTS.spreset),
     smode: pick("smode", ["lines", "contours"] as const, DEFAULTS.smode),
     isolines: clamp("isolines", DEFAULTS.isolines, 4, 120),
     isowidth: clamp("isowidth", DEFAULTS.isowidth, 0.3, 4),

@@ -57,7 +57,13 @@
   </head>
   <body>
     <div id="stage">
-      <div class="layer" id="layer-generator" aria-hidden="true"><canvas id="ambient"></canvas></div>
+      <div class="layer" id="layer-generator" aria-hidden="true">
+        <canvas id="ambient"></canvas>
+        <!-- Motion modes over the flow-curves still (lab): tide under the ink, ripple over everything. -->
+        <canvas id="motion-under" style="display: none"></canvas>
+        <canvas id="motion-ink" style="display: none"></canvas>
+        <canvas id="motion-over" style="display: none"></canvas>
+      </div>
       <div class="layer media" id="layer-image" aria-hidden="true">
         <img id="image" alt="" decoding="async" />
         <canvas id="image-frozen"></canvas>
@@ -92,12 +98,13 @@
       <label class="dense-only">attractors <input name="attractors" type="number" min="0" max="3" step="1" /></label>
       <label class="dense-only">quiet areas <input name="quiet" type="number" min="0" max="2" step="1" /></label>
       <label class="dense-only">render <select name="render"><option value="lines">lines</option><option value="ascii">ASCII glyphs</option><option value="ascii-contour">ASCII + flow contours</option></select></label>
+      <label class="stream-only">renderer <select name="srender"><option value="webgl">WebGL (after webgl-wind; Canvas 2D if unavailable)</option><option value="canvas">Canvas 2D (CPU, after earth)</option></select></label>
       <label class="stream-only">mode <select name="smode"><option value="lines">moving lines (particles)</option><option value="contours">living contours (WebGL)</option></select></label>
       <label class="stream-only">contour lines (density) <input name="isolines" type="number" min="4" max="120" step="1" /></label>
       <label class="stream-only">contour width (px) <input name="isowidth" type="number" min="0.3" max="4" step="0.1" /></label>
       <label class="theme-only">theme <select name="theme"><option value="graphite">Graphite</option><option value="steel">Steel</option><option value="titanium">Titanium</option><option value="bronze">Bronze</option><option value="aluminum">Aluminum</option><option value="silver">Silver</option><option value="platinum">Platinum</option><option value="gold">Gold</option><option value="brass">Brass</option><option value="copper">Copper</option><option value="mono">light / dark (follows appearance)</option></select></label>
       <label class="stream-only">contour colours <select name="ramp"><option value="stops">four stops (default)</option><option value="full">full metal ramp + sheen</option></select></label>
-      <label class="stream-only">renderer <select name="srender"><option value="webgl">WebGL (after webgl-wind; Canvas 2D if unavailable)</option><option value="canvas">Canvas 2D (CPU, after earth)</option></select></label>
+      <label class="stream-only">look <select name="spreset"><option value="default">default (theme ink)</option><option value="hair">hair — white on black</option><option value="ink">ink — dark on paper</option><option value="dots">dots — cream, teal, rare accents</option></select></label>
       <label class="stream-only">updates/s (moving lines) <input name="shz" type="number" min="1" max="30" step="1" /></label>
       <label class="stream-only">particles (0 = default) <input name="particles" type="number" min="0" max="200000" step="500" /></label>
       <label class="stream-only">speed (px/s) <input name="sspeed" type="number" min="2" max="200" step="2" /></label>
@@ -106,6 +113,12 @@
       <label class="stream-only">pause on battery <input name="bpause" type="checkbox" /></label>
       <label class="stream-only">drift (loops per 6 min) <input name="drift" type="number" min="0" max="8" step="0.25" /></label>
       <label class="curves-only">start points <select name="cstart"><option value="pack">circle packing</option><option value="grid">grid</option><option value="random">random</option></select></label>
+      <label class="curves-only">motion <select name="motion"><option value="none">none (still)</option><option value="currents">currents</option><option value="ripple">ripple</option><option value="tide">tide</option></select></label>
+      <label class="curves-only">glints <input name="glints" type="number" min="0" max="600" step="50" /></label>
+      <label class="curves-only">glint length (px) <input name="glen" type="number" min="8" max="200" step="4" /></label>
+      <label class="curves-only">glint speed (px/s) <input name="gspeed" type="number" min="2" max="120" step="2" /></label>
+      <label class="curves-only">ripple damping <input name="damping" type="number" min="0.8" max="0.995" step="0.005" /></label>
+      <label class="curves-only">tide under lines <input name="tlines" type="checkbox" /></label>
       <label class="curves-only">distortion <select name="cdistort"><option value="quantize">quantize π/10</option><option value="warp">domain warp</option><option value="none">none</option></select></label>
       <label class="image-only">image file <input id="image-file" type="file" accept="image/*" /></label>
       <label class="image-only">image URL <input name="image" type="text" placeholder="/images/loop.webp" /></label>
