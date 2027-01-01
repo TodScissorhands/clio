@@ -20,7 +20,7 @@ The first release: a desktop reader for PDF and EPUB on Linux. No account, no cl
 ### Your books
 
 - Clio remembers your place, bookmarks (`m`) and highlights (`H`) in every book, also after you move or rename the file.
-- Highlights in five colours, shown by the text you select: click one, or press `1` to `5` for yellow, green, blue, red and purple; `H` uses the last one.
+- Highlights in five colours, shown on an olive branch by the text you select: click a leaf, or press `1` to `5` for yellow, green, blue, red and purple; `H` uses the last one.
 - Lists of bookmarks (`M`) and highlights (`a`), with jump, delete and undo. The left and right arrows change a highlight's colour.
 
 ### The window

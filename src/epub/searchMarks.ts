@@ -39,7 +39,7 @@ function draw(rects: readonly Box[], active: boolean, lined = active): SVGElemen
 }
 
 /** The colour under a chapter's text: its own background, or the page's. */
-function backgroundOf(doc: Document, page: string): string {
+export function backgroundOf(doc: Document, page: string): string {
   for (const element of [doc.body, doc.documentElement]) {
     const color = element && doc.defaultView?.getComputedStyle(element).backgroundColor;
     const parts = color?.match(/[\d.]+/g)?.map(Number);

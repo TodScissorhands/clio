@@ -92,7 +92,7 @@ import type { SelectedText, WordEntry } from "./dictionary";
 import { DictionaryEntry } from "./DictionaryEntry";
 import { lookUpEntry, usePaletteMeanings } from "./wordLookup";
 import { TextPanel } from "./TextPanel";
-import { createSelectionWatch, HighlightPanel } from "./HighlightPanel";
+import { createSelectionWatch, DefinitionKey, HighlightPanel } from "./HighlightPanel";
 import { useLinkHints } from "./HintLetters";
 import { isNamedAction, PDF_NAMED_ACTIONS, visiblePdfLinks } from "../pdf/links";
 import { lookUpWord } from "../platform/dictionary";
@@ -2291,6 +2291,7 @@ function PdfReaderView({
     return { entries, filtered, emptyMessage, initialFocus, listKey, listName, compact, kind: textList || entries.some(entry => entry.row.meaning) ? "column" as const : "grid" as const, measureRows, bookRoot,
       switcher, switcherFilter: query.kind === "tabs" ? query.text : "" };
   }
+  const colorsShown = active && overlay === null && !wordPanel && !hints.showing;
   return (
     <>
       {error && <div className="error-banner" role="alert"><span>{error}</span><button className="text-button" onClick={dismissError}>Dismiss</button></div>}
@@ -2375,7 +2376,8 @@ function PdfReaderView({
             jump={{ inputRef: jumpInputRef, value: jumpInput, disabled: !document, label: "Page number", range: totalPages ? `1–${totalPages}` : "—", error: jumpError,
               onChange: value => { setJumpInput(value); setJumpError(""); } }}
             // The idle reader's "Opening …" is in the message's place.
-            message={!document && !tabbed && opening ? null : messages.shown} said={messages.said} note={messages.besideInput}>
+            message={!document && !tabbed && opening ? null : messages.shown} said={messages.said} note={messages.besideInput}
+            keyHint={<DefinitionKey watch={selection} shown={colorsShown} onRun={() => void lookUpSelection(pdfSelection(pdfViewerElementRef.current))} />}>
             {overlay === "recolor-color" && <>
               <span className="status-prefix">{customColorTarget === "light" ? "Background (hex)" : "Foreground (hex)"}</span>
               <input
@@ -2443,8 +2445,8 @@ function PdfReaderView({
           announce={wordPanel ? announcement(wordPanel.entry) : undefined} onClose={dropWord}>
           {wordPanel && <DictionaryEntry entry={wordPanel.entry} />}
         </TextPanel>
-        <HighlightPanel watch={selection} shown={active && overlay === null && !wordPanel && !hints.showing}
-          onRun={id => { if (id === "look_up_word") void lookUpSelection(pdfSelection(pdfViewerElementRef.current)); else runReaderCommand(id); }} />
+        <HighlightPanel watch={selection} shown={colorsShown} onRun={runReaderCommand}
+          page={() => ({ ground: shownRecolor.recolor ? shownRecolor.recolorLightcolor : "#fff", box: window.document.getSelection()?.anchorNode?.parentElement?.closest(".page")?.getBoundingClientRect() })} />
         {hints.element}
       </section>
     </>
