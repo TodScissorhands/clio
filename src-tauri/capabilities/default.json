@@ -30,6 +30,7 @@
     "allow-show-main-view",
     "allow-capture-epub-tab",
     "allow-look-up-word",
+    "allow-on-battery",
     "core:default",
     "core:window:allow-set-title",
     "core:window:allow-set-background-color",

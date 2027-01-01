@@ -18,6 +18,8 @@
  *   but settles 30 s after the blur instead of the normal settle time, since
  *   niri never reports the window hidden; focus wakes it. A hidden page stops
  *   it at once (idleSchedulerOptions in src/ambient/idle).
+ * - On battery it holds still, and moves again with the charger. It asks only
+ *   while the art is up (platform/battery.ts).
  *
  * The layer sits above the empty reading area and below the status bar,
  * error banners and palette; it takes no pointer input or focus.
@@ -44,6 +46,7 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { mountIdleScreen } from "../ambient/idle";
 import type { IdleScreen as IdleScreenHandle, IdleTheme } from "../ambient/idle";
 import { metalTheme } from "../ambient/core/themes";
+import { watchBattery } from "../platform/battery";
 import { isTauriRuntime } from "../platform/tauriReaderFiles";
 import { currentIdlePreview, shownIdleSettings, subscribeRecolorSettings, subscribeShownIdleSettings } from "../settings/globalSettings";
 
@@ -189,6 +192,17 @@ export function IdleScreen({ bookOpen, ready, paintSignal, readerColor, readerKe
 
   const visible = ready && enabled && !bookOpen;
 
+  // Asked before the settings have loaded, so the art usually mounts knowing it.
+  const onBatteryRef = useRef(false);
+  const wanted = enabled && !bookOpen;
+  useEffect(() => {
+    if (!wanted) return;
+    return watchBattery(onBattery => {
+      onBatteryRef.current = onBattery;
+      liveRef.current?.screen.setOnBattery(onBattery);
+    });
+  }, [wanted]);
+
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
@@ -204,6 +218,7 @@ export function IdleScreen({ bookOpen, ready, paintSignal, readerColor, readerKe
           followReader();
           return;
         }
+        liveRef.current.screen.setOnBattery(onBatteryRef.current);
         setPageBackdrop(host, idleBackdrop(theme));
         setNativeBackdrop(idleBackdrop(theme));
       }

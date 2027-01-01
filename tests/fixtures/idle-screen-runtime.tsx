@@ -57,6 +57,7 @@ window.__idleMount = (mount, host, options) => {
   const handle: IdleScreen = {
     setStyle: style => { log(id, "setStyle", [style]); real.setStyle(style); },
     setTheme: theme => { log(id, "setTheme", [theme]); real.setTheme(theme); },
+    setOnBattery: value => { log(id, "setOnBattery", [value]); real.setOnBattery(value); },
     wake: () => { log(id, "wake", []); real.wake(); },
     fadeOut: (color, ms) => {
       log(id, "fadeOut", [color, ms]);

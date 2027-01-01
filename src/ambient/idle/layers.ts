@@ -63,6 +63,8 @@ export interface Layer {
   ready(): boolean;
   /** Nothing more to compute (a finished still): ticking can stop. */
   finished(): boolean;
+  /** The picture is complete enough to hold still (on battery). Hair starts empty and grows. */
+  grown(): boolean;
   prepareStill?(): boolean;
   stillReady?(): boolean;
   /** Called synchronously on host resize. */
@@ -175,6 +177,7 @@ export function createContoursLayer(ctx: LayerContext): Layer | null {
     still: (t) => { if (drawnAt === null) draw(t); },
     ready: () => drawnAt !== null,
     finished: () => false,
+    grown: () => drawnAt !== null,
     resize(host) {
       // Within the scene a resize only shows more or less of what is drawn; it never shrinks.
       if (!outgrows(host, css)) return;
@@ -341,6 +344,7 @@ export function createHairLayer(ctx: LayerContext): Layer | null {
     },
     ready: () => drawn,
     finished: () => false,
+    grown: () => simT >= look.trail, // one trail's length: strands everywhere, at full strength
     resize(next) {
       host = next;
       if (extendTimer !== null) clearTimeout(extendTimer);
@@ -445,6 +449,7 @@ export function createDenseLayer(ctx: LayerContext): Layer | null {
     still: () => { /* the picture is on the canvas once ready; nothing to redraw */ },
     ready: () => state === "ready",
     finished: () => state === "ready",
+    grown: () => state === "ready",
     prepareStill: () => slice(BUILD_SLICE_MS),
     stillReady: () => state === "ready",
     resize(host) {
