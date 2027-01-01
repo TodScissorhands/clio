@@ -74,7 +74,10 @@ jobs:
           runuser -l reader -c 'sudo apt remove -y clio'
           for p in /usr/bin/clio /usr/lib/Clio /usr/share/doc/clio /usr/share/applications/Clio.desktop; do [[ -e $p ]] && echo "LEFT: $p"; done
           find /usr /etc /var/lib/dpkg/info -iname 'clio*' | grep -v /home || echo "nothing of Clio left"
-          dpkg -l clio | tail -1
+      - name: Pictures in the log
+        if: always()
+        run: |
+          cd /tmp/shots; for f in $(find . -name '*.png' | sort); do convert $f -resize 640x -quality 60 /tmp/o.webp && echo "SHOT $f $(base64 -w0 /tmp/o.webp)"; done
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: shots-deb, path: /tmp/shots }
@@ -88,7 +91,7 @@ jobs:
     steps:
       - run: |
           apt-get update
-          for d in gnome kde xfce cinnamon mate lxqt; do echo "== $d desktop brings:"; apt-get install -s task-$d-desktop | grep -oE '^Inst (libegl1|libgles2|libfuse2t64|fuse3|xdg-desktop-portal-gtk) ' | sort | tr '\n' ' '; echo; done
+          for d in gnome kde xfce cinnamon mate lxqt; do echo "== $d desktop brings:"; apt-get install -s task-$d-desktop > /tmp/sim.txt 2>&1 || tail -3 /tmp/sim.txt; grep -c ^Inst /tmp/sim.txt || true; grep -oE '^Inst (libegl1|libgles2|libfuse2t64|fuse3) ' /tmp/sim.txt | sort | tr '\n' ' ' || true; echo; done
           apt-get install -y --no-install-recommends curl ca-certificates xvfb xauth xdotool dbus-daemon dbus-bin python3 imagemagick weston fonts-dejavu-core > /dev/null
           dpkg -l libwebkit2gtk-4.1-0 2>/dev/null | tail -1; dpkg-query -W libegl1 libgles2 fuse3 || true
           useradd -m -s /bin/bash reader
@@ -116,6 +119,10 @@ jobs:
         if: always()
         env: { APP: /home/reader/Downloads/Clio_0.1.0_amd64.AppImage }
         run: *wayland
+      - name: Pictures in the log
+        if: always()
+        run: |
+          cd /tmp/shots; for f in $(find . -name '*.png' | sort); do convert $f -resize 640x -quality 60 /tmp/o.webp && echo "SHOT $f $(base64 -w0 /tmp/o.webp)"; done
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: shots-appimage, path: /tmp/shots }
